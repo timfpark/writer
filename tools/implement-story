@@ -50,6 +50,7 @@ step() {
 command -v git >/dev/null 2>&1 || fail_usage 'prerequisite missing: git must be on PATH'
 command -v copilot >/dev/null 2>&1 || fail_usage 'prerequisite missing: GitHub Copilot CLI (copilot) must be on PATH'
 command -v cargo >/dev/null 2>&1 || fail_usage 'prerequisite missing: Cargo (cargo) must be on PATH'
+command -v python3 >/dev/null 2>&1 || fail_usage 'prerequisite missing: Python 3 (python3) must be on PATH'
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(git -C "$script_dir/.." rev-parse --show-toplevel 2>/dev/null) ||
@@ -98,8 +99,10 @@ base=$(git rev-parse HEAD)
 
 service_manifest="$worktree_path/service/Cargo.toml"
 feedback_file=$(mktemp "${TMPDIR:-/tmp}/implement-story-$branch.XXXXXX")
+assess_done_file=$(mktemp "${TMPDIR:-/tmp}/implement-story-$branch-assess.XXXXXX")
 cleanup() {
   local status=$?
+  rm -f -- "$assess_done_file"
   if [[ -f $service_manifest ]]; then
     step "Cleaning Cargo build artifacts"
     if cargo clean --manifest-path "$service_manifest"; then
@@ -120,15 +123,248 @@ cleanup() {
 }
 trap cleanup EXIT
 
+if command -v caffeinate >/dev/null 2>&1; then
+  caffeinate -i -w "$$" </dev/null >/dev/null 2>&1 &
+fi
+
 if [[ -f $service_manifest ]]; then
   step "Cleaning Cargo build artifacts"
   cargo clean --manifest-path "$service_manifest"
 fi
 
-run_copilot() {
-  local model=$1 prompt=$2
-  shift 2
-  copilot --model "$model" --reasoning-effort high --context long_context \
+run_interactive_copilot() {
+  local model=$1 session_name=$2 phase=$3 prompt=$4
+  local session_id runner
+  session_id=$(python3 -c 'import uuid; print(uuid.uuid4())')
+  # Pass the runner via -c instead of stdin so copilot inherits the controlling TTY.
+  read -r -d '' runner <<'PY' || true
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import threading
+
+try:
+    import termios
+except ImportError:
+    termios = None
+
+session_id, phase, story, base_commit, feedback_file, assess_done_file = sys.argv[1:7]
+cmd = sys.argv[7:]
+
+poll_seconds = float(os.environ.get("IMPLEMENT_STORY_AUTO_EXIT_POLL_SECONDS", "0.5"))
+settle_seconds = float(os.environ.get("IMPLEMENT_STORY_AUTO_EXIT_SETTLE_SECONDS", "1.5"))
+
+copilot_home = pathlib.Path(os.environ.get("COPILOT_HOME") or (pathlib.Path.home() / ".copilot"))
+events_path = copilot_home / "session-state" / session_id / "events.jsonl"
+
+
+def session_is_idle(path):
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+    open_turn_id = None
+    turn_had_msg = False
+    turn_had_tool_requests = False
+    open_tools = 0
+    open_external_tools = 0
+    idle_after_reply = False
+
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            return False
+
+        ev_type = event.get("type")
+        data = event.get("data") or {}
+
+        if ev_type == "user.message":
+            idle_after_reply = False
+            open_turn_id = None
+            turn_had_msg = False
+            turn_had_tool_requests = False
+            open_tools = 0
+            open_external_tools = 0
+        elif ev_type == "assistant.turn_start":
+            idle_after_reply = False
+            open_turn_id = data.get("turnId")
+            turn_had_msg = False
+            turn_had_tool_requests = False
+        elif ev_type == "assistant.message":
+            turn_had_msg = True
+            if data.get("toolRequests"):
+                turn_had_tool_requests = True
+        elif ev_type == "tool.execution_start":
+            open_tools += 1
+            idle_after_reply = False
+        elif ev_type == "tool.execution_complete":
+            open_tools = max(0, open_tools - 1)
+        elif ev_type == "external_tool.requested":
+            open_external_tools += 1
+            idle_after_reply = False
+        elif ev_type == "external_tool.completed":
+            open_external_tools = max(0, open_external_tools - 1)
+        elif ev_type == "assistant.turn_end":
+            if (
+                open_turn_id == data.get("turnId")
+                and turn_had_msg
+                and not turn_had_tool_requests
+                and open_tools == 0
+                and open_external_tools == 0
+            ):
+                idle_after_reply = True
+            else:
+                idle_after_reply = False
+            open_turn_id = None
+        elif ev_type in ("session.error", "abort"):
+            idle_after_reply = False
+            open_tools = 0
+            open_external_tools = 0
+
+    return idle_after_reply
+
+
+def working_tree_clean():
+    res = subprocess.run(
+        ["git", "status", "--porcelain"],
+        capture_output=True,
+        text=True,
+    )
+    return res.returncode == 0 and res.stdout.strip() == ""
+
+
+def file_nonempty(path):
+    try:
+        return os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
+def phase_complete():
+    if not working_tree_clean():
+        return False
+    if phase == "implement":
+        story_exists = subprocess.run(
+            ["git", "cat-file", "-e", f"HEAD:{story}"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if story_exists.returncode == 0:
+            return False
+        commits = subprocess.run(
+            ["git", "rev-list", "--count", f"{base_commit}..HEAD"],
+            capture_output=True,
+            text=True,
+        )
+        return commits.returncode == 0 and int(commits.stdout.strip() or "0") > 0
+    if phase == "review":
+        return file_nonempty(feedback_file)
+    if phase == "assess":
+        return file_nonempty(assess_done_file)
+    return False
+
+
+saved_termios = None
+if termios is not None:
+    try:
+        if sys.stdin.isatty():
+            saved_termios = termios.tcgetattr(sys.stdin.fileno())
+    except Exception:
+        saved_termios = None
+
+child_env = dict(os.environ, COPILOT_ALLOW_ALL="true")
+proc = subprocess.Popen(cmd, env=child_env)
+
+stop_event = threading.Event()
+auto_exited = threading.Event()
+external_signal = threading.Event()
+
+
+def forward_termination(signum, _frame):
+    external_signal.set()
+    stop_event.set()
+    if proc.poll() is None:
+        try:
+            proc.send_signal(signum)
+        except OSError:
+            pass
+
+
+# Let Copilot handle Ctrl+C directly; forward termination signals to it.
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+signal.signal(signal.SIGTERM, forward_termination)
+if hasattr(signal, "SIGHUP"):
+    signal.signal(signal.SIGHUP, forward_termination)
+
+
+def watch():
+    last_checked_sig = None
+    while not stop_event.wait(poll_seconds):
+        if proc.poll() is not None:
+            return
+        try:
+            st = events_path.stat()
+        except OSError:
+            continue
+        sig = (st.st_mtime_ns, st.st_size)
+        if sig == last_checked_sig:
+            continue
+        if not session_is_idle(events_path):
+            continue
+        if not phase_complete():
+            last_checked_sig = sig
+            continue
+        if stop_event.wait(settle_seconds):
+            return
+        if proc.poll() is not None:
+            return
+        if session_is_idle(events_path) and phase_complete():
+            auto_exited.set()
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+            return
+
+
+watcher = threading.Thread(target=watch, daemon=True)
+watcher.start()
+
+try:
+    rc = proc.wait()
+finally:
+    stop_event.set()
+    if saved_termios is not None and termios is not None:
+        try:
+            termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, saved_termios)
+        except Exception:
+            pass
+
+if auto_exited.is_set() and not external_signal.is_set() and rc in (0, -signal.SIGTERM, 128 + signal.SIGTERM):
+    sys.exit(0)
+if rc < 0:
+    sys.exit(128 + (-rc))
+sys.exit(rc)
+PY
+  python3 -c "$runner" \
+    "$session_id" "$phase" "$story" "$base" "$feedback_file" "$assess_done_file" \
+    copilot --session-id "$session_id" --name "$session_name" \
+    --model "$model" --reasoning-effort high --context long_context \
+    --allow-all -i "$prompt"
+}
+
+run_prompt_copilot() {
+  local model=$1 session_name=$2 prompt=$3
+  shift 3
+  COPILOT_ALLOW_ALL=true copilot --name "$session_name" \
+    --model "$model" --reasoning-effort high --context long_context \
     --allow-all "$@" "$prompt"
 }
 
@@ -147,14 +383,15 @@ interaction="Do not push, open a pull request, switch branches, or rewrite histo
 user when requirements are ambiguous or a decision needs their input."
 
 step "Implementing $story with $implement_model"
-printf 'Answer any Copilot questions, then exit the session when implementation is complete.\n'
-run_copilot "$implement_model" "Implement the backlog story at $story on the current branch \
+printf 'Session "%s: implement" will advance automatically once implementation is committed.\n' "$branch"
+run_interactive_copilot "$implement_model" "$branch: implement" implement \
+  "Implement the backlog story at $story on the current branch \
 $branch. Read AGENTS.md and the guide for every subsystem the story affects, and follow them. \
 Complete every acceptance criterion in the story. When the story is implemented, delete $story \
 and its row in docs/backlog/README.md, and update the rest of the backlog as that index \
 describes for finished stories. Run tools/check from the repository root, fix failures, and \
 commit all changes on the current branch with conventional commit messages once it passes. \
-$interaction" -i
+$interaction"
 
 if git cat-file -e "HEAD:$story" 2>/dev/null; then
   fail "implementation did not delete $story"
@@ -163,20 +400,24 @@ fi
 require_clean 'Implementation'
 
 step "Reviewing $branch with $review_model"
-printf 'Answer any Copilot questions, then exit the session when the review is saved.\n'
-run_copilot "$review_model" "Review the changes on the current branch $branch since its merge \
+printf 'Session "%s: review" will advance automatically once the review is saved.\n' "$branch"
+run_interactive_copilot "$review_model" "$branch: review" review \
+  "Review the changes on the current branch $branch since its merge \
 base with $base_ref (using the code-review skill if available). $story_context $interaction \
 Do not modify repository files, stage, or commit. Save the final review as plain text in \
-$feedback_file, the only file you may modify, and respond with the review." -i
+$feedback_file, the only file you may modify, and respond with the review."
 [[ -s $feedback_file ]] || fail 'code review produced no feedback'
 require_clean 'Code review'
 
 step "Assessing review feedback with $implement_model"
-printf 'Answer any Copilot questions, then exit the session when assessment is complete.\n'
-run_copilot "$implement_model" "Assess the code review feedback in $feedback_file on the \
+printf 'Session "%s: assess" will advance automatically once assessment is complete.\n' "$branch"
+run_interactive_copilot "$implement_model" "$branch: assess" assess \
+  "Assess the code review feedback in $feedback_file on the \
 changes on the current branch $branch since its merge base with $base_ref (using the \
 assess-feedback skill if available). $story_context Run tools/check from the repository root \
-and commit applied changes on the current branch once it passes. $interaction" -i
+and commit applied changes on the current branch once it passes. When assessment is complete \
+and any accepted changes are committed, write \`done\` to $assess_done_file, the only \
+non-repository file you may write. $interaction"
 require_clean 'Feedback assessment'
 
 while true; do
@@ -188,7 +429,8 @@ while true; do
   fi
 
   step "Merging $base_ref into $branch with $implement_model"
-  run_copilot "$implement_model" "Merge $base_ref into the current branch $branch with \
+  run_prompt_copilot "$implement_model" "$branch: merge" \
+    "Merge $base_ref into the current branch $branch with \
 \`git merge $base_ref\`. Do not fetch first. Resolve any conflicts so the result keeps both the \
 branch's changes and those on main, following AGENTS.md and the affected subsystem guides. \
 $story_context Run tools/check from the repository root, fix failures, and conclude the merge \

@@ -104,7 +104,12 @@ args = sys.argv[1:]
 model = args[args.index("--model") + 1]
 prompt = args[-1]
 with open({str(log)!r}, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps({{"model": model, "args": args, "cwd": os.getcwd()}}) + "\\n")
+    fh.write(json.dumps({{
+        "model": model,
+        "args": args,
+        "cwd": os.getcwd(),
+        "allow_all_env": os.environ.get("COPILOT_ALLOW_ALL"),
+    }}) + "\\n")
 
 def run_git(cmd, cwd=None):
     subprocess.run(["git", *cmd], cwd=cwd, check=True)
@@ -175,6 +180,12 @@ else:
         self.assertEqual(missing_cargo.returncode, 2)
         self.assertIn("cargo", missing_cargo.stderr)
 
+        self.add_cargo_stub()
+        (self.bin / "python3").unlink()
+        missing_python = self.run_script("docs/backlog/0099-demo-story.md")
+        self.assertEqual(missing_python.returncode, 2)
+        self.assertIn("python3", missing_python.stderr)
+
     def test_rejects_missing_or_external_story(self):
         self.add_copilot_stub()
         missing = self.run_script("docs/backlog/0000-missing.md")
@@ -204,6 +215,19 @@ else:
             [c["model"] for c in calls],
             ["gemini-4-neon", "claude-opus-5.5", "gemini-4-neon", "gemini-4-neon"],
         )
+        self.assertEqual(
+            [c["args"][c["args"].index("--name") + 1] for c in calls],
+            [
+                "0099-demo-story: implement",
+                "0099-demo-story: review",
+                "0099-demo-story: assess",
+                "0099-demo-story: merge",
+            ],
+        )
+        self.assertTrue(all(c["allow_all_env"] == "true" for c in calls))
+        for call in calls[:3]:
+            self.assertIn("--session-id", call["args"])
+            self.assertIn("-i", call["args"])
         self.assertIn("--no-ask-user", calls[3]["args"])
         self.assertIn("--trust-folder", calls[3]["args"])
         self.assertIn("-p", calls[3]["args"])
@@ -240,6 +264,164 @@ else:
         res2 = self.run_script("docs/backlog/0099-demo-story.md")
         self.assertEqual(res2.returncode, 1)
         self.assertIn("code review produced no feedback", res2.stderr)
+
+    def test_auto_exits_interactive_sessions_only_when_idle_and_complete(self):
+        copilot_home = self.base / "copilot-home"
+        trace_log = self.base / "interactive-trace.jsonl"
+        self.write_exec(
+            self.bin / "copilot",
+            f"""#!/usr/bin/env python3
+import json, os, pathlib, re, signal, subprocess, sys, time
+
+args = sys.argv[1:]
+prompt = args[-1]
+sid = args[args.index("--session-id") + 1] if "--session-id" in args else None
+events_path = (
+    pathlib.Path(os.environ["COPILOT_HOME"]) / "session-state" / sid / "events.jsonl"
+    if sid
+    else None
+)
+if events_path:
+    events_path.parent.mkdir(parents=True, exist_ok=True)
+
+terminated = False
+
+def on_term(_signum, _frame):
+    global terminated
+    terminated = True
+
+signal.signal(signal.SIGTERM, on_term)
+
+def emit(ev_type, data=None):
+    with open(events_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({{"type": ev_type, "data": data or {{}}}}) + "\\n")
+
+def wait_for_term(timeout=5.0):
+    deadline = time.time() + timeout
+    while not terminated and time.time() < deadline:
+        time.sleep(0.02)
+    return terminated
+
+def record(phase, info):
+    with open({str(trace_log)!r}, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({{"phase": phase, **info}}) + "\\n")
+
+def run_git(cmd):
+    subprocess.run(["git", *cmd], check=True)
+
+if prompt.startswith("Implement the backlog story"):
+    # Pause idle with uncommitted work: must NOT auto-exit yet.
+    pathlib.Path("feature.txt").write_text("wip\\n", encoding="utf-8")
+    emit("user.message")
+    emit("assistant.turn_start", {{"turnId": "0"}})
+    emit("assistant.message", {{"toolRequests": []}})
+    emit("assistant.turn_end", {{"turnId": "0"}})
+    time.sleep(0.25)
+    early_term_dirty = terminated
+
+    # User answers; agent commits inside a tool turn: must NOT exit mid-tool-loop.
+    emit("user.message")
+    emit("assistant.turn_start", {{"turnId": "1"}})
+    emit("assistant.message", {{"toolRequests": [{{"name": "bash"}}]}})
+    emit("tool.execution_start")
+    pathlib.Path("feature.txt").write_text("implemented\\n", encoding="utf-8")
+    pathlib.Path("docs/backlog/0099-demo-story.md").unlink()
+    run_git(["add", "-A"])
+    run_git(["commit", "-m", "feat: implement demo story"])
+    emit("tool.execution_complete")
+    emit("assistant.turn_end", {{"turnId": "1"}})
+    time.sleep(0.25)
+    early_term_tool_turn = terminated
+
+    # Final reply goes idle, then user sends a follow-up during the settle window.
+    emit("assistant.turn_start", {{"turnId": "2"}})
+    emit("assistant.message", {{"toolRequests": []}})
+    emit("assistant.turn_end", {{"turnId": "2"}})
+    time.sleep(0.08)
+    emit("user.message")
+    emit("assistant.turn_start", {{"turnId": "3"}})
+    time.sleep(0.25)
+    early_term_followup = terminated
+
+    # Follow-up finishes: now auto-exit should send SIGTERM.
+    emit("assistant.message", {{"toolRequests": []}})
+    emit("assistant.turn_end", {{"turnId": "3"}})
+    got_term = wait_for_term()
+    record(
+        "implement",
+        {{
+            "early_term_dirty": early_term_dirty,
+            "early_term_tool_turn": early_term_tool_turn,
+            "early_term_followup": early_term_followup,
+            "got_term": got_term,
+        }},
+    )
+    sys.exit(0 if got_term else 1)
+
+elif prompt.startswith("Review the changes"):
+    match = re.search(r"plain text in (\\S+),", prompt)
+    assert match
+    pathlib.Path(match.group(1)).write_text("Looks solid.\\n", encoding="utf-8")
+    emit("user.message")
+    emit("assistant.turn_start", {{"turnId": "0"}})
+    emit("assistant.message", {{"toolRequests": []}})
+    emit("assistant.turn_end", {{"turnId": "0"}})
+    got_term = wait_for_term()
+    record("review", {{"got_term": got_term}})
+    sys.exit(0 if got_term else 1)
+
+elif prompt.startswith("Assess the code review feedback"):
+    match = re.search(r"write `done` to (\\S+),", prompt)
+    assert match, f"missing assess done file in prompt: {{prompt}}"
+    # Clean tree, idle, but done file not written yet: must NOT auto-exit.
+    emit("user.message")
+    emit("assistant.turn_start", {{"turnId": "0"}})
+    emit("assistant.message", {{"toolRequests": []}})
+    emit("assistant.turn_end", {{"turnId": "0"}})
+    time.sleep(0.25)
+    early_term_before_done = terminated
+
+    # Now mark assessment done (with 0 new commits) and finish turn.
+    emit("user.message")
+    emit("assistant.turn_start", {{"turnId": "1"}})
+    pathlib.Path(match.group(1)).write_text("done\\n", encoding="utf-8")
+    emit("assistant.message", {{"toolRequests": []}})
+    emit("assistant.turn_end", {{"turnId": "1"}})
+    got_term = wait_for_term()
+    record(
+        "assess",
+        {{"early_term_before_done": early_term_before_done, "got_term": got_term}},
+    )
+    sys.exit(0 if got_term else 1)
+
+else:
+    sys.stderr.write(f"unexpected prompt: {{prompt}}\\n")
+    sys.exit(1)
+""",
+        )
+
+        res = self.run_script(
+            "docs/backlog/0099-demo-story.md",
+            env_override={
+                "COPILOT_HOME": str(copilot_home),
+                "IMPLEMENT_STORY_AUTO_EXIT_POLL_SECONDS": "0.03",
+                "IMPLEMENT_STORY_AUTO_EXIT_SETTLE_SECONDS": "0.18",
+            },
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+        trace = [
+            json.loads(line)
+            for line in trace_log.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual([t["phase"] for t in trace], ["implement", "review", "assess"])
+        self.assertFalse(trace[0]["early_term_dirty"])
+        self.assertFalse(trace[0]["early_term_tool_turn"])
+        self.assertFalse(trace[0]["early_term_followup"])
+        self.assertTrue(trace[0]["got_term"])
+        self.assertTrue(trace[1]["got_term"])
+        self.assertFalse(trace[2]["early_term_before_done"])
+        self.assertTrue(trace[2]["got_term"])
 
 
 if __name__ == "__main__":
