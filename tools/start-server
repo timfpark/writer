@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Start the Rust writer-server backend in release mode on a configurable port.
+# Exit codes: 1 server or repository error, 2 usage or prerequisite error.
+set -euo pipefail
+
+usage() {
+  cat <<USAGE
+Usage: ${0##*/} [-p PORT | --port PORT]
+
+Start the Rust writer-server backend in release mode from service/.
+
+Options:
+  -p, --port PORT   Loopback port from 1 to 65535 to listen on
+                    (overrides WRITER_PORT; default: 8889)
+  -h, --help        Show this help message and exit
+
+Environment:
+  WRITER_PORT       Default loopback port when --port is not given (default: 8889)
+                    Other writer-server environment variables (such as
+                    WRITER_DATA_DIR, WRITER_PAIR_WRITER, and OLLAMA_HOST) are
+                    passed through unchanged.
+
+Exit codes: 0 stopped cleanly, 1 server or repository error, 2 usage or prerequisite error.
+USAGE
+}
+
+port=${WRITER_PORT-8889}
+port_source=WRITER_PORT
+
+while (($# > 0)); do
+  case "$1" in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    -p | --port)
+      if (($# < 2)); then
+        printf 'start-server: missing value for %s\n' "$1" >&2
+        usage >&2
+        exit 2
+      fi
+      port=$2
+      port_source=--port
+      shift 2
+      ;;
+    --port=*)
+      port=${1#--port=}
+      port_source=--port
+      shift
+      ;;
+    *)
+      printf 'start-server: unexpected argument: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+validate_port() {
+  local setting=$1 value=$2
+  if [[ ! $value =~ ^[0-9]+$ ]]; then
+    printf 'start-server: invalid %s: must be a port from 1 to 65535, got %s\n' \
+      "$setting" "${value:-<empty>}" >&2
+    exit 2
+  fi
+  local normalized=${value#"${value%%[!0]*}"}
+  if [[ -z $normalized ]] || ((${#normalized} > 5)) || ((normalized < 1 || normalized > 65535)); then
+    printf 'start-server: invalid %s: must be a port from 1 to 65535, got %s\n' \
+      "$setting" "$value" >&2
+    exit 2
+  fi
+  printf '%s' "$normalized"
+}
+
+port=$(validate_port "$port_source" "$port")
+
+if ! command -v cargo >/dev/null 2>&1; then
+  printf 'start-server: prerequisite missing: cargo (installed with rustup) must be on PATH\n' >&2
+  exit 2
+fi
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+if [[ ! -f $root/service/Cargo.toml ]]; then
+  printf 'start-server: missing service manifest: %s\n' "$root/service/Cargo.toml" >&2
+  exit 1
+fi
+
+cd -- "$root/service"
+export WRITER_PORT=$port
+exec cargo run -p writer-server --release

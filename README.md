@@ -97,6 +97,13 @@ deliver the workspace, followed by the pair-writing agent.
 * [tools/implement-story](./tools/implement-story) drives a backlog story in a
   new sibling worktree through implementation, review, feedback assessment,
   merging `origin/main`, and pushing the branch with GitHub Copilot CLI.
+* [tools/start-server](./tools/start-server) runs the Rust `writer-server`
+  backend in release mode (default `WRITER_PORT=8889`, overridable via
+  `WRITER_PORT` or `--port`).
+* [tools/start-webapp](./tools/start-webapp) installs dependencies with
+  `npm ci` and runs the Vite development server (default port `5181` and
+  `WRITER_SERVICE_PORT=8889`, overridable via `--port` / `WRITER_WEBAPP_PORT`
+  and `--service-port` / `WRITER_SERVICE_PORT`).
 
 ## Development setup
 
