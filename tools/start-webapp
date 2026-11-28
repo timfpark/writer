@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Install webapp dependencies and start the Vite development server on
+# configurable webapp and service proxy ports.
+# Exit codes: 1 install, server, or repository error, 2 usage or prerequisite error.
+set -euo pipefail
+
+usage() {
+  cat <<USAGE
+Usage: ${0##*/} [-p PORT | --port PORT] [-s PORT | --service-port PORT]
+
+Run npm ci and start the Vite development server from webapp/.
+
+Options:
+  -p, --port PORT          Loopback port from 1 to 65535 for the webapp dev server
+                           (overrides WRITER_WEBAPP_PORT; default: 5181)
+  -s, --service-port PORT  Loopback port from 1 to 65535 for the backend service proxy
+                           (overrides WRITER_SERVICE_PORT; default: 8889)
+  -h, --help               Show this help message and exit
+
+Environment:
+  WRITER_WEBAPP_PORT       Default webapp port when --port is not given (default: 5181)
+  WRITER_SERVICE_PORT      Default backend service port when --service-port is not given
+                           (default: 8889)
+
+Exit codes: 0 stopped cleanly, 1 install, server, or repository error, 2 usage or prerequisite error.
+USAGE
+}
+
+webapp_port=${WRITER_WEBAPP_PORT-5181}
+webapp_port_source=WRITER_WEBAPP_PORT
+service_port=${WRITER_SERVICE_PORT-8889}
+service_port_source=WRITER_SERVICE_PORT
+
+while (($# > 0)); do
+  case "$1" in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    -p | --port)
+      if (($# < 2)); then
+        printf 'start-webapp: missing value for %s\n' "$1" >&2
+        usage >&2
+        exit 2
+      fi
+      webapp_port=$2
+      webapp_port_source=--port
+      shift 2
+      ;;
+    --port=*)
+      webapp_port=${1#--port=}
+      webapp_port_source=--port
+      shift
+      ;;
+    -s | --service-port)
+      if (($# < 2)); then
+        printf 'start-webapp: missing value for %s\n' "$1" >&2
+        usage >&2
+        exit 2
+      fi
+      service_port=$2
+      service_port_source=--service-port
+      shift 2
+      ;;
+    --service-port=*)
+      service_port=${1#--service-port=}
+      service_port_source=--service-port
+      shift
+      ;;
+    *)
+      printf 'start-webapp: unexpected argument: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+validate_port() {
+  local setting=$1 value=$2
+  if [[ ! $value =~ ^[0-9]+$ ]]; then
+    printf 'start-webapp: invalid %s: must be a port from 1 to 65535, got %s\n' \
+      "$setting" "${value:-<empty>}" >&2
+    exit 2
+  fi
+  local normalized=${value#"${value%%[!0]*}"}
+  if [[ -z $normalized ]] || ((${#normalized} > 5)) || ((normalized < 1 || normalized > 65535)); then
+    printf 'start-webapp: invalid %s: must be a port from 1 to 65535, got %s\n' \
+      "$setting" "$value" >&2
+    exit 2
+  fi
+  printf '%s' "$normalized"
+}
+
+webapp_port=$(validate_port "$webapp_port_source" "$webapp_port")
+service_port=$(validate_port "$service_port_source" "$service_port")
+
+if ! command -v node >/dev/null 2>&1; then
+  printf 'start-webapp: prerequisite missing: node must be on PATH\n' >&2
+  exit 2
+fi
+
+if ! command -v npm >/dev/null 2>&1; then
+  printf 'start-webapp: prerequisite missing: npm must be on PATH\n' >&2
+  exit 2
+fi
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+if [[ ! -f $root/webapp/package.json ]]; then
+  printf 'start-webapp: missing webapp manifest: %s\n' "$root/webapp/package.json" >&2
+  exit 1
+fi
+
+node_pin=$(node -e '
+  const fs = require("fs");
+  const pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const pin = pkg.engines && pkg.engines.node;
+  if (typeof pin !== "string" || !pin) process.exit(1);
+  process.stdout.write(pin);
+' "$root/webapp/package.json" 2>/dev/null) || {
+  printf 'start-webapp: prerequisite missing: %s must pin the Node.js version in engines.node\n' \
+    "$root/webapp/package.json" >&2
+  exit 2
+}
+
+node_found=$(node -p 'process.versions.node' 2>/dev/null) || node_found=""
+if [[ $node_found != "$node_pin" ]]; then
+  printf 'start-webapp: prerequisite missing: Node.js %s (node), the version webapp/package.json engines.node pins, must be on PATH; found %s\n' \
+    "$node_pin" "${node_found:-none}" >&2
+  exit 2
+fi
+
+cd -- "$root/webapp"
+npm ci --include=dev --no-audit --no-fund
+export WRITER_SERVICE_PORT=$service_port
+exec npm run dev -- --port "$webapp_port"
