@@ -404,4 +404,42 @@ describe("FindingsStore", () => {
     expect(store.getSnapshot().activeCount).toBe(0);
     store.dispose();
   });
+
+  it("caches EditorBridge.hasExactQuote until a transaction or version change", () => {
+    const passages = new Map<string, PassageDescriptor>([
+      [
+        "p-1",
+        {
+          passageId: "p-1",
+          index: 0,
+          sceneIndex: 0,
+          text: "The harbor felt calm.",
+        },
+      ],
+    ]);
+    const bridge = new EditorBridge();
+    createFakeEditor(bridge, passages);
+    const handle = bridge.activeHandle;
+    if (!handle) throw new Error("expected active editor handle");
+    const hasExactQuote = vi.spyOn(handle, "hasExactQuote");
+
+    expect(bridge.hasExactQuote("doc-1", "harbor felt")).toBe(true);
+    expect(bridge.hasExactQuote("doc-1", "harbor felt")).toBe(true);
+    expect(hasExactQuote).toHaveBeenCalledTimes(1);
+
+    passages.set("p-1", {
+      passageId: "p-1",
+      index: 0,
+      sceneIndex: 0,
+      text: "The quay felt calm.",
+    });
+    bridge.reportTransaction({
+      documentId: "doc-1",
+      editedPassageIds: ["p-1"],
+      findingUpdates: [],
+    });
+
+    expect(bridge.hasExactQuote("doc-1", "harbor felt")).toBe(false);
+    expect(hasExactQuote).toHaveBeenCalledTimes(2);
+  });
 });

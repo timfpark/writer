@@ -1,5 +1,6 @@
 .shell {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   block-size: 100vh;
   block-size: 100dvh;
@@ -8,6 +9,7 @@
 
 .body {
   display: flex;
+  min-inline-size: 0;
   min-block-size: 0;
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   padding-block-end: env(safe-area-inset-bottom);
