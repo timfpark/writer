@@ -61,18 +61,23 @@ Persistence schemas and conversation resources follow in the
 * Run background review and multi-stage agent chains as managed Tokio tasks
   under a single `AgentCoordinator` inside `writer-agent` with a single GPU
   execution permit per Ollama host. Starting a chat turn cancels any active
-  background task immediately via its `CancellationToken` (measured at 0.09 to
-  0.12 ms), restoring full chat throughput on both two-model (48 GB+) and
-  single-model (32 GB) tiers, and background work resumes after the reply ends.
+  background task immediately via `tokio::sync::watch` and `JoinHandle::abort`
+  (measured at 0.09 to 0.12 ms in the spike, zero extra crates), restoring full
+  chat throughput on both two-model (48 GB+) and single-model (32 GB) tiers;
+  preempted pause reviews end cleanly and resume on the next pause after the
+  reply ends, while preempted chapter-settled jobs re-enqueue once the reply
+  releases the permit.
 * Split triggers by ownership: the webapp detects ADR 0011/0012's short typing
   pause (using the cadence reported by the service from OS power state) and
-  submits changed passages over SSE (`POST /api/v1/pair-writer/reviews`),
-  aborting only when an edit touches a passage under review and holding
-  underlines until the next pause. The service owns chapter-settled
-  extractions, deterministic code-side artifact merges (measured at 35 us in
-  Rust), chained downstream checks (`Continuity check`, `Character voice`,
-  `Scene purpose and pacing`), entity-aware sibling rechecks, cross-document
-  finding deduplication, and bottom-up recursive `Session recap` rollups.
+  submits changed passages over SSE (`POST /api/v1/documents/{documentId}/reviews`,
+  or the persisted review path backlog 37 finalizes, distinct from backlog 62's
+  provisional JSON route), aborting only when an edit touches a passage under
+  review and holding underlines until the next pause. The service owns
+  chapter-settled extractions, deterministic code-side artifact merges
+  (measured at 35 us in Rust), chained downstream checks (`Continuity check`,
+  `Character voice`, `Scene purpose and pacing`), entity-aware sibling rechecks,
+  cross-document finding deduplication, and bottom-up recursive `Session recap`
+  rollups.
 * Stream pause-triggered findings over `POST` SSE so faster agents land before
   slower ones, and deliver asynchronous chapter-settled findings, living
   artifact updates, session-recap updates, and status/power transitions over a
@@ -89,10 +94,11 @@ Persistence schemas and conversation resources follow in the
 * Configure per-mode models from the environment (`WRITER_PAIR_WRITER`,
   `OLLAMA_HOST`, `WRITER_CONVERSATION_MODEL`, `WRITER_REVIEW_MODEL`) with
   runtime switching in [backlog 57](../backlog/0057-model-settings.md), report
-  per-mode readiness and OS power state (`pmset` on macOS, `/sys/class/power_supply/`
-  on Linux, zero `unsafe` code) from `GET /api/v1/pair-writer`, and map
-  failures to [ADR 0004](./0004-api-conventions.md)'s `unavailable`,
-  `upstreamFailed`, and `upstreamTimeout` codes with zero prose logged.
+  per-mode readiness and OS power state (`/usr/bin/pmset` on macOS via Tokio's
+  `process` feature, `/sys/class/power_supply/` on Linux, zero `unsafe` code)
+  from `GET /api/v1/pair-writer`, and map failures to
+  [ADR 0004](./0004-api-conventions.md)'s `unavailable`, `upstreamFailed`, and
+  `upstreamTimeout` codes with zero prose logged.
 * Keep prompt templates in [service/prompts/](../../service/prompts/) using the
   `[system]` / `[user]` format and 12-char SHA-256 version suffix
   (`<name>@<digest>`) shared with `evals/prompts/`, embedded at compile time
@@ -198,22 +204,24 @@ under `#![forbid(unsafe_code)]`.
 
 ### Capability-by-capability comparison
 
-We tested every capability ADR 0011 and ADR 0012 require from an agent
-architecture, comparing building directly in Rust (and maintained Rust crates)
-against adopting PydanticAI or LangGraph in a separate Python process:
+We evaluated every capability ADR 0011 and ADR 0012 require from an agent
+architecture, comparing building directly in Rust (grounded in backlog 60 to
+62's provisional path and the throwaway Rust spike below) against maintained
+Rust crates and adopting PydanticAI or LangGraph in a separate Python process
+(evaluated through documentation and API review rather than a Python spike):
 
-| Capability                         | Writer's actual need                                                                        | Maintained Rust crates (2026)                                         | Direct Rust in `writer-agent`                                                         | Python process (PydanticAI / LangGraph)                                             |
-|------------------------------------|---------------------------------------------------------------------------------------------|-----------------------------------------------------------------------|---------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------|
-| Provider abstraction               | Ollama local HTTP now; OpenAI-compatible local proxy later (backlog 40); scripted fake      | `rig-core` 0.47, `genai` 0.7, `ollama-rs` 0.3.6                       | Narrow internal `ModelProvider` trait + ~400-line `reqwest` adapter per wire format   | Broad 30+ provider matrix; overkill for 2 local wire formats                        |
-| Streaming and cancellation         | Token SSE to browser; immediate TCP abort on client disconnect, edit, or chat preemption    | Supported, but abstractions hide TCP drop semantics and `think`       | Direct `reqwest::Response::chunk()` + `tokio::select!` on `CancellationToken`         | Good async streaming, but adds an extra HTTP/SSE hop across processes               |
-| Schema-constrained JSON output     | Ollama `format` JSON Schema for extraction, findings, and continuity (100% valid in 0010)   | `schemars` 1.0 + `serde_json`, or `rig-core` extractors               | Static/derived JSON Schema passed in `/api/chat` `format` + `serde::Deserialize`      | Best-in-class Pydantic model validation and auto-retry                              |
-| Tool calls                         | None for Wave 1; pair writer is advice-only with deterministic app-controlled context       | `rig-core` `#[tool]` macro                                            | Not needed; deterministic Rust code loads artifacts and chapters directly             | Rich ReAct tool-calling loops and sandboxes, unused by Writer                       |
-| Retries, timeouts, error mapping   | Separate connect/first-chunk/idle timeouts; map to ADR 0004 `ProblemCode`; no prose leak    | Crate-specific error enums requiring wrapper translation              | Explicit timeouts + bounded JSON-parse retry + direct `ReplyErrorKind` mapping        | Built-in HTTP/validation retries; must still map errors across IPC                  |
-| Context assembly and KV cache      | 19,000-word budget, history reserve, byte-identical system+document prefix, `num_ctx`       | Most frameworks rebuild message arrays and obscure exact prefix       | Full byte-level control in `reading.rs` and `prompt.rs` (proven 0.52 to 0.73 s)       | Requires fighting framework history managers to preserve KV prefixes                |
-| Multi-stage chaining and merging   | Fixed DAG: extract -> deterministic code merge -> continuity/voice/pacing; sibling checks   | `rs-graph-llm`, `rig::pipeline`                                       | Plain async Rust functions + deterministic `BTreeMap` merge (35 us measured)          | LangGraph state graphs excel at dynamic cyclic agents; fixed DAG is trivial in Rust |
-| Structural quietness and caps      | Word floors, code-block/table/heading/dialogue checks, 3/scene & 6/chapter density caps     | Application logic in any language                                     | Pure zero-I/O Rust functions running in microseconds before any model call            | Easy in Python, but duplicates document inspection across processes                 |
-| Tracing, privacy, audit metrics    | Zero prose in logs or errors; `no_proxy()`; `#![forbid(unsafe_code)]`; Ollama timings       | `rig-core` OpenTelemetry; third-party crates may log payloads         | `tracing` with structural fields only + synthetic-marker privacy tests in CI          | Logfire/LangSmith default to logging prompts; must disable carefully                |
-| Evaluation harness                 | Offline synthetic cases + LLM judge + result summaries (`evals/`)                           | `evals/` already exists in stdlib Python                              | `evals/` calls `writer-server` over HTTP/SSE via a ~60-line stdlib adapter            | Could import agent directly, violating ADR 0001's HTTP-only boundary                |
+| Capability                         | Writer's actual need                                                                        | Maintained Rust crates (2026, docs review)                            | Direct Rust in `writer-agent` (provisional path + spike)                                | Python process (PydanticAI / LangGraph, docs review)                                  |
+|------------------------------------|---------------------------------------------------------------------------------------------|-----------------------------------------------------------------------|-----------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------|
+| Provider abstraction               | Ollama local HTTP now; OpenAI-compatible local proxy later (backlog 40); scripted fake      | `rig-core` 0.47, `genai` 0.7, `ollama-rs` 0.3.6                       | Narrow internal `ModelProvider` trait + ~400-line `reqwest` adapter per wire format     | Broad 30+ provider matrix; overkill for 2 local wire formats                          |
+| Streaming and cancellation         | Token SSE to browser; immediate TCP abort on client disconnect, edit, or chat preemption    | Supported, but abstractions hide TCP drop semantics and `think`       | Direct `reqwest::Response::chunk()` + `tokio::select!` on `watch` / `JoinHandle::abort` | Good async streaming, but adds an extra HTTP/SSE hop across processes                 |
+| Schema-constrained JSON output     | Ollama `format` JSON Schema for extraction, findings, and continuity (100% valid in 0010)   | `schemars` 1.0 + `serde_json`, or `rig-core` extractors               | Static/derived JSON Schema passed in `/api/chat` `format` + `serde::Deserialize`        | Best-in-class Pydantic model validation and auto-retry                                |
+| Tool calls                         | None for Wave 1; pair writer is advice-only with deterministic app-controlled context       | `rig-core` `#[tool]` macro                                            | Not needed; deterministic Rust code loads artifacts and chapters directly               | Rich ReAct tool-calling loops and sandboxes, unused by Writer                         |
+| Retries, timeouts, error mapping   | Separate connect/first-chunk/idle timeouts; map to ADR 0004 `ProblemCode`; no prose leak    | Crate-specific error enums requiring wrapper translation              | Explicit timeouts + bounded JSON-parse retry + direct `ReplyErrorKind` mapping          | Built-in HTTP/validation retries; must still map errors across IPC                    |
+| Context assembly and KV cache      | 19,000-word budget, history reserve, byte-identical system+document prefix, `num_ctx`       | Most frameworks rebuild message arrays and obscure exact prefix       | Full byte-level control in `reading.rs` and `prompt.rs` (proven 0.52 to 0.73 s)         | Requires fighting framework history managers to preserve KV prefixes                  |
+| Multi-stage chaining and merging   | Fixed DAG: extract -> deterministic code merge -> continuity/voice/pacing; sibling checks   | `rs-graph-llm`, `rig::pipeline`                                       | Plain async Rust functions + deterministic `BTreeMap` merge (35 us measured)            | LangGraph state graphs excel at dynamic cyclic agents; fixed DAG is trivial in Rust   |
+| Structural quietness and caps      | Word floors, code-block/table/heading/dialogue checks, 3/scene & 6/chapter density caps     | Application logic in any language                                     | Pure zero-I/O Rust functions running in microseconds before any model call              | Easy in Python, but duplicates document inspection across processes                   |
+| Tracing, privacy, audit metrics    | Zero prose in logs or errors; `no_proxy()`; `#![forbid(unsafe_code)]`; Ollama timings       | `rig-core` OpenTelemetry; third-party crates may log payloads         | `tracing` with structural fields only + synthetic-marker privacy tests in CI            | Observability integrations (Logfire/LangSmith) can capture prompts unless turned off  |
+| Evaluation harness                 | Offline synthetic cases + LLM judge + result summaries (`evals/`)                           | `evals/` already exists in stdlib Python                              | `evals/` calls `writer-server` over HTTP/SSE via a ~60-line stdlib adapter              | Could import the agent directly, or call it over HTTP to preserve ADR 0001's boundary |
 
 ### Empirical evidence from provisional path and throwaway spike
 
@@ -259,9 +267,10 @@ The decision rests on measurements rather than estimates:
      (15.31 s total); preempting the review aborted it in 0.09 ms and restored
      chat to 2.66 s TTFT (meeting the 3 s target) and 33.9 tok/s (8.73 s
      total).
-   * macOS OS power state without `unsafe` or C FFI: invoking `pmset -g batt`
-     and `pmset -g` via `tokio::process::Command` parsed AC power, 100% charge,
-     and `powermode` / `lowpowermode` in 17.6 ms.
+   * macOS OS power state without `unsafe` or C FFI: invoking `/usr/bin/pmset
+     -g batt` and `/usr/bin/pmset -g` via `tokio::process::Command` (enabling
+     Tokio's `process` feature) parsed AC power, 100% charge, and `powermode`
+     / `lowpowermode` in 17.6 ms.
 
 ### Why Rust stays the right bet
 
@@ -334,18 +343,18 @@ needed) plus per-mode routing in `AgentCoordinator`.
 
 ### What stays, changes, or goes from backlog 60 to 62
 
-| Provisional component (backlog 60 to 62)                     | Disposition   | Where it changes                                                                                                   |
-|--------------------------------------------------------------|---------------|--------------------------------------------------------------------------------------------------------------------|
-| `writer-agent` crate below `writer-api`, zero axum/utoipa    | Stays         | Extended in place by backlog 12, 35, 49 to 53, and 57                                                              |
-| `reqwest` 0.13 `.no_proxy()` HTTP client in `OllamaProvider` | Stays         | Extended in backlog 35 with `/api/chat` `format` JSON Schema and in backlog 57 with `/api/tags` listing            |
-| `ChatProvider` trait                                         | Changes       | Split into low-level `ModelProvider` + `AgentCoordinator` in backlog 12/35 so chat and review share GPU preemption |
-| `assemble_reading` (19,000-word budget and windowing)        | Changes       | Refined in backlog 12 to reserve up to 2,000 words for living artifacts and recent history on over-limit drafts    |
-| `service/prompts/` compile-time `include_str!` + SHA-256     | Stays         | Extended in backlog 12/35 with a prompt registry and optional `WRITER_PROMPTS_DIR` override                        |
-| `ScriptedProvider` and `UnconfiguredProvider`                | Stays         | Extended in backlog 12/35 with all background agents, chained artifacts, and fake OS power state                   |
-| Stateless `POST /api/v1/pair-writer/replies`                 | Goes          | Replaced by persisted conversation thread/turn SSE resources in backlog 12 and removed in backlog 34               |
-| Stateless JSON `POST /api/v1/pair-writer/reviews`            | Changes       | Evolves to SSE streaming findings + `GET /api/v1/pair-writer/events` in backlog 35, switched in backlog 36         |
-| `GET /api/v1/pair-writer` readiness endpoint                 | Changes       | Extended in backlog 35/57 with per-mode model status, global Pause state, and OS power/battery policy              |
-| Provisional passage anchors (`passageId` + UTF-16 + quote)   | Stays         | Extended in backlog 35/49 with `documentId`, `blockKind`, and multi-document `passages[]` for continuity           |
+| Provisional component (backlog 60 to 62)                     | Disposition | Where it changes                                                                                                                     |
+|--------------------------------------------------------------|-------------|--------------------------------------------------------------------------------------------------------------------------------------|
+| `writer-agent` crate below `writer-api`, zero axum/utoipa    | Stays       | Extended in place by backlog 12, 35, 49 to 53, and 57                                                                                |
+| `reqwest` 0.13 `.no_proxy()` HTTP client in `OllamaProvider` | Stays       | Extended in backlog 35 with `/api/chat` `format` JSON Schema and in backlog 57 with `/api/tags` listing                              |
+| `ChatProvider` trait                                         | Changes     | Split into low-level `ModelProvider` + `AgentCoordinator` in backlog 12/35 so chat and review share GPU preemption                   |
+| `assemble_reading` (19,000-word budget and windowing)        | Changes     | Refined in backlog 12 to reserve up to 2,000 words for living artifacts and recent history whenever the reading exceeds 19,000 words |
+| `service/prompts/` compile-time `include_str!` + SHA-256     | Stays       | Extended in backlog 12/35 with a prompt registry and optional `WRITER_PROMPTS_DIR` override                                          |
+| `ScriptedProvider` and `UnconfiguredProvider`                | Stays       | Extended in backlog 12/35 with all background agents, chained artifacts, and fake OS power state                                     |
+| Stateless `POST /api/v1/pair-writer/replies`                 | Goes        | Replaced by persisted conversation thread/turn SSE resources in backlog 12 and removed in backlog 34                                 |
+| Stateless JSON `POST /api/v1/pair-writer/reviews`            | Goes        | Kept working in backlog 35 alongside the new SSE review stream and `GET /api/v1/pair-writer/events`, then removed in backlog 36      |
+| `GET /api/v1/pair-writer` readiness endpoint                 | Changes     | Extended in backlog 35/57 with per-mode model status, global Pause state, and OS power/battery policy                                |
+| Provisional passage anchors (`passageId` + UTF-16 + quote)   | Stays       | Extended in backlog 35/49 with `documentId`, `blockKind`, and multi-document `passages[]` for continuity                             |
 
 ### Crate responsibility and ADR 0002 dependency direction
 
@@ -359,16 +368,18 @@ honoring every rule of [ADR 0002](./0002-service-architecture.md#crate-layout):
   request validation and body limits, streams SSE responses, and translates
   `AgentError` into [ADR 0004](./0004-api-conventions.md) `Problem` responses.
 * `writer-agent` depends only on `writer-domain` (for shared workspace types
-  and limits) plus Tokio, `reqwest`, `serde`, `serde_json`, `sha2`, and
-  `tracing`. It exposes zero axum, Tower, or utoipa types, forbids `unsafe`
+  and limits) plus Tokio (adding the `process` feature in `service/Cargo.toml`
+  for `PowerMonitor`, which uses existing lockfile dependencies), `reqwest`,
+  `serde`, `serde_json`, `sha2`, and `tracing`. It does not depend on
+  `writer-storage`, exposes zero axum, Tower, or utoipa types, forbids `unsafe`
   code (`unsafe_code = "forbid"`), and never logs document prose, messages,
   quotes, or replies.
-* To keep `writer-agent` independent of filesystem and SQLite internals (and
-  unit-testable with in-memory fakes), `writer-agent` accesses saved documents,
-  conversations, findings, and living artifacts through narrow async port
-  traits (such as `WorkspaceStore` and the conversation/artifact store traits
-  defined by [backlog 37](../backlog/0037-agent-conversations-adr.md)) wired by
-  `writer-server`.
+* To keep `writer-agent` independent of `writer-storage`, filesystem, and
+  SQLite internals (and unit-testable with in-memory fakes), `writer-agent`
+  defines its own narrow async port traits (such as `DocumentReader`, adapted
+  by `writer-server` over `writer-storage`'s `WorkspaceStore`, plus the
+  conversation and living-artifact store ports aligned with
+  [backlog 37](../backlog/0037-agent-conversations-adr.md)).
 
 ### Configuration, runtime model switching, readiness, and errors
 
@@ -424,19 +435,22 @@ honoring every rule of [ADR 0002](./0002-service-architecture.md#crate-layout):
   3. Documents added via `+ Context` (and any cross-chapter passage cited by a
      pinned finding).
   4. Newest thread turns, dropping oldest turns first past the 19,000-word cap.
-* Over-limit history reserve (fixing backlog 61's measurement gap): when the
-  open document alone exceeds 19,000 words, reserve up to 2,000 words for
+* Over-limit history reserve (fixing backlog 61's measurement gap): whenever
+  the combined reading (open document, living artifacts, added documents, and
+  thread history) would exceed 19,000 words, reserve up to 2,000 words for
   living artifacts and the newest thread turns (using only what they actually
   need) and window the open document around the active selection (nearest
   occurrence to the cursor) or cursor into the remaining words. Total words
-  never exceed 19,000, and follow-up turns over long manuscripts keep recent
-  context instead of dropping every earlier turn.
+  never exceed 19,000, and follow-up turns over long drafts (including drafts
+  in the 17,000-to-19,000-word range) keep recent context instead of starving
+  artifacts and thread history.
 * KV-cache warming: `PromptTemplate::render_messages` places `[system]`, the
   open and added `<document>` blocks, and `<artifacts>` in the stable initial
   prefix so follow-up turns over unchanged text send byte-identical prompt
   prefixes. `OllamaProvider` sends `keep_alive: "30m"` and quantizes `num_ctx`
   into discrete tiers (`8_192`, `16_384`, `32_768`) so small turn-to-turn
-  history growth never triggers KV-cache reallocation.
+  history growth avoids KV-cache reallocation while the reading stays within a
+  tier (reallocation occurs only when crossing a tier boundary).
 * `What it read` vs. audit metrics: every reply `done` event and every finding
   returns structured `sources[]`, a service-authored `reason` and `trigger`
   (never LLM self-explanation), `model`, and `promptVersion` (`<name>@<digest>`)
@@ -494,23 +508,38 @@ inside `writer-agent`, not in a separate worker process:
 
 * Single GPU permit and chat preemption: `AgentCoordinator` guards model calls
   to an Ollama host with a single execution permit (`tokio::sync::Semaphore` of
-  1) and tracks the active background task's `CancellationToken`.
+  1) and tracks the active background task with a `tokio::sync::watch`
+  cancellation signal (plus the `JoinHandle` for service-owned tasks), requiring
+  no extra crates beyond `tokio`'s existing `sync` feature.
   * Only one background LLM call runs at a time, preventing GPU thrashing and
     bounding memory to ADR 0010's tiers.
-  * When a chat turn starts, `AgentCoordinator` immediately cancels the active
-    background `CancellationToken` (aborting its in-flight `reqwest` call in
-    under 1 ms, as measured in the spike), acquires the permit, streams the
-    reply, and releases the permit when the reply finishes or is stopped.
-    Background work resumes on the next pause or settle window.
+  * When a chat turn starts, `AgentCoordinator` immediately signals the active
+    background `watch` channel (and aborts the active service-owned
+    `JoinHandle`, dropping its in-flight `reqwest` call in under 1 ms, as
+    measured in the spike), acquires the permit, streams the reply, and
+    releases the permit when the reply finishes or is stopped.
+  * Preemption recovery follows trigger ownership:
+    * For a preempted pause review (webapp-initiated SSE stream), the handler
+      drops its in-flight provider future, emits an ADR 0004 `done` event
+      carrying `{ "status": "preempted" }` (never `error`, keeping any findings
+      already streamed and leaving unreviewed passages unmarked), and closes
+      the stream. The webapp keeps those passages dirty and resubmits them on
+      the next pause window after the reply ends, matching ADR 0012.
+    * For a preempted chapter-settled or idle job (service-owned),
+      `AgentCoordinator` re-enqueues the `(documentId, contentHash)` job if its
+      hash is still current so it runs automatically once the chat reply
+      releases the GPU permit and power policy allows.
 * Trigger split and cancellation:
   * Short typing pause (webapp-driven): the webapp tracks live keystrokes,
     `typingActive`, and dirty `passageId`s using the pause window reported by
     the service (2.6 s on AC, 12 s on battery). After the quiet window, the
     webapp sends only dirty passages whose `contentHash` has not already been
-    reviewed to `POST /api/v1/pair-writer/reviews` (`text/event-stream`). If
-    the writer edits a passage included in the in-flight request, the webapp
-    aborts the request (`AbortController.abort()`), which immediately cancels
-    the Tokio task and its Ollama HTTP call. Edits outside those passages let
+    reviewed to `POST /api/v1/documents/{documentId}/reviews` (or the persisted
+    review path backlog 37 finalizes, serving `text/event-stream` on a route
+    distinct from backlog 62's provisional JSON `POST /api/v1/pair-writer/reviews`).
+    If the writer edits a passage included in the in-flight request, the webapp
+    aborts the request (`AbortController.abort()`), which immediately drops the
+    handler future and its Ollama HTTP call. Edits outside those passages let
     the review finish, and the webapp holds arriving underlines in a pending
     batch until the next pause so decorations never change mid-keystroke.
   * Chapter-settled and idle triggers (service-driven): when a document meets
@@ -534,17 +563,20 @@ inside `writer-agent`, not in a separate worker process:
     from its last extracted hash simply re-enqueues on the next settle or idle
     window with no separate job-queue daemon or recovery WAL.
 * Global Pause: `PUT /api/v1/pair-writer/pause` persists the pause state,
-  cancels the active background `CancellationToken` immediately, drops pending
-  queued background jobs, and rejects new background triggers while leaving
-  on-request `Chat` unaffected.
+  signals the active background `watch` channel and aborts any service-owned
+  task immediately (an in-flight pause review emits `done` with
+  `{ "status": "paused" }` and closes), drops pending queued background jobs,
+  and rejects new background triggers while leaving on-request `Chat`
+  unaffected.
 * OS power and battery state (zero `unsafe` code):
   * A `PowerMonitor` trait in `writer-agent` polls host power state behind a
     5-to-10-second cache so neither Safari's lack of a Web Battery API nor
     frequent UI reads add overhead:
-    * macOS: runs `pmset -g batt` (AC vs. battery, charge percentage) and
-      `pmset -g` (`powermode == 1` or `lowpowermode == 1` for Low Power Mode)
-      via `tokio::process::Command` (measured 17.6 ms, zero `unsafe` code, zero
-      extra crates).
+    * macOS: runs `/usr/bin/pmset -g batt` (AC vs. battery, charge percentage)
+      and `/usr/bin/pmset -g` (`powermode == 1` or `lowpowermode == 1` for Low
+      Power Mode) via `tokio::process::Command` (measured 17.6 ms, zero
+      `unsafe` code; requires enabling Tokio's `process` feature in
+      `service/Cargo.toml`, adding no new third-party crates).
     * Linux: reads `/sys/class/power_supply/*/online` and `capacity` via
       `spawn_blocking`, plus low-power profile state when present, defaulting
       to AC power inside headless containers where no battery device exists.
@@ -593,13 +625,23 @@ Grounded in
    `Point of view and tense`, `Repetition`, and `The writer's own rules`
    inspect only changed passages and their surrounding scene, skipping
    unchanged hashes and returning schema-constrained JSON findings.
+   [Backlog 48](../backlog/0048-background-agent-evals.md) and
+   [backlog 35](../backlog/0035-service-background-review.md) measure whether
+   these agents run as one combined pass or separate passes under the single
+   GPU permit, and set per-agent latency budgets so findings stay within ADR
+   0012's 20 s AC target.
 2. Tier 2 (Chapter-settled per-chapter extraction): when a chapter settles,
    `Story notes`, `Timeline`, `Reverse outline`, `Open threads`, and `Reader
-   reaction` read only that changed chapter (about 8 to 20 s per pass on
-   30B MLX models, 17% to 26% of full-book rebuild cost per ADR 0010) with
-   Ollama `format` JSON Schema enforcement, writing compact per-chapter slices
-   tagged with `documentId`, `contentHash`, and verbatim quotes. Unchanged
-   chapters are never re-extracted.
+   reaction` read only that changed chapter (10 to 16 s per incremental
+   extract-and-check on `gemma4:31b-mlx` and 34 to 62 s on
+   `muse-glimmer:30b-mlx`, where ADR 0010 measured 37 to 62 s and the spike
+   measured 20.35 s extraction plus 13.78 s continuity check, cutting cost to
+   17% to 26% of full-book rebuilds) with Ollama `format` JSON Schema
+   enforcement, writing compact per-chapter slices tagged with `documentId`,
+   `contentHash`, and verbatim quotes. Unchanged chapters are never
+   re-extracted, and because a `muse-glimmer:30b-mlx` chapter chain consumes a
+   large fraction of the 60 s per 10-minute battery duty-cycle cap,
+   chapter-settled chains stay deferred to AC or extended idle on battery.
 3. Tier 3 (Deterministic code-side merge + chained readers):
    * Deterministic merge in Rust (measured at 35 us, zero LLM calls): folds
      per-chapter `Story notes`, `Timeline`, `Reverse outline`, and `Open
@@ -654,9 +696,9 @@ before any model call:
 
 Finding density caps are enforced deterministically in `writer-agent` (and
 mirrored in `webapp/` while edits occur): drop findings matching a persisted
-dismissal `(agent, exactQuote)`, rank active candidates by confidence then
-position, reject overlapping spans, and cap visible findings at 3
-pause-triggered findings per scene and 6 findings per chapter overall.
+dismissal `(documentId, agent, exactQuote)`, rank active candidates by
+confidence then position, reject overlapping spans, and cap visible findings at
+3 pause-triggered findings per scene and 6 findings per chapter overall.
 
 ### Requirements handed off to the agent conversations ADR (backlog 37)
 
@@ -726,19 +768,19 @@ persist what this architecture produces and consumes:
 
 ## Meeting ADR 0012's requirements and targets
 
-| ADR 0012 requirement or target   | Architectural mechanism                                                                                                    | Evidence and status                                                                                                   |
-|----------------------------------|----------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------|
-| 19,000-word reading assembly     | `assemble_reading` in `writer-agent` with 2,000-word reserve for artifacts + history when windowing long drafts            | Proven in backlog 60/61; over-limit history reserve added by this ADR for backlog 12                                  |
-| Reply starts <= 3 s / follow-ups | Byte-identical `[system]` + `<document>` prefix, `keep_alive: "30m"`, discrete `num_ctx` tiers, chat preemption            | 1.19 to 2.35 s first scene read; 0.52 to 0.73 s follow-ups; 2.27 s (2-model) and 2.66 s (1-model) after preemption    |
-| Reply streams >= 10 tok/s        | Single GPU permit + immediate background review cancellation (`CancellationToken`) when a chat turn starts                 | 31.2 tok/s (2-model) and 33.9 tok/s (1-model) after preemption vs. 14.6 / 22.7 tok/s concurrent                       |
-| Findings appear <= 20 s on AC    | Scoped changed-passage pause review over SSE so faster agents stream first; holds underlines until next pause              | 3 to 17 s scene review (ADR 0010) after 2.6 s pause; 50 to 90 ms service framing overhead                             |
-| Memory within ADR 0010 tiers     | 19,000-word turn cap, quantized `num_ctx`, single GPU permit preventing concurrent multi-model spikes                      | 36 GB (2-model MLX), 18 GB (1-model MLX), 14 GB, 9 GB tiers (ADR 0010)                                                |
-| Battery <= ~10% duty cycle       | Service `PowerMonitor` (`pmset` / sysfs), 12 s battery pause, deferred chapter settle, 10% rolling GPU cap, 20% auto-pause | 17.6 ms macOS `pmset` read; unplugged validation tracked in [backlog 59](../backlog/0059-battery-and-typing-check.md) |
-| Typing within ADR 0008 targets   | O(changed blocks) `passageId` updates, held underlines while typing, `useSyncExternalStore` outside editor                 | `responsiveness.spec.ts` passing on 1 MiB manuscript with underlines active and review in flight                      |
-| Navigation never waits on LLM    | Persisted findings, living artifacts, and precomputed recursive recaps read from storage via REST `GET`                    | Zero model calls on open/switch; recaps prepared during idle                                                          |
-| Readiness and error mapping      | `GET /api/v1/pair-writer` probes `/api/tags`; maps to ADR 0004 `unavailable`, `upstreamFailed`, `upstreamTimeout`          | Proven in backlog 61 fake-Ollama and Playwright setup-notice tests                                                    |
-| `What it read` + audit metrics   | Structured sources, reason, trigger, model, `<name>@<digest>` in responses; `ReplyMetrics` kept for audit only             | Proven in backlog 61/62; persisted by backlog 12/35 per backlog 37                                                    |
-| Edit-aware passage anchors       | Live UTF-16 block offsets + dual inward/outward ProseMirror map; cross-session exact-quote multi-doc `passages[]`          | Proven in backlog 62; extended to multi-doc and `blockKind` here                                                      |
+| ADR 0012 requirement or target   | Architectural mechanism                                                                                                    | Evidence and status                                                                                                                                    |
+|----------------------------------|----------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 19,000-word reading assembly     | `assemble_reading` in `writer-agent` with 2,000-word reserve for artifacts + history whenever reading exceeds 19,000 words | Proven in backlog 60/61; over-limit history reserve added by this ADR for backlog 12                                                                   |
+| Reply starts <= 3 s / follow-ups | Byte-identical `[system]` + `<document>` prefix, `keep_alive: "30m"`, discrete `num_ctx` tiers, chat preemption            | 1.19 to 2.35 s first scene read; 0.52 to 0.73 s follow-ups; 2.27 s (2-model) and 2.66 s (1-model) after preemption                                     |
+| Reply streams >= 10 tok/s        | Single GPU permit + immediate background review cancellation (`watch` + `JoinHandle::abort`) when a chat turn starts       | 31.2 tok/s (2-model) and 33.9 tok/s (1-model) after preemption vs. 14.6 / 22.7 tok/s concurrent                                                        |
+| Findings appear <= 20 s on AC    | Scoped changed-passage pause review over SSE so first findings stream early; holds underlines until next pause             | Unproven for multi-agent Tier 1: ADR 0010 measured 3 to 17 s for one pass (+50 to 90 ms framing); backlog 48/35 measure combined vs. per-agent passes  |
+| Memory within ADR 0010 tiers     | 19,000-word turn cap, quantized `num_ctx`, single GPU permit preventing concurrent multi-model spikes                      | 36 GB (2-model MLX), 18 GB (1-model MLX), 14 GB, 9 GB tiers (ADR 0010)                                                                                 |
+| Battery <= ~10% duty cycle       | Service `PowerMonitor` (`/usr/bin/pmset` / sysfs), 12 s battery pause, deferred chapter settle, 10% GPU cap, 20% pause     | 17.6 ms macOS `/usr/bin/pmset` read; unplugged validation tracked in [backlog 59](../backlog/0059-battery-and-typing-check.md)                         |
+| Typing within ADR 0008 targets   | O(changed blocks) `passageId` updates, held underlines while typing, `useSyncExternalStore` outside editor                 | `responsiveness.spec.ts` passing on 1 MiB manuscript with underlines active and review in flight                                                       |
+| Navigation never waits on LLM    | Persisted findings, living artifacts, and precomputed recursive recaps read from storage via REST `GET`                    | Zero model calls on open/switch; recaps prepared during idle                                                                                           |
+| Readiness and error mapping      | `GET /api/v1/pair-writer` probes `/api/tags`; maps to ADR 0004 `unavailable`, `upstreamFailed`, `upstreamTimeout`          | Proven in backlog 61 fake-Ollama and Playwright setup-notice tests                                                                                     |
+| `What it read` + audit metrics   | Structured sources, reason, trigger, model, `<name>@<digest>` in responses; `ReplyMetrics` kept for audit only             | Proven in backlog 61/62; persisted by backlog 12/35 per backlog 37                                                                                     |
+| Edit-aware passage anchors       | Live UTF-16 block offsets + dual inward/outward ProseMirror map; cross-session exact-quote multi-doc `passages[]`          | Proven in backlog 62; extended to multi-doc and `blockKind` here                                                                                       |
 
 ## Consequences
 
@@ -767,8 +809,8 @@ persist what this architecture produces and consumes:
   orchestrator, contributors maintain that code directly rather than delegating
   it to an external framework (mitigated by keeping the pipelines fixed,
   deterministic, and small).
-* macOS power-state detection spawns `pmset` every 5 to 10 seconds while
-  active; while measured at 17.6 ms and cached, Windows support (if added
+* macOS power-state detection spawns `/usr/bin/pmset` every 5 to 10 seconds
+  while active; while measured at 17.6 ms and cached, Windows support (if added
   later) will need its own `PowerMonitor` backend.
 * `writer-server` holds background task coordination in process memory; a
   crash restarts an interrupted chapter job from its last committed chapter
@@ -785,7 +827,8 @@ persist what this architecture produces and consumes:
   `genai` or `rig-core` pay for its abstraction cost.
 * [Backlog 59](../backlog/0059-battery-and-typing-check.md)'s unplugged
   battery or host-browser typing check shows that the 10% rolling GPU duty
-  cycle or `pmset` polling diverges materially from ADR 0011/0012's targets.
+  cycle or `/usr/bin/pmset` polling diverges materially from ADR 0011/0012's
+  targets.
 * Ollama's HTTP cancellation stops aborting GPU work promptly on a future
   release, requiring a separate cancellation mechanism or runner control.
 * A future desktop packaging model moves the service onto a remote host rather

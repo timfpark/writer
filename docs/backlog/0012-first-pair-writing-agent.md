@@ -29,9 +29,10 @@ the webapp holds threads and what each turn read in memory.
 [ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) keeps the agent
 in `writer-agent` with direct `reqwest` providers, splits `ChatProvider`
 into `ModelProvider` and `AgentCoordinator`, adds a 2,000-word reserve for
-living artifacts and recent thread history when windowing over-limit drafts,
-adds an optional `WRITER_PROMPTS_DIR` prompt override, and evaluates through
-a `ServiceRuntime` HTTP/SSE adapter in `evals/`. The conversations ADR
+living artifacts and recent thread history whenever the combined reading
+exceeds 19,000 words, adds an optional `WRITER_PROMPTS_DIR` prompt override,
+and evaluates through a `ServiceRuntime` HTTP/SSE adapter in `evals/`. The
+conversations ADR
 from [backlog 37](./0037-agent-conversations-adr.md) decides how the
 service stores threads, what each turn read, and audit records, and the
 resources that expose them.
@@ -49,10 +50,10 @@ in either ADR, amend it in the same pull request.
 * Evolve the provisional path as ADR 0013 specifies: split `ChatProvider`
   into `ModelProvider` and `AgentCoordinator` (keeping `reqwest`
   `OllamaProvider`, `ScriptedProvider`, and `UnconfiguredProvider`), reserve
-  up to 2,000 words for living artifacts and recent history when windowing
-  over-limit drafts in `assemble_reading`, and add `PromptRegistry` with the
-  optional `WRITER_PROMPTS_DIR` runtime override, keeping every ADR 0012
-  behavior that backlog 60 and 61 deliver.
+  up to 2,000 words for living artifacts and recent history whenever the
+  combined reading exceeds 19,000 words in `assemble_reading`, and add
+  `PromptRegistry` with the optional `WRITER_PROMPTS_DIR` runtime override,
+  keeping every ADR 0012 behavior that backlog 60 and 61 deliver.
 * Add the conversation resources the conversations ADR defines: threads
   with their document, optional finding, title, last activity, and unread
   state; turns with their selection, added documents, status, the document

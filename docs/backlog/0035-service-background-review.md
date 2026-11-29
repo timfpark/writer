@@ -36,7 +36,7 @@ dual-layer passage anchors (`documentId`, `passageId`, `blockKind`,
 `format` JSON Schema structured output, `AgentCoordinator`'s single GPU
 permit and chat preemption, SSE pause reviews plus
 `GET /api/v1/pair-writer/events`, `PowerMonitor` OS power-state reporting
-(`pmset` / sysfs), structural quietness gates, and density caps. The [conversations
+(`/usr/bin/pmset` / sysfs), structural quietness gates, and density caps. The [conversations
 ADR](./0037-agent-conversations-adr.md) decides whether each review is stored
 as a conversation of its own and how it points to the version of the text it
 read. Backlog 60 and
@@ -76,17 +76,21 @@ agent ADR, amend it in the same pull request.
   review endpoint, as the agent ADR decides, and add cases for anything the
   endpoint adds. Include coherent documents that should produce no finding
   of a kind, so the cases catch false alarms as well as misses.
-* Add ADR 0013's SSE pause-review stream (`POST /api/v1/pair-writer/reviews`
-  evolving to `text/event-stream`) and `GET /api/v1/pair-writer/events`
+* Add ADR 0013's SSE pause-review stream on its own distinct route
+  (`POST /api/v1/documents/{documentId}/reviews` or the persisted review path
+  backlog 37 finalizes, serving `text/event-stream` and ending preempted or
+  paused streams with a `done` status event) and `GET /api/v1/pair-writer/events`
   workspace event stream, extending `OllamaProvider` with schema-constrained
   `/api/chat` `format` JSON output and `AgentCoordinator` with the single
-  GPU permit, chat preemption, and `PowerMonitor` (`pmset` / sysfs),
+  GPU permit, chat preemption (`tokio::sync::watch` / `JoinHandle::abort`),
+  and `PowerMonitor` (`/usr/bin/pmset` via Tokio's `process` feature / sysfs),
   returning advice-only findings with their agent, text, dual-layer passage
   anchors (`documentId`, `blockKind`, UTF-16 offsets, and exact quoted
   text), and the facts ADR 0012's `What it read` shows, plus timing and
   tokens for the audit record. Regenerate `service/openapi.json` and
-  the webapp's client, keeping backlog 62's provisional review endpoint
-  working until backlog 36 moves the webapp onto the new one.
+  the webapp's client, keeping backlog 62's provisional JSON
+  `POST /api/v1/pair-writer/reviews` endpoint working until backlog 36 moves
+  the webapp onto the new SSE stream and removes it.
 * Enforce [ADR 0011](../adrs/0011-background-agents-ux.md)'s triggers as
   ADR 0012 amends them, its zero-cost structural quietness gates, finding
   density caps, and battery policy, and ADR 0012's targets in the service
