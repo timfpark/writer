@@ -543,8 +543,8 @@ prototype.
   Chat` and `Answer in Chat` handoffs, recursive Session recap at any
   depth, global Pause and low-battery override, extending
   `.local/prototype/` rather than building a new prototype.
-* [Pair-writing agent architecture ADR](../backlog/0010-agent-architecture-adr.md)
-  (backlog 10): support incremental per-chapter extraction, chained agent
+* [ADR 0013](./0013-pair-writing-agent-architecture.md) (settled):
+  supports incremental per-chapter extraction, chained agent
   execution (`Story notes` + `Timeline` feeding `Continuity check` and
   `Character voice`; `Reverse outline` feeding `Scene purpose and pacing`
   and `Session recap`), zero-cost structural quietness gates, cancellation

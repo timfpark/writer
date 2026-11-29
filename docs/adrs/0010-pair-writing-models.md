@@ -139,8 +139,8 @@ Models change quickly, so this measurement is the first of many. The
 harness, cases, and summaries are committed in a new `evals/` subsystem
 rather than in `service/evals/`, because the same harness compares models and
 runtimes the service never ships, will reach the pair writer through the
-service's HTTP API wherever the
-[agent architecture ADR](../backlog/0010-agent-architecture-adr.md) places
+service's HTTP API wherever
+[ADR 0013](./0013-pair-writing-agent-architecture.md) places
 it, and runs by hand on a capable GPU rather than in the validation gate.
 
 ## Decision drivers
@@ -484,7 +484,7 @@ at once, no local model reliably caught contradictions within or across
 chapters. [ADR 0011](./0011-background-agents-ux.md) proposed extracting
 living story notes chapter by chapter and checking continuity against those
 notes instead of rereading the whole manuscript. Before the
-[agent architecture ADR](../backlog/0010-agent-architecture-adr.md) fixes how
+[ADR 0013](./0013-pair-writing-agent-architecture.md) fixes how
 agents chain and store living artifacts, the `evals/` harness was extended
 with a `continuity` command, story-notes scoring (recall, precision, verbatim
 quote anchoring, and passage support), deterministic merging, and
@@ -750,8 +750,8 @@ chapter-settled cadence rather than a short typing pause, using
 
 ### Requirements on the agent architecture
 
-The story-notes continuity evaluation sets six concrete requirements for the
-[agent architecture ADR](../backlog/0010-agent-architecture-adr.md) and the
+The story-notes continuity evaluation sets six concrete requirements for
+[ADR 0013](./0013-pair-writing-agent-architecture.md) and the
 [agent conversations ADR](../backlog/0037-agent-conversations-adr.md):
 
 * Multi-stage agent chaining: background agents cannot be limited to one
@@ -895,7 +895,7 @@ Trade-offs and risks:
   continuity checking, and single-chapter incremental updates on
   `muse-glimmer:30b-mlx` and `gemma4:31b-mlx`, confirming that chaining
   closes the disconnect gap and recording the six architectural requirements
-  above for [backlog 10](../backlog/0010-agent-architecture-adr.md).
+  above for [ADR 0013](./0013-pair-writing-agent-architecture.md).
 * [Backlog 48](../backlog/0048-background-agent-evals.md) and
   [backlog 63](../backlog/0063-remaining-background-agent-evals.md): measure each
   background agent that ships, the five pause-triggered agents first, and
@@ -910,14 +910,13 @@ Trade-offs and risks:
   words a turn from these measurements, and kept suggestions advice-only,
   avoiding Muse Glimmer's usage-policy clause on representing model output
   as human generated.
-* [Backlog 10](../backlog/0010-agent-architecture-adr.md): configure a model
-  per mode, since conversation and review use different models, and meet the
-  story-notes chaining, persisted per-chapter artifact, incremental update,
-  and cross-document deduplication requirements above.
-* [Backlog 10](../backlog/0010-agent-architecture-adr.md): reuse cached
-  context for long documents, size the context to the document, call Ollama
-  through `OLLAMA_HOST`, and run the agent's cases through the `evals/`
-  harness against the service's HTTP API.
+* [ADR 0013](./0013-pair-writing-agent-architecture.md) (settled): configures
+  a model per mode, since conversation and review use different models, meets
+  the story-notes chaining, persisted per-chapter artifact, incremental update,
+  and cross-document deduplication requirements above, reuses cached context
+  for long documents, sizes the context to the document, calls Ollama through
+  `OLLAMA_HOST`, and runs the agent's cases through the `evals/` harness
+  against the service's HTTP API.
 * [Backlog 43](../backlog/0043-cloud-model-evals.md): measure inexpensive
   and frontier cloud models on the same cases, for quality and price per
   task, ahead of the

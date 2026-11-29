@@ -50,6 +50,12 @@ SQLx for the SQL backends, and adds one dependency to the crate table below:
 `writer-server` depends on the storage crates to open the backend its
 configuration names.
 
+[ADR 0013](./0013-pair-writing-agent-architecture.md) settles the agent
+follow-up: it keeps the pair-writing agent inside `writer-agent` below
+`writer-api` with direct async `reqwest` providers on Tokio, compile-time
+embedded prompts with an optional directory override, SSE findings and event
+streams, and service-level evaluation through `evals/`.
+
 ## Decision summary
 
 * Build the HTTP service on axum 0.8 and Tokio 1's multithreaded runtime,

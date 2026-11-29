@@ -210,6 +210,10 @@ Consult these when changing architecture, dependencies, or conventions:
   chip and what the next turn reads, `Passage changed` findings, underlines
   that wait for the next pause, the single working or unread dot, `F8`
   navigation, `What it read` sources, and setup and failure states
+* [ADR 0013](../docs/adrs/0013-pair-writing-agent-architecture.md): dual-layer
+  UTF-16 and exact-quote passage anchors, pause-review SSE streaming and
+  `GET /api/v1/pair-writer/events` backed by REST snapshots, service-reported
+  OS power policy, and client pause-trigger ownership
 
 ## Commands
 
