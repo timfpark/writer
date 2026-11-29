@@ -2,7 +2,7 @@
 title: "ADR 0010: Local models for pair writing"
 description: Measures local models served by Ollama on the reference laptop for conversation and background review with a committed evaluation harness, chooses the models Writer runs first, records where none is good enough, and decides how the service reaches Ollama
 author: Tim Park
-ms.date: 2026-11-27
+ms.date: 2026-11-28
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -15,13 +15,13 @@ keywords:
   - ollama
   - evaluation
   - pair writing
-estimated_reading_time: 14
+estimated_reading_time: 18
 ---
 
 ## Status
 
 Accepted on 2026-11-23; amended on 2026-11-26 with the conversation prompt
-sweep.
+sweep and on 2026-11-28 with the story-notes continuity chaining evaluation.
 
 The initial measurements ran unattended overnight on the reference machine,
 and the maintainer then scored a blind sheet of the leading configurations,
@@ -76,10 +76,21 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding the
   writers' own prose in backlog 55. Offline blind scoring on synthetic prose
   was difficult to differentiate once outputs were all strong, so `sheet`
   and `ingest` were removed from the harness after the initial model survey.
-* Treat disconnects as the gap. Every model finds weak passages, and most
-  find open threads; no model reliably finds contradictions within a
-  chapter or across chapters, so the background agents ADR should ship
-  disconnects behind the other kinds or not at first.
+* Chain chapter-by-chapter story notes into continuity checking to close the
+  disconnect gap on local models. On four synthetic four-chapter manuscripts
+  (two tuning, two unseen holdout), chaining `story-notes` extraction
+  (`139258aabb5b`), deterministic merge, and `continuity` checking
+  (`c22bff24c360`) lifted `muse-glimmer:30b-mlx` to 12/12 planted disconnects
+  (6/6 tune, 6/6 holdout) with 1 false alarm and `gemma4:31b-mlx` to 11/12
+  (6/6 tune, 5/6 holdout) with 4 false alarms, with 99% to 100% verbatim
+  quote anchoring and 93% to 97% passage-supported notes. A full four-chapter
+  rebuild costs 5x to 6x whole-manuscript review (about 74 s and 1.5 Wh per
+  book on Gemma 4 31B; about 208 s on Muse Glimmer 30B), while an incremental
+  single-chapter update cuts that to 17% to 26% of rebuild time and tokens
+  (15% of energy on Gemma 4 31B). The agent architecture (backlog 10) must
+  therefore support multi-stage agent chaining, persisted per-chapter living
+  artifacts with provenance, deterministic merging, incremental
+  chapter-settled updates, and cross-document finding deduplication.
 * On 32 GB machines, run Gemma 4 31B's MLX build alone for both modes
   (about 18 GB). Run Gemma 4 12B (`gemma4:12b-it-q4_K_M`, about 14 GB) on
   24 GB machines and Qwen 3.5 9B (`qwen3.5:9b-q4_K_M`, about 9 GB) on 16 GB
@@ -466,6 +477,150 @@ Holdout split (6 unseen cases):
 | qwen3.8-27b-mlx      | conversation-grounded | c0a3c0b9f874 | 15.0    | 23.6   | 36.0  | 1339      | 100               | 4.9        |
 | qwen3.8-27b-mlx      | conversation-concise  | dc48e533876b | 15.0    | 12.4   | 35.6  | 731       | 89                | 5.0        |
 
+### Story notes and continuity chaining (2026-11-28)
+
+The initial survey left disconnects as the main gap: reading an entire draft
+at once, no local model reliably caught contradictions within or across
+chapters. [ADR 0011](./0011-background-agents-ux.md) proposed extracting
+living story notes chapter by chapter and checking continuity against those
+notes instead of rereading the whole manuscript. Before the
+[agent architecture ADR](../backlog/0010-agent-architecture-adr.md) fixes how
+agents chain and store living artifacts, the `evals/` harness was extended
+with a `continuity` command, story-notes scoring (recall, precision, verbatim
+quote anchoring, and passage support), deterministic merging, and
+single-chapter incremental update measurements.
+
+Four synthetic four-chapter manuscripts (1,494 to 2,011 words each; 341 to
+511 words per chapter) were authored before running final measurements:
+
+* Tuning split: `continuity-bellfoundry` (2,011 words, 6 planted disconnects
+  across names, ages, appearance, places, objects, and timing; 2
+  within-chapter, 4 cross-chapter; 16 expected story-note entries) and
+  `continuity-orchard-coherent` (1,726 words, coherent control where any
+  disconnect is a false alarm; 13 expected entries).
+* Holdout split (unseen during prompt refinement): `continuity-observatory`
+  (1,594 words, 6 planted disconnects across all six categories; 2
+  within-chapter, 4 cross-chapter; 13 expected entries) and
+  `continuity-lighthouse-coherent` (1,494 words, coherent control; 10
+  expected entries).
+
+The first extraction prompt
+([story-notes.txt](../../evals/prompts/story-notes.txt), digest
+`139258aabb5b`) and first continuity prompt
+([continuity.txt](../../evals/prompts/continuity.txt), digest `c22bff24c360`,
+refined once on the tuning split so models report every contradiction rather
+than stopping after the first) were chained on ADR 0010's chosen review model
+(`muse-glimmer-30b-mlx`) and its closest challenger (`gemma4-31b-mlx`),
+against ADR 0010's whole-manuscript review prompt
+([review.txt](../../evals/prompts/review.txt), digest `1edf7c91d081`).
+Summaries are committed in
+[2026-11-28-gemma4-31b-mlx-continuity-ce2e.json](../../evals/results/2026-11-28-gemma4-31b-mlx-continuity-ce2e.json)
+and
+[2026-11-28-muse-glimmer-30b-mlx-continuity-c5e9.json](../../evals/results/2026-11-28-muse-glimmer-30b-mlx-continuity-c5e9.json).
+Because [backlog 45](../backlog/0045-cloud-model-proxy.md)'s cloud proxy is
+not yet running, no frontier cloud ceiling ran here. The `gemma4-31b-mlx` run
+executed directly on macOS and sampled system energy via `ioreg`; the
+`muse-glimmer-30b-mlx` run executed against the same host Ollama instance
+from the Linux development container, so its committed `Energy Wh` column is
+`n/a` (an earlier macOS host tuning run on `muse-glimmer-30b-mlx` measured
+8.23 Wh for two four-chapter chains against 1.76 Wh whole-manuscript and
+1.81 Wh for two incremental updates).
+
+Tuning split (2 manuscripts, 8 chapters):
+
+| Config               | Mode  | Cases | Disconnects | Within-ch | Cross-ch | False alarms | Anchored % | Total s | Tokens | Energy Wh |
+|----------------------|-------|-------|-------------|-----------|----------|--------------|------------|---------|--------|-----------|
+| gemma4-31b-mlx       | whole | 2     | 5/6         | 1/2       | 4/4      | 0            | 100        | 36.7    | 6974   | 0.652     |
+| gemma4-31b-mlx       | chain | 2     | 6/6         | 2/2       | 4/4      | 1            | 100        | 157.4   | 33615  | 2.849     |
+| muse-glimmer-30b-mlx | whole | 2     | 5/6         | 1/2       | 4/4      | 1            | 100        | 69.7    | 7924   | n/a       |
+| muse-glimmer-30b-mlx | chain | 2     | 6/6         | 2/2       | 4/4      | 0            | 100        | 422.5   | 44799  | n/a       |
+
+| Config               | Cases | Notes | Recall % | Precision % | Quoted % | Supported % |
+|----------------------|-------|-------|----------|-------------|----------|-------------|
+| gemma4-31b-mlx       | 2     | 87    | 93       | 31          | 100      | 94          |
+| muse-glimmer-30b-mlx | 2     | 90    | 83       | 27          | 99       | 96          |
+
+| Config               | Cases | Rebuild s | Inc s | Time % | Rebuild tok | Inc tok | Tok % | Rebuild Wh | Inc Wh | Energy % |
+|----------------------|-------|-----------|-------|--------|-------------|---------|-------|------------|--------|----------|
+| gemma4-31b-mlx       | 2     | 157.4     | 26.1  | 17     | 33615       | 8417    | 25    | 2.849      | 0.382  | 13       |
+| muse-glimmer-30b-mlx | 2     | 422.5     | 116.3 | 28     | 44799       | 11629   | 26    | n/a        | n/a    | n/a      |
+
+Holdout split (2 unseen manuscripts, 8 chapters):
+
+| Config               | Mode  | Cases | Disconnects | Within-ch | Cross-ch | False alarms | Anchored % | Total s | Tokens | Energy Wh |
+|----------------------|-------|-------|-------------|-----------|----------|--------------|------------|---------|--------|-----------|
+| gemma4-31b-mlx       | whole | 2     | 4/6         | 2/2       | 2/4      | 1            | 100        | 23.7    | 5819   | 0.561     |
+| gemma4-31b-mlx       | chain | 2     | 5/6         | 2/2       | 3/4      | 3            | 100        | 139.7   | 30244  | 3.067     |
+| muse-glimmer-30b-mlx | whole | 2     | 6/6         | 2/2       | 4/4      | 0            | 100        | 68.2    | 7260   | n/a       |
+| muse-glimmer-30b-mlx | chain | 2     | 6/6         | 2/2       | 4/4      | 1            | 100        | 408.6   | 42995  | n/a       |
+
+| Config               | Cases | Notes | Recall % | Precision % | Quoted % | Supported % |
+|----------------------|-------|-------|----------|-------------|----------|-------------|
+| gemma4-31b-mlx       | 2     | 80    | 96       | 28          | 100      | 91          |
+| muse-glimmer-30b-mlx | 2     | 85    | 96       | 26          | 99       | 99          |
+
+| Config               | Cases | Rebuild s | Inc s | Time % | Rebuild tok | Inc tok | Tok % | Rebuild Wh | Inc Wh | Energy % |
+|----------------------|-------|-----------|-------|--------|-------------|---------|-------|------------|--------|----------|
+| gemma4-31b-mlx       | 2     | 139.7     | 23.2  | 17     | 30244       | 7408    | 24    | 3.067      | 0.493  | 16       |
+| muse-glimmer-30b-mlx | 2     | 408.6     | 99.5  | 24     | 42995       | 10452   | 24    | n/a        | n/a    | n/a      |
+
+Findings from the continuity chain evaluation:
+
+* Chaining story notes into continuity checking closes the disconnect gap on
+  local models. Across all four manuscripts, `muse-glimmer-30b-mlx` caught
+  12/12 planted disconnects (4/4 within-chapter, 8/8 cross-chapter) with 1
+  false alarm, up from 11/12 whole-manuscript; `gemma4-31b-mlx` rose from
+  9/12 whole-manuscript to 11/12 (4/4 within-chapter, 7/8 cross-chapter,
+  missing only `mentor-name` on holdout). Both models achieved 100% valid
+  structured JSON across every extraction and check call and 100% verbatim
+  anchored passages on findings.
+* Whole-manuscript review scored higher here than on ADR 0010's 18,800-word
+  `saltworks` draft because these four-chapter test manuscripts are 1,494 to
+  2,011 words total and fit in an 8K context. Even at that length, chaining
+  caught contradictions whole-manuscript review missed, and on a full-length
+  book (past ADR 0012's 19,000-word single-turn reading limit), whole-book
+  review cannot read the manuscript at once while per-chapter extraction and
+  merged notes keep each model call bounded.
+* Story-notes extraction is reliable and grounded. Both models achieved 96%
+  recall on the unseen holdout manuscripts (94% overall for Gemma 4 31B, 88%
+  for Muse Glimmer 30B), with 99% to 100% verbatim quotes and 93% to 97% of
+  entries supported by their cited passage. Precision against `expectedNotes`
+  reads 26% to 31% because `expectedNotes` lists only the 10 to 16 planted
+  facts per manuscript while the extractor records 38 to 47 concrete facts
+  across four chapters (about 10 to 12 per chapter, matching the prompt's 6
+  to 14 target). Deterministic merging ran in 0.2 to 0.7 ms with zero model
+  calls and preserved conflicting facts under canonical entity names.
+* False alarms are the main remaining quality gap, especially on
+  `gemma4-31b-mlx`. In chain mode, `gemma4-31b-mlx` raised 4 false alarms on
+  the two coherent manuscripts (3 on holdout `lighthouse-coherent`, 1 on tune
+  `orchard-coherent`), mostly misreading ordinary day-by-day progression
+  (such as claiming Thursday, April 16 conflicts with Wednesday, April 15).
+  `muse-glimmer-30b-mlx` held false alarms to 1 total (0 on tune, 1 on
+  holdout, flagging stone stairway vs. concrete steps). False-alarm restraint
+  therefore belongs in [backlog 49](../backlog/0049-story-notes-continuity.md)'s
+  prompt tuning, and `muse-glimmer:30b-mlx` remains the stronger continuity
+  reviewer.
+* Full-book rebuilds are expensive; incremental updates make the chain
+  practical. A full four-chapter rebuild took 4.9x the time, 5.0x the tokens,
+  and 4.9x the energy of whole-manuscript review on `gemma4-31b-mlx` (297 s,
+  63,859 tokens, and 5.92 Wh across four books, or about 74 s and 1.48 Wh per
+  book), and 6.0x the time and 5.8x the tokens on `muse-glimmer-30b-mlx`
+  (831 s and 87,794 tokens across four books, or about 208 s per book).
+  Re-extracting and rechecking one changed chapter cut that to 17% of rebuild
+  time, 25% of tokens, and 15% of energy on `gemma4-31b-mlx` (10 to 16 s and
+  0.15 to 0.27 Wh per chapter) and 26% of rebuild time and 25% of tokens on
+  `muse-glimmer-30b-mlx` (37 to 62 s per chapter). On a longer book of N
+  chapters, incremental cost stays proportional to one chapter plus the
+  compact merged notes rather than scaling linearly with full-book rebuilds.
+* Single-chapter incremental rechecking misses some asymmetric cross-chapter
+  contradictions. On `observatory-ch3`, both models caught
+  `valley-station-place` during the incremental check of chapter 3 alone,
+  while both missed `friday-wednesday-timing` until chapter 2 was also
+  checked against chapter 3's updated notes. Rechecking only the edited
+  chapter is fast, but catching every cross-chapter slip requires either
+  also rechecking chapters that reference entities whose notes changed or
+  running a wider sweep when idle on AC power.
+
 ### Two models together
 
 | Chat model        | Reviewer                   | Both loaded | Peak GB | TTFT idle s | TTFT during review s | Tok/s idle | Tok/s during review | Reviews |
@@ -582,11 +737,52 @@ model (`gemma4:31b-mlx`):
 
 ### Kinds of finding
 
-Suggestions and questions are good enough to ship. Disconnects within a
-scene are found often; disconnects across a chapter or a manuscript are not,
-so the background agents ADR should treat them as the gap: ship them later,
-behind a clear label, or only from an on-request review that can take
-longer.
+Suggestions and questions are good enough to ship on short pauses.
+Disconnects within a scene are found often, while whole-manuscript review
+misses contradictions across longer texts. Chaining chapter-by-chapter story
+notes into a continuity check closes that disconnect gap on local models
+(`muse-glimmer:30b-mlx` caught 12/12 planted disconnects with 1 false alarm;
+`gemma4:31b-mlx` caught 11/12 with 4 false alarms), so `Continuity check`
+stays in [ADR 0011](./0011-background-agents-ux.md)'s Wave 1 plan on a
+chapter-settled cadence rather than a short typing pause, using
+`muse-glimmer:30b-mlx` on 48 GB+ machines and tuning false-alarm restraint in
+[backlog 49](../backlog/0049-story-notes-continuity.md).
+
+### Requirements on the agent architecture
+
+The story-notes continuity evaluation sets six concrete requirements for the
+[agent architecture ADR](../backlog/0010-agent-architecture-adr.md) and the
+[agent conversations ADR](../backlog/0037-agent-conversations-adr.md):
+
+* Multi-stage agent chaining: background agents cannot be limited to one
+  stateless review request per document; the architecture must run
+  extraction, deterministic code-side merging, and downstream checking as a
+  chained pipeline.
+* Deterministic merge in code: merging chapter notes must happen in
+  application code (canonicalizing entity names while preserving chapter
+  provenance and conflicting entries, taking under 1 ms), never through an
+  extra LLM pass that adds latency and risks smoothing away contradictions.
+* Persisted per-chapter living artifacts: extracted story-note entries must
+  be stored per document with content-hash revision tracking, verbatim
+  quotes, and document provenance, so unchanged chapters are reused and
+  edits invalidate only the changed chapter's slice.
+* Incremental chapter-settled scheduling with entity-aware follow-up:
+  rebuilding a full book's notes costs 5x to 6x a single pass (~1.5 Wh on
+  Gemma 4 31B and 1 to 3.5 minutes even on four short chapters), which rules
+  out short-pause triggers. Schedule re-extraction and rechecking when a
+  chapter settles or during idle time, yielding to interactive chat and
+  cancelling on edit, and allow follow-up rechecks on sibling chapters that
+  share entities whose notes changed so asymmetric cross-chapter conflicts
+  are caught without rebuilding the whole book.
+* Cross-document finding deduplication and multi-document anchoring: checking
+  each chapter against merged notes discovers cross-chapter disconnects from
+  both sides (10 to 11 raw findings collapsed to 6 to 8 unique findings in
+  the test cases), so findings must support multi-document passage anchors
+  and deduplicate across chapters.
+* Structured JSON output with schema enforcement: every extraction and
+  continuity check call used Ollama structured output schemas and returned
+  100% valid JSON and 99% to 100% verbatim anchored quotes, so the agent
+  runtime must carry schema-constrained structured outputs across providers.
 
 ### Smallest machine
 
@@ -648,8 +844,11 @@ Positive outcomes:
 
 Trade-offs and risks:
 
-* Disconnects, the most distinctive kind of finding, are the least reliable,
-  so the first release may not offer them.
+* Disconnects require chapter-by-chapter story-notes chaining rather than a
+  single whole-document pass, costing 5x to 6x a single pass on full rebuilds
+  (17% to 26% incrementally per chapter), so continuity runs when chapters
+  settle rather than on short pauses, and `gemma4:31b-mlx`'s false alarms on
+  coherent text still need prompt tuning in backlog 49.
 * Conversation about a whole manuscript waits 15 to 100 seconds for the first
   token unless the agent reuses cached context or sends less.
 * The chosen pair needs a 48 GB machine; a 32 GB machine runs one model for
@@ -691,9 +890,12 @@ Trade-offs and risks:
   cadences against this record's ~60 W AC draw.
 * [Backlog 59](../backlog/0059-battery-and-typing-check.md): run the
   unplugged battery and host-browser typing check this record left open.
-* [Backlog 56](../backlog/0056-story-notes-continuity-test.md): test
-  whether story notes extracted chapter by chapter close the disconnect
-  gap this record found, before the agent architecture is chosen.
+* Story-notes continuity chaining evaluation (settled on 2026-11-28):
+  measured chapter-by-chapter story-notes extraction, deterministic merge,
+  continuity checking, and single-chapter incremental updates on
+  `muse-glimmer:30b-mlx` and `gemma4:31b-mlx`, confirming that chaining
+  closes the disconnect gap and recording the six architectural requirements
+  above for [backlog 10](../backlog/0010-agent-architecture-adr.md).
 * [Backlog 48](../backlog/0048-background-agent-evals.md) and
   [backlog 63](../backlog/0063-remaining-background-agent-evals.md): measure each
   background agent that ships, the five pause-triggered agents first, and
@@ -709,7 +911,9 @@ Trade-offs and risks:
   avoiding Muse Glimmer's usage-policy clause on representing model output
   as human generated.
 * [Backlog 10](../backlog/0010-agent-architecture-adr.md): configure a model
-  per mode, since conversation and review use different models.
+  per mode, since conversation and review use different models, and meet the
+  story-notes chaining, persisted per-chapter artifact, incremental update,
+  and cross-document deduplication requirements above.
 * [Backlog 10](../backlog/0010-agent-architecture-adr.md): reuse cached
   context for long documents, size the context to the document, call Ollama
   through `OLLAMA_HOST`, and run the agent's cases through the `evals/`

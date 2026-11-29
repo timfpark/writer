@@ -19,14 +19,17 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from . import monitor
-from .cases import Case, tree_digest
-from .prompts import REVIEW_SCHEMA, Template, case_values
-from .scoring import score_conversation, score_review
+from .cases import Case, Document, contains, tree_digest
+from .prompts import (CONTINUITY_SCHEMA, REVIEW_SCHEMA, STORY_NOTES_SCHEMA, Template, case_values,
+                      chapter_values, continuity_values, render_story_notes)
+from .scoring import (deduplicate_findings, merge_story_notes, parse_findings, parse_story_notes,
+                      score_conversation, score_findings_list, score_review, score_story_notes)
 
 SCHEMA_VERSION = 1
 CONTEXTS = (8192, 16384, 32768, 65536, 131072)
 TOKENS_PER_WORD = 1.5
 PROMPT_OVERHEAD = 1500
+CONFIG_TASKS = ("conversation", "review", "story-notes", "continuity")
 
 
 class ConfigError(Exception):
@@ -78,7 +81,7 @@ def prompt_for(config: Config, task: str, templates: Dict[str, Template]) -> Tem
 def validate_config_prompts(configs: Dict[str, Config], templates: Dict[str, Template]) -> None:
     """Verify every configuration names existing prompt templates for every task."""
     for config in configs.values():
-        for task in ("conversation", "review"):
+        for task in CONFIG_TASKS:
             prompt_for(config, task, templates)
 
 
@@ -109,7 +112,7 @@ def load_configs(path: Path) -> Dict[str, Config]:
         configs[name] = Config(
             name=name, runtime=merged["runtime"], model=merged["model"],
             hypothesis=merged.get("hypothesis", ""), options=merged.get("options", {}),
-            tasks={t: merged.get(t, {}) for t in ("conversation", "review")},
+            tasks={t: merged.get(t, {}) for t in CONFIG_TASKS},
         )
     return configs
 
@@ -131,12 +134,16 @@ def resolve_think(requested: Any, info: Any) -> Any:
     return "high" if "high" in named else (named[-1] if named else True)
 
 
-def context_for(case: Case, num_predict: int, limit: Optional[int] = None) -> int:
-    needed = int(case.words * TOKENS_PER_WORD) + PROMPT_OVERHEAD + num_predict
+def context_for_words(words: int, num_predict: int, limit: Optional[int] = None) -> int:
+    needed = int(words * TOKENS_PER_WORD) + PROMPT_OVERHEAD + num_predict
     for size in CONTEXTS:
         if size >= needed and (limit is None or size <= limit):
             return size
     return limit or CONTEXTS[-1]
+
+
+def context_for(case: Case, num_predict: int, limit: Optional[int] = None) -> int:
+    return context_for_words(case.words, num_predict, limit)
 
 
 def git_commit(root: Path) -> str:
@@ -350,6 +357,348 @@ def run_sustained(env: Environment, config: Config, case: Case, minutes: float) 
     result["batteryEnd"] = monitor.battery_percent()
     result["chargeEnd"] = monitor.battery_charge()
     result["resources"] = sampler.summary()
+    result["items"] = items
+    result["finished"] = now_iso()
+    return write_result(env.results_dir, result)
+
+
+def _sum_opt(values: List[Optional[float]], places: int = 2) -> Optional[float]:
+    clean = [v for v in values if isinstance(v, (int, float))]
+    return round(sum(clean), places) if clean else None
+
+
+def _max_opt(values: List[Optional[float]], places: int = 1) -> Optional[float]:
+    clean = [v for v in values if isinstance(v, (int, float))]
+    return round(max(clean), places) if clean else None
+
+
+def _mean_opt(values: List[Optional[float]], places: int = 1) -> Optional[float]:
+    clean = [v for v in values if isinstance(v, (int, float))]
+    return round(sum(clean) / len(clean), places) if clean else None
+
+
+def _ratio(part: Optional[float], whole: Optional[float], places: int = 3) -> Optional[float]:
+    if isinstance(part, (int, float)) and isinstance(whole, (int, float)) and whole > 0:
+        return round(part / whole, places)
+    return None
+
+
+def _call_step(env: Environment, config: Config, task: str, messages: List[dict],
+               words: int, info: Any, fmt: Any) -> Dict[str, Any]:
+    settings = config.task(task)
+    options = dict(settings["options"])
+    options["num_ctx"] = context_for_words(words, int(options.get("num_predict", 4000)), info.context_length)
+    think = resolve_think(settings.get("think"), info)
+    with env.sampler() as sampler:
+        try:
+            gen = env.runtime.chat(config.model, messages, options=options, think=think, fmt=fmt)
+        except Exception as err:
+            return {"error": str(err)[:300], "numCtx": options["num_ctx"], "think": think}
+    resources = sampler.summary()
+    return {
+        "gen": gen,
+        "numCtx": options["num_ctx"],
+        "think": think,
+        "ttftSeconds": _round(gen.ttft_s),
+        "totalSeconds": _round(gen.total_s),
+        "promptTokens": gen.prompt_tokens,
+        "outputTokens": gen.output_tokens,
+        "tokensPerSecond": _round(gen.tokens_per_s, 1),
+        "thinkingWords": len(gen.thinking.split()),
+        "doneReason": gen.done_reason,
+        "resources": resources,
+        "outputDigest": hashlib.sha256(gen.text.encode("utf-8")).hexdigest()[:12],
+    }
+
+
+def _strip_gen(step: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in step.items() if k != "gen"}
+
+
+def _expected_touching_doc(case: Case, doc: Document) -> List:
+    return [e for e in case.expected if any(contains([doc], p) for p in e.passages)]
+
+
+def _continuity_slug(config: Config) -> str:
+    parts = [config.name, "continuity"]
+    ext = config.task("story-notes").get("prompt") or "story-notes"
+    chk = config.task("continuity").get("prompt") or "continuity"
+    if ext != "story-notes":
+        parts.append(ext)
+    if chk != "continuity":
+        parts.append(chk)
+    return "-".join(parts)
+
+
+def run_continuity(env: Environment, config: Config, cases: List[Case],
+                   include_whole: bool = True, include_incremental: bool = True) -> Path:
+    """Compare whole-manuscript review against chapter-by-chapter story-notes continuity checking."""
+    info = env.runtime.info(config.model)
+    review_tpl = prompt_for(config, "review", env.templates)
+    extract_tpl = prompt_for(config, "story-notes", env.templates)
+    check_tpl = prompt_for(config, "continuity", env.templates)
+    result = _header(env, "continuity", _continuity_slug(config))
+    result["config"] = {
+        "name": config.name,
+        "model": asdict(info),
+        "hypothesis": config.hypothesis,
+        "review": _task_summary(config, "review", env.templates),
+        "story-notes": _task_summary(config, "story-notes", env.templates),
+        "continuity": _task_summary(config, "continuity", env.templates),
+    }
+    env.log(f"{config.name}: unloading models, then loading {config.model} for continuity")
+    env.runtime.unload_all()
+    max_ctx = max(context_for(c, int(config.task("review")["options"].get("num_predict", 4000)),
+                              info.context_length) for c in cases)
+    result["coldLoadSeconds"] = _round(env.runtime.load(config.model, {"num_ctx": max_ctx}))
+
+    items: List[Dict[str, Any]] = []
+    for case in sorted(cases, key=lambda c: (c.split, c.id)):
+        env.log(f"  case {case.id} ({case.split}, {len(case.documents)} chapters, {case.words} words)")
+        item: Dict[str, Any] = {
+            "case": case.id,
+            "task": case.task,
+            "split": case.split,
+            "length": case.length,
+            "words": case.words,
+            "chapters": len(case.documents),
+            "incrementalChapter": case.incremental_chapter,
+        }
+        raw_case: Dict[str, Any] = {"case": case.id, "model": config.model}
+
+        if include_whole:
+            whole_msgs = review_tpl.render(case_values(case))
+            fmt = REVIEW_SCHEMA if config.task("review").get("structured", True) else None
+            step = _call_step(env, config, "review", whole_msgs, case.words, info, fmt)
+            whole_out = _strip_gen(step)
+            whole_out.update({"prompt": review_tpl.name, "promptDigest": review_tpl.digest})
+            if "error" not in step:
+                gen = step["gen"]
+                whole_out["scores"] = score_review(case, gen.text)
+                raw_case["whole"] = {
+                    "prompt": review_tpl.name, "promptDigest": review_tpl.digest,
+                    "text": gen.text, "thinking": gen.thinking,
+                }
+                found = sum(1 for v in whole_out["scores"].get("planted", {}).values() if v)
+                total_p = len(whole_out["scores"].get("planted", {}))
+                fa = sum(whole_out["scores"].get("falseAlarms", {}).values())
+                env.log(f"    whole: {found}/{total_p} disconnects, {fa} false alarms, "
+                        f"{whole_out['totalSeconds']}s, "
+                        f"{(whole_out['promptTokens'] or 0) + (whole_out['outputTokens'] or 0)} tok")
+            else:
+                env.log(f"    whole: FAILED {step['error']}")
+            item["whole"] = whole_out
+
+        # Chain phase: extract chapter by chapter, merge deterministically, check each chapter.
+        chapter_entries: Dict[str, List[dict]] = {}
+        extract_steps: List[Dict[str, Any]] = []
+        raw_extract: Dict[str, Any] = {}
+        valid_extract = 0
+        extract_fmt = STORY_NOTES_SCHEMA if config.task("story-notes").get("structured", True) else None
+        for doc in case.documents:
+            msgs = extract_tpl.render(chapter_values(doc))
+            step = _call_step(env, config, "story-notes", msgs, doc.words, info, extract_fmt)
+            rec = _strip_gen(step)
+            rec["document"] = doc.id
+            if "error" not in step:
+                gen = step["gen"]
+                entries, note = parse_story_notes(gen.text)
+                raw_extract[doc.id] = {"text": gen.text, "thinking": gen.thinking, "note": note}
+                if entries is not None:
+                    valid_extract += 1
+                    chapter_entries[doc.id] = entries
+                    rec["valid"] = True
+                    rec["entries"] = len(entries)
+                else:
+                    chapter_entries[doc.id] = []
+                    rec["valid"] = False
+                    rec["parseError"] = note
+            else:
+                chapter_entries[doc.id] = []
+                rec["valid"] = False
+            extract_steps.append(rec)
+
+        t_merge = time.monotonic()
+        merged = merge_story_notes(chapter_entries, case.documents)
+        merge_ms = round((time.monotonic() - t_merge) * 1000, 2)
+        notes_scores = score_story_notes(case, merged, valid_extract, len(case.documents))
+        merged_words = len(render_story_notes(merged).split())
+
+        check_steps: List[Dict[str, Any]] = []
+        raw_check: Dict[str, Any] = {}
+        all_findings: List[dict] = []
+        valid_check = 0
+        any_stray = False
+        check_fmt = CONTINUITY_SCHEMA if config.task("continuity").get("structured", True) else None
+        for doc in case.documents:
+            msgs = check_tpl.render(continuity_values(doc, merged))
+            step = _call_step(env, config, "continuity", msgs, doc.words + merged_words, info, check_fmt)
+            rec = _strip_gen(step)
+            rec["document"] = doc.id
+            if "error" not in step:
+                gen = step["gen"]
+                findings, note = parse_findings(gen.text)
+                raw_check[doc.id] = {"text": gen.text, "thinking": gen.thinking, "note": note}
+                if findings is not None:
+                    valid_check += 1
+                    any_stray = any_stray or bool(note)
+                    all_findings.extend(findings)
+                    rec["valid"] = True
+                    rec["findings"] = len(findings)
+                else:
+                    rec["valid"] = False
+                    rec["parseError"] = note
+            else:
+                rec["valid"] = False
+            check_steps.append(rec)
+
+        deduped = deduplicate_findings(all_findings)
+        chain_scores = score_findings_list(case, deduped, stray_text=any_stray)
+        chain_scores["validChapters"] = valid_check
+        chain_scores["totalChapters"] = len(case.documents)
+        chain_scores["rawFindingsBeforeDedup"] = len(all_findings)
+
+        ext_s = _sum_opt([s.get("totalSeconds") for s in extract_steps])
+        chk_s = _sum_opt([s.get("totalSeconds") for s in check_steps])
+        tot_s = _sum_opt([ext_s, chk_s])
+        ext_pt = sum(s.get("promptTokens") or 0 for s in extract_steps)
+        ext_ot = sum(s.get("outputTokens") or 0 for s in extract_steps)
+        chk_pt = sum(s.get("promptTokens") or 0 for s in check_steps)
+        chk_ot = sum(s.get("outputTokens") or 0 for s in check_steps)
+        ext_ej = _sum_opt([(s.get("resources") or {}).get("energyJoules") for s in extract_steps], 1)
+        chk_ej = _sum_opt([(s.get("resources") or {}).get("energyJoules") for s in check_steps], 1)
+        tot_ej = _sum_opt([ext_ej, chk_ej], 1)
+        ext_ewh = round(ext_ej / 3600, 4) if ext_ej is not None else None
+        chk_ewh = round(chk_ej / 3600, 4) if chk_ej is not None else None
+        tot_ewh = round(tot_ej / 3600, 4) if tot_ej is not None else None
+        all_steps = extract_steps + check_steps
+        item["chain"] = {
+            "extractPrompt": extract_tpl.name,
+            "extractPromptDigest": extract_tpl.digest,
+            "continuityPrompt": check_tpl.name,
+            "continuityPromptDigest": check_tpl.digest,
+            "extractSeconds": ext_s,
+            "mergeMs": merge_ms,
+            "checkSeconds": chk_s,
+            "totalSeconds": tot_s,
+            "extractPromptTokens": ext_pt,
+            "extractOutputTokens": ext_ot,
+            "checkPromptTokens": chk_pt,
+            "checkOutputTokens": chk_ot,
+            "totalPromptTokens": ext_pt + chk_pt,
+            "totalOutputTokens": ext_ot + chk_ot,
+            "totalTokens": ext_pt + ext_ot + chk_pt + chk_ot,
+            "extractEnergyJoules": ext_ej,
+            "extractEnergyWh": ext_ewh,
+            "checkEnergyJoules": chk_ej,
+            "checkEnergyWh": chk_ewh,
+            "totalEnergyJoules": tot_ej,
+            "totalEnergyWh": tot_ewh,
+            "meanWatts": _mean_opt([(s.get("resources") or {}).get("meanWatts") for s in all_steps]),
+            "maxWatts": _max_opt([(s.get("resources") or {}).get("maxWatts") for s in all_steps]),
+            "maxRunnerGb": _max_opt([(s.get("resources") or {}).get("maxRunnerGb") for s in all_steps]),
+            "storyNotes": notes_scores,
+            "scores": chain_scores,
+            "extractChapters": extract_steps,
+            "checkChapters": check_steps,
+        }
+        raw_case["chain"] = {
+            "extractPrompt": extract_tpl.name, "extractPromptDigest": extract_tpl.digest,
+            "continuityPrompt": check_tpl.name, "continuityPromptDigest": check_tpl.digest,
+            "extract": raw_extract, "merged": merged, "check": raw_check,
+        }
+        found_c = sum(1 for v in chain_scores.get("planted", {}).values() if v)
+        total_pc = len(chain_scores.get("planted", {}))
+        fa_c = sum(chain_scores.get("falseAlarms", {}).values())
+        env.log(f"    chain: {found_c}/{total_pc} disconnects, {fa_c} false alarms, "
+                f"notes R={notes_scores['recall']} P={notes_scores['precision']} sup={notes_scores['supportRate']}, "
+                f"{tot_s}s, {item['chain']['totalTokens']} tok")
+
+        if include_incremental and case.incremental_chapter:
+            inc_doc = next(d for d in case.documents if d.id == case.incremental_chapter)
+            inc_ext_step = _call_step(
+                env, config, "story-notes", extract_tpl.render(chapter_values(inc_doc)),
+                inc_doc.words, info, extract_fmt,
+            )
+            inc_entries_map = {k: list(v) for k, v in chapter_entries.items()}
+            inc_ext_raw: Dict[str, Any] = {}
+            if "error" not in inc_ext_step:
+                inc_parsed, inc_note = parse_story_notes(inc_ext_step["gen"].text)
+                inc_ext_raw = {"text": inc_ext_step["gen"].text, "thinking": inc_ext_step["gen"].thinking,
+                               "note": inc_note}
+                inc_entries_map[inc_doc.id] = inc_parsed if inc_parsed is not None else []
+            t_inc_merge = time.monotonic()
+            inc_merged = merge_story_notes(inc_entries_map, case.documents)
+            inc_merge_ms = round((time.monotonic() - t_inc_merge) * 1000, 2)
+            inc_merged_words = len(render_story_notes(inc_merged).split())
+            inc_chk_step = _call_step(
+                env, config, "continuity", check_tpl.render(continuity_values(inc_doc, inc_merged)),
+                inc_doc.words + inc_merged_words, info, check_fmt,
+            )
+            inc_chk_raw: Dict[str, Any] = {}
+            inc_findings: List[dict] = []
+            inc_valid_chk = False
+            inc_stray = False
+            if "error" not in inc_chk_step:
+                parsed_f, f_note = parse_findings(inc_chk_step["gen"].text)
+                inc_chk_raw = {"text": inc_chk_step["gen"].text, "thinking": inc_chk_step["gen"].thinking,
+                               "note": f_note}
+                if parsed_f is not None:
+                    inc_valid_chk = True
+                    inc_stray = bool(f_note)
+                    inc_findings = deduplicate_findings(parsed_f)
+            inc_targets = _expected_touching_doc(case, inc_doc)
+            inc_scores = (
+                score_findings_list(case, inc_findings, stray_text=inc_stray, expected_subset=inc_targets)
+                if inc_valid_chk else
+                {"valid": False, "findings": 0, "planted": {e.id: False for e in inc_targets}}
+            )
+            inc_ext_s = inc_ext_step.get("totalSeconds")
+            inc_chk_s = inc_chk_step.get("totalSeconds")
+            inc_tot_s = _sum_opt([inc_ext_s, inc_chk_s])
+            inc_pt = (inc_ext_step.get("promptTokens") or 0) + (inc_chk_step.get("promptTokens") or 0)
+            inc_ot = (inc_ext_step.get("outputTokens") or 0) + (inc_chk_step.get("outputTokens") or 0)
+            inc_tot_tok = inc_pt + inc_ot
+            inc_ej = _sum_opt([
+                (inc_ext_step.get("resources") or {}).get("energyJoules"),
+                (inc_chk_step.get("resources") or {}).get("energyJoules"),
+            ], 1)
+            inc_ewh = round(inc_ej / 3600, 4) if inc_ej is not None else None
+            item["incremental"] = {
+                "chapter": inc_doc.id,
+                "extractSeconds": inc_ext_s,
+                "mergeMs": inc_merge_ms,
+                "checkSeconds": inc_chk_s,
+                "totalSeconds": inc_tot_s,
+                "totalPromptTokens": inc_pt,
+                "totalOutputTokens": inc_ot,
+                "totalTokens": inc_tot_tok,
+                "totalEnergyJoules": inc_ej,
+                "totalEnergyWh": inc_ewh,
+                "meanWatts": _mean_opt([
+                    (inc_ext_step.get("resources") or {}).get("meanWatts"),
+                    (inc_chk_step.get("resources") or {}).get("meanWatts"),
+                ]),
+                "maxRunnerGb": _max_opt([
+                    (inc_ext_step.get("resources") or {}).get("maxRunnerGb"),
+                    (inc_chk_step.get("resources") or {}).get("maxRunnerGb"),
+                ]),
+                "timeRatioVsRebuild": _ratio(inc_tot_s, tot_s),
+                "tokenRatioVsRebuild": _ratio(inc_tot_tok, item["chain"]["totalTokens"]),
+                "energyRatioVsRebuild": _ratio(inc_ej, tot_ej),
+                "scores": inc_scores,
+            }
+            raw_case["incremental"] = {
+                "chapter": inc_doc.id, "extract": inc_ext_raw, "check": inc_chk_raw,
+            }
+            env.log(f"    incremental ({inc_doc.id}): {inc_tot_s}s "
+                    f"({item['incremental']['timeRatioVsRebuild']}x rebuild), {inc_tot_tok} tok")
+
+        raw = env.raw_dir / result["id"] / f"{case.id}.json"
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        raw.write_text(json.dumps(raw_case, indent=2) + "\n", encoding="utf-8")
+        items.append(item)
+
     result["items"] = items
     result["finished"] = now_iso()
     return write_result(env.results_dir, result)

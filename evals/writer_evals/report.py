@@ -115,14 +115,117 @@ def battery_used_wh(result: Dict) -> Optional[float]:
     return (start["mAh"] - end["mAh"]) * (start["mV"] + end["mV"]) / 2 / 1e6
 
 
+def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> List[str]:
+    comp_rows: List[List[str]] = []
+    notes_rows: List[List[str]] = []
+    inc_rows: List[List[str]] = []
+
+    for result in results:
+        items = [i for i in result.get("items", []) if split is None or i.get("split") == split]
+        if not items:
+            continue
+        cfg_name = result["config"]["name"]
+
+        def mode_row(label: str, blocks: List[Dict], time_key: str, tok_fn, energy_fn) -> List[str]:
+            scored = [b["scores"] for b in blocks if "scores" in b]
+            planted_hits = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
+            planted_tot = sum(len(s.get("planted", {})) for s in scored)
+            within_h = sum((s.get("byScope") or {}).get("within-chapter", {}).get("found", 0) for s in scored)
+            within_t = sum((s.get("byScope") or {}).get("within-chapter", {}).get("total", 0) for s in scored)
+            cross_h = sum((s.get("byScope") or {}).get("cross-chapter", {}).get("found", 0) for s in scored)
+            cross_t = sum((s.get("byScope") or {}).get("cross-chapter", {}).get("total", 0) for s in scored)
+            false_alarms = sum(sum((s.get("falseAlarms") or {}).values()) for s in scored)
+            anchors = sum(s.get("anchors", 0) for s in scored)
+            resolved = sum(s.get("anchorsResolved", 0) for s in scored)
+            times = [b.get(time_key) for b in blocks if isinstance(b.get(time_key), (int, float))]
+            toks = [tok_fn(b) for b in blocks if tok_fn(b) is not None]
+            energies = [energy_fn(b) for b in blocks if energy_fn(b) is not None]
+            return [
+                cfg_name, label, str(len(blocks)),
+                f"{planted_hits}/{planted_tot}",
+                f"{within_h}/{within_t}" if within_t else "n/a",
+                f"{cross_h}/{cross_t}" if cross_t else "n/a",
+                str(false_alarms),
+                _fmt((resolved / anchors) * 100 if anchors else None, 0),
+                _fmt(sum(times) if times else None, 1),
+                str(sum(toks)) if toks else "n/a",
+                _fmt(sum(energies) if energies else None, 3),
+            ]
+
+        wholes = [i["whole"] for i in items if isinstance(i.get("whole"), dict) and "error" not in i["whole"]]
+        if wholes:
+            comp_rows.append(mode_row(
+                "whole", wholes, "totalSeconds",
+                lambda b: (b.get("promptTokens") or 0) + (b.get("outputTokens") or 0)
+                if b.get("promptTokens") is not None or b.get("outputTokens") is not None else None,
+                lambda b: (b.get("resources") or {}).get("energyWh"),
+            ))
+        chains = [i["chain"] for i in items if isinstance(i.get("chain"), dict)]
+        if chains:
+            comp_rows.append(mode_row(
+                "chain", chains, "totalSeconds",
+                lambda b: b.get("totalTokens"),
+                lambda b: b.get("totalEnergyWh"),
+            ))
+            notes = [c["storyNotes"] for c in chains if "storyNotes" in c]
+            entries = sum(n.get("entries", 0) for n in notes)
+            exp_tot = sum(n.get("expectedTotal", 0) for n in notes)
+            exp_hit = sum(n.get("expectedMatched", 0) for n in notes)
+            anc = sum(n.get("anchored", 0) for n in notes)
+            sup = sum(n.get("supported", 0) for n in notes)
+            notes_rows.append([
+                cfg_name, str(len(notes)), str(entries),
+                _fmt((exp_hit / exp_tot) * 100 if exp_tot else None, 0),
+                _fmt((exp_hit / entries) * 100 if entries and exp_tot else None, 0),
+                _fmt((anc / entries) * 100 if entries else None, 0),
+                _fmt((sup / entries) * 100 if entries else None, 0),
+            ])
+        incs = [(i["chain"], i["incremental"]) for i in items
+                if isinstance(i.get("chain"), dict) and isinstance(i.get("incremental"), dict)]
+        if incs:
+            reb_s = sum(c["totalSeconds"] for c, _ in incs if isinstance(c.get("totalSeconds"), (int, float)))
+            inc_s = sum(n["totalSeconds"] for _, n in incs if isinstance(n.get("totalSeconds"), (int, float)))
+            reb_tok = sum(c.get("totalTokens") or 0 for c, _ in incs)
+            inc_tok = sum(n.get("totalTokens") or 0 for _, n in incs)
+            reb_wh_vals = [c.get("totalEnergyWh") for c, _ in incs if isinstance(c.get("totalEnergyWh"), (int, float))]
+            inc_wh_vals = [n.get("totalEnergyWh") for _, n in incs if isinstance(n.get("totalEnergyWh"), (int, float))]
+            reb_wh = sum(reb_wh_vals) if reb_wh_vals else None
+            inc_wh = sum(inc_wh_vals) if inc_wh_vals else None
+            inc_rows.append([
+                cfg_name, str(len(incs)),
+                _fmt(reb_s, 1), _fmt(inc_s, 1),
+                _fmt((inc_s / reb_s) * 100 if reb_s else None, 0),
+                str(reb_tok), str(inc_tok),
+                _fmt((inc_tok / reb_tok) * 100 if reb_tok else None, 0),
+                _fmt(reb_wh, 3), _fmt(inc_wh, 3),
+                _fmt((inc_wh / reb_wh) * 100 if reb_wh and inc_wh is not None else None, 0),
+            ])
+
+    sections: List[str] = []
+    if comp_rows:
+        sections.append(_table(
+            ["Config", "Mode", "Cases", "Disconnects", "Within-ch", "Cross-ch", "False alarms",
+             "Anchored %", "Total s", "Tokens", "Energy Wh"], comp_rows))
+    if notes_rows:
+        sections.append(_table(
+            ["Config", "Cases", "Notes", "Recall %", "Precision %", "Quoted %", "Supported %"],
+            notes_rows))
+    if inc_rows:
+        sections.append(_table(
+            ["Config", "Cases", "Rebuild s", "Inc s", "Time %", "Rebuild tok", "Inc tok", "Tok %",
+             "Rebuild Wh", "Inc Wh", "Energy %"], inc_rows))
+    return sections
+
+
 def report(paths: List[Path], split: Optional[str] = None,
            task: Optional[str] = None) -> str:
-    runs, pairs, sustained = [], [], []
+    runs, pairs, sustained, continuity = [], [], [], []
     for path in sorted(paths):
         result = json.loads(path.read_text(encoding="utf-8"))
-        {"run": runs, "pair": pairs, "sustained": sustained}.get(result.get("kind"), []).append(result)
+        {"run": runs, "pair": pairs, "sustained": sustained,
+         "continuity": continuity}.get(result.get("kind"), []).append(result)
     sections = []
-    if runs:
+    if runs and task != "continuity":
         summaries = [s for s in (summarize_run(r, split=split, task=task) for r in runs) if s is not None]
         if summaries:
             conv_only = all(not s["hasReview"] for s in summaries)
@@ -191,4 +294,6 @@ def report(paths: List[Path], split: Optional[str] = None,
             ])
         sections.append(_table(["Config", "Minutes", "Reviews", "Mean W", "Max W", "Min CPU speed limit",
                                 "Max thermal warning", "Power", "Battery used %", "Battery used Wh"], rows))
+    if continuity and (task is None or task == "continuity"):
+        sections.extend(_continuity_sections(continuity, split=split))
     return ("\n\n".join(sections) + "\n") if sections else ""

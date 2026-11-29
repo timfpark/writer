@@ -11,8 +11,8 @@ from . import cases as cases_mod
 from .judge import judge_results, rescore
 from .prompts import PromptError, load_templates
 from .report import report
-from .runner import (ConfigError, Environment, load_configs, run_config, run_pair, run_sustained,
-                     validate_config_prompts)
+from .runner import (CONFIG_TASKS, ConfigError, Environment, load_configs, run_config,
+                     run_continuity, run_pair, run_sustained, validate_config_prompts)
 from .runtimes import GenerationFailed, OllamaRuntime, RuntimeUnavailable, ollama_url_from_env
 
 EVALS = Path(__file__).resolve().parent.parent
@@ -33,10 +33,25 @@ def _parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run configurations over cases")
     run.add_argument("config", nargs="+")
     run.add_argument("--case", action="append", dest="case_ids")
-    run.add_argument("--task", choices=cases_mod.TASKS)
+    run.add_argument("--task", choices=cases_mod.RUN_TASKS)
     run.add_argument("--split", choices=cases_mod.SPLITS)
     run.add_argument("--prompt", action="append", dest="prompts",
                      help="override a task prompt (NAME when running one task, or TASK=NAME)")
+
+    cont = sub.add_parser("continuity", help="compare whole-manuscript review with story-notes continuity chaining")
+    cont.add_argument("config", nargs="+")
+    cont.add_argument("--case", action="append", dest="case_ids")
+    cont.add_argument("--split", choices=cases_mod.SPLITS)
+    cont.add_argument("--extract-prompt", dest="extract_prompt",
+                      help="override the story-notes extraction prompt")
+    cont.add_argument("--continuity-prompt", dest="continuity_prompt",
+                      help="override the continuity check prompt")
+    cont.add_argument("--review-prompt", dest="review_prompt",
+                      help="override the whole-manuscript baseline review prompt")
+    cont.add_argument("--skip-whole", action="store_true",
+                      help="skip the whole-manuscript review baseline")
+    cont.add_argument("--skip-incremental", action="store_true",
+                      help="skip the one-chapter incremental update measurement")
 
     pair = sub.add_parser("pair", help="keep a chat model and a reviewer loaded together")
     pair.add_argument("chat")
@@ -109,7 +124,7 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
 
     if args.command == "list":
         for c in configs.values():
-            prompts = ", ".join(f"{t}={c.task(t)['prompt']}" for t in cases_mod.TASKS)
+            prompts = ", ".join(f"{t}={c.task(t)['prompt']}" for t in CONFIG_TASKS)
             out(f"config {c.name}: {c.model} ({prompts})")
         for t in templates.values():
             out(f"prompt {t.name}: {t.digest}")
@@ -142,6 +157,8 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
     try:
         if args.command == "run":
             chosen = cases_mod.select(all_cases, args.case_ids, args.task, args.split)
+            if not args.case_ids and not args.task:
+                chosen = [c for c in chosen if c.task in cases_mod.RUN_TASKS]
             if not chosen:
                 err("writer_evals: no cases match")
                 return 2
@@ -149,6 +166,26 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
             for name in args.config:
                 cfg = config(name).with_prompts(overrides)
                 out(f"wrote {run_config(env, cfg, chosen)}")
+        elif args.command == "continuity":
+            chosen = cases_mod.select(all_cases, args.case_ids, "continuity", args.split)
+            if not chosen:
+                err("writer_evals: no continuity cases match")
+                return 2
+            overrides = {}
+            for task_name, prompt_name in (
+                ("story-notes", args.extract_prompt),
+                ("continuity", args.continuity_prompt),
+                ("review", args.review_prompt),
+            ):
+                if prompt_name:
+                    if prompt_name not in templates:
+                        raise ConfigError(
+                            f"unknown prompt {prompt_name!r}; available: {', '.join(sorted(templates))}"
+                        )
+                    overrides[task_name] = prompt_name
+            for name in args.config:
+                cfg = config(name).with_prompts(overrides)
+                out(f"wrote {run_continuity(env, cfg, chosen, include_whole=not args.skip_whole, include_incremental=not args.skip_incremental)}")
         elif args.command == "pair":
             chat_cases = cases_mod.select(all_cases, task="conversation", split="tune")
             out(f"wrote {run_pair(env, config(args.chat), config(args.reviewer), chat_cases, by_id[args.review_case])}")

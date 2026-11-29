@@ -24,8 +24,9 @@ myself.
 timeline's, and continuity check's shapes, chapter-settled triggers,
 book-scoped `Reference` tab with full-width `Expand`, plain `Save` with
 `Edited by you` provenance and `Revert to extracted`, and immediate
-downstream continuity re-evaluation. [Backlog 56](./0056-story-notes-continuity-test.md) tested the
-story notes and continuity chain on local models, and
+downstream continuity re-evaluation. Item 56
+([ADR 0010](../adrs/0010-pair-writing-models.md#story-notes-and-continuity-chaining-2026-11-28))
+tested the story notes and continuity chain on local models, and
 [backlog 63](./0063-remaining-background-agent-evals.md) added cases and a first
 prompt for the timeline. The service's
 background review from [backlog 35](./0035-service-background-review.md) and

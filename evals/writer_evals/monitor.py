@@ -143,7 +143,14 @@ class Sampler:
         self.samples.append(self.reader())
 
     def summary(self) -> Dict[str, Optional[float]]:
-        watts = [s["watts"] for s in self.samples if s.get("watts") is not None]
+        watt_samples = [(s["t"], s["watts"]) for s in self.samples if s.get("watts") is not None]
+        watts = [w for _, w in watt_samples]
+        energy_j: Optional[float] = None
+        if len(watt_samples) >= 2:
+            energy_j = sum(
+                max(0.0, t2 - t1) * (w1 + w2) / 2
+                for (t1, w1), (t2, w2) in zip(watt_samples, watt_samples[1:])
+            )
         memory = [s["memoryUsed"] for s in self.samples if s.get("memoryUsed") is not None]
         speeds = [s["speedLimit"] for s in self.samples if s.get("speedLimit") is not None]
         levels = [s["warningLevel"] for s in self.samples if s.get("warningLevel") is not None]
@@ -151,6 +158,8 @@ class Sampler:
         return {
             "meanWatts": round(sum(watts) / len(watts), 1) if watts else None,
             "maxWatts": round(max(watts), 1) if watts else None,
+            "energyJoules": round(energy_j, 1) if energy_j is not None else None,
+            "energyWh": round(energy_j / 3600, 4) if energy_j is not None else None,
             "maxMemoryUsedGb": round(max(memory) / 2**30, 1) if memory else None,
             "maxRunnerGb": round(max(runner) / 2**30, 1) if runner else None,
             "minCpuSpeedLimit": min(speeds) if speeds else None,

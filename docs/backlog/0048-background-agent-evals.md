@@ -27,8 +27,9 @@ tense`, and `Repetition`. [Backlog 35](./0035-service-background-review.md)
 ships them, and [backlog 36](./0036-background-findings-view.md) shows
 their findings in Writer.
 [ADR 0010](../adrs/0010-pair-writing-models.md) measured only suggestions,
-questions, and disconnects. [Backlog 56](./0056-story-notes-continuity-test.md)
-tests the story notes and continuity chain, and this story builds on its
+questions, and disconnects. Item 56
+([ADR 0010](../adrs/0010-pair-writing-models.md#story-notes-and-continuity-chaining-2026-11-28))
+tested the story notes and continuity chain, and this story builds on its
 harness and scoring where they apply.
 
 This story measures only those five, so the first agents do not wait on
@@ -72,4 +73,4 @@ tuned against the models and experience current at the time.
 
 ## Prerequisites
 
-* [Test story notes for continuity checking](./0056-story-notes-continuity-test.md)
+None.

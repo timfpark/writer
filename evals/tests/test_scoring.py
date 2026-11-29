@@ -3,8 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from writer_evals.cases import CaseError, Case, Document, Expected, load_cases
-from writer_evals.scoring import overlaps, parse_findings, resolves, score_conversation, score_review
+from writer_evals.cases import CaseError, Case, Document, Expected, ExpectedNote, load_cases
+from writer_evals.scoring import (deduplicate_findings, entry_supported, merge_story_notes,
+                                  overlaps, parse_findings, parse_story_notes, resolves,
+                                  score_conversation, score_review, score_story_notes)
 
 EVALS = Path(__file__).resolve().parent.parent
 
@@ -80,6 +82,73 @@ class ScoringTest(unittest.TestCase):
                                     'Keep "bags" in the sentence because "Mara had left Calloway three springs ago" works.')
         self.assertEqual((scores["quotes"], scores["quotesGrounded"]), (1, 1))
 
+    def test_story_notes_parse_merge_and_score_recall_precision_and_support(self):
+        ch1 = Document("ch1", "One",
+                       "Soren, twenty-four and already stooped from the furnace room, handed her tea.\n"
+                       "Rain rattled against the corrugated iron roof.\n")
+        ch2 = Document("ch2", "Two",
+                       "Soren Halvorsen had just turned thirty-one that October.\n")
+        c = Case(
+            id="c-notes", task="continuity", split="tune", length="manuscript",
+            documents=[ch1, ch2],
+            expected_notes=[
+                ExpectedNote("n1", "character", "Soren Halvorsen", "ch1",
+                             "Soren, twenty-four and already stooped from the furnace room",
+                             terms=[["24", "twenty-four"]], aliases=["Soren"]),
+                ExpectedNote("n2", "character", "Soren Halvorsen", "ch2",
+                             "Soren Halvorsen had just turned thirty-one that October",
+                             terms=[["31", "thirty-one"]], aliases=["Soren"]),
+            ],
+        )
+        entries1, note1 = parse_story_notes('```json\n' + json.dumps({"entries": [
+            {"category": "character", "entity": "Soren", "fact": "24 years old, stooped from furnace room",
+             "quote": "Soren, twenty-four and already stooped from the furnace room"},
+            # Duplicate of same fact within ch1 should be merged away.
+            {"category": "character", "entity": "Soren", "fact": "twenty-four years old, stooped from furnace room",
+             "quote": "Soren, twenty-four and already stooped from the furnace room"},
+            # Unrelated quote: resolves in ch1, but does NOT support the stated fact.
+            {"category": "character", "entity": "Soren", "fact": "Has bright green eyes",
+             "quote": "Rain rattled against the corrugated iron roof."},
+        ]}) + '\n```')
+        self.assertEqual(note1, "")
+        entries2, _ = parse_story_notes(json.dumps({"entries": [
+            {"category": "character", "entity": "Soren Halvorsen", "fact": "Turned 31 in October",
+             "quote": "Soren Halvorsen had just turned thirty-one that October."},
+        ]}))
+        merged = merge_story_notes({"ch1": entries1, "ch2": entries2}, [ch1, ch2])
+        # Duplicate dropped; conflicting ch1 and ch2 ages both preserved under canonical name.
+        self.assertEqual(len(merged), 3)
+        self.assertEqual({m["entity"] for m in merged}, {"Soren Halvorsen"})
+        anc, sup = entry_supported(merged[1], ch1.text)
+        self.assertEqual((anc, sup), (True, False))
+        # Concise numeric fact ("Age 24") is supported when the quote contains "twenty-four".
+        self.assertEqual(entry_supported(
+            {"entity": "Soren", "fact": "Age 24",
+             "quote": "Soren, twenty-four and already stooped from the furnace room"}, ch1.text
+        ), (True, True))
+        # Entity-only overlap without any fact word in the quote is NOT supported.
+        self.assertEqual(entry_supported(
+            {"entity": "Soren", "fact": "Wears a silver watch",
+             "quote": "Soren, twenty-four and already stooped from the furnace room"}, ch1.text
+        ), (True, False))
+
+        scores = score_story_notes(c, merged)
+        self.assertEqual(scores["recall"], 1.0)
+        self.assertAlmostEqual(scores["precision"], 2 / 3, places=3)
+        self.assertEqual((scores["anchored"], scores["supported"]), (3, 2))
+        self.assertEqual(scores["matched"], {"n1": True, "n2": True})
+
+    def test_deduplicate_findings_collapses_same_disconnect_from_both_chapters(self):
+        f1 = {"kind": "disconnect", "text": "Age differs.", "passages": [
+            {"document": "ch1", "quote": "Soren, twenty-four and already stooped from the furnace room"},
+            {"document": "ch3", "quote": "Soren had just turned thirty-one that October"},
+        ]}
+        f2 = {"kind": "disconnect", "text": "Soren's age conflicts.", "passages": [
+            {"document": "ch3", "quote": "Soren had just turned thirty-one that October"},
+            {"document": "ch1", "quote": "Soren, twenty-four and already stooped from the furnace room"},
+        ]}
+        self.assertEqual(len(deduplicate_findings([f1, f2])), 1)
+
 
 class CasesTest(unittest.TestCase):
     def test_committed_cases_load(self):
@@ -110,6 +179,19 @@ class CasesTest(unittest.TestCase):
                 "id": "bad", "task": "review", "split": "tune", "length": "scene", "documents": ["a"],
                 "expected": [{"id": "x", "kind": "suggestion", "passages": ["absent words"]}]}))
             with self.assertRaisesRegex(CaseError, r"bad\.json: expected passage not found"):
+                load_cases(root)
+
+    def test_expected_note_missing_passage_raises_case_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "documents").mkdir()
+            (root / "documents" / "a.md").write_text("# A\n\nSome synthetic text here.\n")
+            (root / "bad-note.json").write_text(json.dumps({
+                "id": "bad-note", "task": "continuity", "split": "tune", "length": "manuscript",
+                "documents": ["a"],
+                "expectedNotes": [{"id": "n1", "category": "character", "entity": "X",
+                                   "document": "a", "passage": "not in file"}]}))
+            with self.assertRaisesRegex(CaseError, r"bad-note\.json: expectedNote 'n1' passage not found"):
                 load_cases(root)
 
 

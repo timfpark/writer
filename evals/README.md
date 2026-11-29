@@ -47,21 +47,23 @@ python3 -m writer_evals list
 python3 -m writer_evals run qwen3.8-27b-q4 gemma4-26b-a4b-q4
 python3 -m writer_evals run muse-glimmer-30b-q8 --task review --split tune
 python3 -m writer_evals run gemma4-31b-mlx --task conversation --split tune --prompt conversation-grounded
+python3 -m writer_evals continuity gemma4-31b-mlx muse-glimmer-30b-mlx
 python3 -m writer_evals pair gemma4-26b-a4b-q4 muse-glimmer-30b-q8 --review-case review-saltworks
 python3 -m writer_evals sustained muse-glimmer-30b-q4 --case review-saltworks --minutes 30
 python3 -m writer_evals judge judge-qwen3.8-flash-next results/2026-11-22-*.json
 python3 -m writer_evals report --split holdout
 ```
 
-| Command     | What it does                                                                                              |
-|-------------|-----------------------------------------------------------------------------------------------------------|
-| `list`      | Lists the configurations in [configs.json](./configs.json), prompts in [prompts/](./prompts/), and cases. |
-| `run`       | Unloads every model, times a load, runs the chosen cases, scores them, and writes one summary per config. |
-| `pair`      | Loads a conversation model and a reviewer together and times conversation replies while reviews run.      |
-| `sustained` | Reviews one case repeatedly, sampling power and thermal state, and battery level when unplugged.          |
-| `judge`     | Scores outputs with a judge configuration that sees no model names, and adds the scores to the summaries. |
-| `rescore`   | Recomputes the automatic scores from raw output after the scoring rules or case expectations change.      |
-| `report`    | Prints the summaries as Markdown tables for ADRs and pull requests (filter with `--split` and `--task`).  |
+| Command      | What it does                                                                                                                     |
+|--------------|----------------------------------------------------------------------------------------------------------------------------------|
+| `list`       | Lists the configurations in [configs.json](./configs.json), prompts in [prompts/](./prompts/), and cases.                        |
+| `run`        | Unloads every model, times a load, runs the chosen cases, scores them, and writes one summary per config.                        |
+| `continuity` | Compares whole-manuscript review against chapter-by-chapter story-notes extraction, continuity checking, and incremental update. |
+| `pair`       | Loads a conversation model and a reviewer together and times conversation replies while reviews run.                             |
+| `sustained`  | Reviews one case repeatedly, sampling power and thermal state, and battery level when unplugged.                                 |
+| `judge`      | Scores outputs with a judge configuration that sees no model names, and adds the scores to the summaries.                        |
+| `rescore`    | Recomputes the automatic scores from raw output after the scoring rules or case expectations change.                             |
+| `report`     | Prints the summaries as Markdown tables for ADRs and pull requests (filter with `--split` and `--task`).                         |
 
 The commands exit 0 on success, 1 when a generation fails, and 2 on a usage
 error, an unknown configuration or case, or a model or runtime that is not
@@ -70,8 +72,8 @@ available, naming what is missing.
 ## Cases
 
 Each case in [cases/](./cases/) is a JSON file naming its task
-(`conversation` or `review`), its `split`, its length (`scene`, `chapter`,
-or `manuscript`), and the documents it reads from
+(`conversation`, `review`, or `continuity`), its `split`, its length
+(`scene`, `chapter`, or `manuscript`), and the documents it reads from
 [cases/documents/](./cases/documents/). Documents are synthetic Markdown, as
 Writer stores it, and are test data rather than documentation.
 
@@ -82,6 +84,12 @@ Writer stores it, and are test data rather than documentation.
   each with a kind (`suggestion`, `question`, or `disconnect`) and the exact
   passages involved, and lists under `expectNone` the kinds that would be
   false alarms in a coherent document.
+* A continuity case spans several chapters, tags each planted disconnect
+  with its `category` (`name`, `age`, `appearance`, `place`, `object`, or
+  `timing`) and `scope` (`within-chapter` or `cross-chapter`), lists
+  expected story-note entries under `expectedNotes` with verbatim passages,
+  and names an `incrementalChapter` to measure re-extracting and rechecking
+  one changed chapter against rebuilding the book's notes.
 
 The loader rejects a case whose passages do not appear in its documents.
 Tune prompts only against `tune` cases. `holdout` cases stay unseen during
@@ -100,6 +108,9 @@ The harness scores what a machine can check:
   quotes a planted passage, and for a disconnect, two of the passages that
   conflict. A case lists every passage involved in a contradiction.
 * False alarms: findings of a kind the case lists in `expectNone`
+* For extracted story notes: recall and precision against `expectedNotes`,
+  the share of entries whose quoted passage appears verbatim in the chapter,
+  and the share whose quoted passage supports the stated fact
 * For conversation, the share of quoted passages that appear in the text
 
 Usefulness needs judgment. A judge model scores each output from 1 to 5 on
@@ -119,8 +130,8 @@ own work in [backlog 55](../docs/backlog/0055-compare-models-in-use.md).
 
 ## Results
 
-`run`, `pair`, and `sustained` write one JSON summary per run to
-[results/](./results/), named by date, configuration, and a short random
+`run`, `continuity`, `pair`, and `sustained` write one JSON summary per run
+to [results/](./results/), named by date, configuration, and a short random
 suffix. Each records the machine, the runtime and its version, the model's
 digest and quantization, the digests of the prompts and cases, and per case
 the timings, memory, power, thermal state, and scores. Summaries carry no

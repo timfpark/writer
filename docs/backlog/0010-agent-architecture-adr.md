@@ -39,9 +39,11 @@ the fifteen Wave 1 background agents, their pause and chapter-settled
 triggers, zero-cost structural quietness gates, living artifacts (story
 notes, timeline, reverse outline, open threads, chapter reader reaction,
 and session recaps) that downstream agents read, global Pause, and OS
-power-state battery policy. [Backlog 56](./0056-story-notes-continuity-test.md)
-measures whether chaining story notes into a continuity check works and
-what it costs. This decision chooses an implementation that meets them.
+power-state battery policy. Item 56
+([ADR 0010](../adrs/0010-pair-writing-models.md#story-notes-and-continuity-chaining-2026-11-28))
+measured whether chaining story notes into a continuity check works and
+what it costs, recording six requirements on how agents chain and update
+living artifacts. This decision chooses an implementation that meets them.
 
 Backlog 60,
 backlog 61, and
@@ -212,4 +214,4 @@ what this ADR decides.
 
 ## Prerequisites
 
-* [Test story notes for continuity checking](./0056-story-notes-continuity-test.md)
+None.

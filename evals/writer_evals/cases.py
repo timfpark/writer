@@ -9,8 +9,12 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 KINDS = ("suggestion", "question", "disconnect")
-TASKS = ("conversation", "review")
+TASKS = ("conversation", "review", "continuity")
+RUN_TASKS = ("conversation", "review")
 SPLITS = ("tune", "holdout")
+NOTE_CATEGORIES = ("character", "place", "object", "timeline")
+CONTRADICTION_CATEGORIES = ("name", "age", "appearance", "place", "object", "timing")
+CONTRADICTION_SCOPES = ("within-chapter", "cross-chapter")
 REQUESTS = {
     "improve": "Give me some ideas about how I can improve this text.",
     "develop": "How can I further develop this text?",
@@ -44,6 +48,20 @@ class Expected:
     kind: str
     passages: List[str]
     note: str = ""
+    category: str = ""
+    scope: str = ""
+
+
+@dataclass
+class ExpectedNote:
+    id: str
+    category: str
+    entity: str
+    document: str
+    passage: str
+    terms: List[List[str]] = field(default_factory=list)
+    aliases: List[str] = field(default_factory=list)
+    note: str = ""
 
 
 @dataclass
@@ -57,6 +75,8 @@ class Case:
     selection: str = ""
     expected: List[Expected] = field(default_factory=list)
     expect_none: List[str] = field(default_factory=list)
+    expected_notes: List[ExpectedNote] = field(default_factory=list)
+    incremental_chapter: str = ""
     note: str = ""
 
     @property
@@ -130,16 +150,65 @@ def load_cases(cases_dir: Path) -> List[Case]:
             for passage in passages:
                 _require(contains(documents, passage), path,
                          f"expected passage not found verbatim: {passage[:60]!r}")
+            category = item.get("category", "")
+            if category:
+                _require(category in CONTRADICTION_CATEGORIES, path,
+                         f"expected '{item.get('id')}' has unknown category {category!r}")
+            scope = item.get("scope", "")
+            if scope:
+                _require(scope in CONTRADICTION_SCOPES, path,
+                         f"expected '{item.get('id')}' has unknown scope {scope!r}")
             expected.append(Expected(id=item.get("id", ""), kind=item["kind"],
-                                     passages=passages, note=item.get("note", "")))
+                                     passages=passages, note=item.get("note", ""),
+                                     category=category, scope=scope))
         expect_none = data.get("expectNone", [])
         _require(all(k in KINDS for k in expect_none), path, "'expectNone' lists unknown kinds")
+        doc_by_id = {d.id: d for d in documents}
+        expected_notes = []
+        seen_notes = set()
+        for item in data.get("expectedNotes", []):
+            nid = item.get("id", "")
+            _require(bool(nid) and nid not in seen_notes, path,
+                     f"expectedNote needs a unique 'id' (got {nid!r})")
+            seen_notes.add(nid)
+            cat = item.get("category")
+            _require(cat in NOTE_CATEGORIES, path,
+                     f"expectedNote '{nid}' category must be one of {', '.join(NOTE_CATEGORIES)}")
+            entity = item.get("entity", "").strip()
+            _require(bool(entity), path, f"expectedNote '{nid}' needs a non-empty 'entity'")
+            doc_id = item.get("document", "")
+            _require(doc_id in doc_by_id, path,
+                     f"expectedNote '{nid}' references unknown document {doc_id!r}")
+            passage = item.get("passage", "")
+            _require(bool(passage) and contains([doc_by_id[doc_id]], passage), path,
+                     f"expectedNote '{nid}' passage not found verbatim in '{doc_id}': {passage[:60]!r}")
+            raw_terms = item.get("terms") or []
+            terms: List[List[str]] = []
+            for group in raw_terms:
+                if isinstance(group, str):
+                    terms.append([group])
+                elif isinstance(group, list) and group and all(isinstance(t, str) and t.strip() for t in group):
+                    terms.append(list(group))
+                else:
+                    _require(False, path, f"expectedNote '{nid}' has invalid term group {group!r}")
+            aliases = list(item.get("aliases") or [])
+            expected_notes.append(ExpectedNote(
+                id=nid, category=cat, entity=entity, document=doc_id, passage=passage,
+                terms=terms, aliases=aliases, note=item.get("note", ""),
+            ))
+        incremental_chapter = data.get("incrementalChapter", "")
+        if incremental_chapter:
+            _require(incremental_chapter in doc_by_id, path,
+                     f"'incrementalChapter' {incremental_chapter!r} is not in documents")
+        elif task == "continuity":
+            incremental_chapter = documents[min(2, len(documents) - 1)].id
         length = data.get("length", "")
         _require(length in ("scene", "chapter", "manuscript"), path,
                  "'length' must be scene, chapter, or manuscript")
         cases.append(Case(id=cid, task=task, split=split, length=length, documents=documents,
                           request=request, selection=selection, expected=expected,
-                          expect_none=list(expect_none), note=data.get("note", "")))
+                          expect_none=list(expect_none), expected_notes=expected_notes,
+                          incremental_chapter=incremental_chapter, note=data.get("note", "")))
     _require(bool(cases), cases_dir, "no cases found")
     return cases
 
