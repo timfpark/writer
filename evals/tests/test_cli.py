@@ -12,8 +12,28 @@ EVALS = Path(__file__).resolve().parent.parent
 
 def scripted(model, messages):
     system = messages[0]["content"]
+    user = messages[1]["content"]
     if "judging" in system:
         return json.dumps({"usefulness": 4, "grounding": 5, "restraint": 3, "rationale": "Fine."})
+    if "living Story Notes" in system:
+        if "bellfoundry-ch1" in user:
+            return json.dumps({"entries": [
+                {"category": "character", "entity": "Soren", "fact": "Twenty-four years old",
+                 "quote": "Soren, twenty-four and already stooped from the furnace room"},
+            ]})
+        if "bellfoundry-ch3" in user:
+            return json.dumps({"entries": [
+                {"category": "character", "entity": "Soren", "fact": "Turned thirty-one in October",
+                 "quote": "Soren had just turned thirty-one that October"},
+            ]})
+        return json.dumps({"entries": []})
+    if "merged Story Notes" in system:
+        if "bellfoundry-ch3" in user:
+            return json.dumps({"findings": [{"kind": "disconnect", "text": "Soren's age conflicts.", "passages": [
+                {"document": "bellfoundry-ch1", "quote": "Soren, twenty-four and already stooped from the furnace room"},
+                {"document": "bellfoundry-ch3", "quote": "Soren had just turned thirty-one that October"},
+            ]}]})
+        return json.dumps({"findings": []})
     if "background" in system:
         return json.dumps({"findings": [{"kind": "suggestion", "text": "Show the fear.", "passages": [
             {"document": "harbor-light", "quote": "Her heart was pounding like a drum."}]}]})
@@ -137,6 +157,30 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.cli("run", "ok", "--case", "conv-harbor-improve",
                                   "--prompt", "missing-variant"), 2)
         self.assertIn("unknown prompt 'missing-variant'", self.errors[-1])
+
+    def test_continuity_command_scores_chain_whole_incremental_and_reports_splits(self):
+        rc = self.cli("continuity", "fake-a", "--case", "continuity-bellfoundry",
+                      "--case", "continuity-observatory")
+        self.assertEqual(rc, 0)
+        [path] = self.results.glob("*.json")
+        result = json.loads(path.read_text())
+        self.assertEqual(result["kind"], "continuity")
+        self.assertNotIn("stooped from the furnace room", path.read_text())
+        bell = next(i for i in result["items"] if i["case"] == "continuity-bellfoundry")
+        self.assertEqual(bell["whole"]["scores"]["planted"]["soren-age"], False)
+        self.assertEqual(bell["chain"]["scores"]["planted"]["soren-age"], True)
+        self.assertEqual(bell["chain"]["storyNotes"]["matched"]["ch1-soren-age"], True)
+        self.assertEqual(bell["chain"]["storyNotes"]["matched"]["ch3-soren-age-31"], True)
+        self.assertEqual(bell["incremental"]["chapter"], "bellfoundry-ch3")
+        self.assertEqual(bell["incremental"]["scores"]["planted"]["soren-age"], True)
+        self.assertTrue((self.raw / result["id"] / "continuity-bellfoundry.json").exists())
+
+        self.assertEqual(self.cli("rescore", str(path)), 0)
+        self.assertEqual(self.cli("report", "--split", "tune", str(path)), 0)
+        self.assertIn("| fake-a | chain ", self.lines[-1])
+        self.assertIn("Rebuild s", self.lines[-1])
+        self.assertEqual(self.cli("report", "--split", "holdout", str(path)), 0)
+        self.assertIn("| fake-a | whole ", self.lines[-1])
 
 
 class ThinkTest(unittest.TestCase):

@@ -33,8 +33,9 @@ writer's first wave. Its cost and battery thresholds rest on
 [ADR 0010](./0010-pair-writing-models.md)'s AC power measurements and will be
 revisited if [backlog 59](../backlog/0059-battery-and-typing-check.md)'s
 unplugged battery and host-browser typing checks diverge materially from
-those estimates. Its continuity chain waits on
-[backlog 56](../backlog/0056-story-notes-continuity-test.md) and its agent
+those estimates. Its continuity chain was validated in
+[ADR 0010](./0010-pair-writing-models.md#story-notes-and-continuity-chaining-2026-11-28)
+(item 56), and its remaining agent
 feasibility waits on
 [backlog 48](../backlog/0048-background-agent-evals.md) for the five
 pause-triggered agents and
@@ -600,10 +601,12 @@ prototype.
 
 ## Revisit triggers
 
-* [Backlog 56](../backlog/0056-story-notes-continuity-test.md) finds that
-  story-notes-chained continuity checks still miss contradictions or raise
-  too many false alarms on local models: defer `Continuity check` behind
-  cloud fallback or stronger local models.
+* Follow-up prompt tuning in
+  [backlog 49](../backlog/0049-story-notes-continuity.md) (after
+  [ADR 0010](./0010-pair-writing-models.md#story-notes-and-continuity-chaining-2026-11-28)'s
+  baseline chain check) fails to hold false alarms low enough on local
+  models: defer `Continuity check` behind cloud fallback or stronger local
+  models.
 * [Backlog 48](../backlog/0048-background-agent-evals.md) or
   [backlog 63](../backlog/0063-remaining-background-agent-evals.md) finds a shipping
   agent unreliable or noisy on synthetic technical nonfiction: defer that

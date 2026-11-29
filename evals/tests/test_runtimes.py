@@ -122,3 +122,17 @@ class BatteryReadingTest(unittest.TestCase):
         self.assertEqual(monitor.battery_charge(self.IOREG), {"mAh": 5980, "mV": 12650})
         used = battery_used_wh({"chargeStart": {"mAh": 6000, "mV": 12700}, "chargeEnd": {"mAh": 5000, "mV": 12300}})
         self.assertAlmostEqual(used, 12.5)
+
+    def test_sampler_integrates_energy_trapezoidally(self):
+        from writer_evals import monitor
+
+        samples = iter([
+            {"t": 0.0, "watts": 40.0, "memoryUsed": None, "runner": None},
+            {"t": 10.0, "watts": 60.0, "memoryUsed": None, "runner": None},
+        ])
+        sampler = monitor.Sampler(interval_s=60.0, reader=lambda: next(samples))
+        with sampler:
+            pass
+        summary = sampler.summary()
+        self.assertEqual(summary["energyJoules"], 500.0)
+        self.assertAlmostEqual(summary["energyWh"], 500.0 / 3600, places=4)

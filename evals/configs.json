@@ -16,6 +16,20 @@
       "options": {
         "num_predict": 4000
       }
+    },
+    "story-notes": {
+      "prompt": "story-notes",
+      "think": "lowest",
+      "options": {
+        "num_predict": 4000
+      }
+    },
+    "continuity": {
+      "prompt": "continuity",
+      "think": "lowest",
+      "options": {
+        "num_predict": 4000
+      }
     }
   },
   "configs": [

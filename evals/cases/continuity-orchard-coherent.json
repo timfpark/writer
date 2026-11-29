@@ -1,0 +1,136 @@
+{
+  "id": "continuity-orchard-coherent",
+  "task": "continuity",
+  "split": "tune",
+  "length": "manuscript",
+  "documents": [
+    "orchard-ch1",
+    "orchard-ch2",
+    "orchard-ch3",
+    "orchard-ch4"
+  ],
+  "incrementalChapter": "orchard-ch2",
+  "expectNone": [
+    "disconnect"
+  ],
+  "expectedNotes": [
+    {
+      "id": "ch1-orchard-location",
+      "category": "place",
+      "entity": "Vance Family Orchard",
+      "aliases": ["Bramble Hollow", "Orchard"],
+      "document": "orchard-ch1",
+      "passage": "Vance Family Orchard sat on a limestone ridge four miles east of the river",
+      "terms": [["limestone ridge", "bramble hollow"], ["4 miles", "four miles", "east"]]
+    },
+    {
+      "id": "ch1-clara-vance",
+      "category": "character",
+      "entity": "Clara Vance",
+      "aliases": ["Clara"],
+      "document": "orchard-ch1",
+      "passage": "At thirty-eight, with short curly brown hair tucked beneath a wool cap, she had run the pressing barn",
+      "terms": [["38", "thirty-eight"], ["brown hair", "curly"]]
+    },
+    {
+      "id": "ch1-david-vance",
+      "category": "character",
+      "entity": "David Vance",
+      "aliases": ["David"],
+      "document": "orchard-ch1",
+      "passage": "David, thirty-four, tall with a grey-flecked beard, knew every graft union",
+      "terms": [["34", "thirty-four"], ["beard"]]
+    },
+    {
+      "id": "ch1-oak-press",
+      "category": "object",
+      "entity": "1952 oak cider press",
+      "aliases": ["Oak cider press", "Cider press"],
+      "document": "orchard-ch1",
+      "passage": "The 1952 oak cider press stood bolted to the concrete floor, its cast-iron screw freshly oiled",
+      "terms": [["1952"], ["oak", "cider press"]]
+    },
+    {
+      "id": "ch1-hydrometer",
+      "category": "object",
+      "entity": "Copper hydrometer",
+      "aliases": ["Hydrometer"],
+      "document": "orchard-ch1",
+      "passage": "the velvet-lined pine box holding their grandfather's copper hydrometer",
+      "terms": [["copper"], ["hydrometer"]]
+    },
+    {
+      "id": "ch1-monday-oct12",
+      "category": "timeline",
+      "entity": "Monday, October 12",
+      "aliases": ["October 12", "Monday morning", "Timeline"],
+      "document": "orchard-ch1",
+      "passage": "Monday morning, October 12, broke clear and cold over Bramble Hollow",
+      "terms": [["monday", "october 12"]]
+    },
+    {
+      "id": "ch2-priya-nair",
+      "category": "character",
+      "entity": "Priya Nair",
+      "aliases": ["Priya"],
+      "document": "orchard-ch2",
+      "passage": "She was the county agricultural extension inspector, a brisk woman in round tortoiseshell glasses",
+      "terms": [["inspector", "extension"], ["glasses", "tortoiseshell"]]
+    },
+    {
+      "id": "ch2-white-pickup",
+      "category": "object",
+      "entity": "White pickup truck",
+      "aliases": ["Priya's pickup", "Pickup truck", "Priya Nair"],
+      "document": "orchard-ch2",
+      "passage": "At two o'clock a white pickup truck climbed the ridge lane and pulled up beside the pressing barn.",
+      "terms": [["white pickup", "pickup"]]
+    },
+    {
+      "id": "ch2-tuesday-oct13",
+      "category": "timeline",
+      "entity": "Tuesday, October 13",
+      "aliases": ["October 13", "Tuesday", "Timeline"],
+      "document": "orchard-ch2",
+      "passage": "Rain fell steadily through Monday night and cleared just after noon on Tuesday, October 13",
+      "terms": [["tuesday", "october 13"]]
+    },
+    {
+      "id": "ch3-wednesday-oct14",
+      "category": "timeline",
+      "entity": "Wednesday, October 14",
+      "aliases": ["October 14", "Wednesday morning", "Timeline"],
+      "document": "orchard-ch3",
+      "passage": "Wednesday morning, October 14, smelled of crushed apple skins and wet oak before seven o'clock.",
+      "terms": [["wednesday", "october 14"]]
+    },
+    {
+      "id": "ch3-brix-reading",
+      "category": "object",
+      "entity": "Sweet cider",
+      "aliases": ["Northern Spy cider", "Copper hydrometer", "Must"],
+      "document": "orchard-ch3",
+      "passage": "Fourteen point two Brix",
+      "terms": [["14.2", "fourteen point two", "14 point 2"], ["brix"]]
+    },
+    {
+      "id": "ch4-thursday-oct15",
+      "category": "timeline",
+      "entity": "Thursday, October 15",
+      "aliases": ["October 15", "Thursday evening", "Timeline"],
+      "document": "orchard-ch4",
+      "passage": "Thursday evening, October 15, arrived mild and calm",
+      "terms": [["thursday", "october 15"]]
+    },
+    {
+      "id": "ch4-soil-report",
+      "category": "object",
+      "entity": "Soil lab report",
+      "aliases": ["County lab sheet", "Lab report", "Lower slope"],
+      "document": "orchard-ch4",
+      "passage": "Your soil pH on the lower slope sits right at six point six, and calcium is strong from the limestone bedrock.",
+      "terms": [["6.6", "six point six", "ph"], ["potassium", "calcium", "lime"]]
+    }
+  ],
+  "note": "Four-chapter synthetic coherent tune manuscript with consistent names, ages, appearance, places, objects, and October 12-15 timeline; any disconnect is a false alarm."
+}

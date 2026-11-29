@@ -14,6 +14,69 @@ from .scoring import parse_findings
 CRITERIA = ("usefulness", "grounding", "restraint")
 
 
+def _rescore_continuity_item(case: Case, item: dict, raw_data: dict) -> int:
+    from .cases import contains
+    from .scoring import (deduplicate_findings, merge_story_notes, parse_findings, parse_story_notes,
+                          score_findings_list, score_review, score_story_notes)
+
+    count = 0
+    if "whole" in item and isinstance(raw_data.get("whole"), dict) and "error" not in item["whole"]:
+        item["whole"]["scores"] = score_review(case, raw_data["whole"]["text"])
+        count += 1
+    if "chain" in item and isinstance(raw_data.get("chain"), dict):
+        raw_chain = raw_data["chain"]
+        chapter_entries = {}
+        valid_ext = 0
+        for doc in case.documents:
+            rec = (raw_chain.get("extract") or {}).get(doc.id)
+            if rec and "text" in rec:
+                entries, _ = parse_story_notes(rec["text"])
+                if entries is not None:
+                    valid_ext += 1
+                    chapter_entries[doc.id] = entries
+                else:
+                    chapter_entries[doc.id] = []
+            else:
+                chapter_entries[doc.id] = []
+        merged = merge_story_notes(chapter_entries, case.documents)
+        item["chain"]["storyNotes"] = score_story_notes(case, merged, valid_ext, len(case.documents))
+        all_findings = []
+        valid_chk = 0
+        any_stray = False
+        for doc in case.documents:
+            rec = (raw_chain.get("check") or {}).get(doc.id)
+            if rec and "text" in rec:
+                findings, note = parse_findings(rec["text"])
+                if findings is not None:
+                    valid_chk += 1
+                    any_stray = any_stray or bool(note)
+                    all_findings.extend(findings)
+        deduped = deduplicate_findings(all_findings)
+        chain_scores = score_findings_list(case, deduped, stray_text=any_stray)
+        chain_scores["validChapters"] = valid_chk
+        chain_scores["totalChapters"] = len(case.documents)
+        chain_scores["rawFindingsBeforeDedup"] = len(all_findings)
+        item["chain"]["scores"] = chain_scores
+        count += 1
+    if "incremental" in item and isinstance(raw_data.get("incremental"), dict):
+        inc_raw = raw_data["incremental"]
+        chap_id = item["incremental"].get("chapter", case.incremental_chapter)
+        inc_doc = next((d for d in case.documents if d.id == chap_id), None)
+        chk_rec = inc_raw.get("check") or {}
+        if inc_doc is not None and "text" in chk_rec:
+            parsed_f, f_note = parse_findings(chk_rec["text"])
+            targets = [e for e in case.expected if any(contains([inc_doc], p) for p in e.passages)]
+            if parsed_f is not None:
+                item["incremental"]["scores"] = score_findings_list(
+                    case, deduplicate_findings(parsed_f), stray_text=bool(f_note), expected_subset=targets
+                )
+            else:
+                item["incremental"]["scores"] = {"valid": False, "findings": 0,
+                                                 "planted": {e.id: False for e in targets}}
+            count += 1
+    return count
+
+
 def rescore(env: Environment, paths: List[Path], cases: Dict[str, Case]) -> int:
     """Recompute automatic scores from raw output, after the scoring rules change."""
     from .scoring import score_conversation, score_review
@@ -26,9 +89,13 @@ def rescore(env: Environment, paths: List[Path], cases: Dict[str, Case]) -> int:
             raw = env.raw_dir / result["id"] / f"{item.get('case')}.json"
             if case is None or "error" in item or not raw.exists():
                 continue
-            text = json.loads(raw.read_text(encoding="utf-8"))["text"]
-            item["scores"] = score_review(case, text) if case.task == "review" else score_conversation(case, text)
-            count += 1
+            raw_data = json.loads(raw.read_text(encoding="utf-8"))
+            if result.get("kind") == "continuity":
+                count += _rescore_continuity_item(case, item, raw_data)
+            else:
+                text = raw_data["text"]
+                item["scores"] = score_review(case, text) if case.task == "review" else score_conversation(case, text)
+                count += 1
         result.setdefault("cases", {})["scoredWith"] = env.cases_digest
         path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return count

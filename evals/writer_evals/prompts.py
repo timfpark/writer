@@ -41,6 +41,55 @@ REVIEW_SCHEMA = {
     "required": ["findings"],
 }
 
+STORY_NOTES_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "entries": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "category": {"type": "string", "enum": ["character", "place", "object", "timeline"]},
+                    "entity": {"type": "string"},
+                    "fact": {"type": "string"},
+                    "quote": {"type": "string"},
+                },
+                "required": ["category", "entity", "fact", "quote"],
+            },
+        },
+    },
+    "required": ["entries"],
+}
+
+CONTINUITY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["disconnect"]},
+                    "text": {"type": "string"},
+                    "passages": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "document": {"type": "string"},
+                                "quote": {"type": "string"},
+                            },
+                            "required": ["document", "quote"],
+                        },
+                    },
+                },
+                "required": ["kind", "text", "passages"],
+            },
+        },
+    },
+    "required": ["findings"],
+}
+
 JUDGE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -89,7 +138,8 @@ def load_template(path: Path) -> Template:
 
 def load_templates(folder: Path) -> Dict[str, Template]:
     templates = {p.stem: load_template(p) for p in sorted(folder.glob("*.txt"))}
-    for required in ("conversation", "review", "judge-conversation", "judge-review"):
+    for required in ("conversation", "review", "story-notes", "continuity",
+                     "judge-conversation", "judge-review"):
         if required not in templates:
             raise PromptError(f"{folder}: missing {required}.txt")
     return templates
@@ -100,6 +150,52 @@ def render_documents(documents: List[Document]) -> str:
         f'<document id="{d.id}" title="{d.title}">\n{d.text.strip()}\n</document>'
         for d in documents
     )
+
+
+def render_story_notes(entries: List[dict]) -> str:
+    """Format merged story-note entries by category and entity with provenance."""
+    if not entries:
+        return "(no story notes extracted)"
+    headings = {
+        "character": "Characters",
+        "place": "Places",
+        "object": "Objects",
+        "timeline": "Timeline",
+    }
+    by_cat: Dict[str, Dict[str, List[dict]]] = {}
+    for entry in entries:
+        cat = entry["category"]
+        entity = entry["entity"]
+        by_cat.setdefault(cat, {}).setdefault(entity, []).append(entry)
+    blocks: List[str] = []
+    for cat in ("character", "place", "object", "timeline"):
+        entities = by_cat.get(cat)
+        if not entities:
+            continue
+        lines = [f"## {headings[cat]}"]
+        for entity, items in entities.items():
+            lines.append(f"### {entity}")
+            for item in items:
+                lines.append(
+                    f'- [{item["document"]}] {item["fact"]} (quote: "{item["quote"]}")'
+                )
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def chapter_values(document: Document) -> Dict[str, str]:
+    return {
+        "document": render_documents([document]),
+        "document_id": document.id,
+        "document_title": document.title,
+    }
+
+
+def continuity_values(document: Document, entries: List[dict]) -> Dict[str, str]:
+    values = chapter_values(document)
+    other_chapters = [e for e in entries if e.get("document") != document.id]
+    values["story_notes"] = render_story_notes(other_chapters)
+    return values
 
 
 def case_values(case: Case) -> Dict[str, str]:

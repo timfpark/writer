@@ -61,6 +61,7 @@ Run from `evals/`:
 python3 -m unittest discover --start-directory tests --top-level-directory .
 python3 -m writer_evals list
 python3 -m writer_evals run <config>... [--case <id>] [--task review] [--split tune]
+python3 -m writer_evals continuity <config>... [--case <id>] [--split tune]
 python3 -m writer_evals report
 ```
 
