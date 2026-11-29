@@ -29,8 +29,8 @@ import {
 } from "./markdown";
 import {
   docPosToTextOffset,
-  findQuoteRange,
   focusFindingRangeInEditor,
+  hasExactQuoteInDoc,
   highlightQuoteInEditor,
   readPassagesFromEditor,
   resolveFindingAnchorInEditor,
@@ -383,7 +383,7 @@ export default function DocumentEditor({
         };
       },
       hasExactQuote: (quote) =>
-        !editor.isDestroyed && findQuoteRange(editor.state.doc, quote) !== null,
+        !editor.isDestroyed && hasExactQuoteInDoc(editor.state.doc, quote),
       highlightQuote: (quote) => highlightQuoteInEditor(editor, quote),
       setSelectionIgnored: (ignored) =>
         setSelectionIgnoredInEditor(editor, ignored),

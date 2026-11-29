@@ -485,8 +485,12 @@ export function AssistantPane({
         <p className={styles.stoppedNote}>Stopped before the reply started.</p>
       );
     }
+    // Defer exact-quote matching until streaming ends so rapid token updates
+    // never scan a large manuscript while the writer is typing.
     const canLinkQuotes =
-      openDocumentId !== null && activeThread?.documentId === openDocumentId;
+      !message.streaming &&
+      openDocumentId !== null &&
+      activeThread?.documentId === openDocumentId;
     // Depend on editorSummary?.version via render so quote links downgrade to
     // plain text once a passage is edited.
     void editorSummary?.version;

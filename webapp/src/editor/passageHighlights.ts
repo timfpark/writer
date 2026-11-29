@@ -54,6 +54,26 @@ const isNonProse = (name: string) =>
 const isSceneBreak = (name: string) =>
   name === "heading" || name === "horizontalRule";
 
+const quoteCache = new WeakMap<
+  ProseMirrorNode,
+  { fullText: string; matches: Map<string, boolean> }
+>();
+
+function cachedDocText(doc: ProseMirrorNode): {
+  fullText: string;
+  matches: Map<string, boolean>;
+} {
+  let entry = quoteCache.get(doc);
+  if (!entry) {
+    entry = {
+      fullText: doc.textBetween(0, doc.content.size, "\n"),
+      matches: new Map(),
+    };
+    quoteCache.set(doc, entry);
+  }
+  return entry;
+}
+
 // Finds the exact ProseMirror position range of `quote` inside `doc`'s
 // rendered text, spanning inline formatting such as emphasis or links.
 export function findQuoteRange(
@@ -62,10 +82,29 @@ export function findQuoteRange(
 ): { from: number; to: number } | null {
   const needle = quote.trim();
   if (!needle) return null;
-  const fullText = doc.textBetween(0, doc.content.size, "\n");
+  const { fullText } = cachedDocText(doc);
   const start = fullText.indexOf(needle);
   if (start === -1) return null;
   return utf16RangeInBlockToDocRange(doc, 0, start, start + needle.length);
+}
+
+// Checks whether `quote` appears verbatim in `doc`, caching per immutable
+// ProseMirror document so repeated renders never rescan a large manuscript.
+export function hasExactQuoteInDoc(
+  doc: ProseMirrorNode,
+  quote: string,
+): boolean {
+  const needle = quote.trim();
+  if (!needle) return false;
+  const entry = cachedDocText(doc);
+  const cached = entry.matches.get(needle);
+  if (cached !== undefined) return cached;
+  const start = entry.fullText.indexOf(needle);
+  const matched =
+    start !== -1 &&
+    utf16RangeInBlockToDocRange(doc, 0, start, start + needle.length) !== null;
+  entry.matches.set(needle, matched);
+  return matched;
 }
 
 // Approximate character offset in plain text corresponding to a ProseMirror
