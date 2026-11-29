@@ -104,7 +104,25 @@ args = sys.argv[1:]
 model = args[args.index("--model") + 1]
 prompt = args[-1]
 with open({str(log)!r}, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps({{"model": model, "args": args, "cwd": os.getcwd()}}) + "\\n")
+    fh.write(
+        json.dumps(
+            {{
+                "model": model,
+                "args": args,
+                "cwd": os.getcwd(),
+                "env": {{
+                    k: os.environ.get(k)
+                    for k in (
+                        "COPILOT_ALLOW_ALL",
+                        "GH_TOKEN",
+                        "GITHUB_TOKEN",
+                        "COPILOT_GITHUB_TOKEN",
+                    )
+                }},
+            }}
+        )
+        + "\\n"
+    )
 
 def run_git(cmd, cwd=None):
     subprocess.run(["git", *cmd], cwd=cwd, check=True)
@@ -189,7 +207,14 @@ else:
 
     def test_full_workflow_uses_expected_models_service_manifest_and_pushes(self):
         copilot_log = self.add_copilot_stub(advance_main=True)
-        res = self.run_script("docs/backlog/0099-demo-story.md")
+        res = self.run_script(
+            "docs/backlog/0099-demo-story.md",
+            env_override={
+                "GH_TOKEN": "synthetic-repo-token",
+                "GITHUB_TOKEN": "synthetic-github-token",
+                "COPILOT_GITHUB_TOKEN": "synthetic-copilot-token",
+            },
+        )
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
         wt_path = self.base / "writer-0099-demo-story"
@@ -204,6 +229,13 @@ else:
             [c["model"] for c in calls],
             ["gemini-4-neon", "claude-opus-5.5", "gemini-4-neon", "gemini-4-neon"],
         )
+        for call in calls:
+            self.assertEqual(call["env"]["COPILOT_ALLOW_ALL"], "true")
+            self.assertIsNone(call["env"]["GH_TOKEN"])
+            self.assertIsNone(call["env"]["GITHUB_TOKEN"])
+            self.assertEqual(
+                call["env"]["COPILOT_GITHUB_TOKEN"], "synthetic-copilot-token"
+            )
         self.assertIn("--no-ask-user", calls[3]["args"])
         self.assertIn("--trust-folder", calls[3]["args"])
         self.assertIn("-p", calls[3]["args"])
