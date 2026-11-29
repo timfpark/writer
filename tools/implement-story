@@ -128,7 +128,13 @@ fi
 run_copilot() {
   local model=$1 prompt=$2
   shift 2
-  copilot --model "$model" --reasoning-effort high --context long_context \
+  # Unset GH_TOKEN and GITHUB_TOKEN so a repo-scoped PAT without Copilot
+  # Requests does not shadow cached Copilot CLI OAuth credentials (an explicit
+  # COPILOT_GITHUB_TOKEN still passes through). COPILOT_ALLOW_ALL=true trusts
+  # the new worktree folder without prompting in interactive (-i) sessions,
+  # where --trust-folder is disallowed.
+  env -u GH_TOKEN -u GITHUB_TOKEN COPILOT_ALLOW_ALL=true \
+    copilot --model "$model" --reasoning-effort high --context long_context \
     --allow-all "$@" "$prompt"
 }
 
