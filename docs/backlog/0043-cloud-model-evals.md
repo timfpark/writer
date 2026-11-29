@@ -33,7 +33,7 @@ model and how writers consent; it cites these results.
 show what local models give up.
 
 Cloud models are deployed in Azure AI Foundry and reached through the local
-proxy that [backlog 44](./0044-cloud-model-proxy-adr.md) chooses and
+proxy that [ADR 0013](../adrs/0013-cloud-model-proxy.md) chooses and
 [backlog 45](./0045-cloud-model-proxy.md) runs with a first set of models. The
 harness calls the proxy and never holds Azure credentials.
 

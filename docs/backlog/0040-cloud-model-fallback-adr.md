@@ -51,7 +51,7 @@ network dependency to the service the
 * Set targets for cloud cost and latency, and how the service stays within
   them.
 * Decide how the service reaches cloud models through the
-  [proxy ADR](./0044-cloud-model-proxy-adr.md)'s local proxy, so the
+  [cloud model proxy ADR](../adrs/0013-cloud-model-proxy.md)'s local proxy, so the
   service never holds cloud credentials, and how it behaves when the proxy
   is not running. Confirm `tools/check` needs no credentials or network
   access to model providers.

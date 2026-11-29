@@ -1,0 +1,493 @@
+---
+title: "ADR 0013: Local proxy for cloud models in Azure AI Foundry"
+description: Chooses LiteLLM Proxy running on host loopback with keyless Microsoft Entra ID authentication, a local JSONL spend ledger with per-run and per-period caps, no-prose logging, Bicep and Azure CLI provisioning, and a planned proxy/ developer subsystem while keeping Ollama direct
+author: Tim Park
+ms.date: 2026-11-29
+ms.topic: reference
+status: Accepted
+subsystems:
+  - repository
+  - evals
+  - service
+keywords:
+  - adr
+  - proxy
+  - litellm
+  - azure ai foundry
+  - entra id
+  - cost caps
+estimated_reading_time: 14
+---
+
+## Status
+
+Accepted on 2026-11-29.
+
+This record amends [ADR 0001](./0001-monorepo-structure.md) by reserving a
+planned top-level developer subsystem, `proxy/`, to be created with its first
+deliverable in [backlog 45](../backlog/0045-cloud-model-proxy.md). It does
+not add cloud models to Writer's shipped pair writer; local models on Ollama
+remain the default under [ADR 0010](./0010-pair-writing-models.md), and any
+cloud fallback for writers waits on
+[backlog 40](../backlog/0040-cloud-model-fallback-adr.md).
+
+## Decision summary
+
+* Run LiteLLM Proxy (`litellm[proxy]` with `azure-identity`), pinned via
+  `uv.lock` through `https://packagefeedproxy.microsoft.io/pypi/simple/`, as
+  the single local proxy for cloud models hosted in Azure AI Foundry.
+* Authenticate the proxy to Foundry without API keys using Microsoft Entra
+  ID through the host's Azure CLI login (`az login`) and
+  `DefaultAzureCredential` (`enable_azure_ad_token_refresh: true`), with
+  `disableLocalAuth: true` on the Foundry resource and the `Foundry User`
+  and `Cognitive Services OpenAI User` roles. Protect the local proxy itself
+  with a host-local, never-committed `LITELLM_MASTER_KEY` stored in an
+  ignored `.local/proxy/.env` file (placeholders only in `proxy/.env.example`).
+* Expose both OpenAI-compatible Chat Completions (`/v1/chat/completions`)
+  and the Responses API (`/v1/responses`) with SSE streaming, token counts,
+  `usage.cost` injected into the final stream chunk
+  (`include_cost_in_streaming_usage: true`), and `x-litellm-response-cost`
+  on non-streaming replies. Map stable Writer model aliases in committed
+  `proxy/config.yaml` with explicit per-token pricing in `model_info`:
+  `azure/<deployment>` with `api_version: v1` against Foundry's `/openai/v1`
+  endpoint for OpenAI, DeepSeek, Mistral, xAI, and Meta deployments, and
+  `azure_ai/<deployment>` against Foundry's `/anthropic` endpoint for Claude
+  deployments.
+* Keep the proxy cloud-only. Both `evals/` and `service/` continue calling
+  local Ollama directly at `OLLAMA_HOST` as ADR 0010 specifies, preserving
+  offline local writing and Ollama-specific timing, memory, and thinking
+  endpoints.
+* Run the proxy on the host bound strictly to `127.0.0.1:4100` (overridable
+  via `WRITER_PROXY_PORT`), started and stopped explicitly in the foreground.
+  Reach it from the development container at
+  `http://host.docker.internal:4100` via `WRITER_PROXY_URL`, so the
+  container never needs Azure CLI or cloud credentials.
+* Record per-call metadata (timestamp, alias, deployment, run identifier,
+  token counts, latency, USD cost, status) in an ignored local append-only
+  ledger (`.local/proxy/usage.jsonl`) and enforce per-run
+  (`X-Writer-Run-Id`) and persisted rolling per-period USD spending caps via
+  a small LiteLLM `CustomLogger` hook without PostgreSQL or Prisma. Reject
+  over-cap requests with HTTP 429 before calling Foundry, and disable
+  prompt and completion logging (`turn_off_message_logging: true`,
+  `set_verbose: false`, `disable_spend_logs: true`,
+  `disable_error_logs: true`).
+* Place the proxy's configuration, `uv` project, budget/audit callback, and
+  Azure provisioning templates in a planned top-level developer subsystem,
+  `proxy/`, created with backlog 45. Provision Foundry resources and
+  deployments with committed Bicep templates and a non-interactive Azure CLI
+  wrapper targeting `eastus2`, preferring `DataZoneStandard` where available
+  and using `GlobalStandard` where a model requires it.
+* Keep `tools/check` independent of the proxy, Azure credentials, and
+  network access by testing `evals/`, `proxy/`, and any later `service/`
+  cloud client against fake HTTP endpoints and synthetic canary strings.
+
+## Context
+
+[ADR 0010](./0010-pair-writing-models.md) runs Writer's pair writer on local
+models served by Ollama at `OLLAMA_HOST`. Several planned stories now need
+cloud models hosted in Azure AI Foundry:
+[backlog 48](../backlog/0048-background-agent-evals.md) and
+[backlog 63](../backlog/0063-remaining-background-agent-evals.md) use a
+frontier cloud model as a ceiling for local background agents,
+[backlog 43](../backlog/0043-cloud-model-evals.md) measures inexpensive and
+frontier cloud models beside local ones for quality, latency, and price, and
+[backlog 40](../backlog/0040-cloud-model-fallback-adr.md) may later let
+writers opt into a cloud fallback.
+
+A single Foundry resource (`Microsoft.CognitiveServices/accounts`,
+`kind: AIServices`) hosts models from multiple providers (OpenAI, Anthropic,
+DeepSeek, Mistral, xAI, Meta) and supports keyless Microsoft Entra ID
+authentication. However, its endpoints are not uniform: OpenAI and most
+partner models answer `/openai/v1/chat/completions` (and OpenAI models also
+answer `/openai/v1/responses`), whereas Anthropic Claude models answer
+`/anthropic/v1/messages`. Letting each client call Foundry directly would
+spread authentication, multi-endpoint translation, pricing, and spend limits
+across `evals/` and `service/`, and would force Azure credentials into the
+development container.
+
+[ADR 0001](./0001-monorepo-structure.md) requires that no credential enters
+the repository or container image, that Python packages install only through
+`https://packagefeedproxy.microsoft.io/pypi/simple/` with `uv` and a
+committed lockfile, and that a new subsystem follows its checklist.
+[ADR 0004](./0004-api-conventions.md) keeps manuscript text out of logs.
+
+## Decision drivers
+
+* Single credential boundary: neither `evals/`, `service/`, nor the
+  development container holds Azure credentials or talks to Foundry directly
+* Keyless upstream authentication through Microsoft Entra ID, with static
+  Foundry API keys disabled at the Azure control plane
+* Uniform OpenAI-compatible client surface across Foundry's multi-provider
+  catalog, including streaming, token counts, and both Chat Completions and
+  the Responses API
+* Per-call token, latency, and USD cost accounting with hard per-run and
+  per-period spending caps that survive restarts without running a database
+  server
+* Zero prompt or completion prose in proxy logs, error records, or ledgers
+* Installable through the organization's PyPI proxy with pinned lockfiles,
+  explicit supply-chain controls, and offline `tools/check` validation
+* Clear separation from local Ollama so offline local writing stays fast and
+  independent
+
+## Considered options
+
+| Option                                   | Proxy dependencies and install path                             | Keyless Entra ID (`az login`)                           | Multi-provider Foundry APIs (`/openai/v1` + `/anthropic`) | Streaming + cost accounting                                  | Per-run and per-period USD caps                             | No-prose logging                                           | Maintenance and risk                                                                    |
+|------------------------------------------|-----------------------------------------------------------------|---------------------------------------------------------|-----------------------------------------------------------|--------------------------------------------------------------|-------------------------------------------------------------|------------------------------------------------------------|-----------------------------------------------------------------------------------------|
+| LiteLLM Proxy (chosen)                   | `uv` + `uv.lock` via Microsoft PyPI proxy (118 Python packages) | Built-in via `azure-identity` + token refresh flag      | Native (`azure/` on `/openai/v1`, `azure_ai/` on Claude)  | Built-in SSE + `usage.cost` injection + cost response header | Thin `CustomLogger` hook + local JSONL ledger (no Postgres) | `turn_off_message_logging: true` + disabled spend/error DB | Low provider-maintenance cost; large dependency tree requires strict pinning and audits |
+| Envoy AI Gateway / Agent Router (`aigw`) | Standalone Go/Envoy binary or Docker image outside repo stack   | Uses Entra client credentials (App Registration secret) | Strong OpenAI/Anthropic routing                           | Streaming + token metrics; no built-in USD response header   | Token rate limits locally; USD budgets require hosted Azure | Configurable Envoy access logs                             | Adds Go/Envoy or Docker runtime; lacks keyless `az login` and local USD spend ledger    |
+| Small custom proxy written for Writer    | Python stdlib (0 deps) or Rust crate in `service/`              | Direct via `az account get-access-token`                | Must hand-build `/anthropic/v1/messages` SSE translation  | Full control over headers, ledger, and SSE parsing           | Native atomic JSONL ledger and caps                         | Guaranteed by construction                                 | Lowest supply-chain surface, but must track Foundry and provider wire changes by hand   |
+| Direct Foundry calls from each client    | None beyond per-client Azure SDKs                               | Each client and devcontainer needs Azure auth           | Duplicated across Python (`evals/`) and Rust (`service/`) | Duplicated across clients                                    | No central enforcement point across runs or tools           | Must be enforced separately in every client                | Breaks the credential boundary and duplicates routing, pricing, and caps                |
+
+### LiteLLM Proxy
+
+LiteLLM Proxy is an established OpenAI-compatible gateway with first-class
+Azure AI Foundry support, native streaming cost injection, and a hook API
+(`CustomLogger`) that enforces custom pre-call budgets and post-call logging
+without provisioning PostgreSQL or Prisma.
+
+Its main liability is supply-chain and dependency surface. Installing
+`litellm[proxy]` and `azure-identity` pulls 118 Python packages. LiteLLM
+also had two major 2026 security incidents: an unauthenticated RCE chain on
+MCP endpoints (CVE-2026-42271, added to CISA KEV in June 2026 and fixed in
+1.83.7) and the October 21, 2026 `litellm 1.107.0` PyPI and container
+supply-chain compromise, which used Python startup hooks to steal developer
+and cloud credentials. Because the proxy holds access to Azure tokens on the
+maintainer's host, adopting LiteLLM requires strict operational controls:
+
+* Pin exact versions and hashes in a committed `proxy/uv.lock` (starting at
+  `litellm>=1.110.2`, `starlette>=1.10.0`), installed strictly through
+  `https://packagefeedproxy.microsoft.io/pypi/simple/` into an isolated
+  `proxy/.venv/` rather than a global Python environment.
+* Require GitHub's dependency review action and Dependabot alerts on
+  `proxy/uv.lock`, and review LiteLLM upgrades carefully rather than
+  floating versions.
+* Bind strictly to `127.0.0.1`, require a locally generated
+  `LITELLM_MASTER_KEY`, disable database, UI, and MCP routes, and keep the
+  proxy stopped when not running cloud evaluations.
+
+### Envoy AI Gateway / Agent Router (`aigw`)
+
+Envoy AI Gateway (renamed Agent Router) provides a standalone `aigw` CLI
+backed by Envoy. It handles streaming and multi-provider routing cleanly,
+but its Azure OpenAI Entra ID integration is documented around OAuth 2.0
+client-credentials flows (requiring an Entra App Registration and client
+secret) rather than keyless host `az login`. Local standalone `aigw` also
+lacks built-in USD per-run and per-period spending caps and response-cost
+headers (those live in Azure's hosted AI Gateway product), and it adds a Go
+and Envoy or Docker runtime dependency outside Writer's Rust, Node.js, and
+Python baseline.
+
+### Small custom proxy written for Writer
+
+A small proxy in Python's standard library (zero dependencies) or as a Rust
+binary crate in `service/` (`axum`, `tokio`, `reqwest`) would minimize
+supply-chain risk and give complete control over Entra ID tokens, JSONL
+ledgers, and no-prose logging. However, it would make Writer maintain
+streaming SSE translation between OpenAI Chat Completions and Foundry's
+Anthropic `/anthropic/v1/messages` API, reasoning-token and cached-token
+usage schemas, Responses API pass-through, and provider error normalization
+as Foundry's catalog evolves. The maintainer chose LiteLLM Proxy to avoid
+maintaining provider adapters by hand while keeping strict pinning and
+loopback isolation.
+
+### Direct Foundry calls and Azure-hosted AI Gateway
+
+Calling Foundry directly from `evals/` and `service/` fails the core
+requirement: every client and the development container would need Azure
+authentication, and no single process could cap total spend across runs. An
+Azure-hosted AI Gateway (Azure API Management or Foundry AI Gateway) adds
+cloud infrastructure charges and propagation latency (~1 minute for budget
+edits) without solving local credential isolation for the development
+container.
+
+## Decision
+
+### Proxy choice and dependency installation
+
+Adopt LiteLLM Proxy (`litellm[proxy]` plus `azure-identity`), managed with
+`uv` in a planned top-level developer subsystem `proxy/`. Pin dependencies
+in `proxy/pyproject.toml` and `proxy/uv.lock` (Python 3.14 matching
+`.devcontainer/Dockerfile`, with `litellm>=1.110.2`) and configure `uv` to
+install exclusively from
+`https://packagefeedproxy.microsoft.io/pypi/simple/`. Keep the virtual
+environment local and ignored (`proxy/.venv/`).
+
+### Authentication to Foundry and local client auth
+
+* Upstream (proxy to Foundry): use keyless Microsoft Entra ID. Enable
+  `litellm_settings.enable_azure_ad_token_refresh: true` so LiteLLM calls
+  `azure-identity`'s `DefaultAzureCredential`, which acquires and refreshes
+  short-lived bearer tokens from the host's `az login` session (and
+  automatically uses a managed identity if ever hosted in Azure). Default
+  scope is `https://cognitiveservices.azure.com/.default` (overridable via
+  `AZURE_SCOPE` when an endpoint requires `https://ai.azure.com/.default`).
+* Control plane hardening: set `properties.disableLocalAuth: true` on the
+  Foundry resource so static API keys are rejected by Azure. Assign the
+  signed-in principal the built-in `Foundry User`
+  (`53ca6127-db72-4b80-b1b0-d745d6d5456d`) and
+  `Cognitive Services OpenAI User` roles on the resource.
+* Downstream (client to proxy): LiteLLM 1.110.2 refuses to start without a
+  strong `LITELLM_MASTER_KEY`. Generate a random key locally on first setup,
+  store it in ignored `.local/proxy/.env`, and pass the same value to local
+  clients (`WRITER_PROXY_API_KEY` in `evals/` and later `service/`). Commit
+  placeholders only in `proxy/.env.example` and `evals/.env.example`. This
+  prevents unauthenticated browser tabs or stray host processes from calling
+  paid Foundry deployments on loopback.
+
+### Client-facing API and model-alias routing
+
+Clients call one loopback OpenAI-compatible base URL (`WRITER_PROXY_URL`,
+defaulting to `http://127.0.0.1:4100`):
+
+* `POST /v1/chat/completions` with `stream: true` and
+  `stream_options: {"include_usage": true}` is the primary API for `evals/`
+  (backlog 45) and any future `service/` cloud client because every deployed
+  Foundry provider answers it behind LiteLLM.
+* `POST /v1/responses` (streaming and non-streaming) is enabled on the same
+  proxy for OpenAI deployments that expose Responses-only features.
+* `GET /v1/models` and `GET /health/liveliness` provide discovery and
+  readiness checks.
+* Enable `litellm_settings.include_cost_in_streaming_usage: true` so
+  streaming replies include `usage.cost` in the final SSE chunk; non-streaming
+  replies carry `x-litellm-response-cost`. Clients record this reported USD
+  price directly in run summaries.
+
+Committed `proxy/config.yaml` maps stable Writer aliases (for example
+`foundry-gpt-nano` or `foundry-claude-sonnet`) to Foundry deployments using
+environment-expanded resource endpoints (never hardcoding private account
+names):
+
+* Models served on Foundry's unified `/openai/v1` route (OpenAI, DeepSeek,
+  Mistral, xAI, Meta) configure `model: azure/<deployment>`,
+  `api_base: os.environ/FOUNDRY_OPENAI_V1_BASE`
+  (`https://<resource>.services.ai.azure.com/openai/v1`), and
+  `api_version: v1`.
+* Anthropic Claude deployments configure `model: azure_ai/<deployment>` with
+  `api_base: os.environ/FOUNDRY_ANTHROPIC_BASE`
+  (`https://<resource>.services.ai.azure.com/anthropic`), so LiteLLM
+  translates `/v1/chat/completions` requests to Foundry's
+  `/anthropic/v1/messages` endpoint.
+* Every `model_list` entry sets explicit `model_info.input_cost_per_token`
+  and `model_info.output_cost_per_token` values (with a comment recording
+  the pricing date and source), so non-OpenAI Foundry deployments and custom
+  aliases always compute accurate USD costs instead of falling back to zero.
+
+### Local Ollama stays direct
+
+The proxy routes cloud models only. `evals/` and `service/` keep calling
+local Ollama directly at `OLLAMA_HOST` (`http://127.0.0.1:11434` on the host
+and `http://host.docker.internal:11434` inside the development container), as
+[ADR 0010](./0010-pair-writing-models.md) specifies:
+
+* Local-first writing remains completely independent of the cloud proxy
+  process and works offline with no extra daemon.
+* `evals/` and `service/` rely on Ollama's native endpoints and metadata
+  (`/api/chat`, `/api/tags`, `/api/show`, `/api/ps`, `/api/generate`,
+  `keep_alive`, `think` levels, `load_duration`, `prompt_eval_duration`,
+  `eval_duration`, and runner VRAM) that OpenAI's `/v1/chat/completions`
+  format does not carry.
+* Trust domains remain separated: local manuscripts stay on a process with
+  zero cloud credentials, while cloud requests travel exclusively through
+  `WRITER_PROXY_URL`.
+
+### Runtime location, port, lifecycle, and container access
+
+* Run LiteLLM Proxy on the host, bound strictly to `127.0.0.1:4100`
+  (overridable via `WRITER_PROXY_PORT`). Port `4100` avoids colliding with
+  `service/` (`8888`, `8889`), `webapp/` (`5180`, `5181`), Ollama (`11434`),
+  and LiteLLM's default `4000`, which other local developer tools commonly
+  use.
+* Start and stop the proxy explicitly in the foreground via a committed
+  wrapper script (planned `proxy/start`, checking `az account show`, loading
+  `.local/proxy/.env`, and running `litellm --host 127.0.0.1 --port 4100`).
+  `SIGINT` or `SIGTERM` shuts it down cleanly; no background daemon runs
+  when cloud calls are not needed.
+* Inside the development container, set
+  `WRITER_PROXY_URL=http://host.docker.internal:4100` (matching ADR 0010's
+  `OLLAMA_HOST=http://host.docker.internal:11434` pattern). Docker Desktop
+  forwards `host.docker.internal` to the host's loopback `127.0.0.1` without
+  exposing the proxy to the LAN, and the development container never needs
+  Azure CLI or cloud credentials.
+
+### Usage recording, spending caps, and no-prose logging
+
+LiteLLM's built-in virtual-key budget tables require PostgreSQL and Prisma.
+To avoid running a database for a single-host developer proxy while still
+enforcing persistent caps, attach a small committed Python `CustomLogger`
+callback (planned `proxy/writer_proxy/budget_guard.py`) in
+`litellm_settings.callbacks`:
+
+* Usage ledger: on every completed or failed call, append one JSON line to
+  an ignored local file (`.local/proxy/usage.jsonl`, overridable via
+  `WRITER_PROXY_LEDGER`) containing UTC timestamp, model alias, upstream
+  deployment, call type, `run_id` (from request header `X-Writer-Run-Id`,
+  defaulting to `default`), status, `prompt_tokens`, `completion_tokens`,
+  `cost_usd`, and `latency_ms`. Never record `messages`, `input`, system
+  prompts, tool payloads, or completion text.
+* Spending caps: load existing ledger totals under a lock at startup so
+  restarts never reset accumulated spend. In `async_pre_call_hook`, check
+  two caps before forwarding to Foundry:
+  * Per-run cap (`WRITER_PROXY_MAX_RUN_USD`, keyed by `X-Writer-Run-Id`):
+    stops a single runaway evaluation sweep or retry loop.
+  * Rolling per-period cap (`WRITER_PROXY_MAX_PERIOD_USD` over
+    `WRITER_PROXY_PERIOD_DAYS`, defaulting to 30 days): bounds total
+    spending across all runs and restarts.
+  * When either cap is reached or exceeded, fail immediately with HTTP 429
+    (`budget_exceeded` naming `scope`, `spend_usd`, and `limit_usd`) without
+    calling Foundry.
+* Concurrency note: checking accumulated spend before forwarding can allow
+  two simultaneous in-flight calls started just under the cap to overshoot
+  by one call's cost. This is acceptable for single-maintainer evaluation
+  runs; if higher concurrency is later needed, add a conservative per-call
+  reservation in `async_pre_call_hook` reconciled on completion.
+* Privacy hardening: configure `litellm_settings.turn_off_message_logging:
+  true`, `litellm_settings.set_verbose: false`,
+  `general_settings.disable_spend_logs: true`, and
+  `general_settings.disable_error_logs: true`. Verify mechanically in
+  backlog 45's tests that a synthetic canary string in both prompt and
+  completion never appears in proxy logs or the usage ledger.
+
+### Repository placement and ADR 0001 amendment
+
+Reserve a planned top-level developer subsystem, `proxy/`, amending
+[ADR 0001](./0001-monorepo-structure.md). Placing the proxy in `proxy/`
+rather than `evals/` or `tools/` preserves `evals/` as standard-library
+Python only, avoids coupling future `service/` cloud fallback (backlog 40)
+to `evals/`, and keeps `tools/` focused on repository maintenance and
+validation scripts.
+
+Like `evals/`, `proxy/` is a host-side developer subsystem that ships
+nothing to writers, so it does not trigger ADR 0001's `apps/` and
+`packages/` layout change. Following ADR 0001, no empty `proxy/` folder is
+created by this ADR; [backlog 45](../backlog/0045-cloud-model-proxy.md)
+creates `proxy/` with its first deliverable and applies ADR 0001's
+[Adding a subsystem](./0001-monorepo-structure.md#adding-a-subsystem)
+checklist:
+
+* `proxy/README.md` and `proxy/AGENTS.md` (linking this ADR and ADR 0001)
+* `proxy/pyproject.toml` and `proxy/uv.lock` pinned via the Microsoft PyPI
+  proxy, plus a Dependabot `uv` entry in `.github/dependabot.yml`
+* `proxy/config.yaml`, `proxy/.env.example`, and `proxy/start`
+* `proxy/writer_proxy/` (the `CustomLogger` budget and audit hook plus
+  offline unit tests)
+* `proxy/infra/` (Bicep templates and non-interactive Azure CLI wrapper)
+* A `proxy` phase in `tools/check` running offline unit tests and config
+  validation without Azure credentials, network access, or a running proxy
+  (using Python standard library or `unittest` on the callback and config
+  logic so `tools/check` stays fast and needs no live Foundry resource)
+
+### Foundry provisioning and deployment conventions
+
+Record Azure AI Foundry infrastructure declaratively in `proxy/infra/`
+(planned in backlog 45) using Bicep templates invoked by a thin,
+non-interactive Azure CLI script (`proxy/infra/deploy`, planned). Never
+commit subscription IDs, tenant IDs, resource names, or keys; pass them as
+environment variables or local parameter files under `.local/proxy/`,
+documented with placeholders in `proxy/.env.example`.
+
+* Resource: `Microsoft.CognitiveServices/accounts` with `kind: 'AIServices'`,
+  `sku.name: 'S0'`, explicit `customSubDomainName` (required for Entra ID),
+  and `properties.disableLocalAuth: true`.
+* Roles: assign `Foundry User` (`53ca6127-db72-4b80-b1b0-d745d6d5456d`) and
+  `Cognitive Services OpenAI User` to the deploying user's object ID.
+* Region: `eastus2`, which hosts the broadest multi-provider Foundry catalog
+  (OpenAI GPT-5.x, Anthropic Claude, DeepSeek, Mistral, xAI, Meta, and
+  MoonshotAI deployments).
+* Deployment SKUs: prefer `DataZoneStandard` (US data boundary) whenever the
+  chosen model supports it, and use `GlobalStandard` where a provider offers
+  only global deployment (such as several Anthropic Claude and partner
+  models). Document each deployment's exact model name, version, region,
+  SKU, and data terms in `proxy/config.yaml` and backlog 45/43. Supply
+  Anthropic's required `ModelProviderData` (`industry`, `organizationName`,
+  `countryCode`) through local deployment parameters rather than committing
+  organization-specific values.
+
+### Offline validation (`tools/check`)
+
+`tools/check` must exit 0 without the proxy running, without Azure CLI or
+credentials, and without network access to model providers:
+
+* `evals/` (backlog 45) tests its proxy adapter against an in-process fake
+  HTTP server implementing `/v1/chat/completions` SSE streaming with
+  `usage.cost` and HTTP 429 budget rejections.
+* `proxy/` (backlog 45) unit-tests `WriterBudgetAndAudit`, ledger
+  persistence across restarts, cap enforcement, config validation, and
+  canary non-leakage offline.
+* Any future `service/` cloud provider (backlog 40) follows the same
+  fake-endpoint pattern used by `writer-agent`'s `OllamaProvider` tests.
+
+## Prototype findings
+
+On 2026-11-29, a throwaway prototype ran outside the repository (in `/tmp`,
+deleted afterward) against a temporary `AIServices` Foundry resource in
+`eastus2` (also deleted afterward) with `disableLocalAuth: true` and two
+`GlobalStandard` deployments (`gpt-5.4-nano` version `2026-03-17` and
+`DeepSeek-V3.2` version `1`). The prototype verified nine behaviors that
+shaped this decision:
+
+1. Registry proxy install: `uv` resolved and installed `litellm[proxy]`
+   (`1.110.2`), `azure-identity` (`1.27.0`), and `starlette` (`1.10.0`) from
+   `https://packagefeedproxy.microsoft.io/pypi/simple/` (118 packages total)
+   in an isolated Python 3.14 virtual environment with no direct PyPI
+   downloads.
+2. Keyless Entra ID authentication: `enable_azure_ad_token_refresh: true`
+   authenticated cleanly via the host's `az login` session against a
+   resource with `disableLocalAuth: true`. RBAC lookup confirmed the
+   built-in role name is `Foundry User`
+   (`53ca6127-db72-4b80-b1b0-d745d6d5456d`, renamed from `Azure AI User`),
+   paired with `Cognitive Services OpenAI User`.
+3. Mandatory local master key: LiteLLM `1.110.2` refused to boot without
+   `LITELLM_MASTER_KEY` (`UnsafeMasterKeyError`), confirming that keeping a
+   host-local generated key in `.local/proxy/.env` matches LiteLLM's
+   security model and hardens the loopback port.
+4. Multi-provider `/openai/v1` routing gotcha: pointing `azure_ai/deepseek-v3.2`
+   at `https://<resource>.services.ai.azure.com/openai/v1` returned HTTP 404
+   because LiteLLM's `azure_ai/` prefix targets `/models` or `/anthropic`.
+   Using `azure/deepseek-v3.2` with `api_base: .../openai/v1` and
+   `api_version: v1` succeeded (HTTP 200, streaming SSE, 10 prompt and 10
+   completion tokens). Both OpenAI and non-OpenAI models on `/openai/v1`
+   therefore use `azure/<deployment>` with `api_version: v1`, while
+   `azure_ai/` is reserved for Claude deployments on `/anthropic`.
+5. Streaming Chat Completions and Responses API: `/v1/chat/completions`
+   with `stream: true` and `stream_options: {"include_usage": true}`
+   returned token counts and injected `usage.cost` directly into the final
+   SSE chunk for both `foundry-gpt-nano` (`$0.00002575`) and
+   `foundry-deepseek` (`$0.0000226` using explicit `model_info` per-token
+   rates). `/v1/responses` against `foundry-gpt-nano` succeeded with HTTP
+   200, token usage, and `x-litellm-response-cost: 1.24e-05`.
+6. Persistent per-run and per-period caps without PostgreSQL: the prototype
+   `CustomLogger` hook backed by `usage.jsonl` rejected a second call on the
+   same `X-Writer-Run-Id` in 2.0 ms with HTTP 429 (`scope: "run"`), and
+   after restarting the proxy with a tight period cap, reloaded prior spend
+   from `usage.jsonl` and rejected a fresh `X-Writer-Run-Id` in 1.3 ms with
+   HTTP 429 (`scope: "period"`) without contacting Foundry.
+7. No-prose logging verified with canary tokens: sending a synthetic prompt
+   canary and having the model echo a synthetic reply canary produced zero
+   matches in both LiteLLM's stdout/stderr log and `usage.jsonl`.
+8. Container-to-host reachability: while LiteLLM listened strictly on
+   `127.0.0.1:4100`, a Docker container reached
+   `http://host.docker.internal:4100/health/liveliness` and received
+   `"I'm alive!"`.
+9. Anthropic deployment metadata: attempting to deploy `claude-haiku-4-5`
+   via `az cognitiveservices account deployment create` returned
+   `InvalidModelProviderData`, showing that Anthropic deployments on Foundry
+   require `ModelProviderData` (`industry`, `organizationName`,
+   `countryCode`) in the ARM/Bicep deployment definition.
+
+## Consequences
+
+* `evals/`, `service/`, and the development container stay completely free
+  of Azure credentials and provider-specific wire translation.
+* Adding a new cloud model in backlog 45 or backlog 43 is a Bicep deployment
+  parameter and one `model_list` entry in `proxy/config.yaml` with explicit
+  per-token pricing.
+* Carrying LiteLLM's 118-package Python dependency graph introduces ongoing
+  supply-chain diligence: every update to `proxy/uv.lock` must pass
+  dependency review and audit, and the proxy stays isolated in `proxy/.venv/`
+  and stopped when idle.
+* Local-first writing and Ollama evaluations remain untouched and work
+  offline without starting the proxy.
+* Backlog 45 will create `proxy/` following ADR 0001's checklist, implement
+  the tested `CustomLogger` budget/audit hook and Bicep/CLI provisioning
+  scripts, deploy the first inexpensive and frontier Foundry models, and add
+  the proxy adapter to `evals/`.

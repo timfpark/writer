@@ -183,6 +183,9 @@ Consult these when changing architecture, dependencies, or conventions:
   changes and stopped while a reply streams, findings kept by exact quoted
   text, audit metadata, setup and failure states, and first-token, memory,
   battery, and typing targets
+* [ADR 0013](../docs/adrs/0013-cloud-model-proxy.md): reaching any future
+  Azure AI Foundry cloud models only through the host-loopback LiteLLM proxy
+  with spending caps and no-prose logging, while keeping local Ollama direct
 
 ## Commands
 

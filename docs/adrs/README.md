@@ -2,7 +2,7 @@
 title: Architecture Decision Records
 description: Index of architectural decisions for the Writer service and its clients
 author: Tim Park
-ms.date: 2026-11-28
+ms.date: 2026-11-29
 ms.topic: reference
 keywords:
   - adr
@@ -46,3 +46,4 @@ name it in a Governing decisions section, as
 | [0010](./0010-pair-writing-models.md)     | Local models for pair writing                                    | `service`, `evals`, `repository`           | Gemma 4 31B MLX with `conversation-grounded` for chat, Muse Glimmer MLX for review and continuity chaining on Ollama, smaller tiers, committed `evals/`.     | Accepted |
 | [0011](./0011-background-agents-ux.md)    | Background agents and their user experience                      | `service`, `webapp`                        | Fifteen fiction-first agents, subtle underlines, 3-tab assistant with expandable reference, N-level recaps, quietness gates, pause, and battery policy.      | Accepted |
 | [0012](./0012-pair-writing-experience.md) | Pair-writing experience                                          | `service`, `webapp`                        | Advice-only replies, chat threads that record what each reply read, a 19,000-word reading limit, changed-passage findings, and ADR 0010 targets.             | Accepted |
+| [0013](./0013-cloud-model-proxy.md)       | Local proxy for cloud models in Azure AI Foundry                 | `repository`, `evals`, `service`           | Host-loopback LiteLLM Proxy on `:4100`, keyless Entra ID auth, local JSONL spend ledger and caps, no-prose logging, direct Ollama, planned `proxy/`.         | Accepted |

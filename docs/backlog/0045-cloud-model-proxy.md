@@ -19,9 +19,10 @@ local ones without the harness holding credentials.
 
 ## Context
 
-The [proxy ADR](./0044-cloud-model-proxy-adr.md) chooses the proxy, its
-authentication to Foundry, its client-facing API, where it runs, and how it
-records cost and enforces spending caps. The `evals/` harness from
+[ADR 0013](../adrs/0013-cloud-model-proxy.md), the cloud model proxy ADR,
+chooses LiteLLM Proxy on host loopback, its keyless Entra ID authentication
+to Foundry, its client-facing API, its planned `proxy/` subsystem, and how
+it records cost and enforces spending caps. The `evals/` harness from
 [ADR 0010](../adrs/0010-pair-writing-models.md) reaches models through runtime
 adapters, starting with Ollama.
 [Backlog 48](./0048-background-agent-evals.md) and
@@ -67,4 +68,4 @@ for price and quality.
 
 ## Prerequisites
 
-* [Record the cloud model proxy ADR](./0044-cloud-model-proxy-adr.md)
+None.

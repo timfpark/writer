@@ -36,6 +36,13 @@ adds the `evals/` subsystem: the harness, synthetic cases, and committed run
 summaries that score models and prompts. Evaluations move there from the
 planned `service/evals/`, and the validation gate gains an `evals` phase.
 
+Amended on 2026-11-29 by [ADR 0013](./0013-cloud-model-proxy.md), which
+reserves a planned top-level developer subsystem, `proxy/`, for the local
+LiteLLM proxy to Azure AI Foundry, its `uv` lockfile, its budget and audit
+hook, and its Foundry provisioning templates. `proxy/` will be created with
+its first deliverable in [backlog 45](../backlog/0045-cloud-model-proxy.md)
+and, like `evals/`, ships nothing to writers.
+
 ## Decision summary
 
 * Organize the monorepo around self-contained top-level subsystem folders,
@@ -88,9 +95,11 @@ in `docs/` and repository-wide tooling in `tools/`.
 A subsystem folder is created with its first deliverable, never as an empty
 placeholder. No CLI, shared-library, or separate agent subsystem is planned.
 Internal service crates are part of the service, not separate subsystems.
-`evals/`, which [ADR 0010](./0010-pair-writing-models.md) added, is a
-developer subsystem: it ships nothing to writers and is not deployable, so it
-does not count toward the `apps/` and `packages/` triggers below.
+`evals/`, which [ADR 0010](./0010-pair-writing-models.md) added, and the
+planned `proxy/` developer subsystem that
+[ADR 0013](./0013-cloud-model-proxy.md) reserves, are developer subsystems:
+they ship nothing to writers and are not deployable, so they do not count
+toward the `apps/` and `packages/` triggers below.
 
 The tree below shows the target repository layout. Paths that do not exist yet
 arrive with the backlog story that first needs them; check the filesystem and

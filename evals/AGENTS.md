@@ -52,6 +52,9 @@ synthetic cases and writes a summary of each run. People start with
   subsystem boundaries, artifact locations, and `tools/check`
 * [ADR 0010](../docs/adrs/0010-pair-writing-models.md): the local models
   Writer runs, how they were measured, and how the service reaches Ollama
+* [ADR 0013](../docs/adrs/0013-cloud-model-proxy.md): the host-loopback
+  LiteLLM proxy for Azure AI Foundry, keyless Entra ID auth, spending caps,
+  and keeping local Ollama direct
 
 ## Commands
 
