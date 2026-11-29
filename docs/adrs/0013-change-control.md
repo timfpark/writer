@@ -27,21 +27,24 @@ Accepted on 2026-11-29.
 
 Amends [ADR 0004](./0004-api-conventions.md), settling its deferred
 pagination decision with opaque cursor pagination (`cursor`, `limit`, and
-`nextCursor: string | null`) for unbounded collections across `/api/v1/`.
+`nextCursor: string | null`) for unbounded collections across `/api/v1/`,
+and adding the `unreadableContent` problem code (HTTP `409`) for commits
+blocked by unreadable workspace files.
 
 Amends [ADR 0005](./0005-workspace-model.md), attaching additive commit,
 restore, and progress operations under `/api/v1/`, adding `headCommitId`,
-`latestManualCommitId`, and `hasUncommittedChanges` to `Workspace`, and
-specifying whole-workspace, single-document, and deleted-item restore
-behavior.
+`latestManualCommitId`, `hasUncommittedChanges`, and `lastSnapshotError` to
+`Workspace`, and specifying whole-workspace, single-document, and
+deleted-item restore behavior.
 
 Amends [ADR 0006](./0006-storage-architecture.md), replacing its
 [Committed revisions later](./0006-storage-architecture.md#committed-revisions-later)
 sketch of a Git repository at the filesystem root and separate SQL tables
 with one shared, Writer-owned, content-addressed hash tree stored identically
-in every backend, extending the copy command to history, adding roll-forward
-`pending` restore recovery to the filesystem backend, and ordering the SQLite
-backend before service history.
+in every backend, extending the copy command to history, adding a stat-keyed
+hash cache and two-phase roll-forward `"operation": "restore"` recovery to
+the filesystem backend, noting that deleting `.writer/` now also deletes
+history, and ordering the SQLite backend before service history.
 
 ## Decision summary
 
@@ -54,7 +57,9 @@ backend before service history.
   bytes, so [ADR 0006](./0006-storage-architecture.md)'s 128-bit `revision`
   is its prefix. Hash each folder's ordered children (identifier, kind,
   title, language, and child hash) and each commit's root tree, parent, kind,
-  message, and timestamp with domain-separated canonical JSON.
+  message, and strictly increasing timestamp with domain-separated RFC 8785
+  JCS canonical JSON, pinned by committed golden test vectors in the
+  conformance suite.
 * Record both explicit writer commits (`commit`) and automatic service-side
   snapshots (`snapshot`) on one immutable linear chain. Never prune or squash
   snapshots so commit identifiers stay immutable forever and daily progress
@@ -62,27 +67,38 @@ backend before service history.
   commits by default in the webapp.
 * Trigger automatic snapshots in `writer-server` when the working tree
   differs from `HEAD`: 5 minutes after the last workspace write, at most
-  30 minutes after the first uncommitted write during steady work, once on
-  graceful shutdown, and immediately before any restore. Never take snapshots
-  inside autosave requests.
+  30 minutes after the first uncommitted write during steady work,
+  unconditionally once on graceful shutdown (no-op when unchanged), and
+  immediately before any restore. Never take snapshots inside autosave
+  requests. Fail explicit commits with `409 unreadableContent` and surface
+  background snapshot failures on `Workspace.lastSnapshotError` when a file
+  violates ADR 0005's content rules, while letting restores proceed by
+  omitting unreadable files from the pre-restore safety snapshot.
 * Support whole-workspace restore, single-document restore (updating content
   and language while keeping current title and placement), and recovering a
-  deleted document or folder with its original identifier. Always take a
-  pre-restore safety snapshot when the working state is dirty, and rely on
+  deleted document or folder with its original identifier. Refuse a
+  whole-workspace restore on the filesystem with `409 conflict` if any
+  folder it would remove contains untracked or unlisted entries. Always take
+  a pre-restore safety snapshot when the working state is dirty, and rely on
   ADR 0005's revision-checked conflict and 404 recovery so no open tab ever
   loses unsaved text.
-* Store history atomically in `.writer/history/` on the filesystem and in
-  `history_*` tables in `writer-storage-sql` (SQLite and PostgreSQL). Build
-  the SQLite backend and copy command ([backlog 28](../backlog/0028-sqlite-backend.md))
-  before service history ([backlog 29](../backlog/0029-service-history.md))
-  so the history conformance suite and history copy verify both backends
-  together.
+* Store history atomically in `.writer/history/` on the filesystem (backed
+  by an in-memory stat-keyed hash cache for fast dirty checks) and in
+  `history_*` tables in `writer-storage-sql` (SQLite and PostgreSQL, with
+  full `blob_hash` stored on working `contents`). Build the SQLite backend
+  and copy command ([backlog 28](../backlog/0028-sqlite-backend.md)) before
+  service history ([backlog 29](../backlog/0029-service-history.md)) so the
+  history conformance suite and history copy verify both backends together.
 * Settle ADR 0004's pagination scheme with opaque cursor pagination: optional
-  `cursor` and `limit` query parameters (default 50, range 1 to 200) and a
-  required nullable `nextCursor` field on paginated collection responses.
+  `cursor` (bound to query filters) and `limit` query parameters (default 50,
+  range 1 to 200) and a required nullable `nextCursor` field on paginated
+  collection responses.
 * Measure writing progress from stripped Markdown prose using Unicode UAX #29
-  word boundaries and word-level diffs keyed by item identifier, stored as
-  versioned derived metadata beside each commit (outside the commit hash).
+  word boundaries and word-level diffs keyed by item identifier, stored
+  sparsely (only for affected documents and ancestor folders) as versioned
+  derived metadata beside each commit (outside the commit hash), computed
+  from backlog 29 onward and queried through `GET /api/v1/progress` in
+  backlog 31.
 * Keep ADR 0006's rule for external renames and moves: the filesystem backend
   does not heuristically follow items renamed or moved outside Writer.
 * Reconcile with the
@@ -155,12 +171,12 @@ text-hashing rules.
    and every commit hashes its root tree, parent, kind, message, and
    timestamp. Identical hashes across filesystem, SQLite, and PostgreSQL make
    history migration exact and lossless. Unchanged documents and unchanged
-   subtrees are stored once, making a commit O(changed items × depth). It
-   uses `sha2` and `serde_json`, already in `writer-storage`, avoids `git2`
-   (C `libgit2` bindings) and `gix` (large pre-1.0 dependency graph), and
-   leaves `.git/` free if a writer keeps their workspace folder under Git
-   themselves. Writers who want a Git repository can export one with a
-   one-shot command.
+   subtrees are stored once, keeping commit writes and cached content reads
+   proportional to changed items × depth. It uses `sha2` and `serde_json`,
+   already in `writer-storage`, avoids `git2` (C `libgit2` bindings) and
+   `gix` (large pre-1.0 dependency graph), and leaves `.git/` free if a
+   writer keeps their workspace folder under Git themselves. Writers who want
+   a Git repository can export one with a one-shot command.
 2. ADR 0006's sketch: a Git repository at `<data>/workspace/` for the
    filesystem backend, and relational tables in SQLite and PostgreSQL. Git
    gives immediate interoperability with `git log` and `git diff` on the
@@ -275,9 +291,27 @@ text-hashing rules.
 
 Every backend implements one content-addressed Merkle hash tree over three
 immutable object types. All hashes are lowercase 64-character hexadecimal
-SHA-256 digests (`sha2` crate). Canonical JSON uses deterministic field order
-with no extraneous whitespace (`serde_json::to_vec` on structs with fixed
-field order) and UTF-8 encoding.
+SHA-256 digests (`sha2` crate).
+
+Canonical JSON follows RFC 8785 (JSON Canonicalization Scheme, JCS) so commit
+identifiers are defined by a standard rather than by serializer behavior:
+
+* Encode as UTF-8 with no byte order mark and no whitespace outside strings.
+* Order object keys lexicographically by UTF-16 code unit (identical to ASCII
+  order for the ASCII keys below). Hashed tree and commit objects contain
+  only objects, arrays, strings, and `null`, never numbers or booleans.
+* Serialize strings by escaping only `"` (`\"`), `\` (`\\`), U+0008 (`\b`),
+  U+0009 (`\t`), U+000A (`\n`), U+000C (`\f`), U+000D (`\r`), and any other
+  control character in U+0000..=U+001F as lowercase `\u00xx`. Do not escape
+  `/` and emit all characters U+0020 and above (including non-ASCII Unicode,
+  without normalizing) as raw UTF-8 bytes.
+
+In Rust, structs whose fields are declared in RFC 8785 key order serialize
+byte-for-byte identically to this specification with `serde_json::to_vec`.
+To guard against serializer regressions, `writer-storage`'s conformance suite
+includes committed golden test vectors for blob, tree (empty, nested, and
+titles containing quotes, backslashes, and non-ASCII Unicode), and commit
+hashes.
 
 #### Blobs
 
@@ -298,16 +332,17 @@ requires, commit resources never expose `revision` as a field.
 
 A tree represents either the workspace root or one folder. Its entries appear
 in exact sibling order, so array index encodes position. Each entry covers
-every workspace-model attribute of its child:
+every workspace-model attribute of its child, with keys in RFC 8785 order:
 
 ```json
-{"entries":[{"id":"3f2c8a10-6b1e-4d4a-9c55-0e7b2d9a41f3","kind":"folder","title":"The lighthouse","tree":"<64-hex>"},{"id":"5b9d1f3e-7a2c-4c6e-8b0a-2d4f6e8a0c1b","kind":"document","title":"Notes","language":"es","blob":"<64-hex>"}]}
+{"entries":[{"id":"3f2c8a10-6b1e-4d4a-9c55-0e7b2d9a41f3","kind":"folder","title":"The lighthouse","tree":"<64-hex>"},{"blob":"<64-hex>","id":"5b9d1f3e-7a2c-4c6e-8b0a-2d4f6e8a0c1b","kind":"document","language":"es","title":"Notes"}]}
 ```
 
 * Folder entries contain `id`, `kind` (`"folder"`), `title`, and `tree`
-  (the child folder's 64-hex tree hash).
-* Document entries contain `id`, `kind` (`"document"`), `title`, `language`
-  (BCP 47 tag from ADR 0005), and `blob` (the document's 64-hex blob hash).
+  (the child folder's 64-hex tree hash), in that RFC 8785 key order.
+* Document entries contain `blob` (the document's 64-hex blob hash), `id`,
+  `kind` (`"document"`), `language` (BCP 47 tag from ADR 0005), and `title`,
+  in that RFC 8785 key order.
 * An empty folder or empty workspace serializes to `{"entries":[]}`.
 * Its identifier uses a domain-separated prefix:
 
@@ -324,15 +359,19 @@ other folder and document with the parent commit.
 #### Commits
 
 A commit captures the whole workspace at a point in time on a linear,
-single-parent chain (branching and merging are out of scope):
+single-parent chain (branching and merging are out of scope), with keys in
+RFC 8785 order:
 
 ```json
-{"tree":"<64-hex>","parent":"<64-hex-or-null>","kind":"commit","message":"Draft chapter one","createdAt":"2026-11-29T14:30:00.123Z"}
+{"createdAt":"2026-11-29T14:30:00.123Z","kind":"commit","message":"Draft chapter one","parent":"<64-hex-or-null>","tree":"<64-hex>"}
 ```
 
-* `tree`: 64-hex `treeHash` of the workspace root.
-* `parent`: 64-hex `commitId` of the previous commit, or `null` for the first
-  commit in the workspace.
+* `createdAt`: UTC RFC 3339 timestamp with millisecond precision
+  (`YYYY-MM-DDTHH:MM:SS.sssZ`), strictly increasing along the chain:
+  `max(now_ms, parent.createdAt + 1 ms)`. If the host clock equals or steps
+  behind `parent.createdAt`, the service sets `createdAt` to
+  `parent.createdAt + 1 ms`, guaranteeing every commit has a strictly newer
+  timestamp than its parent.
 * `kind`: `"commit"` for an explicit writer commit or `"snapshot"` for an
   automatic snapshot.
 * `message`: string or `null`. Always `null` for `"snapshot"`. Optional for
@@ -341,11 +380,9 @@ single-parent chain (branching and merging are out of scope):
   characters other than LF (`\n`), no line or paragraph separators (U+2028,
   U+2029), and no leading or trailing whitespace. Commit messages are
   manuscript text under ADR 0004 and never appear in logs or error details.
-* `createdAt`: UTC RFC 3339 timestamp with millisecond precision
-  (`YYYY-MM-DDTHH:MM:SS.sssZ`), monotonically non-decreasing relative to
-  `parent` (if the host clock steps backward behind `parent.createdAt`, the
-  service advances `createdAt` by 1 ms past `parent.createdAt` so timestamps
-  remain strictly ordered along the chain).
+* `parent`: 64-hex `commitId` of the previous commit, or `null` for the first
+  commit in the workspace.
+* `tree`: 64-hex `treeHash` of the workspace root.
 * Its identifier uses a domain-separated prefix:
 
 ```text
@@ -372,6 +409,11 @@ ADR 0006's naming rules and preserving commit timestamps and messages. Using
 A writer records an explicit commit through `POST /api/v1/commits` with an
 optional `message`.
 
+* If any document in the working tree violates ADR 0005's content rules
+  (over 1 MiB, invalid UTF-8, or containing U+0000), `POST /api/v1/commits`
+  fails without writing `head` and returns `409` with the additive
+  `ProblemCode` `unreadableContent` (logging the unreadable `ItemId`s and
+  reasons, never paths, titles, or content).
 * If the workspace has never been committed and is empty, `POST /api/v1/commits`
   returns `409 conflict` (nothing to commit).
 * If `HEAD` is already an explicit `commit` and its `tree` equals the current
@@ -403,19 +445,29 @@ service side and never run inside an autosave HTTP handler:
   workspace mutation.
 * Interval cap: take an automatic `snapshot` at most 30 minutes (1,800 s)
   after the first uncommitted mutation while work continues steadily.
-* Shutdown trigger: take one automatic `snapshot` during graceful service
-  shutdown (`SIGINT` / `SIGTERM`) if uncommitted mutations occurred since the
-  last check.
+* Shutdown trigger: run one unconditional `create_snapshot()` during
+  graceful service shutdown (`SIGINT` / `SIGTERM`). With the stat-keyed hash
+  cache and no-op suppression, this is fast when nothing changed and captures
+  both uncommitted Writer mutations and any edits made outside Writer before
+  exit.
 * Pre-restore trigger: inside any restore operation, take an automatic
   `snapshot` first if the working tree differs from `HEAD.tree`.
 * No-op suppression: every automatic snapshot computes the working tree's
   `treeHash` first; if the workspace is empty with no prior history or if
   `treeHash == HEAD.tree` (for instance, the writer edited and undid back to
   identical bytes), no snapshot is written.
+* Failure reporting: if a background snapshot fails because a document
+  violates ADR 0005's content rules or because of an I/O error,
+  `writer-server` logs a warning with the operation, error kind, and any
+  unreadable `ItemId`s (never paths, titles, or content), records the failure
+  in memory as `Workspace.lastSnapshotError` (carrying `code`, `at`, and
+  `itemIds`), and keeps retrying on later triggers rather than stopping
+  silently. The next successful commit or snapshot clears
+  `lastSnapshotError` to `null`.
 * External edits on the filesystem backend: reconciliation does not run on a
   timer while the service is idle; external edits are captured on the next
-  explicit commit, restore, or automatic snapshot triggered after a Writer
-  mutation or on graceful shutdown.
+  explicit commit, restore, automatic snapshot triggered after a Writer
+  mutation, or graceful shutdown.
 * Configuration: `WRITER_SNAPSHOT_IDLE_SECONDS` (default `300`) and
   `WRITER_SNAPSHOT_MAX_SECONDS` (default `1800`) configure the background
   timers in `writer-server` (planned with backlog 29). Setting both to `0`
@@ -442,11 +494,23 @@ Restoring never rewrites history. Instead, `POST /api/v1/commits/{commitId}/rest
 reads `commitId` and updates the mutable working state in one serialized
 operation under the workspace write lock:
 
-1. Pre-restore safety snapshot: compute the current working tree's
-   `treeHash`. If it differs from `HEAD.tree` (or if the workspace is
-   non-empty and has no `HEAD`), record an automatic `snapshot` first so the
-   pre-restore state is durably captured at `HEAD`.
-2. Apply the restore target according to whether `itemId` is omitted or
+1. Pre-flight checks: verify `commitId` (and `itemId`, if supplied) exist,
+   check item kind and ADR 0005's item count (10,000) and depth (16) limits,
+   and for whole-workspace restore on the filesystem backend verify that no
+   folder being removed contains untracked or unlisted entries (refusing
+   with `409 conflict` without modifying the workspace or writing a safety
+   snapshot if any does).
+2. Pre-restore safety snapshot: compute the current working tree's
+   `treeHash`. Unlike explicit commits and timer snapshots, a pre-restore
+   safety snapshot never blocks on an unreadable working file: if any working
+   document violates ADR 0005's content rules, the safety snapshot omits
+   those unreadable document(s) (logging their `ItemId`s and reasons) while
+   capturing every readable document, so the writer can always roll back a
+   corrupted document or workspace. If the resulting readable tree differs
+   from `HEAD.tree` (or if it is non-empty and has no `HEAD`), record that
+   automatic `snapshot` first so every readable pre-restore draft is durably
+   captured at `HEAD`.
+3. Apply the restore target according to whether `itemId` is omitted or
    supplied:
    * Whole-workspace restore (`itemId` omitted): replace the entire working
      tree and every document's content with the exact tree, titles,
@@ -454,12 +518,14 @@ operation under the workspace write lock:
      after `commitId` are removed from the working state (and remain
      recoverable from the safety snapshot); items deleted after `commitId`
      reappear with their original identifiers, titles, languages, positions,
-     and content.
+     and content; items retained in both states keep their `ItemId` and move
+     to their target parent, position, title, language, and content.
    * Existing document restore (`itemId` names a document in `commitId` that
      also exists as a document in the working state): replace the document's
      Markdown content and `language` with their values from `commitId`,
      leaving its current `parentId`, sibling position, and `title` unchanged
-     so rolling back prose does not undo later reorganization.
+     so rolling back prose does not undo later reorganization. This succeeds
+     even if the current file on disk is unreadable.
    * Deleted document recovery (`itemId` names a document in `commitId` that
      is absent from the working state): recreate the document with its
      original `ItemId`, `title`, `language`, and Markdown from `commitId`.
@@ -484,7 +550,7 @@ operation under the workspace write lock:
      return `409 conflict` without changing the workspace.
    * Missing commit or item: return `404 notFound` when `commitId` does not
      exist or when `itemId` does not exist in `commitId`.
-3. Do not automatically create a post-restore commit: the restored state
+4. Do not automatically create a post-restore commit: the restored state
    becomes the working state, so the writer can inspect it, edit it, commit
    it with a message, or restore straight back to the safety snapshot.
 
@@ -577,56 +643,142 @@ uncompressed initially so no compression crate is added; hashes cover
 uncompressed canonical bytes, so transparent compression can be added later
 without changing any identifier.
 
+##### Stat-keyed content hash cache
+
+To keep `GET /api/v1/workspace` (`hasUncommittedChanges`), snapshot checks,
+and commits fast up to ADR 0005's 10,000-item limit without reading every
+`.md` file under the exclusive lock, `FilesystemStore` maintains an
+in-memory cache keyed by `ItemId` mapping
+`(FileIdentity, byte_len, mtime)` to either `BlobHash` or `Unreadable` plus
+the cache observation time:
+
+* Every `create` and `replace_content` updates the cache entry directly from
+  the SHA-256 already computed for `revision`.
+* When computing the working `treeHash` (for `getWorkspace`, snapshot
+  checks, commits, or restores), the backend inspects each document's file
+  metadata from the reconciled walk. If `(FileIdentity, byte_len, mtime)`
+  matches the cache entry and `mtime` is strictly older than the cache
+  observation timestamp (Git's racy-clean rule, guarding against same-tick
+  same-size external edits), it reuses the cached `BlobHash` without reading
+  the file. Otherwise it reads and hashes the file and refreshes the cache.
+* On cold startup, the first tree-hash check populates the cache once;
+  steady-state `getWorkspace` and commits read and hash only changed files
+  (O(changed files) content reads and O(items) metadata/tree-hash work, with
+  O(changed items × depth) object writes).
+* An `Unreadable` cache entry never causes `getWorkspace` to fail (matching
+  ADR 0006 so the writer still sees the document in the navigator); it makes
+  `hasUncommittedChanges` evaluate to `true` and causes explicit commits and
+  background snapshots to fail with `unreadableContent` until the file is
+  fixed, deleted, or restored.
+
+##### Atomicity, restore, and crash recovery
+
 Atomicity and crash recovery on the filesystem follow ADR 0006's write rules
 (`spawn_blocking`, exclusive `RwLock`, semaphore permit, `.writer/tmp/`,
 `sync_all`, rename, directory sync, with `disk.step("...")` seams before each
 I/O step):
 
 * Recording a commit or snapshot:
-  1. Reconcile the workspace tree and read every document's UTF-8 bytes
-     (failing with `Unreadable` without writing `head` if any file violates
-     ADR 0005's content rules).
-  2. Compute `blobHash` for each document and `treeHash` bottom-up for every
-     folder and the root.
+  1. Reconcile the workspace tree and resolve every document's `blobHash`
+     through the stat-keyed cache (reading changed or racy-mtime files). For
+     explicit commits and timer snapshots, fail with `Unreadable` without
+     writing `head` if any document violates ADR 0005's content rules. For a
+     pre-restore safety snapshot, omit unreadable documents from the snapshot
+     tree and log their `ItemId`s and reasons.
+  2. Compute `treeHash` bottom-up for every folder and the root.
   3. Write each blob and tree object not already present under `blobs/` or
      `trees/` via `.writer/tmp/` + `sync_all` + `persist_noclobber` (treating
      `AlreadyExists` as success) + directory sync.
   4. Write the commit JSON under `commits/` the same way.
-  5. Compute and write `stats/<2-hex>/<62-hex>.json` via atomic write.
+  5. Compute sparse derived stats (affected documents and ancestor folders
+     only) and write `stats/<2-hex>/<62-hex>.json` via atomic write.
   6. Commit point: atomically replace `.writer/history/head` via
      `.writer/tmp/` + `sync_all` + `rename` + directory sync.
   An interruption before step 6 leaves `head` pointing to the previous commit;
   any newly written unreachable objects are harmless and reused if the same
   content is committed later. After step 6, every object reachable from `head`
   is already synced on disk.
-* Single-document restore and deleted-item recovery: after any pre-restore
-  safety snapshot commits, existing-document restore uses ADR 0006's atomic
-  file write (and index update if `language` changed), and single-item
-  recovery uses ADR 0006's `pending` structural-change mechanism.
-* Whole-workspace restore (and multi-item deleted-folder recovery):
-  1. Run the pre-restore safety snapshot first (if dirty), so the entire
-     prior working state is durable in `.writer/history/`.
-  2. Write `.writer/workspace.json` with `pending` set to a restore intent
-     recording `{ "op": "restore", "commitId": "<target>", "itemId": <null-or-uuid> }`
-     (atomic write + dir sync).
-  3. Move tracked working items not in the target state to `.writer/trash/`,
-     create target directories and write target `.md` files atomically via
-     `.writer/tmp/` + `sync_all` + `rename` + dir sync, leaving `.writer/`,
-     dotfiles, symlinks, and non-Markdown files untouched.
-  4. Write the final `.writer/workspace.json` with `pending: null` and empty
-     `.writer/trash/`.
-  On startup recovery, if `workspace.json` has `pending.op == "restore"`,
-  `FilesystemStore` rolls forward deterministically from the immutable
-  `commitId` in `.writer/history/`, completing steps 3 and 4 before opening.
-  Because step 1 already preserved the pre-restore state at `HEAD`, a crash
-  at any step never loses text and always converges to a complete working
-  tree.
+* Single-document restore and single-item deleted-document recovery: after
+  any pre-restore safety snapshot commits, existing-document restore uses
+  ADR 0006's atomic file write (and index update if `language` changed), and
+  single-item recovery uses ADR 0006's existing single-rename `pending`
+  mechanism.
+* Whole-workspace restore and multi-item deleted-folder recovery:
+  `.writer/workspace.json` stays at `format: 1`, and its `pending` field
+  becomes an enum tagged by `"operation"` (keeping ADR 0006's existing
+  `"create"`, `"rename"`, `"move"`, and `"delete"` variants unchanged and
+  adding `"restore"`). In steady state `pending` is `null`, so existing
+  `format: 1` indexes load unchanged with no migration; if a pre-history
+  `format: 1` binary ever opens a workspace that crashed mid-restore, it
+  rejects the unknown `"operation": "restore"` as invalid and refuses to
+  overwrite `.writer/workspace.json`, preventing data loss.
+  1. Pre-flight check (whole-workspace restore): reconcile the workspace and
+     inspect every tracked folder absent from the target commit. If any such
+     folder contains untracked or unlisted entries (non-Markdown files such
+     as images, dotfiles, symlinks, invalid-UTF-8 names, or items beyond
+     ADR 0005's depth/count limits), refuse the restore with `409 conflict`
+     before making any write or safety snapshot.
+  2. Run the pre-restore safety snapshot first (if dirty, omitting any
+     unreadable documents), so every readable document in the prior working
+     state is durable in `.writer/history/`.
+  3. Plan the complete target index deterministically before mutating the
+     working tree:
+     * Match retained items (same `ItemId` in both states) so renamed or
+       moved items are never duplicated.
+     * Compute every target item's exact final disk `name` once in sibling
+       order using ADR 0006's naming rules, checking collisions against
+       siblings and against kept untracked entries (root-level untracked
+       entries and any untracked entries inside retained folders).
+     * Record a unique `stageId` under `.writer/tmp/` and write
+       `.writer/workspace.json` (keeping `items` as the pre-restore tree)
+       with `pending` set to:
+       `{ "operation": "restore", "phase": "vacate", "commitId": "<target>", "itemId": <null-or-uuid>, "stageId": "<uuid>", "vacate": [...], "retainedFolders": [...], "targetItems": [...] }`
+       where `vacate` lists each pre-restore tracked path to clear along with
+       its recorded `FileIdentity`, `retainedFolders` lists each retained
+       folder whose path changes along with its `FileIdentity` and
+       `ItemId`, and `targetItems` is the complete planned target tree with
+       final disk `name`s. (For deleted-folder recovery, nothing is vacated
+       and `phase` starts at `"apply"`.)
+  4. Phase `"vacate"` (whole-workspace restore only):
+     * Move each pre-restore tracked `.md` file that is not an unchanged
+       retained document at the identical path with the identical `blobHash`
+       into `.writer/trash/` when its current `FileIdentity` matches the
+       recorded one (skipping any already moved).
+     * Move each changing retained folder whose `FileIdentity` matches into
+       `.writer/tmp/<stageId>/<itemId>` (carrying any untracked files inside
+       it intact and preventing cyclic swap collisions such as `A <-> B`).
+     * Remove now-empty removed tracked folders bottom-up (guaranteed empty
+       by step 1).
+     * Sync touched directories and atomically rewrite
+       `.writer/workspace.json` advancing `pending.phase` to `"apply"`.
+  5. Phase `"apply"`:
+     * Create missing target directories and move each staged retained
+       folder from `.writer/tmp/<stageId>/<itemId>` (if still staged) to its
+       exact planned path in `targetItems`, syncing parent directories.
+     * For every document in `targetItems`, if the file at its exact planned
+       path is missing or its SHA-256 differs from the target `blobHash`,
+       write it atomically from `.writer/history/blobs/<2-hex>/<62-hex>`
+       via `.writer/tmp/` + `sync_all` + `rename` + directory sync.
+  6. Finalize: atomically write `.writer/workspace.json` with
+     `items = targetItems` and `pending = null` (plus directory sync), then
+     empty `.writer/tmp/` and `.writer/trash/` and refresh the stat cache.
+  On startup recovery (before emptying `.writer/tmp/` and `.writer/trash/`),
+  if `workspace.json` has `pending.operation == "restore"`,
+  `FilesystemStore` rolls forward deterministically from the recorded phase:
+  a crash during `"vacate"` checks `FileIdentity` and skips already-moved
+  entries; a crash during `"apply"` never re-runs `"vacate"` and never
+  recomputes ADR 0006 rule 8 collision suffixes because `targetItems` already
+  fixed every disk `name`. Every step is strictly idempotent and converges
+  to the exact target tree.
 
 #### SQLite and PostgreSQL backends
 
-`writer-storage-sql` adds history tables through forward-only SQLx migrations
-in `migrations/sqlite/` and `migrations/postgres/` using matching migration
-numbers:
+`writer-storage-sql` adds a `blob_hash TEXT NOT NULL` column to the working
+`contents` table (with `revision` equal to its first 32 hex characters, so
+computing the working `treeHash` reads only `items` and `contents.blob_hash`
+without loading `markdown` bodies) and adds history tables through
+forward-only SQLx migrations in `migrations/sqlite/` and
+`migrations/postgres/` using matching migration numbers:
 
 ```sql
 -- Conceptual schema (types adapted per dialect: TEXT/INTEGER in SQLite,
@@ -669,11 +821,13 @@ CREATE TABLE history_commit_stats (
     total_chars INTEGER NOT NULL
 );
 
+-- Sparse: one row ONLY for each document or ancestor folder affected by
+-- the commit (O(changed items x depth) rows per commit, never items x commits).
 CREATE TABLE history_commit_item_stats (
     commit_hash TEXT NOT NULL REFERENCES history_commits(hash),
+    seq BIGINT NOT NULL,
     item_id TEXT NOT NULL,
-    parent_id TEXT,
-    changed INTEGER NOT NULL,
+    kind TEXT NOT NULL,
     words_added INTEGER NOT NULL,
     words_removed INTEGER NOT NULL,
     chars_added INTEGER NOT NULL,
@@ -683,23 +837,26 @@ CREATE TABLE history_commit_item_stats (
     PRIMARY KEY (commit_hash, item_id)
 );
 
-CREATE INDEX history_commit_item_stats_item
-    ON history_commit_item_stats (item_id, commit_hash);
+CREATE INDEX history_commit_item_stats_item_seq
+    ON history_commit_item_stats (item_id, seq DESC);
 ```
 
 * Every commit write runs inside one serialized transaction (`BEGIN IMMEDIATE`
   in SQLite with WAL and `synchronous = FULL`; `SELECT ... FOR UPDATE` on the
   `workspace` row in PostgreSQL): insert missing blobs and trees with
   `ON CONFLICT DO NOTHING`, insert the commit with `seq = previous_seq + 1`,
-  insert its stats rows, and update `history_head`.
+  insert its sparse stats rows, and update `history_head`.
 * Every restore runs the pre-restore safety snapshot (if dirty) and replaces
   `items` and `contents` inside that same single transaction, so SQL restores
   are inherently all-or-nothing.
 * Unchanged documents and unchanged folders share rows in `history_blobs` and
   `history_trees` via primary-key deduplication.
 * `seq` gives O(log N) newest-first cursor pagination without recursive CTEs,
-  and `history_commit_item_stats` indexes per-item commit filtering and
-  progress queries directly.
+  and `history_commit_item_stats` indexed on `(item_id, seq DESC)` serves
+  both `listCommits?itemId` filtering and per-document/per-folder progress
+  range queries (including looking up an unchanged item's latest `word_count`
+  and `char_count` at or before `to`) in O(log N + matching commits) without
+  loading or diffing blobs.
 
 #### Delivery order with the SQLite backend
 
@@ -749,13 +906,15 @@ pagination convention for every unbounded collection under `/api/v1/`:
   `#[schema(required = true)]`, generating `nextCursor: string | null`).
   `nextCursor` is `null` on the final page.
 * Ordering and stability: for `listCommits`, items are ordered newest-first
-  from `HEAD` along `parent`. The cursor encodes the next commit identifier
-  (base64url-encoded opaque token, never containing manuscript text) so new
-  commits appended at `HEAD` never shift or duplicate later pages.
+  from `HEAD` along `parent`. The cursor is a base64url-encoded opaque token
+  (never containing manuscript text) that binds the next `commitId` to the
+  query's active filters (`kind` and `itemId`). New commits appended at
+  `HEAD` never shift or duplicate later pages, and reusing a cursor with
+  different `kind` or `itemId` filters returns `400 malformedRequest`.
 
 #### Additive workspace fields and endpoints
 
-`Workspace` (`GET /api/v1/workspace`) gains three additive response fields
+`Workspace` (`GET /api/v1/workspace`) gains four additive response fields
 (non-breaking under ADR 0004):
 
 * `headCommitId`: `string | null`, the latest commit or snapshot identifier,
@@ -763,28 +922,37 @@ pagination convention for every unbounded collection under `/api/v1/`:
 * `latestManualCommitId`: `string | null`, the latest explicit `commit`
   identifier, or `null` before any explicit commit exists.
 * `hasUncommittedChanges`: `boolean`, `true` when the working tree's hash
-  differs from `latestManualCommitId`'s tree hash (or when the workspace is
-  non-empty and `latestManualCommitId` is `null`).
+  differs from `latestManualCommitId`'s tree hash, when the workspace is
+  non-empty and `latestManualCommitId` is `null`, or when any document in
+  the working tree is unreadable.
+* `lastSnapshotError`: `SnapshotError | null`, `null` when the latest
+  background snapshot succeeded (or none has failed), otherwise an object
+  holding `code` (`"unreadableContent"` or `"internalError"`), `at` (UTC
+  RFC 3339 timestamp), and `itemIds` (array of affected `ItemId` UUIDs,
+  empty for non-item I/O errors; never paths, titles, or content).
 
 New operations under tags `commits` and `progress`, all following ADR 0004's
 naming, nullability, and error rules (every operation documents `500`, and
-every operation with a body documents `400`, `413`, `415`, and `422`):
+every operation with a body documents `400`, `413`, `415`, and `422`), plus
+one additive `ProblemCode` value `unreadableContent` (HTTP `409`) for
+commits blocked by unreadable workspace files:
 
-| Operation                     | Method and path                                    | Operation ID          | Request body / query                                    | Success                      | Error statuses                    |
-|-------------------------------|----------------------------------------------------|-----------------------|---------------------------------------------------------|------------------------------|-----------------------------------|
-| List commits                  | `GET /api/v1/commits`                              | `listCommits`         | Query: `cursor`, `limit`, `kind`, `itemId`              | 200 `CommitList`             | 400, 500                          |
-| Record an explicit commit     | `POST /api/v1/commits`                             | `createCommit`        | `CreateCommitRequest`                                   | 201 `Commit` (`Location`)    | 400, 409, 413, 415, 422, 500      |
-| Read one commit               | `GET /api/v1/commits/{commitId}`                   | `getCommit`           | None                                                    | 200 `Commit`                 | 404, 500                          |
-| Read a commit's tree          | `GET /api/v1/commits/{commitId}/tree`              | `getCommitTree`       | None                                                    | 200 `CommitTree`             | 404, 500                          |
-| Read a document at a commit   | `GET /api/v1/commits/{commitId}/documents/{docId}` | `getCommitDocument`   | None                                                    | 200 `CommitDocument`         | 404, 500                          |
-| Restore workspace or one item | `POST /api/v1/commits/{commitId}/restores`         | `createCommitRestore` | `CreateCommitRestoreRequest`                            | 200 `CommitRestoreResult`    | 400, 404, 409, 413, 415, 422, 500 |
-| Read writing progress         | `GET /api/v1/progress`                             | `getProgress`         | Query: `from`, `to`, `itemId`, `groupBy`, `tzOffsetMin` | 200 `ProgressReport`         | 400, 404, 500                     |
+| Operation                     | Method and path                                         | Operation ID          | Request body / query                                    | Success                      | Error statuses                    |
+|-------------------------------|---------------------------------------------------------|-----------------------|---------------------------------------------------------|------------------------------|-----------------------------------|
+| List commits                  | `GET /api/v1/commits`                                   | `listCommits`         | Query: `cursor`, `limit`, `kind`, `itemId`              | 200 `CommitList`             | 400, 500                          |
+| Record an explicit commit     | `POST /api/v1/commits`                                  | `createCommit`        | `CreateCommitRequest`                                   | 201 `Commit` (`Location`)    | 400, 409, 413, 415, 422, 500      |
+| Read one commit               | `GET /api/v1/commits/{commitId}`                        | `getCommit`           | None                                                    | 200 `Commit`                 | 404, 500                          |
+| Read a commit's tree          | `GET /api/v1/commits/{commitId}/tree`                   | `getCommitTree`       | None                                                    | 200 `CommitTree`             | 404, 500                          |
+| Read a document at a commit   | `GET /api/v1/commits/{commitId}/documents/{documentId}` | `getCommitDocument`   | None                                                    | 200 `CommitDocument`         | 404, 500                          |
+| Restore workspace or one item | `POST /api/v1/commits/{commitId}/restores`              | `createCommitRestore` | `CreateCommitRestoreRequest`                            | 200 `CommitRestoreResult`    | 400, 404, 409, 413, 415, 422, 500 |
+| Read writing progress         | `GET /api/v1/progress`                                  | `getProgress`         | Query: `from`, `to`, `itemId`, `groupBy`, `tzOffsetMin` | 200 `ProgressReport`         | 400, 404, 500                     |
 
 Key schemas under `components` (every response field required, nullable only
 where noted; request types use `deny_unknown_fields`):
 
 | Schema                       | Fields                                                                                                                       |
 |------------------------------|------------------------------------------------------------------------------------------------------------------------------|
+| `SnapshotError`              | `code` (`ProblemCode`), `at` (`date-time`), `itemIds` (array of UUID strings)                                                |
 | `CommitKind`                 | Enum: `commit`, `snapshot`                                                                                                   |
 | `Commit`                     | `id`, `parentId` (nullable), `kind` (`CommitKind`), `message` (nullable), `createdAt` (`date-time`), `stats` (`CommitDelta`) |
 | `CommitDelta`                | `wordsAdded`, `wordsRemoved`, `charsAdded`, `charsRemoved`, `totalWords`, `totalChars` (integers)                            |
@@ -797,21 +965,28 @@ where noted; request types use `deny_unknown_fields`):
 | `ProgressGroupBy`            | Enum: `day`, `commit`                                                                                                        |
 | `ProgressReport`             | `from`, `to`, `groupBy`, `totals` (`ProgressTotals`), `buckets` (array of `ProgressBucket`), `byItem` (array of `ItemStats`) |
 
-Note on path parameter naming: in OpenAPI, `getCommitDocument` uses
-`{documentId}` (abbreviated `{docId}` in the table above only for width),
-matching ADR 0004's camelCase `*Id` rule.
-
 * `listCommits` accepts optional `kind` (`commit` or `snapshot`; omitted
-  returns both) and optional `itemId` (returns only commits where that
-  document or folder's subtree changed).
-* `getProgress` accepts `from` and `to` (UTC RFC 3339 timestamps or
-  `YYYY-MM-DD` dates, bounded to at most 366 days when `groupBy=day` or at
-  most 500 commits when `groupBy=commit`), optional `itemId` (scopes totals
-  and buckets to one document or folder subtree; returns `404 notFound` if
-  unknown in both working state and history), `groupBy` (`day` default or
-  `commit`), and optional `tzOffsetMin` (integer minutes from UTC, `-840` to
-  `840`, default `0`) so daily buckets align with the writer's local calendar
-  day.
+  returns both) and optional `itemId`. An `itemId` filter returns only
+  commits where that item changed relative to `parent`: for a document,
+  created, deleted, or any change to its content (`blobHash`), `title`,
+  `language`, `parentId`, or sibling position; for a folder, created,
+  deleted, renamed, moved, or any change to its `treeHash` (covering any
+  change anywhere in its subtree, including child reorders).
+* `getProgress` accepts `from` and `to`, bounded to at most 366 days when
+  `groupBy=day` or at most 500 commits when `groupBy=commit`; optional
+  `itemId` (scopes totals and buckets to one document or folder subtree;
+  returns `404 notFound` if unknown in both working state and history);
+  `groupBy` (`day` default or `commit`); and optional `tzOffsetMin` (integer
+  minutes from UTC, `-840` to `840`, default `0`).
+* Date and timestamp bounds for `getProgress`: `from` and `to` accept either
+  UTC RFC 3339 timestamps (`format: date-time` under ADR 0004, exact
+  instants) or bare `YYYY-MM-DD` calendar dates (`format: date`), which are
+  interpreted as inclusive local calendar days in the requested
+  `tzOffsetMin` offset (`00:00:00.000` on `from` through `23:59:59.999` on
+  `to` at `tzOffsetMin`). Using one fixed `tzOffsetMin` avoids pulling an
+  IANA timezone database into `service/`; across a daylight saving
+  transition in a multi-month range, commits made during the single
+  midnight-to-01:00 shift hour can fall into the adjacent calendar day.
 
 ### Progress measures
 
@@ -878,15 +1053,83 @@ When recording commit `C` with parent `P` (or an empty tree when `P` is
   `wordsRemoved` across commits in a day reflects both drafting and revision
   effort (writing 500 words and cutting 200 shows `+500 / -200`, net `+300`).
 
-#### Storage and recomputation
+#### Storage, sparse format, and recomputation
 
-Progress stats are computed once when each commit or snapshot is recorded and
-stored beside the commit (`stats/<2-hex>/<62-hex>.json` on the filesystem;
-`history_commit_stats` and `history_commit_item_stats` in SQL), tagged with
-`statsVersion: 1`. Because stats lie outside the commit hash:
+Progress stats are computed once when each commit or snapshot is recorded
+(starting in [backlog 29](../backlog/0029-service-history.md), so
+`Commit.stats` is populated from the start and
+[backlog 31](../backlog/0031-writing-progress.md) adds `GET /api/v1/progress`
+and the webapp views) and stored beside the commit as versioned derived
+metadata outside the commit hash, tagged with `statsVersion: 1`.
 
-* Range queries read small numeric records in milliseconds without loading or
-  diffing document blobs.
+To prevent stats storage from growing as `items × commits`, each commit
+stores item entries sparsely, recording an entry only for:
+
+* Every document affected by `C` (created, deleted, modified `blobHash`,
+  renamed, moved, changed `language`, or reordered), with its commit delta
+  (`0` on metadata-only changes) and its resulting `wordCount` and
+  `charCount` at `C` (`0` when deleted).
+* Every folder affected by `C` (created, deleted, renamed, moved, or any
+  ancestor in `P` or `C` of an affected item), with its rolled-up subtree
+  delta and its resulting subtree `wordCount` and `charCount` at `C` (`0`
+  when deleted).
+
+Touching one document at depth `d` (at most 16) therefore writes at most
+`1 + d` item entries instead of up to 10,000. On the filesystem backend,
+`stats/<2-hex>/<62-hex>.json` uses the following JSON shape (matching
+`history_commit_stats` and `history_commit_item_stats` in SQL):
+
+```json
+{
+  "statsVersion": 1,
+  "wordsAdded": 120,
+  "wordsRemoved": 35,
+  "charsAdded": 612,
+  "charsRemoved": 178,
+  "totalWords": 14500,
+  "totalChars": 73200,
+  "items": [
+    {
+      "itemId": "5b9d1f3e-7a2c-4c6e-8b0a-2d4f6e8a0c1b",
+      "kind": "document",
+      "wordsAdded": 120,
+      "wordsRemoved": 35,
+      "charsAdded": 612,
+      "charsRemoved": 178,
+      "wordCount": 1420,
+      "charCount": 7150
+    },
+    {
+      "itemId": "3f2c8a10-6b1e-4d4a-9c55-0e7b2d9a41f3",
+      "kind": "folder",
+      "wordsAdded": 120,
+      "wordsRemoved": 35,
+      "charsAdded": 612,
+      "charsRemoved": 178,
+      "wordCount": 6840,
+      "charCount": 34210
+    }
+  ]
+}
+```
+
+Because each affected folder stores its rolled-up delta and resulting subtree
+totals directly in the commit's sparse stats:
+
+* Workspace range queries read only `history_commit_stats` (or the top-level
+  fields of each commit's stats JSON) in the range, without loading trees or
+  blobs.
+* Document or folder range queries read only the sparse `items` entries for
+  that `itemId` in the range (via the `(item_id, seq DESC)` index in SQL or
+  by scanning the small stats JSON files in range on the filesystem), without
+  loading or diffing document blobs; if the item was unchanged throughout the
+  range, its `wordCount` and `charCount` at `to` come from its single most
+  recent sparse entry at or before `to`.
+* `ProgressReport.byItem` lists items with recorded activity in the requested
+  scope and range, aggregated directly from those sparse entries.
+* When recording commit `C`, computing a deleted or moved document's prior
+  count or an affected folder's updated subtree total reads only the prior
+  sparse entry for that item (never re-reading unchanged document blobs).
 * If a stats file is missing or `statsVersion` increments in a future Writer
   release, the backend recomputes stats deterministically from the immutable
   blobs and trees without altering any `commitId`.
@@ -960,19 +1203,32 @@ Trade-offs and risks:
   rather than a `.git/` directory, so writers who want `git log` or `git diff`
   must run the Git export command rather than running Git directly inside
   `<data>/workspace/`.
+* Deleting the entire `.writer/` directory on the filesystem backend now
+  permanently deletes all commit history (`.writer/history/`) in addition to
+  identifiers, exact titles, document languages, and sibling order, though
+  working Markdown files remain intact. Deleting or rebuilding only
+  `.writer/workspace.json` preserves `.writer/history/`.
 * Keeping automatic snapshots permanently means disk usage grows over years
-  of writing, though structural sharing keeps growth modest and transparent
-  compression can be added later without changing hashes.
+  of writing, though structural sharing and sparse per-commit stats keep
+  growth modest and transparent compression can be added later without
+  changing hashes.
 * Automatic snapshots on the filesystem do not detect external edits while
-  the service sits completely idle until the next Writer mutation, shutdown,
-  or explicit commit.
-* Whole-workspace restore on the filesystem requires roll-forward `pending`
-  recovery rather than a single atomic rename, adding recovery paths that
-  must be exercised by interruption tests.
+  the service sits completely idle until the next Writer mutation, graceful
+  shutdown, restore, or explicit commit.
+* Whole-workspace restore on the filesystem refuses (`409 conflict`) when a
+  folder it would remove contains untracked or unlisted entries (such as
+  images or dotfiles), requiring the writer to move or remove those files
+  before restoring, and uses two-phase roll-forward `pending` recovery rather
+  than a single atomic rename, adding recovery paths that interruption tests
+  must exercise.
 * Files renamed or moved outside Writer still restart their per-item history
   under a new UUID.
+* `getProgress` uses a single fixed `tzOffsetMin` per query rather than an
+  IANA timezone database, so over ranges spanning a daylight saving boundary
+  commits made during the single midnight-to-01:00 shift hour can bucket into
+  the adjacent calendar day.
 * Adding `pulldown-cmark`, `unicode-segmentation`, and `similar` adds three
-  pure-Rust dependencies to `writer-domain` when backlog 29 or 31 ships.
+  pure-Rust dependencies to `writer-domain` when backlog 29 ships.
 * Building backlog 28 (SQLite backend) before backlog 29 (service history)
   puts SQLite ahead of history delivery, though it ensures both backends
   validate the shared format together.
@@ -990,6 +1246,9 @@ Trade-offs and risks:
   want fenced code blocks excluded from prose word counts or reported
   separately: bump `statsVersion` and recompute derived stats without
   changing commit hashes.
+* Writers notice daily progress bucket shifts across daylight saving
+  transitions: accept an optional IANA timezone name (`tz`, such as
+  `America/New_York`) on `getProgress` backed by a timezone database crate.
 * Writers lose item history to external renames on the filesystem backend in
   practice: revisit ADR 0006's trigger for content-hash matching during
   reconciliation.
@@ -1003,14 +1262,16 @@ Trade-offs and risks:
   delivers `writer-storage-sql` and the working-state copy command ahead of
   service history.
 * Service history ([backlog 29](../backlog/0029-service-history.md)): adds
-  history operations, conformance tests, automatic snapshot timers, and
-  history migration in the copy command across both `FilesystemStore` and
+  history operations, sparse per-commit stats (`Commit.stats`), golden hash
+  vectors and conformance tests, automatic snapshot timers, and history
+  migration in the copy command across both `FilesystemStore` and
   `SqliteStore`.
 * Webapp history view ([backlog 30](../backlog/0030-history-view.md)):
   delivers explicit commit UI, collapsed automatic snapshots, read-only
   historical browsing, document diffs, and restore confirmations.
 * Writing progress ([backlog 31](../backlog/0031-writing-progress.md)):
-  exposes `GET /api/v1/progress` and progress charts over days and commits.
+  exposes `GET /api/v1/progress` over backlog 29's stored sparse stats and
+  renders progress charts over days and commits in the webapp.
 * Agent conversations ([backlog 37](../backlog/0037-agent-conversations-adr.md)):
   uses the shared SHA-256 `blobHash` derivation for `What it read` document
   versions under conversation-owned retention.
@@ -1024,6 +1285,7 @@ Trade-offs and risks:
 * [ADR 0006: Storage interface, filesystem backend, and SQL path](./0006-storage-architecture.md)
 * [ADR 0008: Editor, Markdown subset, round trip, and autosave timing](./0008-editor.md)
 * [ADR 0012: Pair-writing experience](./0012-pair-writing-experience.md)
+* [RFC 8785: JSON Canonicalization Scheme (JCS)](https://www.rfc-editor.org/rfc/rfc8785)
 * [Unicode Standard Annex #29: Unicode Text Segmentation](https://unicode.org/reports/tr29/)
 * [Git `fast-import` stream format](https://git-scm.com/docs/git-fast-import)
 * [RustCrypto `sha2`](https://docs.rs/sha2/latest/sha2/)

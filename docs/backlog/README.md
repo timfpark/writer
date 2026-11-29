@@ -179,19 +179,11 @@ consent before their text leaves the machine.
 
 Change control, the later release the
 [README](../../README.md#product-direction) promises, follows.
-[ADR 0013](../adrs/0013-change-control.md) (item 27) fixes the history model
-that [ADR 0005](../adrs/0005-workspace-model.md#attaching-version-history-later)
-and [ADR 0006](../adrs/0006-storage-architecture.md#committed-revisions-later)
-left room for: one Writer-owned, content-addressed Merkle hash tree shared by
-every backend with Git kept as an export format, explicit commits and
-permanent automatic snapshots on one linear chain, restore semantics with
-pre-restore safety snapshots, opaque cursor pagination for ADR 0004,
-stripped-Markdown progress stats, and a shared SHA-256 blob boundary with
-agent conversations. Because every backend shares one history format, item 28
-builds the SQLite backend and working-state copy command first, and then item
-29 records and restores commits across both backends and extends the copy
-command to history. The webapp browses, compares, and restores commits (30),
-and progress views measure what changed over time (31).
+[ADR 0013](../adrs/0013-change-control.md) (item 27) fixes one shared history
+format across every backend, so item 28 builds the SQLite backend and
+working-state copy command first, before item 29 adds history and history
+migration across both backends. The webapp browses, compares, and restores
+commits (30), and progress views measure what changed over time (31).
 
 Writing in Spanish follows. Item 41 stored each document's language in the
 workspace, added a picker, and marked the writing surface so spellcheck and

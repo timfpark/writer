@@ -28,21 +28,37 @@ request.
 
 ## Scope
 
-* Add commit operations to the storage interface: record an explicit commit,
-  record an automatic snapshot, list commits with opaque cursor pagination,
-  read a commit's tree and a document's content at a commit, restore the
-  workspace or one item from a commit (taking a pre-restore safety snapshot
-  when dirty), and bulk export/import history for the copy command.
-* Add conformance cases: a restore returns the earlier tree and content,
-  unchanged content and subtrees are stored once, history follows an item
-  across rename and move, a deleted item is recoverable, and an interrupted
-  commit or restore leaves history and the working state consistent.
-* Implement history in both `FilesystemStore` and `SqliteStore`, add the
-  automatic snapshot background task in `writer-server`, and extend the copy
-  command to move and verify history intact.
-* Add the `commits` endpoints and additive `Workspace` head fields to
-  `writer-api`, test every documented status through the router, and
-  regenerate `service/openapi.json`.
+* Add pure history types, stripped-Markdown UAX #29 word/character counting,
+  and Myers word-diff stats computation (`pulldown-cmark`,
+  `unicode-segmentation`, and `similar`) to `writer-domain`, with unit tests
+  covering known counts, markup stripping, renames, moves, and deletions.
+* Add commit operations to the storage interface: record an explicit commit
+  (computing and storing sparse per-commit stats for `Commit.stats`), record
+  an automatic snapshot, list commits with filter-bound opaque cursor
+  pagination, read a commit's tree and a document's content at a commit,
+  restore the workspace or one item from a commit (taking a pre-restore
+  safety snapshot when dirty, omitting unreadable files so rollback always
+  works, and refusing whole-workspace restore on the filesystem with `409`
+  when a removed folder contains untracked or unlisted entries), and bulk
+  export/import history for the copy command.
+* Add conformance cases, including committed golden test vectors for blob,
+  RFC 8785 JCS tree, and commit hashes: a restore returns the earlier tree
+  and content, unchanged content and subtrees are stored once, history
+  follows an item across rename and move, a deleted item is recoverable,
+  sparse stats record exact deltas for affected items and ancestor folders,
+  and an interrupted commit or two-phase restore leaves history and the
+  working state consistent.
+* Implement history in both `FilesystemStore` (with the stat-keyed content
+  hash cache and two-phase `"operation": "restore"` recovery) and
+  `SqliteStore` (with `contents.blob_hash` and sparse
+  `history_commit_item_stats`), add the automatic snapshot background task
+  (including unconditional shutdown snapshot and `lastSnapshotError`
+  reporting) in `writer-server`, and extend the copy command to move and
+  verify history intact.
+* Add the `commits` endpoints, additive `ProblemCode::unreadableContent`,
+  and additive `Workspace` fields (`headCommitId`, `latestManualCommitId`,
+  `hasUncommittedChanges`, `lastSnapshotError`) to `writer-api`, test every
+  documented status through the router, and regenerate `service/openapi.json`.
 * Extend the `service/README.md` walkthrough to commit, change, and restore
   synthetic documents with `curl`.
 

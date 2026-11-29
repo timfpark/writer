@@ -55,14 +55,14 @@ without altering Markdown or `revision`.
 
 Amended on 2026-11-29 by [ADR 0013](./0013-change-control.md), which settles
 the version history [follow-up decision](#follow-up-decisions). It adds
-`headCommitId`, `latestManualCommitId`, and `hasUncommittedChanges` to
-`Workspace`, attaches additive `/api/v1/commits` and `/api/v1/progress`
-operations using opaque cursor pagination, records both explicit commits and
-permanent automatic snapshots on one linear chain, and specifies
-whole-workspace restore, single-document restore (content and language,
-preserving title and placement), deleted-item recovery, and automatic
-pre-restore safety snapshots alongside the open-client conflict recovery
-here.
+`headCommitId`, `latestManualCommitId`, `hasUncommittedChanges`, and
+`lastSnapshotError` to `Workspace`, attaches additive `/api/v1/commits` and
+`/api/v1/progress` operations using opaque cursor pagination, records both
+explicit commits and permanent automatic snapshots on one linear chain, and
+specifies whole-workspace restore, single-document restore (content and
+language, preserving title and placement), deleted-item recovery, and
+automatic pre-restore safety snapshots alongside the open-client conflict
+recovery here.
 
 ## Decision summary
 

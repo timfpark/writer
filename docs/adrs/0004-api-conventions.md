@@ -36,10 +36,13 @@ carries meaning may be required and nullable.
 
 Amended on 2026-11-29 by [ADR 0013](./0013-change-control.md), which settles
 the deferred [pagination](#deferred-decisions) decision with opaque cursor
-pagination for unbounded collections across `/api/v1/`: optional `cursor` and
-`limit` (default 50, range 1 to 200) query parameters, returning
-`400 malformedRequest` on invalid values, and a required nullable `nextCursor`
-field (`string | null`) alongside `items` in collection responses.
+pagination for unbounded collections across `/api/v1/`: optional `cursor`
+(bound to active query filters) and `limit` (default 50, range 1 to 200)
+query parameters, returning `400 malformedRequest` on invalid or mismatched
+values, and a required nullable `nextCursor` field (`string | null`)
+alongside `items` in collection responses. It also adds the
+`unreadableContent` problem code (HTTP `409`) for commits blocked by
+unreadable workspace files.
 
 ## Decision summary
 
