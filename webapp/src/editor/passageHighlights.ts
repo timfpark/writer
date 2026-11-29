@@ -54,11 +54,6 @@ const isNonProse = (name: string) =>
 const isSceneBreak = (name: string) =>
   name === "heading" || name === "horizontalRule";
 
-const quoteCache = new WeakMap<
-  ProseMirrorNode,
-  { text: string; ranges: Map<string, { from: number; to: number } | null> }
->();
-
 // Finds the exact ProseMirror position range of `quote` inside `doc`'s
 // rendered text, spanning inline formatting such as emphasis or links.
 export function findQuoteRange(
@@ -67,23 +62,10 @@ export function findQuoteRange(
 ): { from: number; to: number } | null {
   const needle = quote.trim();
   if (!needle) return null;
-  let entry = quoteCache.get(doc);
-  if (!entry) {
-    entry = {
-      text: doc.textBetween(0, doc.content.size, "\n"),
-      ranges: new Map(),
-    };
-    quoteCache.set(doc, entry);
-  }
-  const cached = entry.ranges.get(needle);
-  if (cached !== undefined) return cached;
-  const start = entry.text.indexOf(needle);
-  const range =
-    start === -1
-      ? null
-      : utf16RangeInBlockToDocRange(doc, 0, start, start + needle.length);
-  entry.ranges.set(needle, range);
-  return range;
+  const fullText = doc.textBetween(0, doc.content.size, "\n");
+  const start = fullText.indexOf(needle);
+  if (start === -1) return null;
+  return utf16RangeInBlockToDocRange(doc, 0, start, start + needle.length);
 }
 
 // Approximate character offset in plain text corresponding to a ProseMirror
