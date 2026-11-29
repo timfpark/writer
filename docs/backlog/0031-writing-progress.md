@@ -18,10 +18,10 @@ understand where my effort went.
 
 ## Context
 
-The [change control ADR](./0027-change-control-adr.md) defines the progress
-measures, how Markdown markup is counted, and whether measures are stored per
-commit or computed from diffs. Because history follows items by identifier,
-measures stay attached to a document across rename and move.
+[ADR 0013](../adrs/0013-change-control.md#progress-measures) defines the
+progress measures, stripped-Markdown UAX #29 word and character counting, and
+versioned per-commit derived stats. Because history follows items by
+identifier, measures stay attached to a document across rename and move.
 [Backlog 29](./0029-service-history.md) provides the commits the measures
 come from, and [backlog 30](./0030-history-view.md) the history view that
 links to them. [ADR 0004](../adrs/0004-api-conventions.md) keeps manuscript

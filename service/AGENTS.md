@@ -183,6 +183,11 @@ Consult these when changing architecture, dependencies, or conventions:
   changes and stopped while a reply streams, findings kept by exact quoted
   text, audit metadata, setup and failure states, and first-token, memory,
   battery, and typing targets
+* [ADR 0013](../docs/adrs/0013-change-control.md): shared content-addressed
+  hash tree for history across every backend, explicit commits and permanent
+  automatic snapshots, restore and roll-forward recovery, opaque cursor
+  pagination, stripped-Markdown progress stats, and the shared SHA-256 blob
+  boundary with agent conversations
 
 ## Commands
 

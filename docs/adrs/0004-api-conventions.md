@@ -2,7 +2,7 @@
 title: "ADR 0004: API versioning, naming, errors, and streaming conventions"
 description: Versions the HTTP API with a major-version path segment under /api/, names paths, fields, operations, and tags, returns RFC 9457 problem details for errors, frames SSE streams, and defers pagination and idempotency with their triggers
 author: Tim Park
-ms.date: 2026-11-20
+ms.date: 2026-11-29
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -33,6 +33,13 @@ refines the method rules below: a repeated create returns 200 with the
 existing item, a `PUT` that replaces manuscript text may return the owning
 resource instead of echoing the text, and a request field whose `null`
 carries meaning may be required and nullable.
+
+Amended on 2026-11-29 by [ADR 0013](./0013-change-control.md), which settles
+the deferred [pagination](#deferred-decisions) decision with opaque cursor
+pagination for unbounded collections across `/api/v1/`: optional `cursor` and
+`limit` (default 50, range 1 to 200) query parameters, returning
+`400 malformedRequest` on invalid values, and a required nullable `nextCursor`
+field (`string | null`) alongside `items` in collection responses.
 
 ## Decision summary
 
@@ -466,14 +473,13 @@ data: {"type":"about:blank","title":"Bad Gateway","status":502,"detail":"The mod
 ### Deferred decisions
 
 * Pagination. Collection responses are already objects with an `items` field,
-  so paging fields can be added without a breaking change. Decide the scheme,
-  likely an opaque cursor, before the first collection operation whose size the
-  service does not bound ships; adding paging to a collection clients already
-  read in full is a breaking change. Bounded by
-  [ADR 0005](./0005-workspace-model.md#reading-the-workspace): the workspace
-  holds at most 10,000 items, so `getWorkspace` returns the whole tree
-  unpaginated. The scheme stays deferred, and version history's commit list
-  is the first expected collection without a bound.
+  so paging fields can be added without a breaking change. Bounded for the
+  workspace by [ADR 0005](./0005-workspace-model.md#reading-the-workspace):
+  the workspace holds at most 10,000 items, so `getWorkspace` returns the
+  whole tree unpaginated. Settled for unbounded collections by
+  [ADR 0013](./0013-change-control.md#opaque-cursor-pagination-amending-adr-0004):
+  clients pass optional `cursor` and `limit` (default 50, range 1 to 200)
+  query parameters, and responses add required nullable `nextCursor`.
 * Idempotency. `GET`, `PUT`, and `DELETE` are idempotent by their HTTP
   semantics, and a stateless computation such as `createQuestions` is safe to
   repeat, at the cost of another model call. Settled for the workspace by
@@ -538,8 +544,10 @@ Trade-offs and risks:
 
 ## Follow-up decisions
 
-* Pagination scheme, when its trigger above occurs; the workspace tree is
-  bounded instead, as ADR 0005 records
+* Pagination scheme, settled by
+  [ADR 0013](./0013-change-control.md#opaque-cursor-pagination-amending-adr-0004)
+  with opaque cursors (`cursor`, `limit`, and `nextCursor: string | null`);
+  the workspace tree stays bounded and unpaginated as ADR 0005 records
 * Idempotency keys, when its trigger above occurs; workspace creation uses
   client-generated identifiers instead, as ADR 0005 records
 * Partial update semantics, with the first `PATCH` operation; the workspace

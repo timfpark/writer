@@ -210,6 +210,10 @@ Consult these when changing architecture, dependencies, or conventions:
   chip and what the next turn reads, `Passage changed` findings, underlines
   that wait for the next pause, the single working or unread dot, `F8`
   navigation, `What it read` sources, and setup and failure states
+* [ADR 0013](../docs/adrs/0013-change-control.md): explicit commits and
+  collapsed automatic snapshots, read-only history browsing, restore
+  confirmation with pre-restore flush and ADR 0005 conflict recovery, opaque
+  cursor pagination, and stripped-Markdown writing progress views
 
 ## Commands
 

@@ -2,7 +2,7 @@
 title: Backlog
 description: Prioritized index of planned work for the Writer service and clients
 author: Tim Park
-ms.date: 2026-11-28
+ms.date: 2026-11-29
 ms.topic: reference
 keywords:
   - backlog
@@ -58,9 +58,8 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 | 55 | [Compare models while writing](./0055-compare-models-in-use.md)                               | `service`, `webapp`, `evals`     | Writers trial new models side by side on their own work and adopt the better one.            | 36, 57             |
 | 43 | [Measure cloud models for pair writing](./0043-cloud-model-evals.md)                          | `evals`                          | Cheap and frontier cloud models are measured beside local ones for quality and price.        | 35, 45             |
 | 40 | [Record the cloud model fallback ADR](./0040-cloud-model-fallback-adr.md)                     | `service`, `webapp`              | An accepted ADR decides whether and where a cloud model backs up the local one.              | 36, 43             |
-| 27 | [Record the change control ADR](./0027-change-control-adr.md)                                 | `service`, `webapp`              | An accepted ADR fixes the commit model, commit timing, restore, and progress measures.       | None               |
 | 28 | [Build the SQLite backend and copy command](./0028-sqlite-backend.md)                         | `service`                        | The workspace persists in SQLite and copies between backends intact.                         | None               |
-| 29 | [Record and restore commits in the service](./0029-service-history.md)                        | `service`                        | The contract records commits, reads earlier versions, and restores them.                     | 27                 |
+| 29 | [Record and restore commits in the service](./0029-service-history.md)                        | `service`                        | The contract records commits, reads earlier versions, and restores them.                     | 28                 |
 | 30 | [Browse, compare, and restore history in the webapp](./0030-history-view.md)                  | `webapp`                         | Writers commit, browse history, compare versions, and roll back.                             | 29                 |
 | 31 | [Show writing progress over time](./0031-writing-progress.md)                                 | `service`, `webapp`              | Writers see words added and removed per document and folder over time.                       | 29, 30             |
 | 42 | [Measure the pair writer in Spanish](./0042-spanish-pair-writing-evals.md)                    | `evals`, `service`               | Spanish cases measure the local models, and the model ADR names Spanish models.              | None               |
@@ -179,14 +178,20 @@ cloud model should stand in where local models fall short, and how writers
 consent before their text leaves the machine.
 
 Change control, the later release the
-[README](../../README.md#product-direction) promises, follows. Item 27
-decides the history model that [ADR 0005](../adrs/0005-workspace-model.md#attaching-version-history-later)
+[README](../../README.md#product-direction) promises, follows.
+[ADR 0013](../adrs/0013-change-control.md) (item 27) fixes the history model
+that [ADR 0005](../adrs/0005-workspace-model.md#attaching-version-history-later)
 and [ADR 0006](../adrs/0006-storage-architecture.md#committed-revisions-later)
-leave room for, including whether every backend shares one history format.
-Item 28 builds the SQLite backend that ADR 0006 plans; if item 27 chooses one
-format, item 28 precedes item 29. The service records and restores commits
-(29), the webapp browses, compares, and restores them (30), and progress
-views measure what changed over time (31).
+left room for: one Writer-owned, content-addressed Merkle hash tree shared by
+every backend with Git kept as an export format, explicit commits and
+permanent automatic snapshots on one linear chain, restore semantics with
+pre-restore safety snapshots, opaque cursor pagination for ADR 0004,
+stripped-Markdown progress stats, and a shared SHA-256 blob boundary with
+agent conversations. Because every backend shares one history format, item 28
+builds the SQLite backend and working-state copy command first, and then item
+29 records and restores commits across both backends and extends the copy
+command to history. The webapp browses, compares, and restores commits (30),
+and progress views measure what changed over time (31).
 
 Writing in Spanish follows. Item 41 stored each document's language in the
 workspace, added a picker, and marked the writing surface so spellcheck and

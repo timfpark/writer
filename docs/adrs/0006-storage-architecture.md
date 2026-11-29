@@ -2,7 +2,7 @@
 title: "ADR 0006: Storage interface, filesystem backend, and SQL path"
 description: Defines the asynchronous storage interface and the conformance suite every backend passes, specifies the filesystem backend that mirrors the workspace as directories and Markdown files with one workspace index, and sets the SQLx path to SQLite and PostgreSQL, configuration, the data location, and test isolation
 author: Tim Park
-ms.date: 2026-11-25
+ms.date: 2026-11-29
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -43,6 +43,16 @@ Amended on 2026-11-25 to store each document's `language` from
 load with the default `en`. Documents created outside Writer and adopted by
 reconciliation also get `en`, and changing a document's language rewrites only
 `.writer/workspace.json`, leaving the `.md` file untouched.
+
+Amended on 2026-11-29 by [ADR 0013](./0013-change-control.md), which replaces
+the [Committed revisions later](#committed-revisions-later) sketch (a Git
+repository at the filesystem root and separate SQL tables) with one
+Writer-owned, content-addressed Merkle hash tree shared by every backend
+(`.writer/history/` on the filesystem and `history_*` tables in
+`writer-storage-sql`), keeps Git as an export format, extends the copy
+command to move and verify history with identical commit identifiers, adds
+roll-forward `pending` restore recovery to the filesystem backend, and orders
+the SQLite backend before service history.
 
 ## Decision summary
 
@@ -841,19 +851,25 @@ The service reads storage settings from its environment, as it reads
 
 ### Committed revisions later
 
-The change control ADR designs history. These notes show each backend can
-hold it without changing the decisions above:
+Superseded by [ADR 0013](./0013-change-control.md), which replaces the
+per-backend sketch below with one Writer-owned, content-addressed hash tree
+shared across every backend (`.writer/history/` on the filesystem and
+`history_*` tables in `writer-storage-sql`), keeps Git as an export format,
+and extends the copy command to move and verify history intact.
 
-* The filesystem backend can keep a Git repository at the workspace root.
+The original sketch, retained for historical context, noted that each backend
+could hold history without changing the working-state decisions above:
+
+* The filesystem backend could keep a Git repository at the workspace root.
   Reconciliation already skips `.git/`, and a commit that captures the files
   with `.writer/workspace.json`, ignoring `lock`, `tmp/`, and `trash/`,
   records the whole working state keyed by identifier, readable with any Git
-  tool. `gix` is a candidate library.
-* The SQL backends can add a `commits` table, a table of each commit's items
-  with their parent, position, title, and content hash, and a table of
+  tool. `gix` was a candidate library.
+* The SQL backends could add a `commits` table, a table of each commit's
+  items with their parent, position, title, and content hash, and a table of
   content keyed by its full SHA-256, so unchanged documents are stored once.
-* The copy command moves the working state only. Moving history between
-  backends is part of the change control decision.
+* The copy command moved the working state only; moving history was deferred
+  to the change control decision.
 
 ### Test isolation
 
@@ -958,8 +974,9 @@ Trade-offs and risks:
   and the copy command
 * The PostgreSQL backend: its TLS feature, `WRITER_DATABASE_URL`, and the
   PostgreSQL service CI runs its tests against
-* Change control: history for each backend, as
-  [Committed revisions later](#committed-revisions-later) outlines
+* Change control ([ADR 0013](./0013-change-control.md)): shared
+  content-addressed history across every backend, roll-forward restore
+  recovery, and history migration in the copy command
 * Pushing tree changes to clients, if its trigger occurs
 
 ## References

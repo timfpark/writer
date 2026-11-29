@@ -1,0 +1,1032 @@
+---
+title: "ADR 0013: Change control, version history, and writing progress"
+description: Adopts a Writer-owned content-addressed hash tree shared across every storage backend with Git as an export format, combines explicit commits with permanent automatic snapshots on one linear chain, defines restore semantics, opaque cursor pagination, and stripped-Markdown progress measures, and reconciles history with agent conversations
+author: Tim Park
+ms.date: 2026-11-29
+ms.topic: reference
+status: Accepted
+subsystems:
+  - service
+  - webapp
+keywords:
+  - adr
+  - change control
+  - version history
+  - commits
+  - snapshots
+  - merkle tree
+  - restore
+  - pagination
+  - writing progress
+estimated_reading_time: 22
+---
+
+## Status
+
+Accepted on 2026-11-29.
+
+Amends [ADR 0004](./0004-api-conventions.md), settling its deferred
+pagination decision with opaque cursor pagination (`cursor`, `limit`, and
+`nextCursor: string | null`) for unbounded collections across `/api/v1/`.
+
+Amends [ADR 0005](./0005-workspace-model.md), attaching additive commit,
+restore, and progress operations under `/api/v1/`, adding `headCommitId`,
+`latestManualCommitId`, and `hasUncommittedChanges` to `Workspace`, and
+specifying whole-workspace, single-document, and deleted-item restore
+behavior.
+
+Amends [ADR 0006](./0006-storage-architecture.md), replacing its
+[Committed revisions later](./0006-storage-architecture.md#committed-revisions-later)
+sketch of a Git repository at the filesystem root and separate SQL tables
+with one shared, Writer-owned, content-addressed hash tree stored identically
+in every backend, extending the copy command to history, adding roll-forward
+`pending` restore recovery to the filesystem backend, and ordering the SQLite
+backend before service history.
+
+## Decision summary
+
+* Represent history as a Writer-owned, content-addressed Merkle hash tree
+  shared by every backend, keyed by item identifier rather than file paths.
+  Every backend derives identical lowercase hex SHA-256 identifiers for
+  blobs, trees, and commits; Git stays a one-shot export format rather than
+  the storage engine.
+* Derive a blob hash from the full 256-bit SHA-256 of a document's UTF-8
+  bytes, so [ADR 0006](./0006-storage-architecture.md)'s 128-bit `revision`
+  is its prefix. Hash each folder's ordered children (identifier, kind,
+  title, language, and child hash) and each commit's root tree, parent, kind,
+  message, and timestamp with domain-separated canonical JSON.
+* Record both explicit writer commits (`commit`) and automatic service-side
+  snapshots (`snapshot`) on one immutable linear chain. Never prune or squash
+  snapshots so commit identifiers stay immutable forever and daily progress
+  never loses resolution; collapse automatic snapshots between explicit
+  commits by default in the webapp.
+* Trigger automatic snapshots in `writer-server` when the working tree
+  differs from `HEAD`: 5 minutes after the last workspace write, at most
+  30 minutes after the first uncommitted write during steady work, once on
+  graceful shutdown, and immediately before any restore. Never take snapshots
+  inside autosave requests.
+* Support whole-workspace restore, single-document restore (updating content
+  and language while keeping current title and placement), and recovering a
+  deleted document or folder with its original identifier. Always take a
+  pre-restore safety snapshot when the working state is dirty, and rely on
+  ADR 0005's revision-checked conflict and 404 recovery so no open tab ever
+  loses unsaved text.
+* Store history atomically in `.writer/history/` on the filesystem and in
+  `history_*` tables in `writer-storage-sql` (SQLite and PostgreSQL). Build
+  the SQLite backend and copy command ([backlog 28](../backlog/0028-sqlite-backend.md))
+  before service history ([backlog 29](../backlog/0029-service-history.md))
+  so the history conformance suite and history copy verify both backends
+  together.
+* Settle ADR 0004's pagination scheme with opaque cursor pagination: optional
+  `cursor` and `limit` query parameters (default 50, range 1 to 200) and a
+  required nullable `nextCursor` field on paginated collection responses.
+* Measure writing progress from stripped Markdown prose using Unicode UAX #29
+  word boundaries and word-level diffs keyed by item identifier, stored as
+  versioned derived metadata beside each commit (outside the commit hash).
+* Keep ADR 0006's rule for external renames and moves: the filesystem backend
+  does not heuristically follow items renamed or moved outside Writer.
+* Reconcile with the
+  [agent conversations ADR](../backlog/0037-agent-conversations-adr.md):
+  commits exclude conversations, findings, and living artifacts, and
+  conversations do not point to commits. Both systems share the same full
+  SHA-256 document blob derivation while keeping retention independent.
+
+## Context
+
+The [README](../../README.md#product-direction) promises change control in
+the style of Git, where a writer commits a set of changes as one atomic
+revision and can view or roll back to earlier states.
+[ADR 0005](./0005-workspace-model.md#attaching-version-history-later) fixes
+the attachment points: the workspace API remains the mutable working state;
+history is an immutable sequence of commits keyed by item identifier so
+history follows rename and move; the API grows additively with a `commits`
+collection and restore; revisions remain working-state tokens; and a restore
+never silently discards unsaved text in an open editor.
+
+[ADR 0006](./0006-storage-architecture.md#committed-revisions-later) sketched
+a different storage mechanism for each backend: a Git repository at the
+filesystem workspace root and relational commit tables in SQLite and
+PostgreSQL, leaving history migration between backends to this decision.
+[ADR 0004](./0004-api-conventions.md#deferred-decisions) deferred pagination
+until the first unbounded collection, explicitly naming the commit list as
+that trigger.
+
+[ADR 0008](./0008-editor.md#autosave-timing-and-flush-events) saves edits in
+place 1 second after the last change and at most 5 seconds during continuous
+typing, plus on flush events. Because autosave overwrites working content,
+history only captures what a commit records. Both rollback granularity and
+writing progress over time ([backlog 31](../backlog/0031-writing-progress.md))
+therefore depend on when commits happen, not only on how they are stored.
+
+Meanwhile, [ADR 0012](./0012-pair-writing-experience.md) requires every
+pair-writer chat turn and finding to reopen the exact document text it read
+even after edits, renames, moves, or deletion, while deleting a thread must
+permanently remove everything it recorded without touching documents.
+[Backlog 37](../backlog/0037-agent-conversations-adr.md) designs conversation
+storage ahead of change control, so this record must define a clean boundary
+that neither couples conversations to commits nor duplicates incompatible
+text-hashing rules.
+
+## Decision drivers
+
+* One history model and one conformance suite shared across filesystem,
+  SQLite, and PostgreSQL, with identical commit identifiers after moving
+  between backends
+* Identity-native history keyed by item UUID, surviving renames, moves, and
+  lossy filesystem filenames without heuristics
+* Calm, reliable rollback and accurate daily writing progress even when a
+  writer forgets to commit explicitly
+* Zero risk of losing uncommitted text during a restore, including across
+  multiple open tabs
+* Fast, low-overhead commits and progress queries up to ADR 0005's limits
+  (10,000 items, depth 16, 1 MiB per document)
+* Minimal dependencies, no `unsafe` code, and full adherence to ADR 0004's
+  conventions and manuscript-privacy rules
+* Clean separation between workspace history and agent conversations
+
+## Considered options
+
+### Commit model and storage format
+
+1. Writer-owned, content-addressed Merkle hash tree shared across every
+   backend, with Git as an export format. Every document is a blob hashed by
+   its UTF-8 SHA-256, every folder is a canonical tree object covering its
+   ordered children's identifiers, kinds, titles, languages, and child hashes,
+   and every commit hashes its root tree, parent, kind, message, and
+   timestamp. Identical hashes across filesystem, SQLite, and PostgreSQL make
+   history migration exact and lossless. Unchanged documents and unchanged
+   subtrees are stored once, making a commit O(changed items × depth). It
+   uses `sha2` and `serde_json`, already in `writer-storage`, avoids `git2`
+   (C `libgit2` bindings) and `gix` (large pre-1.0 dependency graph), and
+   leaves `.git/` free if a writer keeps their workspace folder under Git
+   themselves. Writers who want a Git repository can export one with a
+   one-shot command.
+2. ADR 0006's sketch: a Git repository at `<data>/workspace/` for the
+   filesystem backend, and relational tables in SQLite and PostgreSQL. Git
+   gives immediate interoperability with `git log` and `git diff` on the
+   filesystem, but creates two incompatible history engines with different
+   commit identifiers. Copying history from filesystem to SQLite and back
+   cannot preserve Git commit hashes or metadata cleanly. Git keys files by
+   lossy on-disk paths rather than item UUIDs, so following renames depends
+   on pairing `.writer/workspace.json` snapshots with Git trees, and a
+   writer's own `.git/` directory collides with Writer's.
+3. Full workspace snapshots or forward/reverse delta chains per commit.
+   Storing the full tree on every commit wastes space and write bandwidth in
+   a 10,000-item workspace when one paragraph changes. Delta chains shrink
+   storage but make reading an old commit O(history length), complicate crash
+   recovery, and prevent direct content addressing.
+
+### When commits happen and snapshot retention
+
+1. Explicit commits only, strictly like Git. Simple and free of automatic
+   entries, but most prose writers do not commit every session. Progress
+   views would show days of zero words followed by one lump, and rolling back
+   to an earlier draft from yesterday afternoon would fail whenever the
+   writer forgot to commit.
+2. Explicit commits plus separate prunable or squashed automatic snapshots.
+   Automatic snapshots sit in a separate retention log (for example, thinned
+   to hourly after 7 days and daily after 30 days, or squashed on the next
+   explicit commit). This caps disk growth, but introduces two history
+   concepts, requires either mutating history or discarding intermediate
+   snapshots that progress views and rollback use, and complicates backup,
+   migration, and UI traversal.
+3. Explicit commits plus permanent automatic snapshots on one immutable
+   linear chain. Both explicit commits (`commit`) and automatic snapshots
+   (`snapshot`) are ordinary nodes on one hash-linked parent chain, and
+   neither is pruned or squashed. Every commit identifier remains valid
+   forever, daily progress stays accurate even if the writer never commits by
+   hand, and rollback always reaches recent sessions. Because unchanged
+   blobs and subtrees are shared and snapshots run on a calm cadence (5
+   minutes idle, 30 minutes max while writing, shutdown, and pre-restore),
+   storage growth stays modest: 5,000 snapshots touching one 15 KiB chapter
+   each add roughly 75 MiB uncompressed across years of writing. In the UI,
+   automatic snapshots collapse into an expandable group between explicit
+   commits so the list stays calm.
+
+### Restore semantics
+
+1. Whole-workspace restore only. Simple, but forces a writer who wants back
+   one deleted scene or one chapter's earlier draft to roll back edits made
+   in other chapters since that commit.
+2. Whole-workspace restore, single-document restore, and deleted-item
+   recovery, each preceded by an automatic pre-restore safety snapshot when
+   dirty. Covers every real writing recovery need while keeping the API to
+   one restore operation parameterized by an optional `itemId`, and ensures a
+   restore itself is always reversible.
+
+### Pagination scheme
+
+1. Offset and limit (`offset`, `limit`). Simple in SQL, but drifts as new
+   commits are appended at the head, causing clients paging backward through
+   history to see duplicate entries.
+2. Opaque cursor (`cursor`, `limit`, `nextCursor`). Completely stable on an
+   append-only newest-first commit chain because the cursor pins the boundary
+   commit; new commits at `HEAD` never shift later pages. Fits ADR 0004's
+   existing `{ "items": [...] }` collection envelope with one required
+   nullable field (`nextCursor: string | null`) and serves future unbounded
+   collections such as conversation threads.
+3. Timestamp keyset (`before` RFC 3339 timestamp). Breaks when two commits
+   share a timestamp or when a system clock steps backward.
+
+### Progress measures
+
+1. Raw Markdown bytes or whitespace-delimited tokens computed on the fly.
+   Counts link URLs, heading hashes, emphasis asterisks, and frontmatter as
+   words written, and scanning hundreds of commits of 1 MiB documents on
+   every dashboard open would be slow.
+2. Stripped Markdown prose segmented by Unicode UAX #29 word boundaries,
+   diffed per document by item identifier, and stored beside each commit as
+   versioned derived metadata outside the commit hash. Reports genuine prose
+   effort across English, Spanish, and Unicode text, ignores pure moves and
+   renames (zero diff when the blob hash is unchanged), answers range queries
+   in milliseconds, and lets the counting algorithm improve without changing
+   any commit hash.
+
+### External renames and moves
+
+1. Keep ADR 0006's rule: do not follow files renamed or moved outside Writer
+   in the filesystem backend. Avoids false matches on empty or duplicated
+   files, keeps reconciliation deterministic, and leaves ADR 0006's existing
+   revisit trigger intact.
+2. Match a disappeared and newly appeared file by exact content hash during
+   reconciliation. Breaks as soon as a file is renamed and edited outside
+   Writer, and adds ambiguity when two files share content.
+
+### Reconciliation with agent conversations
+
+1. Point agent conversations at commits, creating a commit or snapshot on
+   every chat turn or background review. Pollutes history with mid-sentence
+   snapshots and fails when a turn reads unsaved editor text not yet saved to
+   the workspace. Deleting a chat thread could not remove its snapshot
+   without breaking the commit chain.
+2. Copy text excerpts inline into conversation records. Duplicates full
+   documents (up to 1 MiB each) across every turn that reads them.
+3. Keep commits and agent conversations independent while sharing the exact
+   same SHA-256 document blob derivation. Commits capture only the workspace
+   tree and documents, never conversations or living artifacts. Backlog 37
+   references document versions by their full SHA-256 blob hash with its own
+   retention rules, so deleting a thread removes blobs referenced only by
+   that thread without touching commit history, and backlog 37 does not wait
+   on change control.
+
+## Decision
+
+### Commit model and object format
+
+Every backend implements one content-addressed Merkle hash tree over three
+immutable object types. All hashes are lowercase 64-character hexadecimal
+SHA-256 digests (`sha2` crate). Canonical JSON uses deterministic field order
+with no extraneous whitespace (`serde_json::to_vec` on structs with fixed
+field order) and UTF-8 encoding.
+
+#### Blobs
+
+A blob holds a document's exact UTF-8 Markdown bytes, obeying ADR 0005's
+content rules (at most 1 MiB, valid UTF-8, no U+0000). Its identifier is the
+raw digest of those bytes:
+
+```text
+blobHash = lowercase_hex(SHA-256(markdown_utf8_bytes))
+```
+
+ADR 0006's working-state `revision` is the first 32 hexadecimal characters
+(128 bits) of this exact digest. One SHA-256 computation yields both a
+document's working `revision` and its history `blobHash`. As ADR 0005
+requires, commit resources never expose `revision` as a field.
+
+#### Trees
+
+A tree represents either the workspace root or one folder. Its entries appear
+in exact sibling order, so array index encodes position. Each entry covers
+every workspace-model attribute of its child:
+
+```json
+{"entries":[{"id":"3f2c8a10-6b1e-4d4a-9c55-0e7b2d9a41f3","kind":"folder","title":"The lighthouse","tree":"<64-hex>"},{"id":"5b9d1f3e-7a2c-4c6e-8b0a-2d4f6e8a0c1b","kind":"document","title":"Notes","language":"es","blob":"<64-hex>"}]}
+```
+
+* Folder entries contain `id`, `kind` (`"folder"`), `title`, and `tree`
+  (the child folder's 64-hex tree hash).
+* Document entries contain `id`, `kind` (`"document"`), `title`, `language`
+  (BCP 47 tag from ADR 0005), and `blob` (the document's 64-hex blob hash).
+* An empty folder or empty workspace serializes to `{"entries":[]}`.
+* Its identifier uses a domain-separated prefix:
+
+```text
+treeHash = lowercase_hex(SHA-256("writer-tree-v1\n" || canonical_tree_json_bytes))
+```
+
+Because each folder's hash covers its children's identifiers, kinds, titles,
+languages, order, and content hashes, two subtrees share a `treeHash` if and
+only if they are structurally and textually identical. Changing one document
+at depth `d` writes at most one blob and `d` tree objects, sharing every
+other folder and document with the parent commit.
+
+#### Commits
+
+A commit captures the whole workspace at a point in time on a linear,
+single-parent chain (branching and merging are out of scope):
+
+```json
+{"tree":"<64-hex>","parent":"<64-hex-or-null>","kind":"commit","message":"Draft chapter one","createdAt":"2026-11-29T14:30:00.123Z"}
+```
+
+* `tree`: 64-hex `treeHash` of the workspace root.
+* `parent`: 64-hex `commitId` of the previous commit, or `null` for the first
+  commit in the workspace.
+* `kind`: `"commit"` for an explicit writer commit or `"snapshot"` for an
+  automatic snapshot.
+* `message`: string or `null`. Always `null` for `"snapshot"`. Optional for
+  `"commit"`; when supplied, trimmed by the client and validated by the
+  service to 1 to 2,000 Unicode scalar values, with no U+0000, no control
+  characters other than LF (`\n`), no line or paragraph separators (U+2028,
+  U+2029), and no leading or trailing whitespace. Commit messages are
+  manuscript text under ADR 0004 and never appear in logs or error details.
+* `createdAt`: UTC RFC 3339 timestamp with millisecond precision
+  (`YYYY-MM-DDTHH:MM:SS.sssZ`), monotonically non-decreasing relative to
+  `parent` (if the host clock steps backward behind `parent.createdAt`, the
+  service advances `createdAt` by 1 ms past `parent.createdAt` so timestamps
+  remain strictly ordered along the chain).
+* Its identifier uses a domain-separated prefix:
+
+```text
+commitId = lowercase_hex(SHA-256("writer-commit-v1\n" || canonical_commit_json_bytes))
+```
+
+Derived progress statistics live outside the commit JSON and do not affect
+`commitId`, so refining the counting algorithm never invalidates commit
+identifiers.
+
+#### Git as an export format
+
+Git is not the storage engine, but remains an export format. A planned
+one-shot CLI command on `writer-server` exports the linear commit history as
+a standard `git fast-import` stream (or populates a fresh Git repository by
+piping to `git fast-import`), mapping titles to portable filenames with
+ADR 0006's naming rules and preserving commit timestamps and messages. Using
+`git fast-import` requires no Git library crate in `service/`.
+
+### Commit timing, automatic snapshots, and retention
+
+#### Explicit commits
+
+A writer records an explicit commit through `POST /api/v1/commits` with an
+optional `message`.
+
+* If the workspace has never been committed and is empty, `POST /api/v1/commits`
+  returns `409 conflict` (nothing to commit).
+* If `HEAD` is already an explicit `commit` and its `tree` equals the current
+  working tree's `treeHash`, `POST /api/v1/commits` returns `409 conflict`
+  (nothing changed since the last explicit commit).
+* If `HEAD` is an automatic `snapshot`, `POST /api/v1/commits` succeeds even
+  when the working tree matches `HEAD.tree`, recording an explicit `commit`
+  whose parent is that snapshot so the writer can name and checkpoint the
+  current state.
+
+ADR 0004's deferred `Idempotency-Key` header remains deferred to a separately
+released client retrying over an unreliable network: over loopback, the
+no-op check prevents duplicate explicit commits of an unchanged working
+state.
+
+#### Automatic snapshots and autosave timing
+
+[ADR 0008](./0008-editor.md#autosave-timing-and-flush-events) flushes edits
+to the service after 1 second of pause and at most every 5 seconds while
+typing continues, plus on `Mod+S`, blur, document switch, `visibilitychange`,
+and `pagehide`. Automatic snapshots sit strictly behind autosave on the
+service side and never run inside an autosave HTTP handler:
+
+* A background task in `writer-server` tracks the timestamp of the first
+  uncommitted workspace mutation since the last commit or snapshot and the
+  timestamp of the most recent mutation (covering `create`, `rename`,
+  `place`, `replace_content`, `replace_language`, and `delete`).
+* Idle trigger: take an automatic `snapshot` 5 minutes (300 s) after the last
+  workspace mutation.
+* Interval cap: take an automatic `snapshot` at most 30 minutes (1,800 s)
+  after the first uncommitted mutation while work continues steadily.
+* Shutdown trigger: take one automatic `snapshot` during graceful service
+  shutdown (`SIGINT` / `SIGTERM`) if uncommitted mutations occurred since the
+  last check.
+* Pre-restore trigger: inside any restore operation, take an automatic
+  `snapshot` first if the working tree differs from `HEAD.tree`.
+* No-op suppression: every automatic snapshot computes the working tree's
+  `treeHash` first; if the workspace is empty with no prior history or if
+  `treeHash == HEAD.tree` (for instance, the writer edited and undid back to
+  identical bytes), no snapshot is written.
+* External edits on the filesystem backend: reconciliation does not run on a
+  timer while the service is idle; external edits are captured on the next
+  explicit commit, restore, or automatic snapshot triggered after a Writer
+  mutation or on graceful shutdown.
+* Configuration: `WRITER_SNAPSHOT_IDLE_SECONDS` (default `300`) and
+  `WRITER_SNAPSHOT_MAX_SECONDS` (default `1800`) configure the background
+  timers in `writer-server` (planned with backlog 29). Setting both to `0`
+  disables timer-driven background snapshots for deterministic tests while
+  keeping pre-restore safety snapshots active.
+
+#### Retention and presentation
+
+Both `commit` and `snapshot` entries stay permanently on the single immutable
+linear chain. Writer never prunes, compacts, or squashes snapshots, so:
+
+* Every `commitId` remains permanently dereferenceable.
+* Daily writing progress keeps session-level accuracy indefinitely.
+* No hash-rewriting or garbage-collection step risks corrupting history.
+
+In the webapp ([backlog 30](../backlog/0030-history-view.md)), the default
+history view emphasizes explicit `commit` entries and groups intervening
+`snapshot` entries behind a compact expandable toggle (for example,
+"4 automatic snapshots"), with a filter to show all snapshots inline.
+
+### Restore semantics and client recovery
+
+Restoring never rewrites history. Instead, `POST /api/v1/commits/{commitId}/restores`
+reads `commitId` and updates the mutable working state in one serialized
+operation under the workspace write lock:
+
+1. Pre-restore safety snapshot: compute the current working tree's
+   `treeHash`. If it differs from `HEAD.tree` (or if the workspace is
+   non-empty and has no `HEAD`), record an automatic `snapshot` first so the
+   pre-restore state is durably captured at `HEAD`.
+2. Apply the restore target according to whether `itemId` is omitted or
+   supplied:
+   * Whole-workspace restore (`itemId` omitted): replace the entire working
+     tree and every document's content with the exact tree, titles,
+     languages, positions, and Markdown stored in `commitId`. Items created
+     after `commitId` are removed from the working state (and remain
+     recoverable from the safety snapshot); items deleted after `commitId`
+     reappear with their original identifiers, titles, languages, positions,
+     and content.
+   * Existing document restore (`itemId` names a document in `commitId` that
+     also exists as a document in the working state): replace the document's
+     Markdown content and `language` with their values from `commitId`,
+     leaving its current `parentId`, sibling position, and `title` unchanged
+     so rolling back prose does not undo later reorganization.
+   * Deleted document recovery (`itemId` names a document in `commitId` that
+     is absent from the working state): recreate the document with its
+     original `ItemId`, `title`, `language`, and Markdown from `commitId`.
+     Place it at the end of its original `parentId` folder if that folder
+     still exists as a folder in the working state; otherwise place it at the
+     top level (`parentId: null`, end of list). Check ADR 0005's item count
+     (10,000) and depth (16) limits first and fail with `422 validationFailed`
+     without changing the workspace if recovery would exceed them.
+   * Deleted folder recovery (`itemId` names a folder in `commitId` that is
+     absent from the working state): recreate the folder with its original
+     `ItemId` and `title` (in its original `parentId` if present as a folder,
+     otherwise at the top level) together with every descendant in `commitId`
+     whose `ItemId` is currently absent from the working state, preserving
+     their relative hierarchy, titles, languages, order, and content. Any
+     descendant whose `ItemId` still exists elsewhere in the working state
+     (for example, a chapter moved out before the folder was deleted) is left
+     where it is rather than duplicated. Check ADR 0005's item count and
+     depth limits before applying.
+   * Existing folder target or kind mismatch (`itemId` names a folder in
+     `commitId` that still exists in the working state, or an item whose kind
+     in `commitId` differs from the working item with the same `ItemId`):
+     return `409 conflict` without changing the workspace.
+   * Missing commit or item: return `404 notFound` when `commitId` does not
+     exist or when `itemId` does not exist in `commitId`.
+3. Do not automatically create a post-restore commit: the restored state
+   becomes the working state, so the writer can inspect it, edit it, commit
+   it with a message, or restore straight back to the safety snapshot.
+
+#### Client behavior when a restore changes an open document
+
+This preserves [ADR 0005](./0005-workspace-model.md#attaching-version-history-later)'s
+invariant that a rollback never silently discards unsaved text:
+
+* Before sending a restore request, the initiating webapp tab flushes any
+  pending autosave for open edits (ADR 0008's flush path) so the pre-restore
+  safety snapshot includes the writer's latest keystrokes, and asks the
+  writer for confirmation.
+* After the restore succeeds, the initiating tab invalidates and refetches
+  `getWorkspace` and, if a document is open, `getDocument` and
+  `getDocumentContent`, replacing the editor's content non-undoably (ADR 0008)
+  or clearing the editor if a whole-workspace restore removed the open
+  document.
+* In any other open tab (or if the initiating tab could not flush before a
+  restore), the client still holds its previous `baseRevision`:
+  * If the restore changed the open document's content to different bytes,
+    its `revision` changed. That tab's next `replaceDocumentContent` returns
+    `409 conflict`, triggering ADR 0005's conflict recovery: local unsaved
+    text stays in the editor, the restored version is saved as a sibling
+    `(saved elsewhere)` copy, and the writer is notified.
+  * If the restore returned the document to the exact bytes that tab last
+    read, its `revision` matches again and local edits save cleanly on top.
+  * If a whole-workspace restore removed the document that tab has open, its
+    next save returns `404 notFound` and ADR 0005's deleted-elsewhere
+    recovery recreates the document with the local text and notifies the
+    writer.
+
+### Backend storage, atomicity, and structural sharing
+
+#### Storage interface and crate ownership
+
+Pure history types (`CommitId`, `BlobHash`, `TreeHash`, `CommitKind`,
+`CommitMessage`, `CommitRecord`, `CommitTree`, `CommitStats`, `ItemDelta`,
+and the stripped-Markdown word/character counter and diff engine) live in
+`writer-domain` (no I/O, no runtime), keeping all validation and progress
+math testable without storage. Adding `pulldown-cmark`,
+`unicode-segmentation`, and `similar` to `writer-domain` (declared once in
+`[workspace.dependencies]` with default features off where practical) keeps
+Markdown stripping, UAX #29 word segmentation, and Myers diffing in pure
+safe Rust.
+
+`writer-storage` owns object hashing, canonical serialization, and the
+history methods added to `WorkspaceStore` (or a supertrait implemented by
+every `WorkspaceStore` so `writer-api` continues holding one
+`Arc<dyn WorkspaceStore>`):
+
+* `create_commit(message: Option<CommitMessage>) -> StoreFuture<'_, CommitRecord>`
+* `create_snapshot() -> StoreFuture<'_, Option<CommitRecord>>` (returns
+  `None` when working tree matches `HEAD.tree` or empty initial workspace)
+* `list_commits(query: CommitListQuery) -> StoreFuture<'_, CommitPage>`
+* `commit(id: CommitId) -> StoreFuture<'_, CommitRecord>`
+* `commit_tree(id: CommitId) -> StoreFuture<'_, Vec<WorkspaceItem>>`
+* `commit_document(commit_id: CommitId, doc_id: ItemId) -> StoreFuture<'_, CommitDocument>`
+* `restore_commit(commit_id: CommitId, item_id: Option<ItemId>) -> StoreFuture<'_, RestoreOutcome>`
+* `commit_stats_range(query: ProgressQuery) -> StoreFuture<'_, Vec<CommitStats>>`
+* Bulk history export and import methods for the copy command
+
+Every behavior gets conformance cases in `writer-storage`'s `conformance`
+module, expanded by `conformance_tests!` and run against every built backend.
+
+#### Filesystem backend
+
+History lives inside `.writer/history/`, which ADR 0006's reconciliation
+already ignores because its name starts with `.`:
+
+```text
+<data>/workspace/
+  .writer/
+    workspace.json
+    lock
+    tmp/
+    trash/
+    history/
+      blobs/<2-hex>/<62-hex>      raw UTF-8 Markdown bytes, keyed by blobHash
+      trees/<2-hex>/<62-hex>      canonical tree JSON, keyed by treeHash
+      commits/<2-hex>/<62-hex>    canonical commit JSON, keyed by commitId
+      stats/<2-hex>/<62-hex>.json versioned derived progress stats, keyed by commitId
+      head                        64-hex commitId of HEAD (absent before first commit)
+```
+
+Separating `blobs/`, `trees/`, and `commits/` into distinct directories
+prevents cross-type hash collisions even if a Markdown document's bytes match
+a tree or commit serialization. Two-hex fan-out subdirectories keep directory
+entries small even across tens of thousands of objects. Objects are stored
+uncompressed initially so no compression crate is added; hashes cover
+uncompressed canonical bytes, so transparent compression can be added later
+without changing any identifier.
+
+Atomicity and crash recovery on the filesystem follow ADR 0006's write rules
+(`spawn_blocking`, exclusive `RwLock`, semaphore permit, `.writer/tmp/`,
+`sync_all`, rename, directory sync, with `disk.step("...")` seams before each
+I/O step):
+
+* Recording a commit or snapshot:
+  1. Reconcile the workspace tree and read every document's UTF-8 bytes
+     (failing with `Unreadable` without writing `head` if any file violates
+     ADR 0005's content rules).
+  2. Compute `blobHash` for each document and `treeHash` bottom-up for every
+     folder and the root.
+  3. Write each blob and tree object not already present under `blobs/` or
+     `trees/` via `.writer/tmp/` + `sync_all` + `persist_noclobber` (treating
+     `AlreadyExists` as success) + directory sync.
+  4. Write the commit JSON under `commits/` the same way.
+  5. Compute and write `stats/<2-hex>/<62-hex>.json` via atomic write.
+  6. Commit point: atomically replace `.writer/history/head` via
+     `.writer/tmp/` + `sync_all` + `rename` + directory sync.
+  An interruption before step 6 leaves `head` pointing to the previous commit;
+  any newly written unreachable objects are harmless and reused if the same
+  content is committed later. After step 6, every object reachable from `head`
+  is already synced on disk.
+* Single-document restore and deleted-item recovery: after any pre-restore
+  safety snapshot commits, existing-document restore uses ADR 0006's atomic
+  file write (and index update if `language` changed), and single-item
+  recovery uses ADR 0006's `pending` structural-change mechanism.
+* Whole-workspace restore (and multi-item deleted-folder recovery):
+  1. Run the pre-restore safety snapshot first (if dirty), so the entire
+     prior working state is durable in `.writer/history/`.
+  2. Write `.writer/workspace.json` with `pending` set to a restore intent
+     recording `{ "op": "restore", "commitId": "<target>", "itemId": <null-or-uuid> }`
+     (atomic write + dir sync).
+  3. Move tracked working items not in the target state to `.writer/trash/`,
+     create target directories and write target `.md` files atomically via
+     `.writer/tmp/` + `sync_all` + `rename` + dir sync, leaving `.writer/`,
+     dotfiles, symlinks, and non-Markdown files untouched.
+  4. Write the final `.writer/workspace.json` with `pending: null` and empty
+     `.writer/trash/`.
+  On startup recovery, if `workspace.json` has `pending.op == "restore"`,
+  `FilesystemStore` rolls forward deterministically from the immutable
+  `commitId` in `.writer/history/`, completing steps 3 and 4 before opening.
+  Because step 1 already preserved the pre-restore state at `HEAD`, a crash
+  at any step never loses text and always converges to a complete working
+  tree.
+
+#### SQLite and PostgreSQL backends
+
+`writer-storage-sql` adds history tables through forward-only SQLx migrations
+in `migrations/sqlite/` and `migrations/postgres/` using matching migration
+numbers:
+
+```sql
+-- Conceptual schema (types adapted per dialect: TEXT/INTEGER in SQLite,
+-- TEXT/BIGINT/TIMESTAMPTZ in PostgreSQL).
+CREATE TABLE history_blobs (
+    hash TEXT PRIMARY KEY,
+    markdown TEXT NOT NULL
+);
+
+CREATE TABLE history_trees (
+    hash TEXT PRIMARY KEY,
+    canonical_json TEXT NOT NULL
+);
+
+CREATE TABLE history_commits (
+    hash TEXT PRIMARY KEY,
+    seq BIGINT NOT NULL UNIQUE,
+    tree_hash TEXT NOT NULL REFERENCES history_trees(hash),
+    parent_hash TEXT REFERENCES history_commits(hash),
+    kind TEXT NOT NULL,
+    message TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX history_commits_seq_desc ON history_commits (seq DESC);
+
+CREATE TABLE history_head (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    commit_hash TEXT REFERENCES history_commits(hash)
+);
+
+CREATE TABLE history_commit_stats (
+    commit_hash TEXT PRIMARY KEY REFERENCES history_commits(hash),
+    stats_version INTEGER NOT NULL,
+    words_added INTEGER NOT NULL,
+    words_removed INTEGER NOT NULL,
+    chars_added INTEGER NOT NULL,
+    chars_removed INTEGER NOT NULL,
+    total_words INTEGER NOT NULL,
+    total_chars INTEGER NOT NULL
+);
+
+CREATE TABLE history_commit_item_stats (
+    commit_hash TEXT NOT NULL REFERENCES history_commits(hash),
+    item_id TEXT NOT NULL,
+    parent_id TEXT,
+    changed INTEGER NOT NULL,
+    words_added INTEGER NOT NULL,
+    words_removed INTEGER NOT NULL,
+    chars_added INTEGER NOT NULL,
+    chars_removed INTEGER NOT NULL,
+    word_count INTEGER NOT NULL,
+    char_count INTEGER NOT NULL,
+    PRIMARY KEY (commit_hash, item_id)
+);
+
+CREATE INDEX history_commit_item_stats_item
+    ON history_commit_item_stats (item_id, commit_hash);
+```
+
+* Every commit write runs inside one serialized transaction (`BEGIN IMMEDIATE`
+  in SQLite with WAL and `synchronous = FULL`; `SELECT ... FOR UPDATE` on the
+  `workspace` row in PostgreSQL): insert missing blobs and trees with
+  `ON CONFLICT DO NOTHING`, insert the commit with `seq = previous_seq + 1`,
+  insert its stats rows, and update `history_head`.
+* Every restore runs the pre-restore safety snapshot (if dirty) and replaces
+  `items` and `contents` inside that same single transaction, so SQL restores
+  are inherently all-or-nothing.
+* Unchanged documents and unchanged folders share rows in `history_blobs` and
+  `history_trees` via primary-key deduplication.
+* `seq` gives O(log N) newest-first cursor pagination without recursive CTEs,
+  and `history_commit_item_stats` indexes per-item commit filtering and
+  progress queries directly.
+
+#### Delivery order with the SQLite backend
+
+Because every backend shares this one history format and conformance suite,
+[backlog 28](../backlog/0028-sqlite-backend.md) (SQLite backend and copy
+command) precedes [backlog 29](../backlog/0029-service-history.md) (service
+history). Backlog 29 then implements history in both `FilesystemStore` and
+`SqliteStore`, runs the history conformance suite against both backends, and
+extends the copy command to history in the same milestone.
+
+### Moving history between backends
+
+ADR 0006's one-shot copy command (built in backlog 28, extended in backlog
+29) moves both the working state and the complete commit history while the
+service is stopped, taking both stores' ownership locks:
+
+1. Copy the working state into the empty destination as ADR 0006 defines.
+2. Walk the source's history from root commit to `HEAD`, exporting every
+   reachable blob, tree, commit, and stats record, and bulk-import them into
+   the destination in topological order, finishing by setting `HEAD`.
+3. Verify the destination against the source without modifying the source:
+   compare both working trees and every working `revision`, compare `HEAD`,
+   and walk the destination's commit chain verifying every `commitId`,
+   `treeHash`, and `blobHash` by recomputing SHA-256 digests from the stored
+   bytes.
+
+Because every backend uses identical SHA-256 derivations, copying a workspace
+from filesystem to SQLite to PostgreSQL and back produces bit-for-bit
+identical commit identifiers, tree hashes, blob hashes, and revisions.
+
+### API contract and pagination
+
+#### Opaque cursor pagination (amending ADR 0004)
+
+This record settles [ADR 0004](./0004-api-conventions.md#deferred-decisions)'s
+pagination convention for every unbounded collection under `/api/v1/`:
+
+* Request query parameters:
+  * `cursor`: optional opaque string. Clients never construct, parse, or
+    persist cursors across incompatible queries; they pass only a prior
+    response's `nextCursor`. An invalid, malformed, or unrecognized cursor
+    returns `400 malformedRequest`.
+  * `limit`: optional positive integer, defaulting to `50` and bounded to
+    `1..=200`. Values outside the bound or non-integers return `400 malformedRequest`.
+* Response body: the standard collection object keeps `items` (non-null
+  array) and adds `nextCursor` (`Option<String>` with
+  `#[schema(required = true)]`, generating `nextCursor: string | null`).
+  `nextCursor` is `null` on the final page.
+* Ordering and stability: for `listCommits`, items are ordered newest-first
+  from `HEAD` along `parent`. The cursor encodes the next commit identifier
+  (base64url-encoded opaque token, never containing manuscript text) so new
+  commits appended at `HEAD` never shift or duplicate later pages.
+
+#### Additive workspace fields and endpoints
+
+`Workspace` (`GET /api/v1/workspace`) gains three additive response fields
+(non-breaking under ADR 0004):
+
+* `headCommitId`: `string | null`, the latest commit or snapshot identifier,
+  or `null` before any commit exists.
+* `latestManualCommitId`: `string | null`, the latest explicit `commit`
+  identifier, or `null` before any explicit commit exists.
+* `hasUncommittedChanges`: `boolean`, `true` when the working tree's hash
+  differs from `latestManualCommitId`'s tree hash (or when the workspace is
+  non-empty and `latestManualCommitId` is `null`).
+
+New operations under tags `commits` and `progress`, all following ADR 0004's
+naming, nullability, and error rules (every operation documents `500`, and
+every operation with a body documents `400`, `413`, `415`, and `422`):
+
+| Operation                     | Method and path                                    | Operation ID          | Request body / query                                    | Success                      | Error statuses                    |
+|-------------------------------|----------------------------------------------------|-----------------------|---------------------------------------------------------|------------------------------|-----------------------------------|
+| List commits                  | `GET /api/v1/commits`                              | `listCommits`         | Query: `cursor`, `limit`, `kind`, `itemId`              | 200 `CommitList`             | 400, 500                          |
+| Record an explicit commit     | `POST /api/v1/commits`                             | `createCommit`        | `CreateCommitRequest`                                   | 201 `Commit` (`Location`)    | 400, 409, 413, 415, 422, 500      |
+| Read one commit               | `GET /api/v1/commits/{commitId}`                   | `getCommit`           | None                                                    | 200 `Commit`                 | 404, 500                          |
+| Read a commit's tree          | `GET /api/v1/commits/{commitId}/tree`              | `getCommitTree`       | None                                                    | 200 `CommitTree`             | 404, 500                          |
+| Read a document at a commit   | `GET /api/v1/commits/{commitId}/documents/{docId}` | `getCommitDocument`   | None                                                    | 200 `CommitDocument`         | 404, 500                          |
+| Restore workspace or one item | `POST /api/v1/commits/{commitId}/restores`         | `createCommitRestore` | `CreateCommitRestoreRequest`                            | 200 `CommitRestoreResult`    | 400, 404, 409, 413, 415, 422, 500 |
+| Read writing progress         | `GET /api/v1/progress`                             | `getProgress`         | Query: `from`, `to`, `itemId`, `groupBy`, `tzOffsetMin` | 200 `ProgressReport`         | 400, 404, 500                     |
+
+Key schemas under `components` (every response field required, nullable only
+where noted; request types use `deny_unknown_fields`):
+
+| Schema                       | Fields                                                                                                                       |
+|------------------------------|------------------------------------------------------------------------------------------------------------------------------|
+| `CommitKind`                 | Enum: `commit`, `snapshot`                                                                                                   |
+| `Commit`                     | `id`, `parentId` (nullable), `kind` (`CommitKind`), `message` (nullable), `createdAt` (`date-time`), `stats` (`CommitDelta`) |
+| `CommitDelta`                | `wordsAdded`, `wordsRemoved`, `charsAdded`, `charsRemoved`, `totalWords`, `totalChars` (integers)                            |
+| `CommitList`                 | `items` (array of `Commit`), `nextCursor` (nullable)                                                                         |
+| `CreateCommitRequest`        | Optional `message` (`string`, 1 to 2,000 chars)                                                                              |
+| `CommitTree`                 | `commitId`, `items` (array of `WorkspaceItem`)                                                                               |
+| `CommitDocument`             | `id`, `commitId`, `title`, `language`, `markdown` (never `revision`)                                                         |
+| `CreateCommitRestoreRequest` | Optional `itemId` (`string`, UUID; omitted restores whole workspace)                                                         |
+| `CommitRestoreResult`        | `restoredCommitId`, `safetySnapshotId` (nullable), `restoredItemId` (nullable)                                               |
+| `ProgressGroupBy`            | Enum: `day`, `commit`                                                                                                        |
+| `ProgressReport`             | `from`, `to`, `groupBy`, `totals` (`ProgressTotals`), `buckets` (array of `ProgressBucket`), `byItem` (array of `ItemStats`) |
+
+Note on path parameter naming: in OpenAPI, `getCommitDocument` uses
+`{documentId}` (abbreviated `{docId}` in the table above only for width),
+matching ADR 0004's camelCase `*Id` rule.
+
+* `listCommits` accepts optional `kind` (`commit` or `snapshot`; omitted
+  returns both) and optional `itemId` (returns only commits where that
+  document or folder's subtree changed).
+* `getProgress` accepts `from` and `to` (UTC RFC 3339 timestamps or
+  `YYYY-MM-DD` dates, bounded to at most 366 days when `groupBy=day` or at
+  most 500 commits when `groupBy=commit`), optional `itemId` (scopes totals
+  and buckets to one document or folder subtree; returns `404 notFound` if
+  unknown in both working state and history), `groupBy` (`day` default or
+  `commit`), and optional `tzOffsetMin` (integer minutes from UTC, `-840` to
+  `840`, default `0`) so daily buckets align with the writer's local calendar
+  day.
+
+### Progress measures
+
+#### Counting words and characters from Markdown
+
+Progress measures count the prose a writer actually writes, not Markdown
+markup:
+
+1. Strip leading YAML (`---`) or TOML (`+++`) frontmatter matching ADR 0008's
+   frontmatter rules.
+2. Parse the remaining Markdown with CommonMark plus GFM tables,
+   strikethrough, footnotes, and task lists (`pulldown-cmark`).
+3. Collect visible text events: paragraph text, headings, emphasis and strong
+   text, block quotes, list items, table cells, link label text, image alt
+   text, inline code spans, and code blocks.
+4. Exclude syntax delimiters (`#`, `*`, `_`, `>`, `-`, fences, pipes), link
+   destinations and titles, image URLs, raw HTML tags, footnote reference
+   markers, and thematic breaks.
+5. Tokenize the collected text into words using Unicode UAX #29 word
+   boundaries (`unicode-segmentation`), keeping every segment that contains
+   at least one Unicode alphanumeric character (`char::is_alphanumeric()`).
+   This handles English contractions (`don't` = 1 word), Spanish accented
+   words (`corazón`), numbers, and Unicode scripts consistently.
+6. Define a document's `wordCount` as the number of kept word tokens, and its
+   `charCount` as the sum of Unicode scalar values across those kept word
+   tokens (non-whitespace prose characters, immune to line-wrapping or
+   blank-line reformatting).
+
+#### Computing per-commit diffs and folder rollups
+
+When recording commit `C` with parent `P` (or an empty tree when `P` is
+`null`):
+
+* Compare documents by `ItemId`:
+  * Unchanged `blobHash`: `wordsAdded = 0`, `wordsRemoved = 0`,
+    `charsAdded = 0`, `charsRemoved = 0` (O(1) skip, no blob read or diff).
+  * Created document (absent in `P`, present in `C`):
+    `wordsAdded = wordCount(C)`, `wordsRemoved = 0`,
+    `charsAdded = charCount(C)`, `charsRemoved = 0`.
+  * Deleted document (present in `P`, absent in `C`):
+    `wordsAdded = 0`, `wordsRemoved = wordCount(P)`,
+    `charsAdded = 0`, `charsRemoved = charCount(P)`.
+  * Modified document (present in both with differing `blobHash`): run a
+    deterministic Myers diff (`similar` crate) over the word-token sequences
+    of `P` and `C`. `wordsAdded` and `wordsRemoved` count inserted and
+    deleted tokens; `charsAdded` and `charsRemoved` sum the Unicode scalar
+    values of those inserted and deleted tokens.
+* Invariant: for every document in every commit,
+  `wordCount(C) - wordCount(P) == wordsAdded - wordsRemoved` and
+  `charCount(C) - charCount(P) == charsAdded - charsRemoved`.
+* Renames and moves: because diffs key by `ItemId` and skip unchanged
+  `blobHash`, renaming or moving a document between folders records zero
+  words added or removed, and the document's lifetime progress continues
+  unbroken across its rename or move.
+* Folder aggregation: a folder's `wordsAdded`, `wordsRemoved`, `charsAdded`,
+  and `charsRemoved` for commit `C` equal the sum of those deltas across all
+  documents in the folder's subtree in `C`, plus any document deleted in `C`
+  whose parent subtree in `P` was that folder. A folder's `wordCount` and
+  `charCount` at `C` equal the sum of current counts of documents in its
+  subtree in `C`. Moving an unedited document from Folder A to Folder B
+  updates each folder's `wordCount` without claiming false words added or
+  removed.
+* Daily and range aggregation: summing per-commit `wordsAdded` and
+  `wordsRemoved` across commits in a day reflects both drafting and revision
+  effort (writing 500 words and cutting 200 shows `+500 / -200`, net `+300`).
+
+#### Storage and recomputation
+
+Progress stats are computed once when each commit or snapshot is recorded and
+stored beside the commit (`stats/<2-hex>/<62-hex>.json` on the filesystem;
+`history_commit_stats` and `history_commit_item_stats` in SQL), tagged with
+`statsVersion: 1`. Because stats lie outside the commit hash:
+
+* Range queries read small numeric records in milliseconds without loading or
+  diffing document blobs.
+* If a stats file is missing or `statsVersion` increments in a future Writer
+  release, the backend recomputes stats deterministically from the immutable
+  blobs and trees without altering any `commitId`.
+* Diffs execute only in memory; stored stats hold only numeric counts and
+  item UUIDs, keeping manuscript text out of logs, errors, and stats tables.
+
+### External renames and moves
+
+This record keeps [ADR 0006](./0006-storage-architecture.md#reading-and-reconciling-the-tree)'s
+rule: on the filesystem backend, Writer does not follow files or directories
+renamed or moved outside Writer. An externally moved or renamed file is
+recorded at the next commit as a deletion of its old `ItemId` and creation of
+a new `ItemId`. Both versions remain intact in history (the old `ItemId` can
+still be read and recovered from prior commits), and writers should rename
+and move inside Writer to keep per-item history continuous.
+
+### Reconciliation with agent conversations
+
+[ADR 0012](./0012-pair-writing-experience.md) requires every chat turn and
+background finding to keep the exact text it read (including unsaved editor
+drafts), while deleting a thread must permanently remove everything it
+recorded without touching documents. The
+[agent conversations ADR](../backlog/0037-agent-conversations-adr.md)
+(backlog 37) lands ahead of change control. This record establishes the
+shared boundary both decisions uphold:
+
+* Commits record only the workspace tree and documents. Commits never include
+  chat threads, turns, findings, dismissals, or living artifacts, and
+  restoring a commit never modifies or deletes conversations or living
+  artifacts.
+* Agent conversations do not point to commits and do not trigger commits or
+  automatic snapshots when a turn or background review runs.
+* Both systems share one document-version hash derivation: the full 64-hex
+  lowercase SHA-256 of UTF-8 Markdown bytes (`blobHash`, whose first 32 hex
+  chars equal ADR 0006's `revision`).
+* Backlog 37 stores or references the document versions its turns and
+  findings read by `blobHash` under its own retention lifecycle. Deleting a
+  thread permanently removes conversation records and any document blobs
+  referenced only by that thread, never touching blobs referenced by commit
+  history. When both subsystems are built, a backend may either keep separate
+  blob stores keyed by the same hash or share one content-addressed blob
+  store guarded by reference checks across both roots; either way, neither
+  feature blocks or invalidates the other.
+
+## Consequences
+
+Positive outcomes:
+
+* Every backend shares one history model, one hashing specification, and one
+  conformance suite, and workspaces move with full history between
+  filesystem, SQLite, and PostgreSQL with identical commit identifiers.
+* Unchanged documents and subtrees are stored once, keeping commits and
+  automatic snapshots fast and compact even at the 10,000-item limit.
+* Writers get automatic rollback points and accurate daily writing progress
+  without remembering to commit, while explicit commits stay prominent and
+  calm in the history view.
+* Pre-restore safety snapshots plus ADR 0005's revision-checked recovery
+  guarantee that neither the initiating tab nor another open tab can lose
+  unsaved text during a restore.
+* ADR 0004 gains a stable, reusable opaque cursor pagination convention for
+  all unbounded collections in `v1`.
+* Stripped-Markdown, UAX #29 word diffs stored as derived metadata answer
+  progress queries in milliseconds, survive renames and moves, and allow
+  future counting refinements without breaking commit hashes.
+* Agent conversations and change control stay decoupled while sharing one
+  content-hash derivation.
+
+Trade-offs and risks:
+
+* History on the filesystem is stored in Writer's `.writer/history/` format
+  rather than a `.git/` directory, so writers who want `git log` or `git diff`
+  must run the Git export command rather than running Git directly inside
+  `<data>/workspace/`.
+* Keeping automatic snapshots permanently means disk usage grows over years
+  of writing, though structural sharing keeps growth modest and transparent
+  compression can be added later without changing hashes.
+* Automatic snapshots on the filesystem do not detect external edits while
+  the service sits completely idle until the next Writer mutation, shutdown,
+  or explicit commit.
+* Whole-workspace restore on the filesystem requires roll-forward `pending`
+  recovery rather than a single atomic rename, adding recovery paths that
+  must be exercised by interruption tests.
+* Files renamed or moved outside Writer still restart their per-item history
+  under a new UUID.
+* Adding `pulldown-cmark`, `unicode-segmentation`, and `similar` adds three
+  pure-Rust dependencies to `writer-domain` when backlog 29 or 31 ships.
+* Building backlog 28 (SQLite backend) before backlog 29 (service history)
+  puts SQLite ahead of history delivery, though it ensures both backends
+  validate the shared format together.
+
+## Revisit triggers
+
+* History storage in real workspaces exceeds roughly 500 MiB: add transparent
+  zstd compression for stored blobs and trees (hashing uncompressed canonical
+  bytes so commit identifiers do not change), or add opt-in snapshot
+  compaction with a documented hash-migration policy.
+* Writers ask for branching, named tags, or merging across devices: extend
+  the commit schema (`parents` list, named refs) as a v2 commit object format
+  (`writer-commit-v2\n`) alongside multi-device sync.
+* Technical nonfiction writers ([backlog 58](../backlog/0058-nonfiction-agents.md))
+  want fenced code blocks excluded from prose word counts or reported
+  separately: bump `statsVersion` and recompute derived stats without
+  changing commit hashes.
+* Writers lose item history to external renames on the filesystem backend in
+  practice: revisit ADR 0006's trigger for content-hash matching during
+  reconciliation.
+* Writers want live automatic snapshots of edits made exclusively outside
+  Writer while the service is idle: pair with ADR 0006's file-watcher revisit
+  trigger.
+
+## Follow-up decisions
+
+* SQLite backend and copy command ([backlog 28](../backlog/0028-sqlite-backend.md)):
+  delivers `writer-storage-sql` and the working-state copy command ahead of
+  service history.
+* Service history ([backlog 29](../backlog/0029-service-history.md)): adds
+  history operations, conformance tests, automatic snapshot timers, and
+  history migration in the copy command across both `FilesystemStore` and
+  `SqliteStore`.
+* Webapp history view ([backlog 30](../backlog/0030-history-view.md)):
+  delivers explicit commit UI, collapsed automatic snapshots, read-only
+  historical browsing, document diffs, and restore confirmations.
+* Writing progress ([backlog 31](../backlog/0031-writing-progress.md)):
+  exposes `GET /api/v1/progress` and progress charts over days and commits.
+* Agent conversations ([backlog 37](../backlog/0037-agent-conversations-adr.md)):
+  uses the shared SHA-256 `blobHash` derivation for `What it read` document
+  versions under conversation-owned retention.
+* Git export command: one-shot `git fast-import` export of linear history,
+  scheduled when writers request Git interoperability.
+
+## References
+
+* [ADR 0004: API versioning, naming, errors, and streaming conventions](./0004-api-conventions.md)
+* [ADR 0005: Workspace model, autosave, and API](./0005-workspace-model.md)
+* [ADR 0006: Storage interface, filesystem backend, and SQL path](./0006-storage-architecture.md)
+* [ADR 0008: Editor, Markdown subset, round trip, and autosave timing](./0008-editor.md)
+* [ADR 0012: Pair-writing experience](./0012-pair-writing-experience.md)
+* [Unicode Standard Annex #29: Unicode Text Segmentation](https://unicode.org/reports/tr29/)
+* [Git `fast-import` stream format](https://git-scm.com/docs/git-fast-import)
+* [RustCrypto `sha2`](https://docs.rs/sha2/latest/sha2/)
+* [`pulldown-cmark`](https://docs.rs/pulldown-cmark/latest/pulldown_cmark/)
+* [`unicode-segmentation`](https://docs.rs/unicode-segmentation/latest/unicode_segmentation/)
+* [`similar`](https://docs.rs/similar/latest/similar/)

@@ -53,11 +53,12 @@ current, other agents read, and the writer corrects; they need storage as
 durable as conversations.
 [ADR 0005](../adrs/0005-workspace-model.md) fixes the workspace model and
 [ADR 0006](../adrs/0006-storage-architecture.md) the storage backends and
-copy command that stored conversations must fit. The
-[change control ADR](./0027-change-control-adr.md) decides commits and any
-automatic snapshots, which conversations might point to, and
+copy command that stored conversations must fit.
+[ADR 0013](../adrs/0013-change-control.md#reconciliation-with-agent-conversations)
+decides commits and automatic snapshots, keeping conversations separate from
+commits while sharing the full SHA-256 document `blobHash` derivation, and
 [ADR 0004](../adrs/0004-api-conventions.md) sets the conventions for any new
-resources.
+resources (including ADR 0013's opaque cursor pagination).
 
 ## Scope
 
@@ -75,10 +76,12 @@ resources.
   exactly as read after the document is edited, renamed, moved, or deleted,
   and after the thread continues on a newer draft, storing each distinct
   version of a document once where possible.
-* Reconcile with the change control ADR: whether conversations point to its
-  commits, to lighter content-addressed snapshots taken for the agent, or
-  to stored excerpts. The change control ADR comes later, so choose a
-  reference that works without it, and state what that ADR must preserve.
+* Follow [ADR 0013](../adrs/0013-change-control.md#reconciliation-with-agent-conversations)'s
+  boundary with change control: reference document versions by their full
+  64-hex SHA-256 `blobHash` under conversation-owned retention rather than
+  pointing to commits, so deleting a thread removes its unreferenced blobs
+  without affecting commit history and this decision does not wait on change
+  control.
 * Model living artifacts scoped to the top-level folder (book) subtree:
   their entries, the passages each entry cites, `Extracted` versus `Edited
   by you` provenance (with `Revert to extracted`), deleted-entry

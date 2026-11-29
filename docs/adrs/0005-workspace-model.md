@@ -2,7 +2,7 @@
 title: "ADR 0005: Workspace model, autosave, and API"
 description: Defines folders and documents with client-generated identifiers and one manual sibling order, bounds the workspace so its tree is read whole, and specifies the workspace API, autosave with revision tokens and conflict recovery, the domain crate, and where version history attaches later
 author: Tim Park
-ms.date: 2026-11-25
+ms.date: 2026-11-29
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -52,6 +52,17 @@ string in the API so adding languages stays non-breaking, returned on
 `WorkspaceItem` (`null` for folders) and `Document`, optional on
 `createDocument`, and changed with `PUT /api/v1/documents/{documentId}/language`
 without altering Markdown or `revision`.
+
+Amended on 2026-11-29 by [ADR 0013](./0013-change-control.md), which settles
+the version history [follow-up decision](#follow-up-decisions). It adds
+`headCommitId`, `latestManualCommitId`, and `hasUncommittedChanges` to
+`Workspace`, attaches additive `/api/v1/commits` and `/api/v1/progress`
+operations using opaque cursor pagination, records both explicit commits and
+permanent automatic snapshots on one linear chain, and specifies
+whole-workspace restore, single-document restore (content and language,
+preserving title and placement), deleted-item recovery, and automatic
+pre-restore safety snapshots alongside the open-client conflict recovery
+here.
 
 ## Decision summary
 
@@ -922,8 +933,9 @@ Trade-offs and risks:
 * Webapp interface ([ADR 0007](./0007-webapp-interface.md)):
   the URL scheme for open documents, the server-state cache that applies
   optimistic changes, and the browser storage that holds unacknowledged text
-* Version history: commits, history reads, restore, and the pagination
-  scheme its commit list needs
+* Version history ([ADR 0013](./0013-change-control.md)): commits, automatic
+  snapshots, history reads, restore, progress measures, and the opaque cursor
+  pagination scheme its commit list uses
 * A trash, if its trigger occurs
 
 ## References

@@ -18,10 +18,10 @@ so that I can experiment freely without fear of losing a draft.
 ## Context
 
 [Backlog 29](./0029-service-history.md) exposes commits, historical reads,
-and restore through the contract. The
-[change control ADR](./0027-change-control-adr.md) decides whether writers
-commit explicitly, whether automatic snapshots appear in the list, and the
-commit list's pagination.
+and restore through the contract.
+[ADR 0013](../adrs/0013-change-control.md) specifies explicit commits with
+collapsed automatic snapshots on one linear chain, opaque cursor pagination,
+and pre-restore flushing and safety snapshots.
 [ADR 0005](../adrs/0005-workspace-model.md#attaching-version-history-later)
 requires that a restore never silently discards unsaved text, and
 [ADR 0007](../adrs/0007-webapp-interface.md) sets the interface foundation
