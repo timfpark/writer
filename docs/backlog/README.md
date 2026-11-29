@@ -151,13 +151,11 @@ item 34 restores chat threads across sessions. Item 57 lets writers switch
 the model behind each mode.
 
 Cloud models are hosted in Azure AI Foundry and reached only through a
-local proxy that holds the credentials and caps spending:
+host-loopback proxy that holds the credentials and caps spending.
 [ADR 0013](../adrs/0013-cloud-model-proxy.md) (item 44) chooses LiteLLM
-Proxy on host loopback with keyless Microsoft Entra ID authentication, a
-local JSONL spend ledger with per-run and per-period caps, no-prose
-logging, and a planned `proxy/` developer subsystem while keeping local
-Ollama direct, and item 45 runs it with a first set of models, which items
-48 and 63 use as a ceiling for local results.
+Proxy in a planned `proxy/` subsystem while keeping local Ollama direct;
+item 45 stands it up with a first set of models, which items 48 and 63 use
+as a ceiling for local results.
 
 Background review follows. Item 48 measures the five pause-triggered agents
 that ship first, each with a first prompt, without waiting on the agents
