@@ -56,23 +56,8 @@ const isSceneBreak = (name: string) =>
 
 const quoteCache = new WeakMap<
   ProseMirrorNode,
-  { fullText: string; matches: Map<string, boolean> }
+  { text: string; ranges: Map<string, { from: number; to: number } | null> }
 >();
-
-function cachedDocText(doc: ProseMirrorNode): {
-  fullText: string;
-  matches: Map<string, boolean>;
-} {
-  let entry = quoteCache.get(doc);
-  if (!entry) {
-    entry = {
-      fullText: doc.textBetween(0, doc.content.size, "\n"),
-      matches: new Map(),
-    };
-    quoteCache.set(doc, entry);
-  }
-  return entry;
-}
 
 // Finds the exact ProseMirror position range of `quote` inside `doc`'s
 // rendered text, spanning inline formatting such as emphasis or links.
@@ -82,29 +67,23 @@ export function findQuoteRange(
 ): { from: number; to: number } | null {
   const needle = quote.trim();
   if (!needle) return null;
-  const { fullText } = cachedDocText(doc);
-  const start = fullText.indexOf(needle);
-  if (start === -1) return null;
-  return utf16RangeInBlockToDocRange(doc, 0, start, start + needle.length);
-}
-
-// Checks whether `quote` appears verbatim in `doc`, caching per immutable
-// ProseMirror document so repeated renders never rescan a large manuscript.
-export function hasExactQuoteInDoc(
-  doc: ProseMirrorNode,
-  quote: string,
-): boolean {
-  const needle = quote.trim();
-  if (!needle) return false;
-  const entry = cachedDocText(doc);
-  const cached = entry.matches.get(needle);
+  let entry = quoteCache.get(doc);
+  if (!entry) {
+    entry = {
+      text: doc.textBetween(0, doc.content.size, "\n"),
+      ranges: new Map(),
+    };
+    quoteCache.set(doc, entry);
+  }
+  const cached = entry.ranges.get(needle);
   if (cached !== undefined) return cached;
-  const start = entry.fullText.indexOf(needle);
-  const matched =
-    start !== -1 &&
-    utf16RangeInBlockToDocRange(doc, 0, start, start + needle.length) !== null;
-  entry.matches.set(needle, matched);
-  return matched;
+  const start = entry.text.indexOf(needle);
+  const range =
+    start === -1
+      ? null
+      : utf16RangeInBlockToDocRange(doc, 0, start, start + needle.length);
+  entry.ranges.set(needle, range);
+  return range;
 }
 
 // Approximate character offset in plain text corresponding to a ProseMirror

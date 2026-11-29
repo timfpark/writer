@@ -69,8 +69,9 @@ fi
 
 tools_lock_stamp() {
   python3 - tools/.npmrc tools/package.json tools/package-lock.json <<'PY'
-import hashlib, pathlib, sys
+import hashlib, pathlib, platform, sys
 digest = hashlib.sha256()
+digest.update(f"{sys.platform}/{platform.machine()}\0".encode("utf-8"))
 for arg in sys.argv[1:]:
     digest.update(arg.encode("utf-8") + b"\0")
     digest.update(pathlib.Path(arg).read_bytes() + b"\0")
