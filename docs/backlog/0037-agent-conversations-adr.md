@@ -43,8 +43,10 @@ version or snapshot of the text it discussed. Because the service owns the
 threads, it can run background reviews as conversations of their own and
 keep them for the writer to read later.
 
-The [agent architecture ADR](./0010-agent-architecture-adr.md) decides where
-the agent runs, how background reviews execute, and how agents chain.
+[ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) keeps the agent
+in `writer-agent`, coordinates background reviews on Tokio with GPU
+preemption, and specifies three-tier chaining, dual-layer anchors, and the
+storage requirements it hands off to this decision.
 [ADR 0011](../adrs/0011-background-agents-ux.md) adds book-scoped living
 artifacts (story notes, timeline, reverse outline, open threads,
 per-chapter reader reaction, and the writer's own rules) plus recursive
@@ -134,4 +136,4 @@ resources.
 
 ## Prerequisites
 
-* [Record the pair-writing agent architecture ADR](./0010-agent-architecture-adr.md)
+None.

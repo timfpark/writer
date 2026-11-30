@@ -25,10 +25,14 @@ backlog 61 built a provisional conversation
 path: an agent crate below `writer-api` with scripted and Ollama providers,
 `service/prompts/` with [ADR 0010](../adrs/0010-pair-writing-models.md)'s
 `conversation-grounded` prompt, and a stateless streaming endpoint, while
-the webapp holds threads and what each turn read in memory. The agent ADR from
-[backlog 10](./0010-agent-architecture-adr.md) decides which parts of that
-path stay, the framework or client, prompt loading, how evaluations run
-against the service, and the provider tests select. The conversations ADR
+the webapp holds threads and what each turn read in memory.
+[ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) keeps the agent
+in `writer-agent` with direct `reqwest` providers, splits `ChatProvider`
+into `ModelProvider` and `AgentCoordinator`, adds a 2,000-word reserve for
+living artifacts and recent thread history whenever the combined reading
+exceeds 19,000 words, adds an optional `WRITER_PROMPTS_DIR` prompt override,
+and evaluates through a `ServiceRuntime` HTTP/SSE adapter in `evals/`. The
+conversations ADR
 from [backlog 37](./0037-agent-conversations-adr.md) decides how the
 service stores threads, what each turn read, and audit records, and the
 resources that expose them.
@@ -38,16 +42,18 @@ sets the crate rules and the contract freshness test, and
 [ADR 0004](../adrs/0004-api-conventions.md) sets the resource conventions.
 [Backlog 34](./0034-assistant-pane-agent.md) moves the `Chat` tab onto these
 resources, and [backlog 35](./0035-service-background-review.md) builds
-background review on the same crate. This story assumes the agent ADR keeps
-the agent in the Rust service; if the ADR moves it to a separate process,
-the ADR's pull request revises this story first. If building reveals a flaw
+background review on the same crate. If building reveals a flaw
 in either ADR, amend it in the same pull request.
 
 ## Scope
 
-* Change the provisional path as the agent ADR decides, such as adopting
-  its framework or client, prompt loading, and provider selection, keeping
-  every ADR 0012 behavior that backlog 60 and 61 deliver.
+* Evolve the provisional path as ADR 0013 specifies: split `ChatProvider`
+  into `ModelProvider` and `AgentCoordinator` (keeping `reqwest`
+  `OllamaProvider`, `ScriptedProvider`, and `UnconfiguredProvider`), reserve
+  up to 2,000 words for living artifacts and recent history whenever the
+  combined reading exceeds 19,000 words in `assemble_reading`, and add
+  `PromptRegistry` with the optional `WRITER_PROMPTS_DIR` runtime override,
+  keeping every ADR 0012 behavior that backlog 60 and 61 deliver.
 * Add the conversation resources the conversations ADR defines: threads
   with their document, optional finding, title, last activity, and unread
   state; turns with their selection, added documents, status, the document
@@ -84,5 +90,4 @@ in either ADR, amend it in the same pull request.
 
 ## Prerequisites
 
-* [Record the pair-writing agent architecture ADR](./0010-agent-architecture-adr.md)
 * [Record the agent conversations ADR](./0037-agent-conversations-adr.md)

@@ -33,8 +33,8 @@ Real use gives two kinds of evidence the harness cannot:
 * Explicit: a writer choosing between two blind answers to the same request.
 * Implicit: which findings a writer acts on or dismisses, per model.
 
-The [agent ADR](./0010-agent-architecture-adr.md) decides how models are
-configured and how conversations and findings are recorded, and the
+[ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) defines how
+models are configured and how `writer-agent` runs them, and the
 [conversations ADR](./0037-agent-conversations-adr.md) decides what is
 stored. Manuscript text never leaves the machine, and nothing here commits
 or sends it.

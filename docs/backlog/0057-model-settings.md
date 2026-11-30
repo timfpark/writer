@@ -20,9 +20,9 @@ of Writer.
 
 [ADR 0010](../adrs/0010-pair-writing-models.md) chose the first models and
 smaller tiers for smaller machines, and expects new open-weight releases
-about every six months. The
-[agent architecture ADR](./0010-agent-architecture-adr.md) decides how the
-service is configured with a model per mode, and
+about every six months. [ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) defines how the
+service configures a model per mode (`WRITER_CONVERSATION_MODEL`,
+`WRITER_REVIEW_MODEL`, and runtime switching behind `RwLock`), and
 backlog 61 reads the conversation model from
 settings at start and answers in the `Chat` tab. Background review arrives
 with [backlog 35](./0035-service-background-review.md), which adds its mode
@@ -56,4 +56,4 @@ follows in [backlog 55](./0055-compare-models-in-use.md).
 
 ## Prerequisites
 
-* [Record the pair-writing agent architecture ADR](./0010-agent-architecture-adr.md)
+None.

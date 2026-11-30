@@ -31,9 +31,10 @@ with `Resume anyway`. [ADR 0012](../adrs/0012-pair-writing-experience.md)
 restores a document's active findings when it opens without waiting for a
 model, reattaching each only where its quoted text still appears exactly,
 keeps a dismissed finding hidden while its text is unchanged, and resumes
-an existing handoff thread rather than starting another. The
-[agent ADR](./0010-agent-architecture-adr.md) decides how reviews start and
-how findings reach the webapp, and
+an existing handoff thread rather than starting another. [ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) defines how
+reviews start (webapp pause triggers over SSE, service chapter-settled and
+idle triggers) and how findings and status/power events reach the webapp,
+and
 [responsiveness.spec.ts](../../webapp/e2e/responsiveness.spec.ts) guards
 typing latency, which a review must never degrade.
 

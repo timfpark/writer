@@ -2,7 +2,7 @@
 title: Backlog
 description: Prioritized index of planned work for the Writer service and clients
 author: Tim Park
-ms.date: 2026-11-28
+ms.date: 2026-11-29
 ms.topic: reference
 keywords:
   - backlog
@@ -36,11 +36,10 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 
 | #  | Work item                                                                                     | Subsystems                       | Outcome                                                                                      | Prerequisite       |
 |----|-----------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|--------------------|
-| 10 | [Record the pair-writing agent architecture ADR](./0010-agent-architecture-adr.md)            | `service`, `webapp`              | An accepted ADR fixes where the agent runs, how agents chain, and how it is built.           | None               |
-| 37 | [Record the agent conversations ADR](./0037-agent-conversations-adr.md)                       | `service`, `webapp`              | An accepted ADR fixes how conversations and living artifacts are stored and audited.         | 10                 |
-| 12 | [Keep the pair writer's conversations in the service](./0012-first-pair-writing-agent.md)     | `service`, `webapp`, `evals`     | The service keeps threads, what each turn read, and audit records, and evals run through it. | 10, 37             |
+| 37 | [Record the agent conversations ADR](./0037-agent-conversations-adr.md)                       | `service`, `webapp`              | An accepted ADR fixes how conversations and living artifacts are stored and audited.         | None               |
+| 12 | [Keep the pair writer's conversations in the service](./0012-first-pair-writing-agent.md)     | `service`, `webapp`, `evals`     | The service keeps threads, what each turn read, and audit records, and evals run through it. | 37                 |
 | 34 | [Keep chat threads across sessions in the assistant pane](./0034-assistant-pane-agent.md)     | `service`, `webapp`              | Chat threads, and what each turn read, survive reloads and restarts.                         | 12                 |
-| 57 | [Choose the model for each mode in settings](./0057-model-settings.md)                        | `service`, `webapp`              | Writers switch the model behind each mode at run time from the models Ollama has pulled.     | 10                 |
+| 57 | [Choose the model for each mode in settings](./0057-model-settings.md)                        | `service`, `webapp`              | Writers switch the model behind each mode at run time from the models Ollama has pulled.     | None               |
 | 44 | [Record the cloud model proxy ADR](./0044-cloud-model-proxy-adr.md)                           | `repository`, `evals`, `service` | An accepted ADR picks a local proxy to Azure AI Foundry with keyless auth and spending caps. | None               |
 | 45 | [Run the cloud model proxy with a first set of Foundry models](./0045-cloud-model-proxy.md)   | `repository`, `evals`            | The proxy runs with cheap and frontier Foundry models, and the harness calls it.             | 44                 |
 | 48 | [Measure the first background agents](./0048-background-agent-evals.md)                       | `evals`                          | The five pause-triggered agents are measured on local models with a first prompt.            | None               |
@@ -143,9 +142,14 @@ Item 56 then tested whether checking continuity against story notes,
 extracted chapter by chapter, closes the disconnect gap, amending
 [ADR 0010](../adrs/0010-pair-writing-models.md#story-notes-and-continuity-chaining-2026-11-28)
 with the measurements and the requirements they place on how agents chain
-and keep living artifacts. Item 10 decides where the agent runs, how agents
-chain, and how it is built, keeping or replacing the provisional path on
-the strength of what items 60 to 62 showed, and item 37 decides how
+and keep living artifacts.
+[ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) (item 10) keeps
+the agent inside the Rust service in `writer-agent` with direct `reqwest`
+providers on Tokio, GPU preemption, three-tier chaining, structural
+quietness gates, dual-layer passage anchors, SSE findings and event streams,
+`pmset`/sysfs OS power reporting, compile-time embedded prompts with an
+optional `WRITER_PROMPTS_DIR` override, and service-level evaluation through
+`evals/`. Item 37 decides how
 conversations, what each turn read, and living artifacts are stored and
 audited.
 Item 12 keeps conversations in the service as those decisions require, and

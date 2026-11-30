@@ -183,6 +183,12 @@ Consult these when changing architecture, dependencies, or conventions:
   changes and stopped while a reply streams, findings kept by exact quoted
   text, audit metadata, setup and failure states, and first-token, memory,
   battery, and typing targets
+* [ADR 0013](../docs/adrs/0013-pair-writing-agent-architecture.md): keeping
+  the pair writer inside `writer-agent` with direct `reqwest` providers,
+  `AgentCoordinator` GPU preemption, three-tier chaining and quietness gates,
+  dual-layer passage anchors, SSE findings and event streams, `pmset`/sysfs
+  power state, embedded prompts with `WRITER_PROMPTS_DIR`, and `ServiceRuntime`
+  evals
 
 ## Commands
 
