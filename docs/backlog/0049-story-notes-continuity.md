@@ -42,15 +42,18 @@ under `/api/v1/artifacts`.
 
 * Extract story notes entries and timeline events from each document on ADR
   0011 and ADR 0013's chapter-settled trigger, each citing verbatim passages
-  (`documentId`, `contentHash`, `quote`), and update only chapters whose
-  `contentHash` changed.
+  (`documentId`, passage `contentHash`, `quote`), and update only chapters
+  whose chapter revision changed.
 * Persist per-chapter `ArtifactSlice`s, `ArtifactOverride`s (`Edited by
-  you`), and `ArtifactSuppression`s (keyed to citing passage hashes) in
-  `AgentStore` (extending `agent_conformance_tests!`), marking entries
-  `stale` whenever a cited document's revision changes, and expose
+  you`), and `ArtifactSuppression`s (keyed to citing passage hashes and
+  verbatim quotes so unrelated chapter edits do not lift suppressions) in
+  `AgentStore` with opaque SHA-256 `entryId`s, wire `WorkspaceStore::place`
+  and external-move reconciliation to `AgentStore::on_items_moved` (covering
+  book-root changes and folder merges in `agent_conformance_tests!`), mark
+  entries `stale` only when a cited passage changes, and expose
   `GET /api/v1/artifacts`, `PUT /api/v1/artifacts/{entryId}/override`,
-  `DELETE /api/v1/artifacts/{entryId}/override`, and
-  `DELETE /api/v1/artifacts/{entryId}` under
+  `DELETE /api/v1/artifacts/{entryId}/override` (`204`), and
+  `DELETE /api/v1/artifacts/{entryId}` (`204`) under
   [ADR 0004](../adrs/0004-api-conventions.md).
 * Add the Assistant pane's `Reference` tab and show story notes and the
   timeline in it (scoped to the active book subtree, with an `Expand` action

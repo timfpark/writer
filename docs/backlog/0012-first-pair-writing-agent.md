@@ -77,7 +77,12 @@ flaw in either ADR, amend it in the same pull request.
   `GET /api/v1/threads/{threadId}/turns` (cursor-paginated),
   `POST /api/v1/threads/{threadId}/turns` (SSE `started` -> `delta` ->
   `done`/`error`, enforcing one streaming turn at a time with `409 conflict`,
-  persisting `stopped` and `failed` turns with partial replies),
+  recording both exact read snapshots and whole-draft `draftSnapshotId`s,
+  finishing turns on SSE disconnect with `unread = true`, and persisting
+  `failed` turns with partial replies),
+  `DELETE /api/v1/threads/{threadId}/stream` (explicit writer `Stop`
+  cancelling the active turn and persisting partial text as `status:
+  "stopped"`),
   `PUT /api/v1/threads/{threadId}/read`,
   `GET /api/v1/threads/{threadId}/audit`,
   `GET /api/v1/threads/{threadId}/export` (`format=markdown|json`, optional

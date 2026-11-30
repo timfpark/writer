@@ -69,9 +69,10 @@ Persistence schemas and conversation resources are settled in
 * Split triggers by ownership: the webapp detects ADR 0011/0012's short typing
   pause (using the cadence reported by the service from OS power state) and
   submits changed passages over SSE (`POST /api/v1/documents/{documentId}/reviews`,
-  or the persisted review path backlog 37 finalizes, distinct from backlog 62's
-  provisional JSON route), aborting only when an edit touches a passage under
-  review and holding underlines until the next pause. The service owns
+  finalized by [ADR 0014](./0014-agent-conversations.md), distinct from
+  backlog 62's provisional JSON route), aborting only when an edit touches a
+  passage under review and holding underlines until the next pause. The
+  service owns
   chapter-settled extractions, deterministic code-side artifact merges
   (measured at 35 us in Rust), chained downstream checks (`Continuity check`,
   `Character voice`, `Scene purpose and pacing`), entity-aware sibling rechecks,
@@ -533,9 +534,10 @@ inside `writer-agent`, not in a separate worker process:
     `typingActive`, and dirty `passageId`s using the pause window reported by
     the service (2.6 s on AC, 12 s on battery). After the quiet window, the
     webapp sends only dirty passages whose `contentHash` has not already been
-    reviewed to `POST /api/v1/documents/{documentId}/reviews` (or the persisted
-    review path backlog 37 finalizes, serving `text/event-stream` on a route
-    distinct from backlog 62's provisional JSON `POST /api/v1/pair-writer/reviews`).
+    reviewed to `POST /api/v1/documents/{documentId}/reviews` (finalized by
+    [ADR 0014](./0014-agent-conversations.md), serving `text/event-stream` on
+    a route distinct from backlog 62's provisional JSON
+    `POST /api/v1/pair-writer/reviews`).
     If the writer edits a passage included in the in-flight request, the webapp
     aborts the request (`AbortController.abort()`), which immediately drops the
     handler future and its Ollama HTTP call. Edits outside those passages let
@@ -553,9 +555,9 @@ inside `writer-agent`, not in a separate worker process:
 * Skip unchanged text and restart recovery:
   * Both pause checks (keyed by `(documentId, passageContentHash, agent, promptVersion)`)
     and chapter extractions (keyed by `(documentId, chapterContentHash, agent, promptVersion)`)
-    check persisted hashes from backlog 37 before calling Ollama, so reopening
-    a document or restarting the service makes zero model calls on unchanged
-    text.
+    check persisted hashes from [ADR 0014](./0014-agent-conversations.md)
+    before calling Ollama, so reopening a document or restarting the service
+    makes zero model calls on unchanged text.
   * Because every chapter-settled artifact write is atomic per chapter slice
     and keyed by `contentHash`, a mid-chain crash or restart leaves prior
     committed artifacts intact; any chapter whose current `contentHash` differs
@@ -778,7 +780,7 @@ what this architecture produces and consumes:
 | Typing within ADR 0008 targets   | O(changed blocks) `passageId` updates, held underlines while typing, `useSyncExternalStore` outside editor                 | `responsiveness.spec.ts` passing on 1 MiB manuscript with underlines active and review in flight                                                       |
 | Navigation never waits on LLM    | Persisted findings, living artifacts, and precomputed recursive recaps read from storage via REST `GET`                    | Zero model calls on open/switch; recaps prepared during idle                                                                                           |
 | Readiness and error mapping      | `GET /api/v1/pair-writer` probes `/api/tags`; maps to ADR 0004 `unavailable`, `upstreamFailed`, `upstreamTimeout`          | Proven in backlog 61 fake-Ollama and Playwright setup-notice tests                                                                                     |
-| `What it read` + audit metrics   | Structured sources, reason, trigger, model, `<name>@<digest>` in responses; `ReplyMetrics` kept for audit only             | Proven in backlog 61/62; persisted by backlog 12/35 per backlog 37                                                                                     |
+| `What it read` + audit metrics   | Structured sources, reason, trigger, model, `<name>@<digest>` in responses; `ReplyMetrics` kept for audit only             | Proven in backlog 61/62; persisted by backlog 12/35 per [ADR 0014](./0014-agent-conversations.md)                                                      |
 | Edit-aware passage anchors       | Live UTF-16 block offsets + dual inward/outward ProseMirror map; cross-session exact-quote multi-doc `passages[]`          | Proven in backlog 62; extended to multi-doc and `blockKind` here                                                                                       |
 
 ## Consequences

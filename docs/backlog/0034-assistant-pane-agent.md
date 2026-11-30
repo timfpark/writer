@@ -35,7 +35,8 @@ service.
 
 ## Scope
 
-* Replace the in-memory threads with ADR 0014's `/api/v1/threads` and
+* Replace the in-memory threads with ADR 0014's `/api/v1/threads`,
+  `DELETE /api/v1/threads/{threadId}/stream` (for `Stop`), and
   `/api/v1/snapshots/{snapshotId}` resources behind the `Assistant`
   interface, keeping every `Chat` behavior backlog 60 delivers.
 * Restore after a reload each document's last thread, the cursor-paginated
@@ -45,8 +46,9 @@ service.
   `PUT /api/v1/threads/{threadId}/read`.
 * Open each turn's document sources verbatim via
   `GET /api/v1/snapshots/{snapshotId}`, and show the revival banner with
-  `View text then` whenever `lastTurnDocumentSnapshotId` differs from the
-  current draft, including for a document renamed, moved, or deleted since.
+  `View text then` (opening `lastTurnDocumentSnapshotId`) whenever
+  `lastTurnDraftSnapshotId` differs from the current draft's SHA-256,
+  including for a document renamed, moved, or deleted since.
 * Keep a deleted document's threads under `All chats`, marked via
   `documentDeleted`, as the navigator's delete confirmation says; delete
   threads permanently via `DELETE /api/v1/threads/{threadId}` with ADR
