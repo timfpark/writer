@@ -2,7 +2,7 @@
 title: Review finished chapters
 description: When a chapter settles, review it for scene purpose and pacing, character voice, and a simulated reader's reaction using story notes and the reverse outline, and show the results beside the chapter.
 author: Tim Park
-ms.date: 2026-11-25
+ms.date: 2026-11-30
 ms.topic: reference
 subsystems:
   - service
@@ -31,17 +31,21 @@ noise, `Character voice` reads story notes from
 [backlog 49](./0049-story-notes-continuity.md) and `Scene purpose and
 pacing` reads the reverse outline from
 [backlog 50](./0050-threads-and-outline.md).
-[Backlog 63](./0063-remaining-background-agent-evals.md) measures them, and
+[Backlog 63](./0063-remaining-background-agent-evals.md) measures them,
 [backlog 35](./0035-service-background-review.md) and
 [backlog 36](./0036-background-findings-view.md) provide the review
-plumbing and findings view.
+plumbing and findings view, and
+[ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) chains these
+checks onto backlog 49's chapter-settled queue and entity-aware sibling
+rechecks.
 
 ## Scope
 
-* Detect that a chapter has settled as ADR 0011 defines (leaving the
-  document, extended idle after substantive edits on AC, or ending a
-  session, above the chapter minimum word count), and review it once for
-  each shipping agent.
+* Plug into backlog 49's chapter-settled trigger and job queue in
+  `AgentCoordinator` (respecting the 400-word chapter floor, document-shape
+  gate, and battery deferral), reviewing each settled chapter once for each
+  shipping agent and enqueuing `Character voice` sibling rechecks when
+  voice traits change in `Story notes`.
 * Raise `Scene purpose and pacing` findings (reading the reverse outline)
   and `Character voice` findings (reading story notes, skipped on
   chapters without dialogue) anchored to passages through backlog 36's

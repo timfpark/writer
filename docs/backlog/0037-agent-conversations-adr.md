@@ -2,7 +2,7 @@
 title: Record the agent conversations ADR
 description: Decide how the service keeps the pair writer's conversations and living artifacts, ties them to the versions of text they discuss, and exposes them so writers can revive, view, correct, and audit them later.
 author: Tim Park
-ms.date: 2026-11-27
+ms.date: 2026-11-30
 ms.topic: reference
 subsystems:
   - service
@@ -82,15 +82,18 @@ resources.
   to stored excerpts. The change control ADR comes later, so choose a
   reference that works without it, and state what that ADR must preserve.
 * Model living artifacts scoped to the top-level folder (book) subtree:
-  their entries, the passages each entry cites, `Extracted` versus `Edited
-  by you` provenance (with `Revert to extracted`), deleted-entry
-  suppression, `Intentionally open` thread states, per-chapter reader
-  reactions, the writer's own rules, active findings with their quoted
-  text, dismissals keyed by agent and exact passage text, lightweight
-  session-change records for ADR 0011's file
-  recaps and ancestor-directory rollups through the workspace root without
-  duplicate activity, and how an entry is marked stale when its passages
-  change.
+  per-chapter slices keyed by `(bookRootId, documentId, artifactKind,
+  contentHash)` with entry provenance (`Extracted`, `Edited by you` with
+  `Revert to extracted`, and `Conflict`), verbatim source `quote` citations,
+  deleted-entry suppression keyed to passage hash, `Intentionally open`
+  thread states, per-chapter reader reactions, the writer's own rules,
+  active findings with multi-document `passages[]` (`documentId`,
+  `contentHash`, `quote`), dismissals keyed by `(documentId, agent,
+  exactQuote)`, reviewed-passage content hashes so reopening a document or
+  restarting the service skips already-reviewed text, lightweight
+  session-change records for ADR 0011's file recaps and ancestor-directory
+  rollups through the workspace root without duplicate activity, and how an
+  entry is marked stale when its passages change.
 * Decide whether a follow-up in a revived thread, after the `Continuing
   against the current draft` divider, also tells the agent what changed
   since the earlier turns, beyond the current text and earlier turns
@@ -100,21 +103,23 @@ resources.
   selection, added documents, and living artifacts), why it ran, the model,
   and the prompt version and digest, plus timing and token use for the
   audit record alone.
-* Decide where conversations and living artifacts persist in every planned
-  backend, whether they live in the workspace and travel with ADR 0006's
-  copy command, and whether commits include them.
+* Decide where conversations, living artifacts, persisted global `Pause`
+  state (`PUT /api/v1/pair-writer/pause`), and per-mode `ModelSettings`
+  persist in every planned backend, whether they live in the workspace and
+  travel with ADR 0006's copy command, and whether commits include them.
 * Define the API resources for threads, turns, the text they read,
-  findings and dismissals, and living artifacts, including listing by
-  document or workspace, pagination, permanent thread deletion that removes
-  what the thread recorded without touching documents, corrections, and
-  streaming, under ADR 0004.
+  findings and dismissals (including finalizing the persisted SSE
+  pause-review route path that ADR 0013 defers to this decision), and living
+  artifacts, including listing by document or workspace, pagination,
+  permanent thread deletion that removes what the thread recorded without
+  touching documents, corrections, and streaming, under ADR 0004.
 * Decide how deletion and retention work, including keeping a deleted
   document's threads, marked, as ADR 0012 decides, how conversations are
   exported, and that no conversation text appears in logs, since
   conversations hold manuscript text.
 * Amend ADR 0005 and ADR 0006 where the decision departs from them, revise
-  backlog 12, 34, 35, 36, 49, and 50 to the chosen model, and add stories
-  for work they do not cover.
+  backlog 12, 34, 35, 36, 49, 50, and 57 to the chosen model, and add
+  stories for work they do not cover.
 * Add the ADR to the ADR index with `service` and `webapp` in its
   `subsystems` field.
 
@@ -130,7 +135,7 @@ resources.
   artifacts.
 * [ ] Each conversation journey in the experience ADR maps to the model and
   resources the ADR defines.
-* [ ] Backlog 12, 34, 35, 36, 49, and 50 match the decision, and any new
+* [ ] Backlog 12, 34, 35, 36, 49, 50, and 57 match the decision, and any new
   stories are in the backlog index.
 * [ ] `tools/check` exits 0.
 
