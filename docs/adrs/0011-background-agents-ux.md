@@ -554,8 +554,8 @@ prototype.
   anchors that survive edits. Roll up prepared file recaps through every
   ancestor directory to the workspace root without rereading manuscripts
   or issuing blocking model calls during navigation.
-* [Agent conversations ADR](../backlog/0037-agent-conversations-adr.md)
-  (backlog 37): persist book-scoped living artifacts (`Story notes`,
+* [ADR 0014](./0014-agent-conversations.md) (settled): persist book-scoped
+  living artifacts (`Story notes`,
   `Timeline`, `Reverse outline`, `Open threads`, per-chapter `Reader
   reaction`, and `The writer's own rules`) alongside conversations, storing
   source passage citations, `Extracted` versus `Edited by you` provenance

@@ -44,6 +44,20 @@ load with the default `en`. Documents created outside Writer and adopted by
 reconciliation also get `en`, and changing a document's language rewrites only
 `.writer/workspace.json`, leaving the `.md` file untouched.
 
+Amended on 2026-11-30 by [ADR 0014](./0014-agent-conversations.md), which
+adds an object-safe async `AgentStore` trait (and its `agent_conformance_tests!`
+suite) in `writer-storage` alongside `WorkspaceStore` so storage backends
+remain swappable without rearchitecting `writer-api`, `writer-agent`, or
+`webapp/`. The filesystem backend persists conversations, content-addressed
+SHA-256 text snapshots, findings, dismissals, living artifacts, writer rules,
+session recaps, and audit records as plain atomic files under
+`<data>/workspace/.writer/agent/` (skipped by reconciliation and excluded from
+future workspace commits) using the existing `.writer/lock` and `.writer/tmp/`
+atomic write steps; SQLite and PostgreSQL in `writer-storage-sql` (planned)
+store matching `agent_*` tables in the same database via SQLx migrations; and
+the planned copy command copies both workspace and agent state by default
+(with `--workspace-only` for manuscript-only export).
+
 ## Decision summary
 
 * Define the storage interface as `WorkspaceStore`, an object-safe async

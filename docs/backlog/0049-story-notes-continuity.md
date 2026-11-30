@@ -31,17 +31,26 @@ tested the story notes and continuity chain on local models, and
 prompt for the timeline. The service's
 background review from [backlog 35](./0035-service-background-review.md) and
 the findings view from [backlog 36](./0036-background-findings-view.md)
-provide the review plumbing and the way findings appear. The agent and
-conversations ADRs decide how agents chain and where living artifacts are
-stored.
+provide the review plumbing and the way findings appear.
+[ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) and
+[ADR 0014](../adrs/0014-agent-conversations.md) define how agents chain and
+how book-scoped per-chapter living-artifact slices, writer overlays,
+suppressions, and staleness are persisted behind `AgentStore` and exposed
+under `/api/v1/artifacts`.
 
 ## Scope
 
-* Extract story notes entries and timeline events from each document on the
-  background agents ADR's trigger, each citing the passages it came from, and
-  update only what changed.
-* Store story notes and the timeline as the agent and conversations ADRs
-  decide, and expose them through the API under
+* Extract story notes entries and timeline events from each document on ADR
+  0011 and ADR 0013's chapter-settled trigger, each citing verbatim passages
+  (`documentId`, `contentHash`, `quote`), and update only chapters whose
+  `contentHash` changed.
+* Persist per-chapter `ArtifactSlice`s, `ArtifactOverride`s (`Edited by
+  you`), and `ArtifactSuppression`s (keyed to citing passage hashes) in
+  `AgentStore` (extending `agent_conformance_tests!`), marking entries
+  `stale` whenever a cited document's revision changes, and expose
+  `GET /api/v1/artifacts`, `PUT /api/v1/artifacts/{entryId}/override`,
+  `DELETE /api/v1/artifacts/{entryId}/override`, and
+  `DELETE /api/v1/artifacts/{entryId}` under
   [ADR 0004](../adrs/0004-api-conventions.md).
 * Add the Assistant pane's `Reference` tab and show story notes and the
   timeline in it (scoped to the active book subtree, with an `Expand` action

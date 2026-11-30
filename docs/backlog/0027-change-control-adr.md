@@ -59,16 +59,20 @@ happen, not only on how they are stored.
   content keys.
 * Decide how history moves between backends, extending ADR 0006's copy
   command, and whether the SQLite backend must precede history.
-* Choose ADR 0004's pagination scheme for the commit list.
+* Reuse [ADR 0014](../adrs/0014-agent-conversations.md#pagination-scheme-amending-adr-0004)'s
+  opaque keyset cursor pagination scheme (`cursor`, `limit`, `nextCursor`)
+  for the commit list.
 * Define the measures that progress views report, such as words and
   characters added and removed per document and folder, how Markdown markup
   is counted, and whether measures are stored per commit or computed from
   diffs.
 * Decide whether to follow items renamed or moved outside Writer, which
   otherwise restart their history under a new identifier.
-* Reconcile with the [agent conversations ADR](./0037-agent-conversations-adr.md)
-  on whether agent conversations point to commits, to automatic snapshots,
-  or to versions of the text that history does not otherwise keep.
+* Uphold [ADR 0014](../adrs/0014-agent-conversations.md#reconciling-with-the-change-control-adr-backlog-27)'s
+  boundaries: workspace commits exclude `.writer/agent/` and `agent_*` SQL
+  tables, restoring a commit never deletes agent threads or snapshots, and
+  any shared SHA-256 blob deduplication tracks commit and agent references
+  independently.
 * Amend ADR 0005 and ADR 0006 where the decision departs from them, and add
   the ADR to the index with `service` and `webapp` in its `subsystems` field.
 

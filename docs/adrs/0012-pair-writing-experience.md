@@ -30,9 +30,8 @@ agents, surfaces, and battery policy of
 [ADR 0008](./0008-editor.md#follow-up-decisions)'s follow-up on how
 suggestions are shown and accepted, and amends ADR 0011's short-pause trigger
 so a keystroke cancels only the reviews whose text it changes. [ADR 0013](./0013-pair-writing-agent-architecture.md)
-(settled) and the
-[agent conversations ADR](../backlog/0037-agent-conversations-adr.md)
-(backlog 37) must meet its requirements. Its battery and typing targets rest
+(settled) and [ADR 0014](./0014-agent-conversations.md)
+(settled) must meet its requirements. Its battery and typing targets rest
 on ADR 0010's AC and container measurements until
 [backlog 59](../backlog/0059-battery-and-typing-check.md) measures unplugged
 drain and typing in a host browser.

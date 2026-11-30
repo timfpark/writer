@@ -34,9 +34,9 @@ Real use gives two kinds of evidence the harness cannot:
 * Implicit: which findings a writer acts on or dismisses, per model.
 
 [ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) defines how
-models are configured and how `writer-agent` runs them, and the
-[conversations ADR](./0037-agent-conversations-adr.md) decides what is
-stored. Manuscript text never leaves the machine, and nothing here commits
+models are configured and how `writer-agent` runs them, and
+[ADR 0014](../adrs/0014-agent-conversations.md) defines the `AuditRecord`
+fields (`model` and `promptDigest`) and storage layer they attach to. Manuscript text never leaves the machine, and nothing here commits
 or sends it.
 
 ## Scope

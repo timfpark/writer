@@ -214,6 +214,11 @@ Consult these when changing architecture, dependencies, or conventions:
   UTF-16 and exact-quote passage anchors, pause-review SSE streaming and
   `GET /api/v1/pair-writer/events` backed by REST snapshots, service-reported
   OS power policy, and client pause-trigger ownership
+* [ADR 0014](../docs/adrs/0014-agent-conversations.md): persisted chat
+  threads and turns with cursor pagination, idempotent `findingId` handoffs,
+  immutable `GET /api/v1/snapshots/{snapshotId}` source views, `WhatItRead`
+  versus `AuditRecord` endpoints, persisted findings and dismissals, book-scoped
+  living-artifact overlays, writer rules, recursive recaps, and thread export
 
 ## Commands
 

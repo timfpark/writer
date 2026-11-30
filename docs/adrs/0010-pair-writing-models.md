@@ -751,8 +751,8 @@ chapter-settled cadence rather than a short typing pause, using
 ### Requirements on the agent architecture
 
 The story-notes continuity evaluation sets six concrete requirements for
-[ADR 0013](./0013-pair-writing-agent-architecture.md) and the
-[agent conversations ADR](../backlog/0037-agent-conversations-adr.md):
+[ADR 0013](./0013-pair-writing-agent-architecture.md) and
+[ADR 0014](./0014-agent-conversations.md):
 
 * Multi-stage agent chaining: background agents cannot be limited to one
   stateless review request per document; the architecture must run

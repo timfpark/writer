@@ -34,6 +34,13 @@ existing item, a `PUT` that replaces manuscript text may return the owning
 resource instead of echoing the text, and a request field whose `null`
 carries meaning may be required and nullable.
 
+Amended on 2026-11-30 by [ADR 0014](./0014-agent-conversations.md#pagination-scheme-amending-adr-0004),
+which settles the deferred pagination decision for unbounded collections using
+opaque keyset cursors (`cursor` and `limit` query parameters with default 50
+and range 1 to 100, and a required nullable `nextCursor: string | null` on
+paginated collection responses), starting with `GET /api/v1/threads` and
+`GET /api/v1/threads/{threadId}/turns`.
+
 ## Decision summary
 
 * Nest every HTTP API route under `/api/v1/`, reject unknown request fields
@@ -465,15 +472,15 @@ data: {"type":"about:blank","title":"Bad Gateway","status":502,"detail":"The mod
 
 ### Deferred decisions
 
-* Pagination. Collection responses are already objects with an `items` field,
-  so paging fields can be added without a breaking change. Decide the scheme,
-  likely an opaque cursor, before the first collection operation whose size the
-  service does not bound ships; adding paging to a collection clients already
-  read in full is a breaking change. Bounded by
-  [ADR 0005](./0005-workspace-model.md#reading-the-workspace): the workspace
-  holds at most 10,000 items, so `getWorkspace` returns the whole tree
-  unpaginated. The scheme stays deferred, and version history's commit list
-  is the first expected collection without a bound.
+* Pagination. Settled on 2026-11-30 by
+  [ADR 0014](./0014-agent-conversations.md#pagination-scheme-amending-adr-0004)
+  for unbounded collections (`GET /api/v1/threads`,
+  `GET /api/v1/threads/{threadId}/turns`, and future `commits`): optional
+  `cursor` (opaque URL-safe base64 string) and `limit` (1 to 100, default 50)
+  query parameters, with a required nullable `nextCursor: string | null`
+  beside `items`. Bounded collections such as
+  [ADR 0005](./0005-workspace-model.md#reading-the-workspace)'s `getWorkspace`
+  (at most 10,000 items) remain unpaginated.
 * Idempotency. `GET`, `PUT`, and `DELETE` are idempotent by their HTTP
   semantics, and a stateless computation such as `createQuestions` is safe to
   repeat, at the cost of another model call. Settled for the workspace by

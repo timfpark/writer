@@ -24,8 +24,8 @@ Backlog 60 built
 threads, and what each turn read, held in browser memory, so a reload
 clears them, and backlog 61 answered it from the
 local model. [Backlog 12](./0012-first-pair-writing-agent.md) adds the
-conversation resources the
-[conversations ADR](./0037-agent-conversations-adr.md) defines. ADR 0012's
+`threads`, `turns`, `snapshots`, `read`, `audit`, and `export` resources
+[ADR 0014](../adrs/0014-agent-conversations.md) defines. ADR 0012's
 journeys 5 and 6 return to and revive earlier threads, and journey 8
 deletes one permanently. [ADR 0003](../adrs/0003-webapp-architecture.md)
 sets the generated client, [ADR 0007](../adrs/0007-webapp-interface.md) the
@@ -35,21 +35,26 @@ service.
 
 ## Scope
 
-* Replace the in-memory threads with the service's conversation resources
-  behind the `Assistant` interface, keeping every `Chat` behavior backlog 60
-  delivers.
-* Restore after a reload each document's last thread, the `Chats` list, each
-  transcript with its `What it read` sources and quote links, and the dot on
-  a reply that finished unseen.
-* Open each turn's sources exactly as read, and show the revival banner
-  with `View text then`, from what the service stored, including for a
-  document renamed, moved, or deleted since.
-* Keep a deleted document's threads under `All chats`, marked, as the
-  navigator's delete confirmation says, and delete threads permanently
-  through the service with ADR 0012's inline confirmation.
-* Remove backlog 60's provisional endpoint once nothing uses it, unless the
-  conversations ADR keeps it, and regenerate `service/openapi.json` and the
-  webapp's client.
+* Replace the in-memory threads with ADR 0014's `/api/v1/threads` and
+  `/api/v1/snapshots/{snapshotId}` resources behind the `Assistant`
+  interface, keeping every `Chat` behavior backlog 60 delivers.
+* Restore after a reload each document's last thread, the cursor-paginated
+  `Chats` list (`This document` and `All chats`), each transcript with its
+  `What it read` disclosures, `Continuing against the current draft`
+  dividers, and quote links, and the unread dot cleared via
+  `PUT /api/v1/threads/{threadId}/read`.
+* Open each turn's document sources verbatim via
+  `GET /api/v1/snapshots/{snapshotId}`, and show the revival banner with
+  `View text then` whenever `lastTurnDocumentSnapshotId` differs from the
+  current draft, including for a document renamed, moved, or deleted since.
+* Keep a deleted document's threads under `All chats`, marked via
+  `documentDeleted`, as the navigator's delete confirmation says; delete
+  threads permanently via `DELETE /api/v1/threads/{threadId}` with ADR
+  0012's inline confirmation; and add an on-demand thread `Export` action
+  using `GET /api/v1/threads/{threadId}/export`.
+* Remove backlog 60's provisional `POST /api/v1/pair-writer/replies`
+  endpoint as ADR 0014 specifies, and regenerate `service/openapi.json` and
+  the webapp's client.
 * Extend the browser tests to reloads and service restarts, against the
   real service running the scripted provider.
 

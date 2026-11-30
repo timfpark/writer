@@ -37,9 +37,8 @@ the background-agent requirements of
 [ADR 0011](./0011-background-agents-ux.md#requirements-on-downstream-adrs-and-backlog),
 and the experience requirements and targets of
 [ADR 0012](./0012-pair-writing-experience.md#agent-architecture-adr-backlog-10).
-Persistence schemas and conversation resources follow in the
-[agent conversations ADR](../backlog/0037-agent-conversations-adr.md)
-(backlog 37).
+Persistence schemas and conversation resources are settled in
+[ADR 0014](./0014-agent-conversations.md).
 
 ## Decision summary
 
@@ -379,7 +378,7 @@ honoring every rule of [ADR 0002](./0002-service-architecture.md#crate-layout):
   defines its own narrow async port traits (such as `DocumentReader`, adapted
   by `writer-server` over `writer-storage`'s `WorkspaceStore`, plus the
   conversation and living-artifact store ports aligned with
-  [backlog 37](../backlog/0037-agent-conversations-adr.md)).
+  [ADR 0014](./0014-agent-conversations.md)).
 
 ### Configuration, runtime model switching, readiness, and errors
 
@@ -457,7 +456,7 @@ honoring every rule of [ADR 0002](./0002-service-architecture.md#crate-layout):
   for the collapsed `What it read` disclosure. Runtime `metrics`
   (`firstTokenMs`, `totalMs`, `loadMs`, `promptEvalMs`, `evalMs`,
   `promptTokens`, `outputTokens`) travel separately for the audit record that
-  [backlog 37](../backlog/0037-agent-conversations-adr.md) persists and are
+  [ADR 0014](./0014-agent-conversations.md) persists and are
   never rendered inside `What it read`.
 
 ### Passage anchoring and edit lifecycle
@@ -702,9 +701,9 @@ confidence then position, reject overlapping spans, and cap visible findings at
 
 ### Requirements handed off to the agent conversations ADR (backlog 37)
 
-[Backlog 37](../backlog/0037-agent-conversations-adr.md) decides how
-conversations and living artifacts are stored across backends. It needs to
-persist what this architecture produces and consumes:
+[ADR 0014](./0014-agent-conversations.md) settles how
+conversations and living artifacts are stored across backends. It persists
+what this architecture produces and consumes:
 
 * Per-chapter living-artifact slices keyed by `(bookRootId, documentId, artifactKind, contentHash)` with entry provenance (`Extracted`, `Edited by you`, `Conflict`), verbatim source `quote` citations, writer overrides (reversible via `Revert to extracted`), deleted-entry suppressions keyed to passage hash, and `Intentionally open` thread flags.
 * Per-chapter `Reader reaction` cards, book-scoped writer rules, and prepared
