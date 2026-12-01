@@ -142,6 +142,8 @@ class BatteryReadingTest(unittest.TestCase):
 class FakeService(BaseHTTPRequestHandler):
     ready = True
     model = "gemma4:31b-mlx"
+    prompt_version = "conversation-override@deadbeef1234"
+    prompt_digest = "deadbeef1234" + "0" * 52
     sse_events = []
 
     def log_message(self, *args):
@@ -173,6 +175,11 @@ class FakeService(BaseHTTPRequestHandler):
                     "turnId": "u1",
                     "sequence": 1,
                     "audit": {
+                        "whatItRead": {
+                            "model": self.model,
+                            "promptVersion": self.prompt_version,
+                        },
+                        "promptDigest": self.prompt_digest,
                         "metrics": {
                             "firstTokenMs": 1200,
                             "totalMs": 2800,
@@ -181,7 +188,7 @@ class FakeService(BaseHTTPRequestHandler):
                             "evalMs": 1600,
                             "promptTokens": 400,
                             "outputTokens": 64,
-                        }
+                        },
                     },
                 }],
             })
@@ -213,6 +220,8 @@ class ServiceRuntimeTest(unittest.TestCase):
     def setUp(self):
         FakeService.ready = True
         FakeService.model = "gemma4:31b-mlx"
+        FakeService.prompt_version = "conversation-override@deadbeef1234"
+        FakeService.prompt_digest = "deadbeef1234" + "0" * 52
         FakeService.sse_events = [
             ("started", {"turnId": "u1", "sequence": 1, "continuedAgainstCurrentDraft": False, "sources": []}),
             ("delta", {"text": "Tighten "}),
@@ -244,6 +253,9 @@ class ServiceRuntimeTest(unittest.TestCase):
         )
         gen = self.runtime.chat_case(case)
         self.assertEqual(gen.text, "Tighten the opening.")
+        self.assertEqual(gen.model, "gemma4:31b-mlx")
+        self.assertEqual(gen.prompt_version, "conversation-override@deadbeef1234")
+        self.assertEqual(gen.prompt_digest, "deadbeef1234" + "0" * 52)
         self.assertEqual(gen.prompt_tokens, 400)
         self.assertEqual(gen.output_tokens, 64)
         self.assertAlmostEqual(gen.output_s, 1.6)
@@ -257,6 +269,52 @@ class ServiceRuntimeTest(unittest.TestCase):
         self.assertEqual(len(turn_req["contextDocuments"]), 1)
         self.assertTrue(any(m == "GET" and p.endswith("/audit") for m, p in methods_paths))
         self.assertTrue(any(m == "DELETE" and p.startswith("/api/v1/threads/") for m, p in methods_paths))
+
+    def test_runner_records_service_audit_prompt_and_model_instead_of_eval_prompt(self):
+        import tempfile
+        from pathlib import Path
+        from writer_evals.prompts import Template
+        from writer_evals.runner import Config, Environment, run_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = Environment(
+                runtime=self.runtime,
+                templates={
+                    "conversation-grounded": Template("conversation-grounded", "sys", "usr", "evaldigest12"),
+                    "review": Template("review", "sys", "usr", "revdigest123"),
+                },
+                cases_digest="casesdigest1",
+                results_dir=root / "results",
+                raw_dir=root / "raw",
+                repo_root=root,
+                log=lambda _msg: None,
+            )
+            config = Config(
+                name="service-gemma4-31b-mlx",
+                runtime="service",
+                model="gemma4:31b-mlx",
+                hypothesis="service test",
+                tasks={
+                    "conversation": {"prompt": "conversation-grounded", "think": "lowest", "options": {"num_predict": 2000}},
+                    "review": {"prompt": "review", "think": "lowest", "options": {"num_predict": 4000}},
+                },
+            )
+            case = Case(
+                id="conv-test", task="conversation", split="tune", length="scene",
+                documents=[Document("d1", "Lock", "The brass gauge ticked.")],
+                request="improve",
+            )
+            summary_path = run_config(env, config, [case])
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            self.assertEqual(summary["config"]["conversation"]["prompt"], "conversation-override")
+            self.assertEqual(summary["config"]["conversation"]["promptDigest"], "deadbeef1234")
+            item = summary["items"][0]
+            self.assertEqual(item["prompt"], "conversation-override")
+            self.assertEqual(item["promptDigest"], "deadbeef1234")
+            self.assertEqual(item["model"], "gemma4:31b-mlx")
+            self.assertIsNone(item["numCtx"])
+            self.assertIsNone(item["think"])
 
     def test_sse_error_event_raises_generation_failed_and_cleans_up(self):
         FakeService.sse_events = [

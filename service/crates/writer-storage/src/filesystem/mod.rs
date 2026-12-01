@@ -133,9 +133,11 @@ impl FilesystemStore {
 
     /// Runs `f` under the exclusive workspace lock in one blocking task that
     /// owns the guard and a permit, so a dropped request cannot release the
-    /// lock while its I/O runs. If workspace deletion or reconciliation
-    /// removed documents, notifies `.writer/agent/` while still holding the
-    /// workspace lock (`state -> agent` lock order).
+    /// lock or skip the document-deletion hook while its I/O runs.
+    ///
+    /// Lock order across all store methods is strictly `state -> permit -> agent`,
+    /// so acquiring `agent.blocking_write()` inside this task cannot deadlock
+    /// with `agent_exclusive` or `agent_shared`.
     async fn exclusive<R: Send + 'static>(
         &self,
         operation: Operation,
@@ -144,36 +146,25 @@ impl FilesystemStore {
     ) -> Result<R, StoreError> {
         let mut guard = self.state.clone().write_owned().await;
         let permit = self.permits.clone().acquire_owned().await;
-        let (result, deleted, guard) = tokio::task::spawn_blocking(move || {
+        let agent = self.agent.clone();
+        tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let result = f(&mut guard);
             let deleted = guard.take_deleted();
-            (result, deleted, guard)
+            if !deleted.is_empty() {
+                let mut agent_guard = agent.blocking_write();
+                if let Err(error) =
+                    agent_guard.on_documents_deleted(&deleted.documents, &deleted.book_roots)
+                {
+                    tracing::warn!(%error, "failed to propagate document deletion to agent store");
+                    // Retain the pending deletions so the next exclusive operation retries them.
+                    guard.deleted.extend(deleted);
+                }
+            }
+            result
         })
         .await
-        .map_err(|_| StoreError::internal(operation, id.map(ItemId::as_str), Cause::Task))?;
-
-        if !deleted.is_empty() {
-            let mut agent_guard = self.agent.clone().write_owned().await;
-            let permit = self.permits.clone().acquire_owned().await;
-            let hook_result = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                agent_guard.on_documents_deleted(&deleted.documents, &deleted.book_roots)
-            })
-            .await
-            .unwrap_or_else(|_| {
-                Err(StoreError::internal(
-                    Operation::OnDocumentsDeleted,
-                    None,
-                    Cause::Task,
-                ))
-            });
-            if let Err(error) = hook_result {
-                tracing::warn!(%error, "failed to propagate document deletion to agent store");
-            }
-        }
-        drop(guard);
-        result
+        .map_err(|_| StoreError::internal(operation, id.map(ItemId::as_str), Cause::Task))?
     }
 
     async fn shared<R: Send + 'static>(
@@ -198,8 +189,8 @@ impl FilesystemStore {
         id: Option<&str>,
         f: impl FnOnce(&mut AgentState) -> Result<R, StoreError> + Send + 'static,
     ) -> Result<R, StoreError> {
-        let mut guard = self.agent.clone().write_owned().await;
         let permit = self.permits.clone().acquire_owned().await;
+        let mut guard = self.agent.clone().write_owned().await;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             f(&mut guard)
@@ -214,8 +205,8 @@ impl FilesystemStore {
         id: Option<&str>,
         f: impl FnOnce(&AgentState) -> Result<R, StoreError> + Send + 'static,
     ) -> Result<R, StoreError> {
-        let guard = self.agent.clone().read_owned().await;
         let permit = self.permits.clone().acquire_owned().await;
+        let guard = self.agent.clone().read_owned().await;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             f(&guard)
@@ -289,8 +280,10 @@ fn open_blocking(disk: Disk) -> Result<(State, AgentState), OpenError> {
         }
         Err(LoadError::Invalid) => return Err(OpenError::InvalidIndex { path: disk.index }),
     };
+    let mut recovered_deleted = DeletedItems::default();
     if let Some(pending) = pending {
-        state::recover(&disk, &mut index, pending).map_err(failed(&disk.data))?;
+        recovered_deleted =
+            state::recover(&disk, &mut index, pending).map_err(failed(&disk.data))?;
         dirty = true;
     }
     disk::empty_dir(&disk.tmp).map_err(failed(&disk.data))?;
@@ -301,7 +294,7 @@ fn open_blocking(disk: Disk) -> Result<(State, AgentState), OpenError> {
         disk,
         index,
         pending: None,
-        deleted: DeletedItems::default(),
+        deleted: recovered_deleted,
         _lock: lock,
     };
     let data = state.disk.data.clone();
@@ -316,8 +309,11 @@ fn open_blocking(disk: Disk) -> Result<(State, AgentState), OpenError> {
     }
     let mut agent = open_agent(agent_disk)?;
     let deleted = state.take_deleted();
-    if !deleted.is_empty() {
-        let _ = agent.on_documents_deleted(&deleted.documents, &deleted.book_roots);
+    if !deleted.is_empty()
+        && let Err(error) = agent.on_documents_deleted(&deleted.documents, &deleted.book_roots)
+    {
+        tracing::warn!(%error, "failed to propagate recovered document deletions on startup");
+        state.deleted.extend(deleted);
     }
     Ok((state, agent))
 }

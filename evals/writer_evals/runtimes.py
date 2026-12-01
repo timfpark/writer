@@ -44,6 +44,9 @@ class Generation:
     output_s: Optional[float] = None
     load_s: Optional[float] = None
     done_reason: str = ""
+    model: Optional[str] = None
+    prompt_version: Optional[str] = None
+    prompt_digest: Optional[str] = None
 
     @property
     def tokens_per_s(self) -> Optional[float]:
@@ -375,6 +378,13 @@ class ServiceRuntime:
             items = audit_resp.get("items") or []
             if items:
                 audit = items[-1].get("audit") or {}
+                what_it_read = audit.get("whatItRead") or {}
+                if isinstance(what_it_read.get("model"), str) and what_it_read["model"]:
+                    gen.model = what_it_read["model"]
+                if isinstance(what_it_read.get("promptVersion"), str) and what_it_read["promptVersion"]:
+                    gen.prompt_version = what_it_read["promptVersion"]
+                if isinstance(audit.get("promptDigest"), str) and audit["promptDigest"]:
+                    gen.prompt_digest = audit["promptDigest"]
                 metrics = audit.get("metrics") or {}
                 if isinstance(metrics.get("promptTokens"), int):
                     gen.prompt_tokens = metrics["promptTokens"]

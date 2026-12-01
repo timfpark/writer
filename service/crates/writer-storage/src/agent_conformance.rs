@@ -44,6 +44,7 @@ macro_rules! agent_conformance_tests {
             threads_create_idempotently_by_thread_id_and_finding_id,
             list_threads_orders_by_last_activity_and_paginates_with_cursors,
             turns_persist_in_sequence_order_with_pagination_and_audit,
+            begin_turn_rejects_duplicate_turn_id_and_missing_snapshots,
             mark_thread_read_toggles_unread_and_survives_reopen,
             delete_thread_removes_everything_and_gcs_unreferenced_snapshots,
             on_documents_deleted_marks_threads_and_preserves_snapshots,
@@ -375,6 +376,7 @@ pub async fn turns_persist_in_sequence_order_with_pagination_and_audit<H: AgentH
             }],
             what_it_read: wir1.clone(),
             prompt_digest: Some("a".repeat(64)),
+            snapshots: vec![],
         })
         .await
         .unwrap();
@@ -396,6 +398,7 @@ pub async fn turns_persist_in_sequence_order_with_pagination_and_audit<H: AgentH
             added_documents: vec![],
             what_it_read: wir1.clone(),
             prompt_digest: None,
+            snapshots: vec![],
         })
         .await;
     assert!(matches!(
@@ -445,6 +448,7 @@ pub async fn turns_persist_in_sequence_order_with_pagination_and_audit<H: AgentH
             added_documents: vec![],
             what_it_read: wir2.clone(),
             prompt_digest: Some("a".repeat(64)),
+            snapshots: vec![],
         })
         .await
         .unwrap();
@@ -483,6 +487,7 @@ pub async fn turns_persist_in_sequence_order_with_pagination_and_audit<H: AgentH
             added_documents: vec![],
             what_it_read: wir3.clone(),
             prompt_digest: None,
+            snapshots: vec![],
         })
         .await
         .unwrap();
@@ -600,6 +605,7 @@ pub async fn mark_thread_read_toggles_unread_and_survives_reopen<H: AgentHarness
             added_documents: vec![],
             what_it_read: wir.clone(),
             prompt_digest: None,
+            snapshots: vec![],
         })
         .await
         .unwrap();
@@ -677,6 +683,7 @@ pub async fn delete_thread_removes_everything_and_gcs_unreferenced_snapshots<H: 
             }],
             what_it_read: wir1,
             prompt_digest: None,
+            snapshots: vec![],
         })
         .await
         .unwrap();
@@ -697,6 +704,7 @@ pub async fn delete_thread_removes_everything_and_gcs_unreferenced_snapshots<H: 
             added_documents: vec![],
             what_it_read: wir2,
             prompt_digest: None,
+            snapshots: vec![],
         })
         .await
         .unwrap();
@@ -780,6 +788,7 @@ pub async fn on_documents_deleted_marks_threads_and_preserves_snapshots<H: Agent
             added_documents: vec![],
             what_it_read: wir.clone(),
             prompt_digest: None,
+            snapshots: vec![],
         })
         .await
         .unwrap();
@@ -852,6 +861,7 @@ pub async fn export_and_import_agent_state_round_trip<H: AgentHarness>() {
             added_documents: vec![],
             what_it_read: wir.clone(),
             prompt_digest: Some("b".repeat(64)),
+            snapshots: vec![],
         })
         .await
         .unwrap();
@@ -894,4 +904,156 @@ pub async fn export_and_import_agent_state_round_trip<H: AgentHarness>() {
             .as_str(),
         "Salt air clung to the iron rail.\n"
     );
+}
+
+pub async fn begin_turn_rejects_duplicate_turn_id_and_missing_snapshots<H: AgentHarness>() {
+    let harness = H::open().await;
+    let store = harness.agent_store();
+
+    store
+        .create_thread(NewThread {
+            id: thread_id(1),
+            document_id: doc_id(1),
+            document_title: title("Harbor Scene"),
+            finding_id: None,
+            pinned_finding: None,
+            title: title("Duplicate turn guard"),
+        })
+        .await
+        .unwrap();
+
+    // Missing snapshot without inline content fails before mutating the thread.
+    let missing_id = snapshot_id_of(b"snapshot that was never written");
+    let missing_wir = sample_what_it_read(&doc_id(1), &missing_id, "scripted");
+    let missing_err = store
+        .begin_turn(NewTurn {
+            id: turn_id(1),
+            thread_id: thread_id(1),
+            initiator: TurnInitiator::Writer,
+            user_message: "Should fail.".to_owned(),
+            document_title: None,
+            document_snapshot_id: missing_id.clone(),
+            draft_snapshot_id: missing_id,
+            continued_against_current_draft: false,
+            selection: None,
+            added_documents: vec![],
+            what_it_read: missing_wir,
+            prompt_digest: None,
+            snapshots: vec![],
+        })
+        .await;
+    assert!(matches!(missing_err, Err(StoreError::NotFound)));
+    assert!(!store.get_thread(thread_id(1)).await.unwrap().streaming);
+    assert!(
+        store
+            .list_turns(thread_id(1), PageQuery::default())
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+
+    // Inline snapshot content persists and claims ownership atomically in begin_turn.
+    let inline_prose = "Lantern oil smelled of cedar smoke.\n";
+    let inline_id = snapshot_id_of(inline_prose.as_bytes());
+    let wir1 = sample_what_it_read(&doc_id(1), &inline_id, "scripted");
+    store
+        .begin_turn(NewTurn {
+            id: turn_id(1),
+            thread_id: thread_id(1),
+            initiator: TurnInitiator::Writer,
+            user_message: "First pass.".to_owned(),
+            document_title: None,
+            document_snapshot_id: inline_id.clone(),
+            draft_snapshot_id: inline_id.clone(),
+            continued_against_current_draft: false,
+            selection: None,
+            added_documents: vec![],
+            what_it_read: wir1.clone(),
+            prompt_digest: None,
+            snapshots: vec![markdown(inline_prose)],
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .get_snapshot(&inline_id)
+            .await
+            .unwrap()
+            .content
+            .as_str(),
+        inline_prose
+    );
+
+    store
+        .finish_turn(TurnCompletion {
+            thread_id: thread_id(1),
+            turn_id: turn_id(1),
+            assistant_reply: "Original reply.".to_owned(),
+            status: TurnStatus::Completed,
+            error_code: None,
+            what_it_read: wir1.clone(),
+            prompt_digest: None,
+            metrics: None,
+            document_snapshot_id: inline_id.clone(),
+            draft_snapshot_id: inline_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    // Reusing turn_id(1) returns Conflict::DuplicateTurn and does not persist orphan snapshots or overwrite turn 1.
+    let unused_prose = "Unused snapshot from rejected duplicate turn.\n";
+    let unused_id = snapshot_id_of(unused_prose.as_bytes());
+    let dup_wir = sample_what_it_read(&doc_id(1), &unused_id, "scripted");
+    let dup_err = store
+        .begin_turn(NewTurn {
+            id: turn_id(1),
+            thread_id: thread_id(1),
+            initiator: TurnInitiator::Writer,
+            user_message: "Retry with same turnId.".to_owned(),
+            document_title: None,
+            document_snapshot_id: unused_id.clone(),
+            draft_snapshot_id: unused_id.clone(),
+            continued_against_current_draft: false,
+            selection: None,
+            added_documents: vec![],
+            what_it_read: dup_wir,
+            prompt_digest: None,
+            snapshots: vec![markdown(unused_prose)],
+        })
+        .await;
+    assert!(matches!(
+        dup_err,
+        Err(StoreError::Conflict(Conflict::DuplicateTurn))
+    ));
+    assert!(matches!(
+        store.get_snapshot(&unused_id).await,
+        Err(StoreError::NotFound)
+    ));
+
+    // Finishing an already-completed turn also fails rather than overwriting it.
+    let finish_dup = store
+        .finish_turn(TurnCompletion {
+            thread_id: thread_id(1),
+            turn_id: turn_id(1),
+            assistant_reply: "Corrupted reply.".to_owned(),
+            status: TurnStatus::Completed,
+            error_code: None,
+            what_it_read: wir1,
+            prompt_digest: None,
+            metrics: None,
+            document_snapshot_id: inline_id.clone(),
+            draft_snapshot_id: inline_id.clone(),
+        })
+        .await;
+    assert!(matches!(finish_dup, Err(StoreError::NotFound)));
+
+    let turns = store
+        .list_turns(thread_id(1), PageQuery::default())
+        .await
+        .unwrap()
+        .items;
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].assistant_reply, "Original reply.");
+    assert!(!store.get_thread(thread_id(1)).await.unwrap().streaming);
 }

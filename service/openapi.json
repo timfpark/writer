@@ -2107,7 +2107,7 @@
             }
           },
           "409": {
-            "description": "Another conversation turn is already streaming.",
+            "description": "Another conversation turn is already streaming or the turnId already exists.",
             "content": {
               "application/problem+json": {
                 "schema": {

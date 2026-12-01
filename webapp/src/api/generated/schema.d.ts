@@ -2774,7 +2774,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Another conversation turn is already streaming. */
+            /** @description Another conversation turn is already streaming or the turnId already exists. */
             409: {
                 headers: {
                     [name: string]: unknown;

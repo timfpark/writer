@@ -1138,6 +1138,7 @@ async fn startup_recovers_orphaned_streaming_turns_and_rebuilds_indexes() {
                 dropped_history_turns: 0,
             },
             prompt_digest: None,
+            snapshots: vec![],
         })
         .await
         .unwrap();
@@ -1268,6 +1269,7 @@ async fn workspace_and_external_deletions_mark_threads_deleted_and_preserve_snap
                     dropped_history_turns: 0,
                 },
                 prompt_digest: None,
+                snapshots: vec![],
             })
             .await
             .unwrap();
@@ -1284,4 +1286,78 @@ async fn workspace_and_external_deletions_mark_threads_deleted_and_preserve_snap
     store.workspace().await.unwrap();
     assert!(store.get_thread(t2.clone()).await.unwrap().document_deleted);
     assert!(store.get_snapshot(&snap2.snapshot_id).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn document_deletion_hook_retries_after_transient_agent_write_failure() {
+    use writer_domain::{NewThread, ThreadId};
+
+    let dir = TempDir::new().unwrap();
+    let faults = Arc::new(Faults::default());
+    let store = FilesystemStore::open_with_faults(dir.path(), faults.clone())
+        .await
+        .unwrap();
+
+    document(&store, 1, "Chapter", at(None, None), "Draft words.\n").await;
+    let tid = ThreadId::parse("b0000000-0000-4000-8000-000000000021").unwrap();
+    store
+        .create_thread(NewThread {
+            id: tid.clone(),
+            document_id: id(1),
+            document_title: title("Chapter"),
+            finding_id: None,
+            pinned_finding: None,
+            title: title("Chapter chat"),
+        })
+        .await
+        .unwrap();
+
+    // Record the steps for deleting a document with an attached thread so we can
+    // fail the agent.thread_write step inside the deletion hook.
+    let probe_dir = TempDir::new().unwrap();
+    let probe_faults = Arc::new(Faults::default());
+    let probe = FilesystemStore::open_with_faults(probe_dir.path(), probe_faults.clone())
+        .await
+        .unwrap();
+    document(&probe, 1, "Chapter", at(None, None), "Draft words.\n").await;
+    probe
+        .create_thread(NewThread {
+            id: tid.clone(),
+            document_id: id(1),
+            document_title: title("Chapter"),
+            finding_id: None,
+            pinned_finding: None,
+            title: title("Chapter chat"),
+        })
+        .await
+        .unwrap();
+    probe_faults.record();
+    probe.delete(id(1), ItemKind::Document).await.unwrap();
+    let steps = probe_faults.trace();
+    let hook_step = steps
+        .iter()
+        .position(|step| *step == "agent.thread_write")
+        .expect("deletion hook writes thread file")
+        + 1;
+
+    // Fail the hook write during delete; the workspace delete succeeds, and the
+    // pending deletion stays queued and succeeds on the next exclusive op.
+    faults.arm(hook_step, Action::Fail);
+    store.delete(id(1), ItemKind::Document).await.unwrap();
+    assert!(
+        !store
+            .get_thread(tid.clone())
+            .await
+            .unwrap()
+            .document_deleted
+    );
+
+    store.workspace().await.unwrap();
+    assert!(
+        store
+            .get_thread(tid.clone())
+            .await
+            .unwrap()
+            .document_deleted
+    );
 }

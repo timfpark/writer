@@ -34,6 +34,11 @@ impl DeletedItems {
     pub fn is_empty(&self) -> bool {
         self.documents.is_empty() && self.book_roots.is_empty()
     }
+
+    pub fn extend(&mut self, other: DeletedItems) {
+        self.documents.extend(other.documents);
+        self.book_roots.extend(other.book_roots);
+    }
 }
 
 fn collect_subtree_documents(node: &Node<String>, out: &mut Vec<ItemId>) {
@@ -549,12 +554,16 @@ impl State {
                 entry: index::entry(&node),
             }),
         };
-        self.commit(pending, before, &mut |from, to| fs::rename(from, to))
-            .map_err(io_error(OP, Some(id)))?;
-        if position.parent_id.is_none() {
-            self.deleted.book_roots.push(node.id.clone());
+        let commit_result = self.commit(pending, before, &mut |from, to| fs::rename(from, to));
+        // If the rename committed (even if dir-sync or clearing `pending` failed),
+        // queue the deleted IDs for `AgentState::on_documents_deleted`.
+        if commit_result.is_ok() || self.pending.is_some() {
+            if position.parent_id.is_none() {
+                self.deleted.book_roots.push(node.id.clone());
+            }
+            collect_subtree_documents(&node, &mut self.deleted.documents);
         }
-        collect_subtree_documents(&node, &mut self.deleted.documents);
+        commit_result.map_err(io_error(OP, Some(id)))?;
         if let Err(error) = self
             .disk
             .step("delete.purge")
@@ -676,8 +685,13 @@ impl State {
 
 /// Settles a structural change recorded in the index when the store last
 /// stopped: keeps it if its rename happened, and otherwise restores the
-/// item's previous entry.
-pub(crate) fn recover(disk: &Disk, index: &mut Index, pending: Pending) -> io::Result<()> {
+/// item's previous entry. Returns any documents/book roots whose deletion was
+/// committed so `AgentState::on_documents_deleted` can catch up on startup.
+pub(crate) fn recover(
+    disk: &Disk,
+    index: &mut Index,
+    pending: Pending,
+) -> io::Result<DeletedItems> {
     let id = ItemId::parse(&pending.id).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
     let source = disk.abs(&pending.source);
     let target = disk.abs(&pending.target);
@@ -687,10 +701,20 @@ pub(crate) fn recover(disk: &Disk, index: &mut Index, pending: Pending) -> io::R
         (Some(_), _) => Some(false),
         (None, None) => None,
     };
+    let mut deleted = DeletedItems::default();
     match committed {
         Some(true) => {
             sync_dir(disk::parent(&source))?;
             sync_dir(disk::parent(&target))?;
+            if pending.operation == index::Operation::Delete
+                && let Some(previous) = pending.previous
+                && let Ok(node) = index::node(previous.entry)
+            {
+                if previous.parent_id.is_none() {
+                    deleted.book_roots.push(node.id.clone());
+                }
+                collect_subtree_documents(&node, &mut deleted.documents);
+            }
         }
         Some(false) => {
             index.remove(&id);
@@ -714,6 +738,15 @@ pub(crate) fn recover(disk: &Disk, index: &mut Index, pending: Pending) -> io::R
         }
         None => {
             index.remove(&id);
+            if pending.operation == index::Operation::Delete
+                && let Some(previous) = pending.previous
+                && let Ok(node) = index::node(previous.entry)
+            {
+                if previous.parent_id.is_none() {
+                    deleted.book_roots.push(node.id.clone());
+                }
+                collect_subtree_documents(&node, &mut deleted.documents);
+            }
         }
     }
     let outcome = match committed {
@@ -722,7 +755,7 @@ pub(crate) fn recover(disk: &Disk, index: &mut Index, pending: Pending) -> io::R
         None => "dropped",
     };
     tracing::info!(%id, operation = ?pending.operation, outcome, "settled an interrupted change");
-    Ok(())
+    Ok(deleted)
 }
 
 fn check_bytes(bytes: &[u8]) -> Result<&str, Unreadable> {

@@ -1008,5 +1008,32 @@ async fn failed_mid_stream_and_unconfigured_provider_preserve_privacy_and_persis
     assert_eq!(turns.items[0].error_code, Some(ProblemCode::UpstreamFailed));
     assert!(!turns.items[0].assistant_reply.is_empty());
 
+    // 3. Reusing an existing turnId returns 409 conflict and leaves the original turn intact.
+    let (status, dup_body) = json_post(
+        &failing,
+        &format!("/api/v1/threads/{}/turns", thread_uuid(51)),
+        json!({
+            "turnId": turn_uuid(51),
+            "message": "Duplicate turnId retry",
+            "document": {
+                "title": "Harbor",
+                "content": "The keeper climbed the stairs.\n"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let dup_problem: Problem = serde_json::from_str(&dup_body).unwrap();
+    assert_eq!(dup_problem.code, ProblemCode::Conflict);
+    let (_, turns_after_dup) = get(
+        &failing,
+        &format!("/api/v1/threads/{}/turns", thread_uuid(51)),
+    )
+    .await;
+    let turns_after: TurnList = serde_json::from_str(&turns_after_dup).unwrap();
+    assert_eq!(turns_after.items.len(), 1);
+    assert_eq!(turns_after.items[0].id, turn_uuid(51));
+    assert_eq!(turns_after.items[0].status, TurnStatus::Failed);
+
     assert_no_marker_in_logs();
 }

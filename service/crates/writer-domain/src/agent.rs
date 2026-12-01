@@ -428,6 +428,9 @@ pub struct NewTurn {
     pub added_documents: Vec<TurnAddedDocument>,
     pub what_it_read: WhatItRead,
     pub prompt_digest: Option<String>,
+    /// Optional snapshot contents to persist and claim atomically in the same
+    /// locked operation as starting the turn.
+    pub snapshots: Vec<Markdown>,
 }
 
 /// Terminal update finalizing a streaming turn.

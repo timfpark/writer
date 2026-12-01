@@ -674,34 +674,75 @@ impl AgentState {
             .map_err(|error| StoreError::io(op, Some(id.as_str()), &error))
     }
 
+    fn write_snapshot_file(
+        &self,
+        id: &SnapshotId,
+        bytes: &[u8],
+        op: Operation,
+    ) -> Result<(), StoreError> {
+        let target = snapshot_path(&self.disk, id);
+        let shard_dir = disk::parent(&target);
+        fs::create_dir_all(shard_dir)
+            .map_err(|error| StoreError::io(op, Some(id.as_str()), &error))?;
+
+        if !target.is_file() {
+            let temp = disk::temp_file(&self.disk, bytes, None)
+                .map_err(|error| StoreError::io(op, Some(id.as_str()), &error))?;
+            self.disk
+                .step("agent.snapshot_persist")
+                .map_err(|error| StoreError::io(op, Some(id.as_str()), &error))?;
+            match temp.persist_noclobber(&target) {
+                Ok(_) => {
+                    sync_dir(shard_dir)
+                        .map_err(|error| StoreError::io(op, Some(id.as_str()), &error))?;
+                }
+                Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
+                    // Content-addressed: an existing file with the same SHA-256 holds identical bytes.
+                }
+                Err(err) => return Err(StoreError::io(op, Some(id.as_str()), &err.error)),
+            }
+        }
+        Ok(())
+    }
+
     fn add_snapshot_owners(
         &mut self,
         owner: &str,
         ids: &BTreeSet<SnapshotId>,
+        require_present: &BTreeSet<SnapshotId>,
         op: Operation,
         op_id: &str,
     ) -> Result<(), StoreError> {
+        // Verify every required snapshot file exists on disk before mutating refs.
+        for snap_id in require_present {
+            if !snapshot_path(&self.disk, snap_id).is_file() {
+                return Err(StoreError::NotFound);
+            }
+        }
+
         let mut dirty = false;
-        let now = utc_rfc3339_now();
+        let now = self.next_timestamp();
         for snap_id in ids {
-            if let Some(entry) = self.refs.get_mut(snap_id) {
-                if entry.owners.insert(owner.to_owned()) {
+            if snapshot_path(&self.disk, snap_id).is_file() {
+                if let Some(entry) = self.refs.get_mut(snap_id) {
+                    if entry.owners.insert(owner.to_owned()) {
+                        dirty = true;
+                    }
+                } else if let Ok(bytes) = fs::read(snapshot_path(&self.disk, snap_id)) {
+                    let word_count = std::str::from_utf8(&bytes).map(count_words).unwrap_or(0);
+                    let mut owners = BTreeSet::new();
+                    owners.insert(owner.to_owned());
+                    self.refs.insert(
+                        snap_id.clone(),
+                        SnapshotRefEntry {
+                            created_at: now.clone(),
+                            word_count: u32::try_from(word_count).unwrap_or(u32::MAX),
+                            byte_length: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
+                            owners,
+                        },
+                    );
                     dirty = true;
                 }
-            } else if let Ok(bytes) = fs::read(snapshot_path(&self.disk, snap_id)) {
-                let word_count = std::str::from_utf8(&bytes).map(count_words).unwrap_or(0);
-                let mut owners = BTreeSet::new();
-                owners.insert(owner.to_owned());
-                self.refs.insert(
-                    snap_id.clone(),
-                    SnapshotRefEntry {
-                        created_at: now.clone(),
-                        word_count: u32::try_from(word_count).unwrap_or(u32::MAX),
-                        byte_length: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
-                        owners,
-                    },
-                );
-                dirty = true;
             }
         }
         if dirty {
@@ -717,28 +758,7 @@ impl AgentState {
         let word_count = u32::try_from(count_words(content.as_str())).unwrap_or(u32::MAX);
         let byte_length = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
 
-        let target = snapshot_path(&self.disk, &id);
-        let shard_dir = disk::parent(&target);
-        fs::create_dir_all(shard_dir)
-            .map_err(|error| StoreError::io(OP, Some(id.as_str()), &error))?;
-
-        if !target.is_file() {
-            let temp = disk::temp_file(&self.disk, bytes, None)
-                .map_err(|error| StoreError::io(OP, Some(id.as_str()), &error))?;
-            self.disk
-                .step("agent.snapshot_persist")
-                .map_err(|error| StoreError::io(OP, Some(id.as_str()), &error))?;
-            match temp.persist_noclobber(&target) {
-                Ok(_) => {
-                    sync_dir(shard_dir)
-                        .map_err(|error| StoreError::io(OP, Some(id.as_str()), &error))?;
-                }
-                Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
-                    // Content-addressed: an existing file with the same SHA-256 holds identical bytes.
-                }
-                Err(err) => return Err(StoreError::io(OP, Some(id.as_str()), &err.error)),
-            }
-        }
+        self.write_snapshot_file(&id, bytes, OP)?;
 
         let created_at = if let Some(entry) = self.refs.get(&id) {
             entry.created_at.clone()
@@ -893,9 +913,11 @@ impl AgentState {
         };
         let referenced = collect_thread_snapshot_ids(&stored);
         if !referenced.is_empty() {
+            let empty_required = BTreeSet::new();
             self.add_snapshot_owners(
                 &thread_owner(&thread.id),
                 &referenced,
+                &empty_required,
                 OP,
                 thread.id.as_str(),
             )?;
@@ -960,6 +982,43 @@ impl AgentState {
         if stored.thread.streaming {
             return Err(StoreError::Conflict(Conflict::StreamActive));
         }
+        if stored.turns.iter().any(|t| t.id == input.id.as_str()) {
+            return Err(StoreError::Conflict(Conflict::DuplicateTurn));
+        }
+
+        // Collect all snapshot IDs referenced by this turn and verify that each
+        // is either supplied inline or already present on disk before persisting
+        // anything, preventing orphaned snapshots and missing-snapshot turns.
+        let mut required_snapshots = BTreeSet::new();
+        required_snapshots.insert(input.document_snapshot_id.clone());
+        required_snapshots.insert(input.draft_snapshot_id.clone());
+        for added in &input.added_documents {
+            required_snapshots.insert(added.snapshot_id.clone());
+        }
+        for source in &input.what_it_read.sources {
+            if let Some(snap_id) = &source.snapshot_id {
+                required_snapshots.insert(snap_id.clone());
+            }
+        }
+
+        let mut provided: BTreeMap<SnapshotId, Markdown> = BTreeMap::new();
+        for md in input.snapshots {
+            let snap_id = snapshot_id_of(md.as_str().as_bytes());
+            provided.entry(snap_id).or_insert(md);
+        }
+
+        for snap_id in &required_snapshots {
+            if !provided.contains_key(snap_id) && !snapshot_path(&self.disk, snap_id).is_file() {
+                return Err(StoreError::NotFound);
+            }
+        }
+
+        for snap_id in &required_snapshots {
+            if let Some(md) = provided.get(snap_id) {
+                self.write_snapshot_file(snap_id, md.as_str().as_bytes(), OP)?;
+            }
+        }
+
         let now = self.next_timestamp();
         let sequence = stored.turns.last().map_or(1, |t| t.sequence + 1);
 
@@ -1001,11 +1060,11 @@ impl AgentState {
         stored.turns.push(StoredTurn::from_domain(&turn, &audit));
 
         let mut referenced = collect_thread_snapshot_ids(&stored);
-        referenced.insert(input.document_snapshot_id);
-        referenced.insert(input.draft_snapshot_id);
+        referenced.extend(required_snapshots.iter().cloned());
         self.add_snapshot_owners(
             &thread_owner(&input.thread_id),
             &referenced,
+            &required_snapshots,
             OP,
             input.thread_id.as_str(),
         )?;
@@ -1027,7 +1086,7 @@ impl AgentState {
         let Some(stored_turn) = stored
             .turns
             .iter_mut()
-            .find(|t| t.id == update.turn_id.as_str())
+            .find(|t| t.id == update.turn_id.as_str() && t.status == StoredTurnStatus::Streaming)
         else {
             return Err(StoreError::NotFound);
         };
@@ -1068,9 +1127,11 @@ impl AgentState {
         }
 
         let referenced = collect_thread_snapshot_ids(&stored);
+        let empty_required = BTreeSet::new();
         self.add_snapshot_owners(
             &thread_owner(&update.thread_id),
             &referenced,
+            &empty_required,
             OP,
             update.thread_id.as_str(),
         )?;

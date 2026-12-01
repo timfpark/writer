@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use writer_domain::{
     AuditErrorCode, ItemId, Markdown, NewTurn, Page, PageQuery, ReadSource as DomainReadSource,
     ReadSourceKind as DomainReadSourceKind, ReadingScope as DomainReadingScope,
@@ -103,6 +103,7 @@ pub trait ModelProvider: Send + Sync {
 pub enum RepositoryError {
     NotFound,
     StreamActive,
+    DuplicateTurn,
     Internal,
 }
 
@@ -156,6 +157,7 @@ pub struct StartTurnContextDocument {
 pub enum CoordinatorError {
     NotFound,
     StreamActive,
+    DuplicateTurn,
     Reply(ReplyError),
     Internal,
 }
@@ -209,18 +211,33 @@ struct ActiveTurn {
 }
 
 struct ActiveTurnGuard {
-    slot: Arc<Mutex<Option<ActiveTurn>>>,
+    slot: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
     done: Arc<Notify>,
-    _permit: Option<OwnedSemaphorePermit>,
+    permit: Option<OwnedSemaphorePermit>,
+    released: bool,
 }
 
 impl ActiveTurnGuard {
-    async fn release(mut self) {
-        let mut guard = self.slot.lock().await;
-        *guard = None;
-        drop(guard);
-        self._permit.take();
+    fn release_now(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        {
+            let mut guard = self
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = None;
+        }
+        self.permit.take();
         self.done.notify_waiters();
+    }
+}
+
+impl Drop for ActiveTurnGuard {
+    fn drop(&mut self) {
+        self.release_now();
     }
 }
 
@@ -230,7 +247,7 @@ pub struct AgentCoordinator {
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
     gpu_permit: Arc<Semaphore>,
-    active_turn: Arc<Mutex<Option<ActiveTurn>>>,
+    active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
 }
 
 impl AgentCoordinator {
@@ -239,7 +256,7 @@ impl AgentCoordinator {
             provider,
             prompts: Arc::new(prompts),
             gpu_permit: Arc::new(Semaphore::new(1)),
-            active_turn: Arc::new(Mutex::new(None)),
+            active_turn: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -360,17 +377,25 @@ impl AgentCoordinator {
     }
 
     /// Starts a persisted conversation turn in `request.thread_id` (ADR 0014).
+    ///
+    /// Preparation and streaming run inside a spawned task owning the
+    /// [`ActiveTurnGuard`], returning the SSE receiver over a oneshot so a
+    /// dropped HTTP request mid-preparation can never leak the workspace-wide
+    /// active-turn slot or leave an orphaned `streaming` turn behind.
     pub async fn start_thread_turn(
         &self,
         repo: Arc<dyn ConversationRepository>,
         request: StartThreadTurnRequest,
     ) -> Result<ThreadTurnStream, CoordinatorError> {
-        let (cancel_tx, mut cancel_rx) = watch::channel(CancelMode::Running);
+        let (cancel_tx, cancel_rx) = watch::channel(CancelMode::Running);
         let done = Arc::new(Notify::new());
 
         // Enforce one active streaming turn across the workspace at a time.
         {
-            let mut slot = self.active_turn.lock().await;
+            let mut slot = self
+                .active_turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if slot.is_some() {
                 return Err(CoordinatorError::StreamActive);
             }
@@ -381,369 +406,32 @@ impl AgentCoordinator {
             });
         }
 
-        let result = self
-            .prepare_and_spawn_turn(repo, request, &mut cancel_rx, Arc::clone(&done))
-            .await;
-
-        if result.is_err() {
-            let mut slot = self.active_turn.lock().await;
-            *slot = None;
-            drop(slot);
-            done.notify_waiters();
-        }
-        result
-    }
-
-    async fn prepare_and_spawn_turn(
-        &self,
-        repo: Arc<dyn ConversationRepository>,
-        request: StartThreadTurnRequest,
-        cancel_rx: &mut watch::Receiver<CancelMode>,
-        done: Arc<Notify>,
-    ) -> Result<ThreadTurnStream, CoordinatorError> {
-        let thread = repo
-            .get_thread(request.thread_id.clone())
-            .await
-            .map_err(map_repo_err)?;
-        if thread.streaming {
-            return Err(CoordinatorError::StreamActive);
-        }
-
-        let prior_turns = load_all_turns(repo.as_ref(), &request.thread_id).await?;
-        let history = build_history(&prior_turns);
-
-        let draft_snapshot_id = sha256_snapshot_id(request.document_content.as_str().as_bytes());
-        let (continued_against_current_draft, revival_diff) =
-            match thread.last_turn_draft_snapshot_id.as_ref() {
-                Some(prev_draft_id) if prev_draft_id != &draft_snapshot_id => {
-                    let diff = match repo.get_snapshot(prev_draft_id).await {
-                        Ok(prev_snap) => compute_revival_diff(
-                            prev_snap.content.as_str(),
-                            request.document_content.as_str(),
-                        ),
-                        Err(_) => None,
-                    };
-                    (true, diff)
-                }
-                _ => (false, None),
-            };
-
-        let finding = thread.pinned_finding.as_ref().map(|pf| FindingContext {
-            agent: pf.agent.clone(),
-            quote: pf.quote.clone(),
-            note: pf.note.clone(),
-        });
-
-        let turn_req = ChatTurnRequest {
-            message: request.message.clone(),
-            document: DocumentInput {
-                document_id: thread.document_id.as_str().to_owned(),
-                title: request.document_title.as_str().to_owned(),
-                content: request.document_content.as_str().to_owned(),
-                scope: request.document_scope,
-                cursor_offset: request.cursor_offset,
-            },
-            selection: request.selection.clone(),
-            finding,
-            artifacts: Vec::new(),
-            context_documents: request
-                .context_documents
-                .iter()
-                .map(|doc| ContextDocument {
-                    document_id: doc.document_id.as_str().to_owned(),
-                    title: doc.title.as_str().to_owned(),
-                    content: doc.content.as_str().to_owned(),
-                })
-                .collect(),
-            history,
-            revival_diff,
-        };
-
-        let reading = assemble_reading(&turn_req);
-        let prompt = self.prompts.conversation();
-        let messages = prompt.render_messages(&reading, &request.message);
-        let extra_words =
-            count_words(&request.message) + reading.selection.as_deref().map_or(0, count_words);
-        let num_ctx = context_for_words(reading.total_words.saturating_add(extra_words), 2_000);
-
-        let permit = self
-            .gpu_permit
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| CoordinatorError::Internal)?;
-
-        let mut model_stream = self
-            .provider
-            .stream_chat(ModelChatRequest {
-                messages,
-                num_ctx,
-                scripted_hint: Some(ScriptedChatHint {
-                    message: request.message.clone(),
-                    reading: reading.clone(),
-                }),
-            })
-            .await
-            .map_err(CoordinatorError::Reply)?;
-
-        // Persist immutable content-addressed snapshots: whole draft, windowed
-        // excerpt (deduplicated to the exact same ID on whole-document reads),
-        // and any added context documents.
-        let draft_snap = repo
-            .put_snapshot(request.document_content.clone())
-            .await
-            .map_err(map_repo_err)?;
-        let doc_snap = if reading.document_text == request.document_content.as_str() {
-            draft_snap.clone()
-        } else {
-            let excerpt_md = Markdown::parse(reading.document_text.clone())
-                .map_err(|_| CoordinatorError::Internal)?;
-            repo.put_snapshot(excerpt_md).await.map_err(map_repo_err)?
-        };
-
-        let mut added_docs = Vec::with_capacity(reading.context_documents.len());
-        let mut ctx_snapshot_map = std::collections::HashMap::new();
-        for ctx_doc in &request.context_documents {
-            if reading
-                .context_documents
-                .iter()
-                .any(|included| included.document_id == ctx_doc.document_id.as_str())
-            {
-                let snap = repo
-                    .put_snapshot(ctx_doc.content.clone())
-                    .await
-                    .map_err(map_repo_err)?;
-                ctx_snapshot_map.insert(
-                    ctx_doc.document_id.as_str().to_owned(),
-                    snap.snapshot_id.clone(),
-                );
-                added_docs.push(TurnAddedDocument {
-                    document_id: ctx_doc.document_id.clone(),
-                    title: ctx_doc.title.clone(),
-                    snapshot_id: snap.snapshot_id,
-                    word_count: snap.word_count,
-                });
-            }
-        }
-
-        let uses_prompt = self.provider.uses_prompt_template();
-        let prompt_version = uses_prompt.then(|| prompt.version());
-        let prompt_digest = uses_prompt.then(|| prompt.full_digest.clone());
-        let initial_model = self
-            .provider
-            .status()
-            .await
-            .model
-            .unwrap_or_else(|| "unknown".to_owned());
-
-        let (trigger, reason) = match request.initiator {
-            TurnInitiator::Writer => (
-                TriggerKind::WriterMessage,
-                if continued_against_current_draft {
-                    "Writer follow-up message after draft edits".to_owned()
-                } else {
-                    "Writer message in chat thread".to_owned()
-                },
-            ),
-            TurnInitiator::FindingHandoff => (
-                TriggerKind::FindingHandoff,
-                "Discussion opened from a background finding".to_owned(),
-            ),
-        };
-
-        let domain_sources = build_domain_sources(
-            &reading.sources,
-            &thread.document_id,
-            &doc_snap.snapshot_id,
-            &ctx_snapshot_map,
-        );
-
-        let what_it_read = WhatItRead {
-            sources: domain_sources.clone(),
-            reason,
-            trigger,
-            model: initial_model,
-            prompt_version: prompt_version.clone(),
-            total_words: u32::try_from(reading.total_words).unwrap_or(u32::MAX),
-            dropped_history_turns: u32::try_from(reading.dropped_history_turns).unwrap_or(u32::MAX),
-        };
-
-        let selection = reading
-            .selection
-            .as_ref()
-            .map(|text| TurnSelection { text: text.clone() });
-
-        let began = repo
-            .begin_turn(NewTurn {
-                id: request.turn_id.clone(),
-                thread_id: request.thread_id.clone(),
-                initiator: request.initiator,
-                user_message: request.message,
-                document_title: Some(request.document_title),
-                document_snapshot_id: doc_snap.snapshot_id.clone(),
-                draft_snapshot_id: draft_snap.snapshot_id.clone(),
-                continued_against_current_draft,
-                selection,
-                added_documents: added_docs,
-                what_it_read: what_it_read.clone(),
-                prompt_digest: prompt_digest.clone(),
-            })
-            .await
-            .map_err(map_repo_err)?;
-
-        let (sse_tx, sse_rx) = mpsc::channel(64);
-        let started_event = ThreadTurnEvent::Started(ThreadTurnStarted {
-            turn_id: began.id.clone(),
-            sequence: began.sequence,
-            continued_against_current_draft,
-            sources: domain_sources,
-        });
-        let _ = sse_tx.send(started_event).await;
-
         let active_guard = ActiveTurnGuard {
             slot: Arc::clone(&self.active_turn),
             done,
-            _permit: Some(permit),
+            permit: None,
+            released: false,
         };
-        let mut cancel_rx = cancel_rx.clone();
-        let thread_id = request.thread_id;
-        let turn_id = began.id;
-        let doc_snapshot_id = doc_snap.snapshot_id;
-        let draft_snapshot_id = draft_snap.snapshot_id;
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let provider = Arc::clone(&self.provider);
+        let prompts = Arc::clone(&self.prompts);
+        let gpu_permit = Arc::clone(&self.gpu_permit);
 
         tokio::spawn(async move {
-            let mut reply = String::new();
-            let mut final_what_it_read = what_it_read;
-
-            loop {
-                tokio::select! {
-                    biased;
-                    changed = cancel_rx.changed() => {
-                        let mode = if changed.is_ok() {
-                            *cancel_rx.borrow()
-                        } else {
-                            CancelMode::Delete
-                        };
-                        drop(model_stream);
-                        if mode == CancelMode::Stop
-                            && let Ok(finished) = repo
-                                .finish_turn(TurnCompletion {
-                                    thread_id: thread_id.clone(),
-                                    turn_id: turn_id.clone(),
-                                    assistant_reply: reply,
-                                    status: TurnStatus::Stopped,
-                                    error_code: None,
-                                    what_it_read: final_what_it_read,
-                                    prompt_digest,
-                                    metrics: None,
-                                    document_snapshot_id: doc_snapshot_id,
-                                    draft_snapshot_id,
-                                })
-                                .await
-                        {
-                            let _ = sse_tx
-                                .send(ThreadTurnEvent::Done {
-                                    turn: Box::new(finished),
-                                    unread: false,
-                                })
-                                .await;
-                        }
-                        break;
-                    }
-                    event = model_stream.recv() => match event {
-                        Some(ModelStreamEvent::Delta(chunk)) => {
-                            reply.push_str(&chunk);
-                            // Ignore send errors: disconnecting SSE does NOT stop generation.
-                            let _ = sse_tx.send(ThreadTurnEvent::Delta(chunk)).await;
-                        }
-                        Some(ModelStreamEvent::Done { model, metrics }) => {
-                            final_what_it_read.model = model;
-                            let domain_metrics = metrics.map(to_domain_metrics);
-                            match repo
-                                .finish_turn(TurnCompletion {
-                                    thread_id: thread_id.clone(),
-                                    turn_id: turn_id.clone(),
-                                    assistant_reply: reply,
-                                    status: TurnStatus::Completed,
-                                    error_code: None,
-                                    what_it_read: final_what_it_read,
-                                    prompt_digest,
-                                    metrics: domain_metrics,
-                                    document_snapshot_id: doc_snapshot_id,
-                                    draft_snapshot_id,
-                                })
-                                .await
-                            {
-                                Ok(finished) => {
-                                    let _ = sse_tx
-                                        .send(ThreadTurnEvent::Done {
-                                            turn: Box::new(finished),
-                                            unread: true,
-                                        })
-                                        .await;
-                                }
-                                Err(_) => {
-                                    let _ = sse_tx
-                                        .send(ThreadTurnEvent::Error(ReplyError {
-                                            kind: ReplyErrorKind::UpstreamFailed,
-                                            detail: "The reply finished but could not be saved."
-                                                .to_owned(),
-                                        }))
-                                        .await;
-                                }
-                            }
-                            break;
-                        }
-                        Some(ModelStreamEvent::Error(err)) => {
-                            let code = map_reply_error_code(err.kind);
-                            let _ = repo
-                                .finish_turn(TurnCompletion {
-                                    thread_id: thread_id.clone(),
-                                    turn_id: turn_id.clone(),
-                                    assistant_reply: reply,
-                                    status: TurnStatus::Failed,
-                                    error_code: Some(code),
-                                    what_it_read: final_what_it_read,
-                                    prompt_digest,
-                                    metrics: None,
-                                    document_snapshot_id: doc_snapshot_id,
-                                    draft_snapshot_id,
-                                })
-                                .await;
-                            let _ = sse_tx.send(ThreadTurnEvent::Error(err)).await;
-                            break;
-                        }
-                        None => {
-                            let err = ReplyError {
-                                kind: ReplyErrorKind::UpstreamFailed,
-                                detail: "The pair writer ended the stream before finishing."
-                                    .to_owned(),
-                            };
-                            let _ = repo
-                                .finish_turn(TurnCompletion {
-                                    thread_id: thread_id.clone(),
-                                    turn_id: turn_id.clone(),
-                                    assistant_reply: reply,
-                                    status: TurnStatus::Failed,
-                                    error_code: Some(AuditErrorCode::UpstreamFailed),
-                                    what_it_read: final_what_it_read,
-                                    prompt_digest,
-                                    metrics: None,
-                                    document_snapshot_id: doc_snapshot_id,
-                                    draft_snapshot_id,
-                                })
-                                .await;
-                            let _ = sse_tx.send(ThreadTurnEvent::Error(err)).await;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            active_guard.release().await;
+            run_thread_turn_task(
+                provider,
+                prompts,
+                gpu_permit,
+                repo,
+                request,
+                cancel_rx,
+                ready_tx,
+                active_guard,
+            )
+            .await;
         });
 
-        Ok(ThreadTurnStream { rx: sse_rx })
+        ready_rx.await.unwrap_or(Err(CoordinatorError::Internal))
     }
 
     /// Explicit writer `Stop` (`DELETE /api/v1/threads/{threadId}/stream`):
@@ -761,25 +449,515 @@ impl AgentCoordinator {
     }
 
     async fn cancel_active_turn(&self, thread_id: &ThreadId, mode: CancelMode) {
-        let notified = {
-            let slot = self.active_turn.lock().await;
+        let done = {
+            let slot = self
+                .active_turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(active) = slot.as_ref() else {
                 return;
             };
             if &active.thread_id != thread_id {
                 return;
             }
-            let _ = active.cancel_tx.send(mode);
-            Arc::clone(&active.done).notified_owned()
+            Arc::clone(&active.done)
         };
+        let notified = done.notified_owned();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let slot = self
+                .active_turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match slot.as_ref() {
+                Some(active) if &active.thread_id == thread_id => {
+                    let _ = active.cancel_tx.send(mode);
+                }
+                _ => return,
+            }
+        }
         let _ = tokio::time::timeout(Duration::from_secs(5), notified).await;
     }
+}
+
+/// Awaits a pre-`begin_turn` step while aborting immediately if the HTTP caller
+/// drops its oneshot receiver or an explicit `Stop`/`Delete` cancellation arrives.
+async fn await_pre_begin<F, T>(
+    fut: F,
+    ready_tx: &mut oneshot::Sender<Result<ThreadTurnStream, CoordinatorError>>,
+    cancel_rx: &mut watch::Receiver<CancelMode>,
+) -> Option<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    if ready_tx.is_closed() || *cancel_rx.borrow() != CancelMode::Running {
+        return None;
+    }
+    tokio::select! {
+        biased;
+        () = ready_tx.closed() => None,
+        _ = cancel_rx.changed() => None,
+        value = fut => Some(value),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_thread_turn_task(
+    provider: Arc<dyn ModelProvider>,
+    prompts: Arc<PromptRegistry>,
+    gpu_permit: Arc<Semaphore>,
+    repo: Arc<dyn ConversationRepository>,
+    request: StartThreadTurnRequest,
+    mut cancel_rx: watch::Receiver<CancelMode>,
+    mut ready_tx: oneshot::Sender<Result<ThreadTurnStream, CoordinatorError>>,
+    mut active_guard: ActiveTurnGuard,
+) {
+    let Some(thread_res) = await_pre_begin(
+        repo.get_thread(request.thread_id.clone()),
+        &mut ready_tx,
+        &mut cancel_rx,
+    )
+    .await
+    else {
+        return;
+    };
+    let thread = match thread_res.map_err(map_repo_err) {
+        Ok(thread) => thread,
+        Err(err) => {
+            let _ = ready_tx.send(Err(err));
+            return;
+        }
+    };
+    if thread.streaming {
+        let _ = ready_tx.send(Err(CoordinatorError::StreamActive));
+        return;
+    }
+
+    let Some(prior_res) = await_pre_begin(
+        load_all_turns(repo.as_ref(), &request.thread_id),
+        &mut ready_tx,
+        &mut cancel_rx,
+    )
+    .await
+    else {
+        return;
+    };
+    let prior_turns = match prior_res {
+        Ok(turns) => turns,
+        Err(err) => {
+            let _ = ready_tx.send(Err(err));
+            return;
+        }
+    };
+    if prior_turns.iter().any(|t| t.id == request.turn_id) {
+        let _ = ready_tx.send(Err(CoordinatorError::DuplicateTurn));
+        return;
+    }
+    let history = build_history(&prior_turns);
+
+    let draft_snapshot_id = sha256_snapshot_id(request.document_content.as_str().as_bytes());
+    let (continued_against_current_draft, revival_diff) =
+        match thread.last_turn_draft_snapshot_id.as_ref() {
+            Some(prev_draft_id) if prev_draft_id != &draft_snapshot_id => {
+                let Some(prev_res) = await_pre_begin(
+                    repo.get_snapshot(prev_draft_id),
+                    &mut ready_tx,
+                    &mut cancel_rx,
+                )
+                .await
+                else {
+                    return;
+                };
+                let diff = match prev_res {
+                    Ok(prev_snap) => compute_revival_diff(
+                        prev_snap.content.as_str(),
+                        request.document_content.as_str(),
+                    ),
+                    Err(_) => None,
+                };
+                (true, diff)
+            }
+            _ => (false, None),
+        };
+
+    let finding = thread.pinned_finding.as_ref().map(|pf| FindingContext {
+        agent: pf.agent.clone(),
+        quote: pf.quote.clone(),
+        note: pf.note.clone(),
+    });
+
+    let turn_req = ChatTurnRequest {
+        message: request.message.clone(),
+        document: DocumentInput {
+            document_id: thread.document_id.as_str().to_owned(),
+            title: request.document_title.as_str().to_owned(),
+            content: request.document_content.as_str().to_owned(),
+            scope: request.document_scope,
+            cursor_offset: request.cursor_offset,
+        },
+        selection: request.selection.clone(),
+        finding,
+        artifacts: Vec::new(),
+        context_documents: request
+            .context_documents
+            .iter()
+            .map(|doc| ContextDocument {
+                document_id: doc.document_id.as_str().to_owned(),
+                title: doc.title.as_str().to_owned(),
+                content: doc.content.as_str().to_owned(),
+            })
+            .collect(),
+        history,
+        revival_diff,
+    };
+
+    let reading = assemble_reading(&turn_req);
+    let prompt = prompts.conversation();
+    let messages = prompt.render_messages(&reading, &request.message);
+    let extra_words =
+        count_words(&request.message) + reading.selection.as_deref().map_or(0, count_words);
+    let num_ctx = context_for_words(reading.total_words.saturating_add(extra_words), 2_000);
+
+    let Some(permit_res) =
+        await_pre_begin(gpu_permit.acquire_owned(), &mut ready_tx, &mut cancel_rx).await
+    else {
+        return;
+    };
+    let permit = match permit_res {
+        Ok(permit) => permit,
+        Err(_) => {
+            let _ = ready_tx.send(Err(CoordinatorError::Internal));
+            return;
+        }
+    };
+    active_guard.permit = Some(permit);
+
+    let Some(stream_res) = await_pre_begin(
+        provider.stream_chat(ModelChatRequest {
+            messages,
+            num_ctx,
+            scripted_hint: Some(ScriptedChatHint {
+                message: request.message.clone(),
+                reading: reading.clone(),
+            }),
+        }),
+        &mut ready_tx,
+        &mut cancel_rx,
+    )
+    .await
+    else {
+        return;
+    };
+    let mut model_stream = match stream_res.map_err(CoordinatorError::Reply) {
+        Ok(stream) => stream,
+        Err(err) => {
+            let _ = ready_tx.send(Err(err));
+            return;
+        }
+    };
+
+    let uses_prompt = provider.uses_prompt_template();
+    let prompt_version = uses_prompt.then(|| prompt.version());
+    let prompt_digest = uses_prompt.then(|| prompt.full_digest.clone());
+    let Some(status) = await_pre_begin(provider.status(), &mut ready_tx, &mut cancel_rx).await
+    else {
+        return;
+    };
+    let initial_model = status.model.unwrap_or_else(|| "unknown".to_owned());
+
+    // Prepare content-addressed snapshot IDs and pass their Markdown contents
+    // into `begin_turn` so writing and ref-claiming happen atomically under
+    // one storage lock, avoiding GC races and orphaned snapshots.
+    let mut snapshots_to_persist = Vec::new();
+    snapshots_to_persist.push(request.document_content.clone());
+    let doc_snapshot_id = if reading.document_text == request.document_content.as_str() {
+        draft_snapshot_id.clone()
+    } else {
+        let excerpt_md = match Markdown::parse(reading.document_text.clone()) {
+            Ok(md) => md,
+            Err(_) => {
+                let _ = ready_tx.send(Err(CoordinatorError::Internal));
+                return;
+            }
+        };
+        let id = sha256_snapshot_id(excerpt_md.as_str().as_bytes());
+        snapshots_to_persist.push(excerpt_md);
+        id
+    };
+
+    let mut added_docs = Vec::with_capacity(reading.context_documents.len());
+    let mut ctx_snapshot_map = std::collections::HashMap::new();
+    for ctx_doc in &request.context_documents {
+        if reading
+            .context_documents
+            .iter()
+            .any(|included| included.document_id == ctx_doc.document_id.as_str())
+        {
+            let snap_id = sha256_snapshot_id(ctx_doc.content.as_str().as_bytes());
+            let word_count =
+                u32::try_from(count_words(ctx_doc.content.as_str())).unwrap_or(u32::MAX);
+            snapshots_to_persist.push(ctx_doc.content.clone());
+            ctx_snapshot_map.insert(ctx_doc.document_id.as_str().to_owned(), snap_id.clone());
+            added_docs.push(TurnAddedDocument {
+                document_id: ctx_doc.document_id.clone(),
+                title: ctx_doc.title.clone(),
+                snapshot_id: snap_id,
+                word_count,
+            });
+        }
+    }
+
+    let (trigger, reason) = match request.initiator {
+        TurnInitiator::Writer => (
+            TriggerKind::WriterMessage,
+            if continued_against_current_draft {
+                "Writer follow-up message after draft edits".to_owned()
+            } else {
+                "Writer message in chat thread".to_owned()
+            },
+        ),
+        TurnInitiator::FindingHandoff => (
+            TriggerKind::FindingHandoff,
+            "Discussion opened from a background finding".to_owned(),
+        ),
+    };
+
+    let domain_sources = build_domain_sources(
+        &reading.sources,
+        &thread.document_id,
+        &doc_snapshot_id,
+        &ctx_snapshot_map,
+    );
+
+    let what_it_read = WhatItRead {
+        sources: domain_sources.clone(),
+        reason,
+        trigger,
+        model: initial_model,
+        prompt_version: prompt_version.clone(),
+        total_words: u32::try_from(reading.total_words).unwrap_or(u32::MAX),
+        dropped_history_turns: u32::try_from(reading.dropped_history_turns).unwrap_or(u32::MAX),
+    };
+
+    let selection = reading
+        .selection
+        .as_ref()
+        .map(|text| TurnSelection { text: text.clone() });
+
+    // Final check before committing the turn to storage: if the caller dropped
+    // or cancelled before `begin_turn`, exit cleanly without persisting.
+    if ready_tx.is_closed() || *cancel_rx.borrow() != CancelMode::Running {
+        return;
+    }
+
+    let began = match repo
+        .begin_turn(NewTurn {
+            id: request.turn_id.clone(),
+            thread_id: request.thread_id.clone(),
+            initiator: request.initiator,
+            user_message: request.message,
+            document_title: Some(request.document_title),
+            document_snapshot_id: doc_snapshot_id.clone(),
+            draft_snapshot_id: draft_snapshot_id.clone(),
+            continued_against_current_draft,
+            selection,
+            added_documents: added_docs,
+            what_it_read: what_it_read.clone(),
+            prompt_digest: prompt_digest.clone(),
+            snapshots: snapshots_to_persist,
+        })
+        .await
+        .map_err(map_repo_err)
+    {
+        Ok(began) => began,
+        Err(err) => {
+            let _ = ready_tx.send(Err(err));
+            return;
+        }
+    };
+
+    let (sse_tx, sse_rx) = mpsc::channel(64);
+    let started_event = ThreadTurnEvent::Started(ThreadTurnStarted {
+        turn_id: began.id.clone(),
+        sequence: began.sequence,
+        continued_against_current_draft,
+        sources: domain_sources,
+    });
+    let _ = sse_tx.send(started_event).await;
+    // Hand the SSE receiver back to the handler; if the client disconnected
+    // while `begin_turn` ran, keep finishing the turn in the background.
+    let _ = ready_tx.send(Ok(ThreadTurnStream { rx: sse_rx }));
+
+    let thread_id = request.thread_id;
+    let turn_id = began.id;
+    let mut reply = String::new();
+    let mut final_what_it_read = what_it_read;
+
+    // Handle any cancellation that arrived while `begin_turn` was in flight.
+    let initial_cancel = *cancel_rx.borrow_and_update();
+    if initial_cancel != CancelMode::Running {
+        drop(model_stream);
+        if initial_cancel == CancelMode::Stop
+            && let Ok(finished) = repo
+                .finish_turn(TurnCompletion {
+                    thread_id,
+                    turn_id,
+                    assistant_reply: reply,
+                    status: TurnStatus::Stopped,
+                    error_code: None,
+                    what_it_read: final_what_it_read,
+                    prompt_digest,
+                    metrics: None,
+                    document_snapshot_id: doc_snapshot_id,
+                    draft_snapshot_id,
+                })
+                .await
+        {
+            let _ = sse_tx
+                .send(ThreadTurnEvent::Done {
+                    turn: Box::new(finished),
+                    unread: false,
+                })
+                .await;
+        }
+        active_guard.release_now();
+        return;
+    }
+
+    loop {
+        tokio::select! {
+            biased;
+            changed = cancel_rx.changed() => {
+                let mode = if changed.is_ok() {
+                    *cancel_rx.borrow()
+                } else {
+                    CancelMode::Delete
+                };
+                drop(model_stream);
+                if mode == CancelMode::Stop
+                    && let Ok(finished) = repo
+                        .finish_turn(TurnCompletion {
+                            thread_id: thread_id.clone(),
+                            turn_id: turn_id.clone(),
+                            assistant_reply: reply,
+                            status: TurnStatus::Stopped,
+                            error_code: None,
+                            what_it_read: final_what_it_read,
+                            prompt_digest,
+                            metrics: None,
+                            document_snapshot_id: doc_snapshot_id,
+                            draft_snapshot_id,
+                        })
+                        .await
+                {
+                    let _ = sse_tx
+                        .send(ThreadTurnEvent::Done {
+                            turn: Box::new(finished),
+                            unread: false,
+                        })
+                        .await;
+                }
+                break;
+            }
+            event = model_stream.recv() => match event {
+                Some(ModelStreamEvent::Delta(chunk)) => {
+                    reply.push_str(&chunk);
+                    // Ignore send errors: disconnecting SSE does NOT stop generation.
+                    let _ = sse_tx.send(ThreadTurnEvent::Delta(chunk)).await;
+                }
+                Some(ModelStreamEvent::Done { model, metrics }) => {
+                    final_what_it_read.model = model;
+                    let domain_metrics = metrics.map(to_domain_metrics);
+                    match repo
+                        .finish_turn(TurnCompletion {
+                            thread_id: thread_id.clone(),
+                            turn_id: turn_id.clone(),
+                            assistant_reply: reply,
+                            status: TurnStatus::Completed,
+                            error_code: None,
+                            what_it_read: final_what_it_read,
+                            prompt_digest,
+                            metrics: domain_metrics,
+                            document_snapshot_id: doc_snapshot_id,
+                            draft_snapshot_id,
+                        })
+                        .await
+                    {
+                        Ok(finished) => {
+                            let _ = sse_tx
+                                .send(ThreadTurnEvent::Done {
+                                    turn: Box::new(finished),
+                                    unread: true,
+                                })
+                                .await;
+                        }
+                        Err(_) => {
+                            let _ = sse_tx
+                                .send(ThreadTurnEvent::Error(ReplyError {
+                                    kind: ReplyErrorKind::UpstreamFailed,
+                                    detail: "The reply finished but could not be saved."
+                                        .to_owned(),
+                                }))
+                                .await;
+                        }
+                    }
+                    break;
+                }
+                Some(ModelStreamEvent::Error(err)) => {
+                    let code = map_reply_error_code(err.kind);
+                    let _ = repo
+                        .finish_turn(TurnCompletion {
+                            thread_id: thread_id.clone(),
+                            turn_id: turn_id.clone(),
+                            assistant_reply: reply,
+                            status: TurnStatus::Failed,
+                            error_code: Some(code),
+                            what_it_read: final_what_it_read,
+                            prompt_digest,
+                            metrics: None,
+                            document_snapshot_id: doc_snapshot_id,
+                            draft_snapshot_id,
+                        })
+                        .await;
+                    let _ = sse_tx.send(ThreadTurnEvent::Error(err)).await;
+                    break;
+                }
+                None => {
+                    let err = ReplyError {
+                        kind: ReplyErrorKind::UpstreamFailed,
+                        detail: "The pair writer ended the stream before finishing."
+                            .to_owned(),
+                    };
+                    let _ = repo
+                        .finish_turn(TurnCompletion {
+                            thread_id: thread_id.clone(),
+                            turn_id: turn_id.clone(),
+                            assistant_reply: reply,
+                            status: TurnStatus::Failed,
+                            error_code: Some(AuditErrorCode::UpstreamFailed),
+                            what_it_read: final_what_it_read,
+                            prompt_digest,
+                            metrics: None,
+                            document_snapshot_id: doc_snapshot_id,
+                            draft_snapshot_id,
+                        })
+                        .await;
+                    let _ = sse_tx.send(ThreadTurnEvent::Error(err)).await;
+                    break;
+                }
+            }
+        }
+    }
+
+    active_guard.release_now();
 }
 
 fn map_repo_err(err: RepositoryError) -> CoordinatorError {
     match err {
         RepositoryError::NotFound => CoordinatorError::NotFound,
         RepositoryError::StreamActive => CoordinatorError::StreamActive,
+        RepositoryError::DuplicateTurn => CoordinatorError::DuplicateTurn,
         RepositoryError::Internal => CoordinatorError::Internal,
     }
 }
@@ -928,4 +1106,260 @@ pub(crate) fn context_for_words(words: usize, num_predict: u32) -> u32 {
         }
     }
     *CONTEXT_SIZES.last().expect("non-empty CONTEXT_SIZES")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use writer_domain::Thread;
+
+    /// Provider whose `stream_chat` blocks on a gate until notified, so tests
+    /// can drop `start_thread_turn` mid-preparation.
+    struct BlockingProvider {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+        should_block: AtomicBool,
+    }
+
+    impl ModelProvider for BlockingProvider {
+        fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
+            Box::pin(async {
+                PairWriterStatus {
+                    ready: true,
+                    provider: Some("blocking".to_owned()),
+                    model: Some("blocking-test".to_owned()),
+                    issue: None,
+                    detail: None,
+                }
+            })
+        }
+
+        fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
+            Box::pin(async { Ok(vec!["blocking-test".to_owned()]) })
+        }
+
+        fn stream_chat(
+            &self,
+            _request: ModelChatRequest,
+        ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
+            let entered = Arc::clone(&self.entered);
+            let release = Arc::clone(&self.release);
+            let block = self.should_block.swap(false, Ordering::SeqCst);
+            Box::pin(async move {
+                if block {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                let (tx, rx) = mpsc::channel(4);
+                tokio::spawn(async move {
+                    let _ = tx.send(ModelStreamEvent::Delta("Ok.".to_owned())).await;
+                    let _ = tx
+                        .send(ModelStreamEvent::Done {
+                            model: "blocking-test".to_owned(),
+                            metrics: None,
+                        })
+                        .await;
+                });
+                Ok(ModelReplyStream::from_receiver(rx))
+            })
+        }
+
+        fn review(
+            &self,
+            _request: ReviewRequest,
+        ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
+            Box::pin(async {
+                Err(ReplyError {
+                    kind: ReplyErrorKind::Unavailable,
+                    detail: "unused".to_owned(),
+                })
+            })
+        }
+    }
+
+    struct MemoryRepo {
+        thread: std::sync::Mutex<Thread>,
+        turns: std::sync::Mutex<Vec<Turn>>,
+    }
+
+    impl MemoryRepo {
+        fn new(thread_id: ThreadId, doc_id: ItemId) -> Self {
+            Self {
+                thread: std::sync::Mutex::new(Thread {
+                    id: thread_id,
+                    document_id: doc_id,
+                    document_title: Title::parse("Lock").unwrap(),
+                    document_deleted: false,
+                    finding_id: None,
+                    pinned_finding: None,
+                    title: Title::parse("Lock chat").unwrap(),
+                    unread: false,
+                    streaming: false,
+                    last_turn_document_snapshot_id: None,
+                    last_turn_draft_snapshot_id: None,
+                    turn_count: 0,
+                    created_at: "2026-12-01T00:00:00Z".to_owned(),
+                    last_activity_at: "2026-12-01T00:00:00Z".to_owned(),
+                }),
+                turns: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ConversationRepository for MemoryRepo {
+        fn put_snapshot(
+            &self,
+            _content: Markdown,
+        ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>> {
+            Box::pin(async { Err(RepositoryError::Internal) })
+        }
+
+        fn get_snapshot(
+            &self,
+            _id: &SnapshotId,
+        ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>> {
+            Box::pin(async { Err(RepositoryError::NotFound) })
+        }
+
+        fn get_thread(&self, _id: ThreadId) -> AgentFuture<'_, Result<Thread, RepositoryError>> {
+            let thread = self.thread.lock().unwrap().clone();
+            Box::pin(async move { Ok(thread) })
+        }
+
+        fn list_turns(
+            &self,
+            _id: ThreadId,
+            _page: PageQuery,
+        ) -> AgentFuture<'_, Result<Page<Turn>, RepositoryError>> {
+            let items = self.turns.lock().unwrap().clone();
+            Box::pin(async move {
+                Ok(Page {
+                    items,
+                    next_cursor: None,
+                })
+            })
+        }
+
+        fn begin_turn(&self, input: NewTurn) -> AgentFuture<'_, Result<Turn, RepositoryError>> {
+            let mut thread = self.thread.lock().unwrap();
+            let mut turns = self.turns.lock().unwrap();
+            if thread.streaming {
+                return Box::pin(async { Err(RepositoryError::StreamActive) });
+            }
+            if turns.iter().any(|t| t.id == input.id) {
+                return Box::pin(async { Err(RepositoryError::DuplicateTurn) });
+            }
+            assert!(
+                !input.snapshots.is_empty(),
+                "coordinator should pass inline snapshot contents into begin_turn"
+            );
+            thread.streaming = true;
+            let seq = turns.len() as u32 + 1;
+            thread.turn_count = seq;
+            let turn = Turn {
+                id: input.id,
+                thread_id: input.thread_id,
+                sequence: seq,
+                initiator: input.initiator,
+                user_message: input.user_message,
+                assistant_reply: String::new(),
+                status: TurnStatus::Streaming,
+                error_code: None,
+                draft_snapshot_id: input.draft_snapshot_id,
+                continued_against_current_draft: input.continued_against_current_draft,
+                selection: input.selection,
+                added_documents: input.added_documents,
+                what_it_read: input.what_it_read,
+                created_at: "2026-12-01T00:00:01Z".to_owned(),
+                completed_at: None,
+            };
+            turns.push(turn.clone());
+            Box::pin(async move { Ok(turn) })
+        }
+
+        fn finish_turn(
+            &self,
+            update: TurnCompletion,
+        ) -> AgentFuture<'_, Result<Turn, RepositoryError>> {
+            let mut thread = self.thread.lock().unwrap();
+            let mut turns = self.turns.lock().unwrap();
+            let turn = turns
+                .iter_mut()
+                .find(|t| t.id == update.turn_id && t.status == TurnStatus::Streaming)
+                .expect("streaming turn");
+            turn.assistant_reply = update.assistant_reply;
+            turn.status = update.status;
+            turn.completed_at = Some("2026-12-01T00:00:02Z".to_owned());
+            thread.streaming = false;
+            let out = turn.clone();
+            Box::pin(async move { Ok(out) })
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_start_thread_turn_mid_preparation_releases_active_slot() {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let provider = Arc::new(BlockingProvider {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            should_block: AtomicBool::new(true),
+        });
+        let coordinator = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+        let thread_id = ThreadId::parse("b0000000-0000-4000-8000-000000000001").unwrap();
+        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000001").unwrap();
+        let repo = Arc::new(MemoryRepo::new(thread_id.clone(), doc_id));
+
+        let make_req = |turn_n: u32| StartThreadTurnRequest {
+            thread_id: thread_id.clone(),
+            turn_id: TurnId::parse(&format!("c0000000-0000-4000-8000-{turn_n:012x}")).unwrap(),
+            initiator: TurnInitiator::Writer,
+            message: "Tighten this paragraph.".to_owned(),
+            document_title: Title::parse("Lock").unwrap(),
+            document_content: Markdown::parse("The sluice gate groaned.\n").unwrap(),
+            document_scope: None,
+            cursor_offset: None,
+            selection: None,
+            context_documents: vec![],
+        };
+
+        // Start a turn that blocks inside `provider.stream_chat`, then drop its future.
+        let coord_clone = Arc::clone(&coordinator);
+        let repo_clone: Arc<dyn ConversationRepository> = repo.clone();
+        let req1 = make_req(1);
+        let handle =
+            tokio::spawn(async move { coord_clone.start_thread_turn(repo_clone, req1).await });
+        entered.notified().await;
+        handle.abort();
+        let _ = handle.await;
+
+        // Wait briefly for the spawned task to observe `ready_tx.closed()` and drop its guard.
+        let mut started = None;
+        for _ in 0..50 {
+            match coordinator
+                .start_thread_turn(repo.clone(), make_req(2))
+                .await
+            {
+                Ok(stream) => {
+                    started = Some(stream);
+                    break;
+                }
+                Err(CoordinatorError::StreamActive) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(other) => panic!("unexpected error after dropped preparation: {other:?}"),
+            }
+        }
+        let mut stream = started.expect("second turn should succeed once dropped future cleans up");
+        let mut saw_done = false;
+        while let Some(ev) = stream.recv().await {
+            if matches!(ev, ThreadTurnEvent::Done { .. }) {
+                saw_done = true;
+            }
+        }
+        assert!(saw_done);
+        assert_eq!(repo.turns.lock().unwrap().len(), 1);
+        assert!(!repo.thread.lock().unwrap().streaming);
+    }
 }

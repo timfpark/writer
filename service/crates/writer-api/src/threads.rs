@@ -49,6 +49,7 @@ fn map_store_to_repo_err(error: StoreError) -> RepositoryError {
     match error {
         StoreError::NotFound => RepositoryError::NotFound,
         StoreError::Conflict(Conflict::StreamActive) => RepositoryError::StreamActive,
+        StoreError::Conflict(Conflict::DuplicateTurn) => RepositoryError::DuplicateTurn,
         _ => RepositoryError::Internal,
     }
 }
@@ -1183,7 +1184,7 @@ impl Stream for SseThreadTurnStream {
         ),
         (
             status = 409,
-            description = "Another conversation turn is already streaming.",
+            description = "Another conversation turn is already streaming or the turnId already exists.",
             body = Problem,
             content_type = "application/problem+json"
         ),
@@ -1334,6 +1335,9 @@ pub(crate) async fn create_thread_turn(
             CoordinatorError::NotFound => Problem::from(StoreError::NotFound),
             CoordinatorError::StreamActive => {
                 Problem::new(ProblemCode::Conflict, Conflict::StreamActive.detail())
+            }
+            CoordinatorError::DuplicateTurn => {
+                Problem::new(ProblemCode::Conflict, Conflict::DuplicateTurn.detail())
             }
             CoordinatorError::Reply(reply_err) => Problem::from(reply_err),
             CoordinatorError::Internal => Problem::internal_error(),
