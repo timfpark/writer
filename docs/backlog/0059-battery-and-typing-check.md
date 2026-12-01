@@ -2,7 +2,7 @@
 title: Measure battery drain and host typing during review
 description: Run ADR 0010's open check on the chosen local models with the charger unplugged and typing in a browser on the host, record the results in ADR 0010, and revisit battery targets if they diverge.
 author: Tim Park
-ms.date: 2026-11-25
+ms.date: 2026-11-30
 ms.topic: reference
 subsystems:
   - evals
@@ -52,10 +52,12 @@ estimates.
   contention is included.
 * Amend [ADR 0010](../adrs/0010-pair-writing-models.md) with the battery and
   host-typing results, and clear its open follow-up.
-* If drain or host typing diverges materially from ADR 0010's estimates,
-  amend the battery policy or resource targets in the background agents ADR,
-  experience ADR, or agent architecture ADR (or their open backlog stories
-  if not yet accepted).
+* If drain, `/usr/bin/pmset` polling overhead, or host typing diverges
+  materially from ADR 0010's estimates, amend the battery policy or resource
+  targets in [ADR 0011](../adrs/0011-background-agents-ux.md),
+  [ADR 0012](../adrs/0012-pair-writing-experience.md), and
+  [ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) (including
+  ADR 0013's 10% rolling GPU duty cycle).
 * Commit any harness updates and result summaries, keeping raw model outputs
   in `.local/evals/raw/` and quoting only synthetic text.
 

@@ -2,7 +2,7 @@
 title: Show background findings in the webapp
 description: Replace backlog 62's scripted findings with the service's background review, restore findings when a document opens, keep dismissals and Chat handoffs across reloads, and follow the battery policy, without interrupting writing.
 author: Tim Park
-ms.date: 2026-11-27
+ms.date: 2026-11-30
 ms.topic: reference
 subsystems:
   - service
@@ -40,21 +40,27 @@ typing latency, which a review must never degrade.
 
 ## Scope
 
-* Move the webapp onto the review endpoint or stream backlog 35 adds,
-  requesting reviews as the agent ADR decides and replacing backlog 62's
-  provisional trigger, transport, and anchors where they differ, never
-  while the writer is typing, cancelling a review only when its text
-  changes and holding a finished review's underlines until the next
-  pause.
-* Remove backlog 62's provisional review endpoint once nothing uses it,
-  unless the agent ADR keeps it, and regenerate `service/openapi.json` and
-  the webapp's client.
+* Move the webapp onto backlog 35's SSE pause-review stream and subscribe to
+  `GET /api/v1/pair-writer/events` (resyncing from REST `GET` endpoints on
+  load and reconnect), replacing backlog 62's provisional trigger,
+  transport, and anchors where they differ: never request a review while the
+  writer is typing, cancel a review only when its text changes, hold a
+  finished review's underlines until the next pause, handle `done` events
+  carrying `{ "status": "preempted" }` or `{ "status": "paused" }` cleanly
+  without showing an error (keeping already-streamed findings and keeping
+  unreviewed passages dirty for the next pause), persist global `Pause` via
+  `PUT /api/v1/pair-writer/pause`, and include `documentId` and `blockKind`
+  (`paragraph`, `heading`, `codeBlock`, `other`) on live passage anchors.
+* Remove backlog 62's provisional JSON `POST /api/v1/pair-writer/reviews`
+  endpoint once nothing uses it, as ADR 0013 specifies, and regenerate
+  `service/openapi.json` and the webapp's client.
 * Show the findings of each agent backlog 35 ships in place of the scripted
   findings, with their `What it read` disclosures.
 * Restore a document's active findings and underlines when it opens,
-  without waiting for a model call, reattaching each only where its quoted
-  text still appears exactly, including after the file changed outside
-  Writer, and dropping the rest.
+  without waiting for a model call, reattaching each strictly where its
+  exact verbatim `quote` in `passages[]` still appears (preferring the
+  matching `contentHash` when a quote repeats), including after the file
+  changed outside Writer, and dropping the rest.
 * Dismiss a finding so that it does not return for unchanged text, across
   reloads.
 * Keep `Discuss in Chat` and `Answer in Chat` resuming the same thread
