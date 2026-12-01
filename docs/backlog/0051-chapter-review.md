@@ -51,8 +51,11 @@ rechecks.
   chapters without dialogue) anchored to passages through backlog 36's
   view.
 * Generate `Reader reaction` (engagement, confusion, predictions) as a
-  chapter-level living artifact shown in a collapsible card inside the
-  `Findings` tab, with no inline underlines on the writing surface.
+  chapter-level living artifact persisted in `AgentStore`
+  ([ADR 0014](../adrs/0014-agent-conversations.md)), returned on
+  `GET /api/v1/documents/{documentId}/findings`, and shown in a collapsible
+  card inside the `Findings` tab, with no inline underlines on the writing
+  surface.
 * Tune each agent's prompt on backlog 63's cases, as backlog 35 tunes its
   agents, and amend [ADR 0010](../adrs/0010-pair-writing-models.md) with
   the chosen prompts. Add the prompts and cases, and extend the fake

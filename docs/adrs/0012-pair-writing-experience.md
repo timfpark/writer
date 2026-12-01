@@ -30,9 +30,8 @@ agents, surfaces, and battery policy of
 [ADR 0008](./0008-editor.md#follow-up-decisions)'s follow-up on how
 suggestions are shown and accepted, and amends ADR 0011's short-pause trigger
 so a keystroke cancels only the reviews whose text it changes. [ADR 0013](./0013-pair-writing-agent-architecture.md)
-(settled) and the
-[agent conversations ADR](../backlog/0037-agent-conversations-adr.md)
-(backlog 37) must meet its requirements. Its battery and typing targets rest
+(settled) and [ADR 0014](./0014-agent-conversations.md)
+(settled) must meet its requirements. Its battery and typing targets rest
 on ADR 0010's AC and container measurements until
 [backlog 59](../backlog/0059-battery-and-typing-check.md) measures unplugged
 drain and typing in a host browser.
@@ -322,8 +321,8 @@ Every reply and finding carries a collapsed `What it read` disclosure:
   message or the agent and trigger, never a model's account of itself.
 * The model and prompt version.
 
-Timing and token counts go to the audit record backlog 37 keeps, not to the
-disclosure.
+Timing and token counts go to the audit record
+[ADR 0014](./0014-agent-conversations.md) keeps, not to the disclosure.
 
 A thread whose document changed since its latest turn opens with `Document
 edited since this chat` and `View text then`, which opens that turn's
@@ -595,8 +594,9 @@ cheap:
 * The first question about a long document waits about 3 s per 1,000 words;
   only follow-ups are fast.
 * A document longer than about 19,000 words is never read whole in one turn.
-* Keeping what each turn read adds storage that backlog 37 must keep
-  compact, for example by storing each distinct version of a document once.
+* Keeping what each turn read adds storage that
+  [ADR 0014](./0014-agent-conversations.md) keeps compact by storing each
+  distinct version of a document once.
 * Findings wait while a reply streams, because a turn stops background
   review.
 

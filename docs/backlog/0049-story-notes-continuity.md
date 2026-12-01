@@ -36,9 +36,11 @@ provide the review plumbing and the way findings appear.
 `AgentCoordinator`'s chapter-settled job queue, deterministic code-side
 merging in Rust over per-chapter slices, entity-aware sibling chapter
 rechecks, cross-document continuity deduplication, and
-`GET /api/v1/pair-writer/events` updates, while the
-[conversations ADR](./0037-agent-conversations-adr.md) decides how living
-artifacts are stored.
+`GET /api/v1/pair-writer/events` updates, while
+[ADR 0014](../adrs/0014-agent-conversations.md) defines how book-scoped
+per-chapter living-artifact slices, writer overlays, suppressions, and
+staleness are persisted behind `AgentStore` and exposed under
+`/api/v1/artifacts`.
 
 ## Scope
 
@@ -50,14 +52,24 @@ artifacts are stored.
   running only on documents that pass ADR 0013's document-shape quietness
   gate.
 * Extract per-chapter story notes and timeline slices on chapter settle with
-  Ollama `format` JSON Schema enforcement, citing verbatim quotes and
-  updating only changed chapters, and fold per-chapter slices across the
+  Ollama `format` JSON Schema enforcement, each citing verbatim passages
+  (`documentId`, passage `contentHash`, `quote`) and updating only chapters
+  whose chapter revision changed, and fold per-chapter slices across the
   active book subtree with ADR 0013's deterministic code-side merge in Rust
   (canonicalizing names while preserving conflicting entries verbatim with
   `Conflict` provenance, applying `Edited by you` overrides, and suppressing
-  deleted entries until their source passage hash changes).
-* Store story notes and the timeline as ADR 0013 and the conversations ADR
-  decide, expose them through the API under
+  deleted entries until their citing passage hashes change).
+* Persist per-chapter `ArtifactSlice`s, `ArtifactOverride`s (`Edited by
+  you`), and `ArtifactSuppression`s (keyed to citing passage hashes and
+  verbatim quotes so unrelated chapter edits do not lift suppressions) in
+  `AgentStore` with opaque SHA-256 `entryId`s as ADR 0013 and ADR 0014
+  decide, wire `WorkspaceStore::place` and external-move reconciliation to
+  `AgentStore::on_items_moved` (covering book-root changes and folder merges
+  in `agent_conformance_tests!`), mark entries `stale` only when a cited
+  passage changes, expose `GET /api/v1/artifacts`,
+  `PUT /api/v1/artifacts/{entryId}/override`,
+  `DELETE /api/v1/artifacts/{entryId}/override` (`204`), and
+  `DELETE /api/v1/artifacts/{entryId}` (`204`) under
   [ADR 0004](../adrs/0004-api-conventions.md), and push chapter-settled
   finding and living-artifact refreshes over
   `GET /api/v1/pair-writer/events` backed by REST `GET` snapshots.

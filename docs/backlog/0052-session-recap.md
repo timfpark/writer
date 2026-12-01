@@ -46,9 +46,14 @@ workspace comes with [backlog 54](./0054-agent-settings-tree.md).
 
 ## Scope
 
-* Record lightweight session-change metadata per file, directory tree at any
-  depth, and workspace, as ADR 0011 and the conversations ADR decide, without
-  storing more text than the workspace already holds.
+* Record lightweight zero-prose `SessionChangeRecord` metadata and bottom-up
+  `PreparedRecap` records per file, directory tree at any depth, and
+  workspace in `AgentStore` as ADR 0011 and
+  [ADR 0014](../adrs/0014-agent-conversations.md) decide, exposed via
+  `GET /api/v1/workspace/recap`, `GET /api/v1/folders/{folderId}/recap`,
+  `GET /api/v1/documents/{documentId}/recap`, and
+  `PUT /api/v1/documents/{documentId}/recap-dismissal`, without storing more
+  text than the workspace already holds.
 * Prepare file recaps in the background on idle or clean shutdown (within
   `writer-server`'s shutdown drain budget, without delaying exit), rolling up
   activity bottom-up through every ancestor directory to the workspace root

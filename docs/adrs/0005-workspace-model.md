@@ -53,6 +53,22 @@ string in the API so adding languages stays non-breaking, returned on
 `createDocument`, and changed with `PUT /api/v1/documents/{documentId}/language`
 without altering Markdown or `revision`.
 
+Amended on 2026-11-30 by [ADR 0014](./0014-agent-conversations.md), which
+defines how workspace moves and permanent deletion interact with stored
+pair-writer data: moving documents or folders across book roots via
+`WorkspaceStore::place` re-scopes living-artifact slices and migrates or
+partitions writer overrides, suppressions, and open-thread states via
+`AgentStore::on_items_moved`; deleting a document or folder marks its chat
+threads `documentDeleted = true` and preserves those threads and their
+referenced content-addressed text snapshots under `All chats` until the
+writer deletes them, while clearing document-owned active findings,
+dismissals, reviewed-passage hashes, per-chapter living-artifact slices,
+reader reactions, and file recaps (and book-scoped living artifacts when a
+top-level book folder is deleted). Workspace commits in
+[backlog 27](../backlog/0027-change-control-adr.md) version only the
+manuscript working state and exclude agent state, and reuse ADR 0014's opaque
+cursor pagination.
+
 ## Decision summary
 
 * Model the workspace as one tree of folders and documents. Folders nest up

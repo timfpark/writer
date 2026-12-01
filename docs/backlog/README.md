@@ -36,8 +36,7 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 
 | #  | Work item                                                                                     | Subsystems                       | Outcome                                                                                      | Prerequisite       |
 |----|-----------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|--------------------|
-| 37 | [Record the agent conversations ADR](./0037-agent-conversations-adr.md)                       | `service`, `webapp`              | An accepted ADR fixes how conversations and living artifacts are stored and audited.         | None               |
-| 12 | [Keep the pair writer's conversations in the service](./0012-first-pair-writing-agent.md)     | `service`, `webapp`, `evals`     | The service keeps threads, what each turn read, and audit records, and evals run through it. | 37                 |
+| 12 | [Keep the pair writer's conversations in the service](./0012-first-pair-writing-agent.md)     | `service`, `webapp`, `evals`     | The service keeps threads, what each turn read, and audit records, and evals run through it. | None               |
 | 34 | [Keep chat threads across sessions in the assistant pane](./0034-assistant-pane-agent.md)     | `service`, `webapp`              | Chat threads, and what each turn read, survive reloads and restarts.                         | 12                 |
 | 57 | [Choose the model for each mode in settings](./0057-model-settings.md)                        | `service`, `webapp`              | Writers switch the model behind each mode at run time from the models Ollama has pulled.     | 12                 |
 | 44 | [Record the cloud model proxy ADR](./0044-cloud-model-proxy-adr.md)                           | `repository`, `evals`, `service` | An accepted ADR picks a local proxy to Azure AI Foundry with keyless auth and spending caps. | None               |
@@ -149,9 +148,12 @@ providers on Tokio, GPU preemption, three-tier chaining, structural
 quietness gates, dual-layer passage anchors, SSE findings and event streams,
 `pmset`/sysfs OS power reporting, compile-time embedded prompts with an
 optional `WRITER_PROMPTS_DIR` override, and service-level evaluation through
-`evals/`. Item 37 decides how
-conversations, what each turn read, and living artifacts are stored and
-audited.
+`evals/`. [ADR 0014](../adrs/0014-agent-conversations.md) (item 37) defines
+the object-safe async `AgentStore` trait and conformance suite in
+`writer-storage`, content-addressed SHA-256 text snapshots, plain atomic
+`.writer/agent/` files and matching SQL tables, opaque cursor pagination,
+bounded revived-thread diffs, separate `WhatItRead` and `AuditRecord`
+schemas, copy/commit boundaries, export, and zero-prose privacy.
 Item 12 keeps conversations in the service as those decisions require, and
 item 34 restores chat threads across sessions. Item 57 lets writers switch
 the model behind each mode.

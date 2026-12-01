@@ -34,8 +34,11 @@ models follow them. Background review from
 
 ## Scope
 
-* Store the writer's rules as the background agents ADR decides, and expose
-  them through the API under [ADR 0004](../adrs/0004-api-conventions.md).
+* Store `WriterRule` records in `AgentStore` as ADR 0011 and
+  [ADR 0014](../adrs/0014-agent-conversations.md) decide, and expose
+  `GET /api/v1/rules`, `POST /api/v1/rules`, `PUT /api/v1/rules/{ruleId}`,
+  and `DELETE /api/v1/rules/{ruleId}` under
+  [ADR 0004](../adrs/0004-api-conventions.md).
 * Add a keyboard-operable, accessible place to write, edit, and remove
   rules.
 * Check text against the rules on the ADR's trigger, and raise findings that

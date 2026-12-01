@@ -189,6 +189,12 @@ Consult these when changing architecture, dependencies, or conventions:
   dual-layer passage anchors, SSE findings and event streams, `pmset`/sysfs
   power state, embedded prompts with `WRITER_PROMPTS_DIR`, and `ServiceRuntime`
   evals
+* [ADR 0014](../docs/adrs/0014-agent-conversations.md): `AgentStore` trait
+  and conformance suite, content-addressed SHA-256 text snapshots, plain
+  atomic `.writer/agent/` storage and SQL migrations, opaque cursor
+  pagination, bounded revived-thread diffs, separate `WhatItRead` and
+  `AuditRecord` schemas, copy/commit boundaries, export, and zero-prose
+  privacy
 
 ## Commands
 
