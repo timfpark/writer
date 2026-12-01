@@ -36,13 +36,12 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 
 | #  | Work item                                                                                     | Subsystems                       | Outcome                                                                                      | Prerequisite       |
 |----|-----------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|--------------------|
-| 12 | [Keep the pair writer's conversations in the service](./0012-first-pair-writing-agent.md)     | `service`, `webapp`, `evals`     | The service keeps threads, what each turn read, and audit records, and evals run through it. | None               |
-| 34 | [Keep chat threads across sessions in the assistant pane](./0034-assistant-pane-agent.md)     | `service`, `webapp`              | Chat threads, and what each turn read, survive reloads and restarts.                         | 12                 |
-| 57 | [Choose the model for each mode in settings](./0057-model-settings.md)                        | `service`, `webapp`              | Writers switch the model behind each mode at run time from the models Ollama has pulled.     | 12                 |
+| 34 | [Keep chat threads across sessions in the assistant pane](./0034-assistant-pane-agent.md)     | `service`, `webapp`              | Chat threads, and what each turn read, survive reloads and restarts.                         | None               |
+| 57 | [Choose the model for each mode in settings](./0057-model-settings.md)                        | `service`, `webapp`              | Writers switch the model behind each mode at run time from the models Ollama has pulled.     | None               |
 | 44 | [Record the cloud model proxy ADR](./0044-cloud-model-proxy-adr.md)                           | `repository`, `evals`, `service` | An accepted ADR picks a local proxy to Azure AI Foundry with keyless auth and spending caps. | None               |
 | 45 | [Run the cloud model proxy with a first set of Foundry models](./0045-cloud-model-proxy.md)   | `repository`, `evals`            | The proxy runs with cheap and frontier Foundry models, and the harness calls it.             | 44                 |
 | 48 | [Measure the first background agents](./0048-background-agent-evals.md)                       | `evals`                          | The five pause-triggered agents are measured on local models with a first prompt.            | None               |
-| 35 | [Review documents in the background in the service](./0035-service-background-review.md)      | `service`, `webapp`, `evals`     | The service returns the first background agents' findings, with tuned prompts.               | 12, 48             |
+| 35 | [Review documents in the background in the service](./0035-service-background-review.md)      | `service`, `webapp`, `evals`     | The service returns the first background agents' findings, with tuned prompts.               | 48                 |
 | 36 | [Show background findings in the webapp](./0036-background-findings-view.md)                  | `service`, `webapp`              | Real findings replace scripted ones, restore when a document reopens, and stay dismissed.    | 34, 35             |
 | 59 | [Measure battery drain and host typing during review](./0059-battery-and-typing-check.md)     | `evals`, `webapp`                | ADR 0010 records unplugged battery drain and host-browser typing during review.              | None               |
 | 64 | [Isolate worktree dev container Git and builds](./0064-worktree-devcontainer-isolation.md)    | `repository`                     | Git works in worktree containers and container artifacts stay isolated from host mounts.     | None               |
@@ -154,9 +153,14 @@ the object-safe async `AgentStore` trait and conformance suite in
 `.writer/agent/` files and matching SQL tables, opaque cursor pagination,
 bounded revived-thread diffs, separate `WhatItRead` and `AuditRecord`
 schemas, copy/commit boundaries, export, and zero-prose privacy.
-Item 12 keeps conversations in the service as those decisions require, and
-item 34 restores chat threads across sessions. Item 57 lets writers switch
-the model behind each mode.
+Item 12 then evolved `writer-agent` into `ModelProvider`, `AgentCoordinator`,
+and `PromptRegistry` (with the 2,000-word over-limit reading reserve, bounded
+500-word revived-thread diff, and `WRITER_PROMPTS_DIR`), added `AgentStore`
+and `agent_conformance_tests!` on `.writer/agent/` with document-deletion
+coordination, exposed ADR 0014's `threads` and `snapshots` API resources, and
+added `ServiceRuntime` and passage cases in `evals/`. Item 34 restores chat
+threads across sessions in the webapp, and item 57 lets writers switch the
+model behind each mode.
 
 Cloud models are hosted in Azure AI Foundry and reached only through a
 local proxy that holds the credentials and caps spending: item 44 chooses

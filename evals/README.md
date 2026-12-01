@@ -27,9 +27,12 @@ the first measurements with it. Nothing here ships to writers, and
   no `sudo`. Other systems record them as unavailable.
 
 The harness reads Ollama's address from `OLLAMA_HOST`, as Ollama does, and
-defaults to `http://127.0.0.1:11434`. Keep Ollama bound to loopback, its
-default. From the development container, which has no access to the Mac's
-GPU, reach the host's Ollama through Docker Desktop:
+defaults to `http://127.0.0.1:11434`, and reads the Writer service address
+for `ServiceRuntime` configurations (such as `service-gemma4-31b-mlx`) from
+`WRITER_SERVICE_URL` (default `http://127.0.0.1:8888`, or `--service-url`).
+Keep Ollama bound to loopback, its default. From the development container,
+which has no access to the Mac's GPU, reach the host's Ollama through Docker
+Desktop:
 
 ```bash
 export OLLAMA_HOST=http://host.docker.internal:11434

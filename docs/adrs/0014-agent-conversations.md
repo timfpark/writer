@@ -1042,7 +1042,7 @@ also document `400`, `413`, `415`, and `422`.
     `AgentCoordinator` (ADR 0013).
 * Provisional endpoint retirement:
   * Backlog 60's `POST /api/v1/pair-writer/replies` remains active through
-    [backlog 12](../backlog/0012-first-pair-writing-agent.md) and is removed
+    backlog 12 and is removed
     in [backlog 34](../backlog/0034-assistant-pane-agent.md) once the webapp
     moves onto `threads`.
   * Backlog 62's `POST /api/v1/pair-writer/reviews` remains active through

@@ -8,12 +8,10 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::reading::{AssembledReading, assemble_reading, strip_markdown_inline};
+use crate::coordinator::{ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent};
+use crate::reading::{AssembledReading, strip_markdown_inline};
 use crate::review::{ReviewRequest, ReviewResponse, scripted_review};
-use crate::{
-    AgentFuture, ChatProvider, ChatTurnRequest, PairWriterIssue, PairWriterStatus, ReplyDone,
-    ReplyError, ReplyErrorKind, ReplyEvent, ReplyStream,
-};
+use crate::{AgentFuture, PairWriterIssue, PairWriterStatus, ReplyError, ReplyErrorKind};
 
 /// Default model name reported in `What it read` by the scripted provider.
 pub const DEFAULT_SCRIPTED_MODEL: &str = "scripted-pair-writer";
@@ -120,7 +118,7 @@ impl Drop for GenerationGuard {
     }
 }
 
-impl ChatProvider for ScriptedProvider {
+impl ModelProvider for ScriptedProvider {
     fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
         let config = self.config.clone();
         Box::pin(async move {
@@ -146,7 +144,21 @@ impl ChatProvider for ScriptedProvider {
         })
     }
 
-    fn reply(&self, request: ChatTurnRequest) -> AgentFuture<'_, Result<ReplyStream, ReplyError>> {
+    fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
+        let config = self.config.clone();
+        Box::pin(async move {
+            if config.mode == ScriptedMode::MissingModel {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![config.model])
+            }
+        })
+    }
+
+    fn stream_chat(
+        &self,
+        request: ModelChatRequest,
+    ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
         let config = self.config.clone();
         #[cfg(test)]
         let active_generations = std::sync::Arc::clone(&self.active_generations);
@@ -158,21 +170,23 @@ impl ChatProvider for ScriptedProvider {
                 });
             }
 
-            let reading = assemble_reading(&request);
-            let is_followup = !reading.history.is_empty();
-            let first_wait = config.first_token_wait(reading.total_words, is_followup);
-            let interval = config.token_interval();
-            let reply_text = compose_scripted_reply(&request.message, &reading);
-            let tokens = tokenize_for_stream(&reply_text);
-            let done = ReplyDone {
-                model: config.model.clone(),
-                prompt_version: None,
-                sources: reading.sources,
-                total_words: u32::try_from(reading.total_words).unwrap_or(u32::MAX),
-                dropped_history_turns: u32::try_from(reading.dropped_history_turns)
-                    .unwrap_or(u32::MAX),
-                metrics: None,
+            let (total_words, is_followup, reply_text) = match request.scripted_hint {
+                Some(hint) => {
+                    let is_followup = !hint.reading.history.is_empty();
+                    let reply_text = compose_scripted_reply(&hint.message, &hint.reading);
+                    (hint.reading.total_words, is_followup, reply_text)
+                }
+                None => (
+                    0,
+                    request.messages.len() > 2,
+                    "1. Consider tightening the opening beat to one concrete sensory detail."
+                        .to_owned(),
+                ),
             };
+            let first_wait = config.first_token_wait(total_words, is_followup);
+            let interval = config.token_interval();
+            let tokens = tokenize_for_stream(&reply_text);
+            let model = config.model.clone();
             let fail_mid_stream = config.mode == ScriptedMode::FailMidStream;
 
             let (tx, rx) = mpsc::channel(16);
@@ -195,7 +209,7 @@ impl ChatProvider for ScriptedProvider {
                 };
 
                 for (index, token) in tokens.into_iter().enumerate() {
-                    if tx.send(ReplyEvent::Delta(token)).await.is_err() {
+                    if tx.send(ModelStreamEvent::Delta(token)).await.is_err() {
                         return;
                     }
                     if fail_after == Some(index + 1) {
@@ -203,7 +217,7 @@ impl ChatProvider for ScriptedProvider {
                             return;
                         }
                         let _ = tx
-                            .send(ReplyEvent::Error(ReplyError {
+                            .send(ModelStreamEvent::Error(ReplyError {
                                 kind: ReplyErrorKind::UpstreamFailed,
                                 detail:
                                     "The pair writer stopped responding before the reply finished."
@@ -217,10 +231,15 @@ impl ChatProvider for ScriptedProvider {
                     }
                 }
 
-                let _ = tx.send(ReplyEvent::Done(done)).await;
+                let _ = tx
+                    .send(ModelStreamEvent::Done {
+                        model,
+                        metrics: None,
+                    })
+                    .await;
             });
 
-            Ok(ReplyStream::from_receiver(rx))
+            Ok(ModelReplyStream::from_receiver(rx))
         })
     }
 
@@ -260,9 +279,13 @@ impl ChatProvider for ScriptedProvider {
             Ok(scripted_review(&request, &config.model))
         })
     }
+
+    fn uses_prompt_template(&self) -> bool {
+        false
+    }
 }
 
-async fn sleep_or_closed(tx: &mpsc::Sender<ReplyEvent>, delay: Duration) -> bool {
+async fn sleep_or_closed(tx: &mpsc::Sender<ModelStreamEvent>, delay: Duration) -> bool {
     if delay.is_zero() {
         return !tx.is_closed();
     }
@@ -532,8 +555,13 @@ pub fn compose_scripted_reply(message: &str, reading: &AssembledReading) -> Stri
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
-    use crate::{DocumentInput, HistoryMessage, HistoryRole};
+    use crate::{
+        AgentCoordinator, ChatTurnRequest, DocumentInput, HistoryMessage, HistoryRole,
+        PromptRegistry, ReplyEvent,
+    };
 
     fn fast_config(mode: ScriptedMode) -> ScriptedConfig {
         ScriptedConfig {
@@ -545,6 +573,10 @@ mod tests {
             mode,
             model: DEFAULT_SCRIPTED_MODEL.to_owned(),
         }
+    }
+
+    fn coordinator(provider: ScriptedProvider) -> AgentCoordinator {
+        AgentCoordinator::new(Arc::new(provider), PromptRegistry::embedded())
     }
 
     fn sample_request() -> ChatTurnRequest {
@@ -559,17 +591,19 @@ mod tests {
             },
             selection: None,
             finding: None,
+            artifacts: vec![],
             context_documents: vec![],
             history: vec![],
+            revival_diff: None,
         }
     }
 
     #[tokio::test]
     async fn streams_deterministic_advice_quoting_the_document() {
-        let provider = ScriptedProvider::new(fast_config(ScriptedMode::Ready));
-        assert!(provider.status().await.ready);
+        let coord = coordinator(ScriptedProvider::new(fast_config(ScriptedMode::Ready)));
+        assert!(coord.status().await.ready);
 
-        let mut stream = provider.reply(sample_request()).await.unwrap();
+        let mut stream = coord.provisional_reply(sample_request()).await.unwrap();
         let mut text = String::new();
         let mut done = None;
         while let Some(event) = stream.recv().await {
@@ -600,19 +634,27 @@ mod tests {
 
     #[tokio::test]
     async fn missing_model_mode_reports_not_ready_and_rejects_reply() {
-        let provider = ScriptedProvider::new(fast_config(ScriptedMode::MissingModel));
-        let status = provider.status().await;
+        let coord = coordinator(ScriptedProvider::new(fast_config(
+            ScriptedMode::MissingModel,
+        )));
+        let status = coord.status().await;
         assert!(!status.ready);
         assert_eq!(status.issue, Some(PairWriterIssue::ModelMissing));
 
-        let err = provider.reply(sample_request()).await.err().unwrap();
+        let err = coord
+            .provisional_reply(sample_request())
+            .await
+            .err()
+            .unwrap();
         assert_eq!(err.kind, ReplyErrorKind::Unavailable);
     }
 
     #[tokio::test]
     async fn fail_mid_stream_emits_deltas_then_error() {
-        let provider = ScriptedProvider::new(fast_config(ScriptedMode::FailMidStream));
-        let mut stream = provider.reply(sample_request()).await.unwrap();
+        let coord = coordinator(ScriptedProvider::new(fast_config(
+            ScriptedMode::FailMidStream,
+        )));
+        let mut stream = coord.provisional_reply(sample_request()).await.unwrap();
         let mut deltas = 0usize;
         let mut error = None;
         while let Some(event) = stream.recv().await {
@@ -647,13 +689,15 @@ mod tests {
             first_token_delay: Duration::from_secs(60),
             ..ScriptedConfig::default()
         });
-        let stream = provider.reply(sample_request()).await.unwrap();
-        assert_eq!(provider.active_generations(), 1);
+        let provider_handle = provider.clone();
+        let coord = coordinator(provider);
+        let stream = coord.provisional_reply(sample_request()).await.unwrap();
+        assert_eq!(provider_handle.active_generations(), 1);
         // Dropping the stream closes the channel and wakes the sleeper without
         // waiting 60 seconds.
         drop(stream);
         tokio::time::timeout(Duration::from_millis(500), async {
-            while provider.active_generations() > 0 {
+            while provider_handle.active_generations() > 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -667,15 +711,17 @@ mod tests {
             tokens_per_second: 1,
             ..ScriptedConfig::default()
         });
-        let mut mid_stream = mid_provider.reply(sample_request()).await.unwrap();
+        let mid_handle = mid_provider.clone();
+        let mid_coord = coordinator(mid_provider);
+        let mut mid_stream = mid_coord.provisional_reply(sample_request()).await.unwrap();
         assert!(matches!(
             mid_stream.recv().await,
             Some(ReplyEvent::Delta(_))
         ));
-        assert_eq!(mid_provider.active_generations(), 1);
+        assert_eq!(mid_handle.active_generations(), 1);
         drop(mid_stream);
         tokio::time::timeout(Duration::from_millis(500), async {
-            while mid_provider.active_generations() > 0 {
+            while mid_handle.active_generations() > 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -685,14 +731,14 @@ mod tests {
 
     #[tokio::test]
     async fn followup_turn_uses_history_and_selection() {
-        let provider = ScriptedProvider::new(fast_config(ScriptedMode::Ready));
+        let coord = coordinator(ScriptedProvider::new(fast_config(ScriptedMode::Ready)));
         let mut req = sample_request();
         req.selection = Some("Cold rain ticked against the glass".to_owned());
         req.history = vec![HistoryMessage {
             role: HistoryRole::Writer,
             text: "Earlier question".to_owned(),
         }];
-        let mut stream = provider.reply(req).await.unwrap();
+        let mut stream = coord.provisional_reply(req).await.unwrap();
         let mut text = String::new();
         while let Some(event) = stream.recv().await {
             if let ReplyEvent::Delta(chunk) = event {

@@ -221,6 +221,7 @@ pub fn scripted_review(request: &ReviewRequest, model: &str) -> ReviewResponse {
                 document_id: Some(request.document_id.clone()),
                 title: Some(request.title.clone()),
                 scope: None,
+                artifact_kind: None,
                 word_count: u32::try_from(passage_words).unwrap_or(u32::MAX),
                 label: source_label,
             }];

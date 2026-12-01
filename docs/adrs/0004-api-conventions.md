@@ -79,7 +79,7 @@ without rewriting it. It leaves versioning and naming below `/api/` to this
 decision, and names the prefix, chosen before these conventions, as a risk.
 
 No route exists yet. Backlog 6, the service foundation, creates
-the health endpoint, and [backlog 12](../backlog/0012-first-pair-writing-agent.md)
+the health endpoint, and backlog 12
 adds the first endpoint with real request, response, and error bodies, possibly
 streamed. Whatever those two routes do becomes precedent, so the conventions
 come first.

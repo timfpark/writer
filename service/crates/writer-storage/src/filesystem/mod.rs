@@ -1,6 +1,9 @@
-//! The filesystem backend of ADR 0006: the workspace as directories and `.md`
-//! files under `<data>/workspace/`, with one index in `.writer/`.
+//! The filesystem backend of ADR 0006 and ADR 0014: the workspace as
+//! directories and `.md` files under `<data>/workspace/`, with workspace
+//! metadata in `.writer/` and agent conversations/snapshots in
+//! `.writer/agent/`.
 
+mod agent;
 mod disk;
 #[cfg(test)]
 mod faults;
@@ -19,14 +22,17 @@ use std::sync::Arc;
 
 use tokio::sync::{RwLock, Semaphore};
 use writer_domain::{
-    Document, DocumentContent, Item, ItemId, ItemKind, Language, Markdown, NewItem, Placement,
-    Revision, Title, WorkspaceItem,
+    AgentStateDump, CreatedThread, Document, DocumentContent, Item, ItemId, ItemKind, Language,
+    Markdown, NewItem, NewThread, NewTurn, Page, PageQuery, Placement, Revision, SnapshotId,
+    TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit,
+    TurnCompletion, WorkspaceItem,
 };
 
+use self::agent::{AgentState, open_agent};
 use self::disk::Disk;
 use self::index::LoadError;
-use self::state::{Lookup, State};
-use crate::{Cause, Created, Operation, StoreError, StoreFuture, WorkspaceStore};
+use self::state::{DeletedItems, Lookup, State};
+use crate::{AgentStore, Cause, Created, Operation, StoreError, StoreFuture, WorkspaceStore};
 
 /// Blocking tasks the backend runs at once.
 const PERMITS: usize = 4;
@@ -36,6 +42,7 @@ const PERMITS: usize = 4;
 #[derive(Clone)]
 pub struct FilesystemStore {
     state: Arc<RwLock<State>>,
+    agent: Arc<RwLock<AgentState>>,
     permits: Arc<Semaphore>,
     data: Arc<PathBuf>,
 }
@@ -98,11 +105,12 @@ impl FilesystemStore {
 
     async fn open_disk(disk: Disk) -> Result<Self, OpenError> {
         let data = disk.data.clone();
-        let state = tokio::task::spawn_blocking(move || open_blocking(disk))
+        let (state, agent) = tokio::task::spawn_blocking(move || open_blocking(disk))
             .await
             .map_err(|_| OpenError::Task)??;
         Ok(Self {
             state: Arc::new(RwLock::new(state)),
+            agent: Arc::new(RwLock::new(agent)),
             permits: Arc::new(Semaphore::new(PERMITS)),
             data: Arc::new(data),
         })
@@ -123,9 +131,11 @@ impl FilesystemStore {
         &self.data
     }
 
-    /// Runs `f` under the exclusive lock in one blocking task that owns the
-    /// guard and a permit, so a dropped request cannot release the lock while
-    /// its I/O runs.
+    /// Runs `f` under the exclusive workspace lock in one blocking task that
+    /// owns the guard and a permit, so a dropped request cannot release the
+    /// lock while its I/O runs. If workspace deletion or reconciliation
+    /// removed documents, notifies `.writer/agent/` while still holding the
+    /// workspace lock (`state -> agent` lock order).
     async fn exclusive<R: Send + 'static>(
         &self,
         operation: Operation,
@@ -134,12 +144,36 @@ impl FilesystemStore {
     ) -> Result<R, StoreError> {
         let mut guard = self.state.clone().write_owned().await;
         let permit = self.permits.clone().acquire_owned().await;
-        tokio::task::spawn_blocking(move || {
+        let (result, deleted, guard) = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            f(&mut guard)
+            let result = f(&mut guard);
+            let deleted = guard.take_deleted();
+            (result, deleted, guard)
         })
         .await
-        .unwrap_or_else(|_| Err(StoreError::internal(operation, id, Cause::Task)))
+        .map_err(|_| StoreError::internal(operation, id.map(ItemId::as_str), Cause::Task))?;
+
+        if !deleted.is_empty() {
+            let mut agent_guard = self.agent.clone().write_owned().await;
+            let permit = self.permits.clone().acquire_owned().await;
+            let hook_result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                agent_guard.on_documents_deleted(&deleted.documents, &deleted.book_roots)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                Err(StoreError::internal(
+                    Operation::OnDocumentsDeleted,
+                    None,
+                    Cause::Task,
+                ))
+            });
+            if let Err(error) = hook_result {
+                tracing::warn!(%error, "failed to propagate document deletion to agent store");
+            }
+        }
+        drop(guard);
+        result
     }
 
     async fn shared<R: Send + 'static>(
@@ -155,7 +189,39 @@ impl FilesystemStore {
             f(&guard)
         })
         .await
-        .map_err(|_| StoreError::internal(operation, id, Cause::Task))
+        .map_err(|_| StoreError::internal(operation, id.map(ItemId::as_str), Cause::Task))
+    }
+
+    async fn agent_exclusive<R: Send + 'static>(
+        &self,
+        operation: Operation,
+        id: Option<&str>,
+        f: impl FnOnce(&mut AgentState) -> Result<R, StoreError> + Send + 'static,
+    ) -> Result<R, StoreError> {
+        let mut guard = self.agent.clone().write_owned().await;
+        let permit = self.permits.clone().acquire_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            f(&mut guard)
+        })
+        .await
+        .unwrap_or_else(|_| Err(StoreError::internal(operation, id, Cause::Task)))
+    }
+
+    async fn agent_shared<R: Send + 'static>(
+        &self,
+        operation: Operation,
+        id: Option<&str>,
+        f: impl FnOnce(&AgentState) -> Result<R, StoreError> + Send + 'static,
+    ) -> Result<R, StoreError> {
+        let guard = self.agent.clone().read_owned().await;
+        let permit = self.permits.clone().acquire_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            f(&guard)
+        })
+        .await
+        .unwrap_or_else(|_| Err(StoreError::internal(operation, id, Cause::Task)))
     }
 
     /// Answers a read under the shared lock, or, when the indexed entry is
@@ -187,7 +253,7 @@ impl FilesystemStore {
     }
 }
 
-fn open_blocking(disk: Disk) -> Result<State, OpenError> {
+fn open_blocking(disk: Disk) -> Result<(State, AgentState), OpenError> {
     let failed = |path: &Path| {
         let path = path.to_owned();
         move |error: io::Error| OpenError::Io {
@@ -230,10 +296,12 @@ fn open_blocking(disk: Disk) -> Result<State, OpenError> {
     disk::empty_dir(&disk.tmp).map_err(failed(&disk.data))?;
     disk::empty_dir(&disk.trash).map_err(failed(&disk.data))?;
 
+    let agent_disk = disk.clone();
     let mut state = State {
         disk,
         index,
         pending: None,
+        deleted: DeletedItems::default(),
         _lock: lock,
     };
     let data = state.disk.data.clone();
@@ -246,7 +314,12 @@ fn open_blocking(disk: Disk) -> Result<State, OpenError> {
     if dirty {
         index::save(&state.disk, &state.index, None).map_err(failed(&data))?;
     }
-    Ok(state)
+    let mut agent = open_agent(agent_disk)?;
+    let deleted = state.take_deleted();
+    if !deleted.is_empty() {
+        let _ = agent.on_documents_deleted(&deleted.documents, &deleted.book_roots);
+    }
+    Ok((state, agent))
 }
 
 impl WorkspaceStore for FilesystemStore {
@@ -327,6 +400,150 @@ impl WorkspaceStore for FilesystemStore {
             let owned = id.clone();
             self.exclusive(Operation::Delete, Some(&id), move |state| {
                 state.delete(&owned, kind)
+            })
+            .await
+        })
+    }
+}
+
+impl AgentStore for FilesystemStore {
+    fn put_snapshot(&self, content: Markdown) -> StoreFuture<'_, TextSnapshot> {
+        Box::pin(async move {
+            self.agent_exclusive(Operation::PutSnapshot, None, move |agent| {
+                agent.put_snapshot(content)
+            })
+            .await
+        })
+    }
+
+    fn get_snapshot(&self, id: &SnapshotId) -> StoreFuture<'_, TextSnapshot> {
+        let owned = id.clone();
+        Box::pin(async move {
+            let id_str = owned.as_str().to_owned();
+            self.agent_shared(Operation::GetSnapshot, Some(&id_str), move |agent| {
+                agent.get_snapshot(&owned)
+            })
+            .await
+        })
+    }
+
+    fn list_threads(&self, query: ThreadListQuery) -> StoreFuture<'_, Page<ThreadSummary>> {
+        Box::pin(async move {
+            self.agent_shared(Operation::ListThreads, None, move |agent| {
+                agent.list_threads(query)
+            })
+            .await
+        })
+    }
+
+    fn create_thread(&self, thread: NewThread) -> StoreFuture<'_, CreatedThread> {
+        Box::pin(async move {
+            let id_str = thread.id.as_str().to_owned();
+            self.agent_exclusive(Operation::CreateThread, Some(&id_str), move |agent| {
+                agent.create_thread(thread)
+            })
+            .await
+        })
+    }
+
+    fn get_thread(&self, id: ThreadId) -> StoreFuture<'_, Thread> {
+        Box::pin(async move {
+            let id_str = id.as_str().to_owned();
+            self.agent_shared(Operation::GetThread, Some(&id_str), move |agent| {
+                agent.get_thread(&id)
+            })
+            .await
+        })
+    }
+
+    fn list_turns(&self, id: ThreadId, page: PageQuery) -> StoreFuture<'_, Page<Turn>> {
+        Box::pin(async move {
+            let id_str = id.as_str().to_owned();
+            self.agent_shared(Operation::ListTurns, Some(&id_str), move |agent| {
+                agent.list_turns(&id, page)
+            })
+            .await
+        })
+    }
+
+    fn begin_turn(&self, turn: NewTurn) -> StoreFuture<'_, Turn> {
+        Box::pin(async move {
+            let id_str = turn.thread_id.as_str().to_owned();
+            self.agent_exclusive(Operation::BeginTurn, Some(&id_str), move |agent| {
+                agent.begin_turn(turn)
+            })
+            .await
+        })
+    }
+
+    fn finish_turn(&self, update: TurnCompletion) -> StoreFuture<'_, Turn> {
+        Box::pin(async move {
+            let id_str = update.thread_id.as_str().to_owned();
+            self.agent_exclusive(Operation::FinishTurn, Some(&id_str), move |agent| {
+                agent.finish_turn(update)
+            })
+            .await
+        })
+    }
+
+    fn mark_thread_read(&self, id: ThreadId, read: bool) -> StoreFuture<'_, Thread> {
+        Box::pin(async move {
+            let id_str = id.as_str().to_owned();
+            self.agent_exclusive(Operation::MarkThreadRead, Some(&id_str), move |agent| {
+                agent.mark_thread_read(&id, read)
+            })
+            .await
+        })
+    }
+
+    fn thread_audit(&self, id: ThreadId) -> StoreFuture<'_, Vec<TurnAudit>> {
+        Box::pin(async move {
+            let id_str = id.as_str().to_owned();
+            self.agent_shared(Operation::ThreadAudit, Some(&id_str), move |agent| {
+                agent.thread_audit(&id)
+            })
+            .await
+        })
+    }
+
+    fn delete_thread(&self, id: ThreadId) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            let id_str = id.as_str().to_owned();
+            self.agent_exclusive(Operation::DeleteThread, Some(&id_str), move |agent| {
+                agent.delete_thread(&id)
+            })
+            .await
+        })
+    }
+
+    fn on_documents_deleted(
+        &self,
+        document_ids: &[ItemId],
+        deleted_book_roots: &[ItemId],
+    ) -> StoreFuture<'_, ()> {
+        let docs = document_ids.to_vec();
+        let roots = deleted_book_roots.to_vec();
+        Box::pin(async move {
+            self.agent_exclusive(Operation::OnDocumentsDeleted, None, move |agent| {
+                agent.on_documents_deleted(&docs, &roots)
+            })
+            .await
+        })
+    }
+
+    fn export_agent_state(&self) -> StoreFuture<'_, AgentStateDump> {
+        Box::pin(async move {
+            self.agent_shared(Operation::ExportAgentState, None, |agent| {
+                agent.export_agent_state()
+            })
+            .await
+        })
+    }
+
+    fn import_agent_state(&self, dump: AgentStateDump) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            self.agent_exclusive(Operation::ImportAgentState, None, move |agent| {
+                agent.import_agent_state(dump)
             })
             .await
         })

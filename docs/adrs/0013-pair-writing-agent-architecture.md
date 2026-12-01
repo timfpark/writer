@@ -746,7 +746,7 @@ what this architecture produces and consumes:
 ### Evaluations (`evals/`) and offline testing (`tools/check`)
 
 * Service-level evaluations: `evals/` stays standard-library Python (ADR 0001).
-  [Backlog 12](../backlog/0012-first-pair-writing-agent.md) adds a
+  Backlog 12 adds a
   `ServiceRuntime` adapter in `evals/writer_evals/runtimes.py` using only
   `urllib.request` that calls a running `writer-server`'s HTTP and SSE
   endpoints (`/api/v1/...`) so conversation cases and every shipped background

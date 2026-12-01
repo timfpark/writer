@@ -17,7 +17,7 @@ use writer_domain::{
 use super::FilesystemStore;
 use super::faults::{Action, Faults};
 use crate::conformance::{Harness, id};
-use crate::{OpenError, StoreError, Unreadable, WorkspaceStore, revision_of};
+use crate::{AgentStore, OpenError, StoreError, Unreadable, WorkspaceStore, revision_of};
 
 struct Fs {
     dir: TempDir,
@@ -61,6 +61,31 @@ mod conformance {
     use super::Fs;
 
     crate::conformance_tests!(Fs);
+}
+
+mod agent_conformance {
+    use std::sync::Arc;
+
+    use super::Fs;
+    use crate::AgentStore;
+    use crate::agent_conformance::AgentHarness;
+    use crate::conformance::Harness;
+
+    impl AgentHarness for Fs {
+        async fn open() -> Self {
+            <Self as Harness>::open().await
+        }
+
+        fn agent_store(&self) -> Arc<dyn AgentStore> {
+            Arc::new(self.store.clone())
+        }
+
+        async fn reopen(self) -> Self {
+            <Self as Harness>::reopen(self).await
+        }
+    }
+
+    crate::agent_conformance_tests!(Fs);
 }
 
 fn title(text: &str) -> Title {
@@ -1044,4 +1069,219 @@ async fn outside_document_gets_default_language_and_language_change_leaves_markd
     #[cfg(unix)]
     assert_eq!(inode(&path), before_inode);
     assert_eq!(index_json(&root)["items"][0]["language"], "es");
+}
+
+#[tokio::test]
+async fn startup_recovers_orphaned_streaming_turns_and_rebuilds_indexes() {
+    use writer_domain::{
+        AuditErrorCode, AuditOutcome, NewThread, NewTurn, PageQuery, ReadSource, ReadSourceKind,
+        ReadingScope, ThreadId, TriggerKind, TurnId, TurnInitiator, TurnStatus, WhatItRead,
+    };
+
+    let fs_store = Fs::open().await;
+    let data = fs_store.data();
+    let agent_dir = fs_store.root().join(".writer/agent");
+    let store = &fs_store.store;
+
+    let used_snap = store
+        .put_snapshot(markdown("Used draft text.\n"))
+        .await
+        .unwrap();
+    let orphan_snap = store
+        .put_snapshot(markdown("Unreferenced orphan snapshot.\n"))
+        .await
+        .unwrap();
+
+    let tid = ThreadId::parse("b0000000-0000-4000-8000-000000000001").unwrap();
+    let turn_id = TurnId::parse("c0000000-0000-4000-8000-000000000001").unwrap();
+    store
+        .create_thread(NewThread {
+            id: tid.clone(),
+            document_id: id(1),
+            document_title: title("Harbor"),
+            finding_id: None,
+            pinned_finding: None,
+            title: title("Interrupted stream"),
+        })
+        .await
+        .unwrap();
+
+    // Leave turn in `streaming` state to simulate a crash mid-generation.
+    store
+        .begin_turn(NewTurn {
+            id: turn_id.clone(),
+            thread_id: tid.clone(),
+            initiator: TurnInitiator::Writer,
+            user_message: "Tighten this.".to_owned(),
+            document_title: None,
+            document_snapshot_id: used_snap.snapshot_id.clone(),
+            draft_snapshot_id: used_snap.snapshot_id.clone(),
+            continued_against_current_draft: false,
+            selection: None,
+            added_documents: vec![],
+            what_it_read: WhatItRead {
+                sources: vec![ReadSource {
+                    kind: ReadSourceKind::Document,
+                    document_id: Some(id(1)),
+                    title: Some("Harbor".to_owned()),
+                    scope: Some(ReadingScope::Whole),
+                    snapshot_id: Some(used_snap.snapshot_id.clone()),
+                    artifact_kind: None,
+                    word_count: 3,
+                    label: "Harbor · whole · 3 words".to_owned(),
+                }],
+                reason: "Writer message in chat thread".to_owned(),
+                trigger: TriggerKind::WriterMessage,
+                model: "scripted".to_owned(),
+                prompt_version: None,
+                total_words: 3,
+                dropped_history_turns: 0,
+            },
+            prompt_digest: None,
+        })
+        .await
+        .unwrap();
+
+    drop(fs_store.store);
+
+    // Delete both rebuildable indexes (`threads/index.json` and `snapshots/refs.json`).
+    fs::remove_file(agent_dir.join("threads/index.json")).unwrap();
+    fs::remove_file(agent_dir.join("snapshots/refs.json")).unwrap();
+
+    let reopened = FilesystemStore::open(&data).await.unwrap();
+    let thread = reopened.get_thread(tid.clone()).await.unwrap();
+    assert!(!thread.streaming);
+
+    let turns = reopened
+        .list_turns(tid.clone(), PageQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(turns.items.len(), 1);
+    assert_eq!(turns.items[0].status, TurnStatus::Failed);
+    assert_eq!(
+        turns.items[0].error_code,
+        Some(AuditErrorCode::InternalError)
+    );
+    assert!(turns.items[0].completed_at.is_some());
+
+    let audits = reopened.thread_audit(tid).await.unwrap();
+    assert_eq!(audits[0].audit.outcome, AuditOutcome::Failed);
+    assert_eq!(
+        audits[0].audit.error_code,
+        Some(AuditErrorCode::InternalError)
+    );
+
+    // Referenced snapshot survived; orphan snapshot was garbage-collected during rebuild.
+    assert!(reopened.get_snapshot(&used_snap.snapshot_id).await.is_ok());
+    assert!(matches!(
+        reopened.get_snapshot(&orphan_snap.snapshot_id).await,
+        Err(StoreError::NotFound)
+    ));
+    assert!(agent_dir.join("threads/index.json").is_file());
+    assert!(agent_dir.join("snapshots/refs.json").is_file());
+}
+
+#[tokio::test]
+async fn workspace_and_external_deletions_mark_threads_deleted_and_preserve_snapshots() {
+    use writer_domain::{
+        NewThread, NewTurn, ReadSource, ReadSourceKind, ReadingScope, ThreadId, TriggerKind,
+        TurnId, TurnInitiator, WhatItRead,
+    };
+
+    let fs_store = Fs::open().await;
+    let store = &fs_store.store;
+    let root = fs_store.root();
+
+    folder(store, 1, "Book", at(None, None)).await;
+    document(
+        store,
+        2,
+        "Chapter 1",
+        at(Some(1), None),
+        "Chapter one prose.\n",
+    )
+    .await;
+    document(
+        store,
+        3,
+        "Chapter 2",
+        at(None, None),
+        "Chapter two prose.\n",
+    )
+    .await;
+
+    let snap1 = store
+        .put_snapshot(markdown("Chapter one prose.\n"))
+        .await
+        .unwrap();
+    let snap2 = store
+        .put_snapshot(markdown("Chapter two prose.\n"))
+        .await
+        .unwrap();
+
+    let t1 = ThreadId::parse("b0000000-0000-4000-8000-000000000011").unwrap();
+    let t2 = ThreadId::parse("b0000000-0000-4000-8000-000000000012").unwrap();
+
+    for (tid, doc, doc_title, snap) in [
+        (&t1, id(2), "Chapter 1", &snap1),
+        (&t2, id(3), "Chapter 2", &snap2),
+    ] {
+        store
+            .create_thread(NewThread {
+                id: tid.clone(),
+                document_id: doc.clone(),
+                document_title: title(doc_title),
+                finding_id: None,
+                pinned_finding: None,
+                title: title(doc_title),
+            })
+            .await
+            .unwrap();
+        store
+            .begin_turn(NewTurn {
+                id: TurnId::parse(tid.as_str()).unwrap(),
+                thread_id: tid.clone(),
+                initiator: TurnInitiator::Writer,
+                user_message: "Review.".to_owned(),
+                document_title: None,
+                document_snapshot_id: snap.snapshot_id.clone(),
+                draft_snapshot_id: snap.snapshot_id.clone(),
+                continued_against_current_draft: false,
+                selection: None,
+                added_documents: vec![],
+                what_it_read: WhatItRead {
+                    sources: vec![ReadSource {
+                        kind: ReadSourceKind::Document,
+                        document_id: Some(doc),
+                        title: Some(doc_title.to_owned()),
+                        scope: Some(ReadingScope::Whole),
+                        snapshot_id: Some(snap.snapshot_id.clone()),
+                        artifact_kind: None,
+                        word_count: 3,
+                        label: format!("{doc_title} · whole · 3 words"),
+                    }],
+                    reason: "Writer message in chat thread".to_owned(),
+                    trigger: TriggerKind::WriterMessage,
+                    model: "scripted".to_owned(),
+                    prompt_version: None,
+                    total_words: 3,
+                    dropped_history_turns: 0,
+                },
+                prompt_digest: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    // Deleting the containing folder via WorkspaceStore::delete marks t1 deleted.
+    store.delete(id(1), ItemKind::Folder).await.unwrap();
+    assert!(store.get_thread(t1.clone()).await.unwrap().document_deleted);
+    assert!(!store.get_thread(t2.clone()).await.unwrap().document_deleted);
+    assert!(store.get_snapshot(&snap1.snapshot_id).await.is_ok());
+
+    // Deleting Chapter 2 outside Writer marks t2 deleted on next reconciliation.
+    fs::remove_file(root.join("Chapter 2.md")).unwrap();
+    store.workspace().await.unwrap();
+    assert!(store.get_thread(t2.clone()).await.unwrap().document_deleted);
+    assert!(store.get_snapshot(&snap2.snapshot_id).await.is_ok());
 }

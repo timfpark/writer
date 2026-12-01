@@ -1,9 +1,12 @@
-//! Pair-writer provider interface, reading assembly, and deterministic
-//! scripted provider.
+//! Pair-writer agent coordinator, model provider trait, 19,000-word reading
+//! assembly, bounded revived-thread diff, prompt registry, and Ollama and
+//! scripted providers (ADR 0013 and ADR 0014).
 //!
 //! No type here comes from axum, Tower, or utoipa, and nothing logs request,
 //! document, or reply text.
 
+pub mod coordinator;
+pub mod diff;
 pub mod ollama;
 pub mod prompt;
 pub mod reading;
@@ -16,15 +19,23 @@ use std::task::{Context, Poll};
 
 use tokio::sync::mpsc;
 
+pub use coordinator::{
+    AgentCoordinator, ConversationRepository, CoordinatorError, ModelChatRequest, ModelProvider,
+    ModelReplyStream, ModelStreamEvent, RepositoryError, ScriptedChatHint, StartThreadTurnRequest,
+    StartTurnContextDocument, ThreadTurnEvent, ThreadTurnStarted, ThreadTurnStream,
+};
+pub use diff::{MAX_REVIVAL_DIFF_WORDS, compute_revival_diff};
 pub use ollama::{
     DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, OllamaConfig, OllamaProvider,
     normalize_ollama_host,
 };
 pub use prompt::{
-    CONVERSATION_GROUNDED_NAME, PromptMessage, PromptTemplate, conversation_grounded_prompt,
+    CONVERSATION_GROUNDED_NAME, PromptMessage, PromptRegistry, PromptTemplate,
+    conversation_grounded_prompt,
 };
 pub use reading::{
-    AssembledReading, READING_LIMIT_WORDS, assemble_reading, count_words, strip_markdown_inline,
+    AssembledReading, READING_LIMIT_WORDS, RESERVE_WORDS, assemble_reading, count_words,
+    strip_markdown_inline,
 };
 pub use review::{
     FindingAnchor, FindingAudit, FindingCategory, ReviewAgentKind, ReviewFinding,
@@ -33,7 +44,7 @@ pub use review::{
 };
 pub use scripted::{DEFAULT_SCRIPTED_MODEL, ScriptedConfig, ScriptedMode, ScriptedProvider};
 
-/// A boxed future, so [`ChatProvider`] is object-safe.
+/// A boxed future, so [`ModelProvider`] and [`ConversationRepository`] are object-safe.
 pub type AgentFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Why the pair writer is not ready to answer.
@@ -107,6 +118,15 @@ pub struct FindingContext {
     pub note: String,
 }
 
+/// A living artifact block (Story notes, Timeline, etc.) included in the
+/// turn's bounded reading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LivingArtifactInput {
+    pub kind: String,
+    pub title: String,
+    pub content: String,
+}
+
 /// One conversation turn sent to the pair writer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatTurnRequest {
@@ -114,8 +134,10 @@ pub struct ChatTurnRequest {
     pub document: DocumentInput,
     pub selection: Option<String>,
     pub finding: Option<FindingContext>,
+    pub artifacts: Vec<LivingArtifactInput>,
     pub context_documents: Vec<ContextDocument>,
     pub history: Vec<HistoryMessage>,
+    pub revival_diff: Option<String>,
 }
 
 /// What kind of source a turn read.
@@ -125,7 +147,9 @@ pub enum ReadSourceKind {
     Selection,
     Finding,
     ContextDocument,
+    LivingArtifact,
     History,
+    Diff,
 }
 
 /// One recorded source for `What it read`.
@@ -135,6 +159,7 @@ pub struct ReadSource {
     pub document_id: Option<String>,
     pub title: Option<String>,
     pub scope: Option<ReadingScope>,
+    pub artifact_kind: Option<String>,
     pub word_count: u32,
     pub label: String,
 }
@@ -206,27 +231,12 @@ impl ReplyStream {
     }
 }
 
-/// A pair-writer provider behind the provisional chat and review endpoints.
-pub trait ChatProvider: Send + Sync {
-    /// Checks whether the provider can answer turns right now.
-    fn status(&self) -> AgentFuture<'_, PairWriterStatus>;
-
-    /// Starts streaming a reply for one turn. Errors detected before the
-    /// stream starts return `Err`.
-    fn reply(&self, request: ChatTurnRequest) -> AgentFuture<'_, Result<ReplyStream, ReplyError>>;
-
-    /// Runs a provisional pause-triggered background review over changed
-    /// passages. Dropping the returned future cancels in-flight work.
-    fn review(&self, request: ReviewRequest)
-    -> AgentFuture<'_, Result<ReviewResponse, ReplyError>>;
-}
-
 /// Used when no pair-writer provider is configured; the service starts
 /// cleanly and reports the pair writer as not ready.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UnconfiguredProvider;
 
-impl ChatProvider for UnconfiguredProvider {
+impl ModelProvider for UnconfiguredProvider {
     fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
         Box::pin(async {
             PairWriterStatus {
@@ -242,7 +252,19 @@ impl ChatProvider for UnconfiguredProvider {
         })
     }
 
-    fn reply(&self, _request: ChatTurnRequest) -> AgentFuture<'_, Result<ReplyStream, ReplyError>> {
+    fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
+        Box::pin(async {
+            Err(ReplyError {
+                kind: ReplyErrorKind::Unavailable,
+                detail: "No pair-writer provider is configured.".to_owned(),
+            })
+        })
+    }
+
+    fn stream_chat(
+        &self,
+        _request: ModelChatRequest,
+    ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
         Box::pin(async {
             Err(ReplyError {
                 kind: ReplyErrorKind::Unavailable,
@@ -261,5 +283,9 @@ impl ChatProvider for UnconfiguredProvider {
                 detail: "No pair-writer provider is configured.".to_owned(),
             })
         })
+    }
+
+    fn uses_prompt_template(&self) -> bool {
+        false
     }
 }

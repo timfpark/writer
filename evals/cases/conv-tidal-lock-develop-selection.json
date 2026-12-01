@@ -1,0 +1,12 @@
+{
+  "id": "conv-tidal-lock-develop-selection",
+  "task": "conversation",
+  "split": "tune",
+  "length": "scene",
+  "documents": [
+    "tidal-lock"
+  ],
+  "request": "develop",
+  "selection": "He felt a deep, heavy, overwhelming sense of anxious worry and dread as he stood there looking out the small, fogged-up, rain-streaked window at the dark, churning, restless water below the gate, thinking about how badly everything could go wrong tonight if the rusted lower sluice paddle jammed again the way it had jammed last November when his apprentice left the iron pin loose.",
+  "note": "Passage-focused develop request asking how to expand the sluice-paddle tension and apprentice backstory."
+}

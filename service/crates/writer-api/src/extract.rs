@@ -52,13 +52,6 @@ where
 }
 
 /// Parameters parsed from the query string.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "handlers that read a query arrive with later stories"
-    )
-)]
 pub struct Query<T>(pub T);
 
 impl<S, T> FromRequestParts<S> for Query<T>

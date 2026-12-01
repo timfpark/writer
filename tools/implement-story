@@ -13,22 +13,69 @@ review_model=claude-opus-5.5
 
 usage() {
   cat <<USAGE
-Usage: ${0##*/} <story-path>
+Usage: ${0##*/} [--skip-implement] <story-path>
 
 Implement a backlog story with GitHub Copilot CLI in a new sibling worktree,
 review it, address the review, merge origin/main until current, and push the branch.
 <story-path> is relative to the repository root, or an absolute path inside it.
 
+Options:
+  --skip-implement  Skip worktree creation and implementation; reuse the existing
+                    branch worktree (or create a sibling worktree for it) and run
+                    code review, feedback assessment, merging origin/main, and push
+  -h, --help        Show this help message and exit
+
 Exit codes: 0 pushed, 1 workflow or git error, 2 usage or prerequisite error.
 USAGE
 }
 
-if [[ $# -eq 1 && ( $1 == --help || $1 == -h ) ]]; then
-  usage
-  exit 0
+skip_implement=false
+story=""
+story_set=false
+
+while (($# > 0)); do
+  case "$1" in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --skip-implement)
+      skip_implement=true
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      printf 'implement-story: unexpected argument: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      if [[ $story_set == true ]]; then
+        printf 'implement-story: unexpected argument: %s\n' "$1" >&2
+        usage >&2
+        exit 2
+      fi
+      story=$1
+      story_set=true
+      shift
+      ;;
+  esac
+done
+
+if (($# > 0)); then
+  if [[ $story_set == true ]] || (($# > 1)); then
+    printf 'implement-story: unexpected argument: %s\n' "$1" >&2
+    usage >&2
+    exit 2
+  fi
+  story=$1
+  story_set=true
 fi
 
-if [[ $# -ne 1 || -z $1 || $1 == -* ]]; then
+if [[ $story_set != true || -z $story ]]; then
   usage >&2
   exit 2
 fi
@@ -54,9 +101,7 @@ command -v cargo >/dev/null 2>&1 || fail_usage 'prerequisite missing: Cargo (car
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(git -C "$script_dir/.." rev-parse --show-toplevel 2>/dev/null) ||
   fail "not inside a Git repository: $script_dir/.."
-repo_name=$(basename -- "$repo_root")
 
-story=$1
 if [[ $story == /* ]]; then
   story_dir=$(cd -- "$(dirname -- "$story")" 2>/dev/null && pwd -P) ||
     fail "story directory does not exist: $story"
@@ -72,7 +117,42 @@ branch=${story_name%.md}
 if [[ -z $branch || $branch == -* ]] || ! git check-ref-format "refs/heads/$branch"; then
   fail_usage "story name is not a valid branch name: $branch"
 fi
-worktree_path="$(dirname -- "$repo_root")/$repo_name-$branch"
+
+worktree_list=$(git -C "$repo_root" worktree list --porcelain)
+
+find_branch_worktree() {
+  local target_ref="refs/heads/$1"
+  local current_path="" line
+  while IFS= read -r line; do
+    case "$line" in
+      worktree\ *)
+        current_path=${line#worktree }
+        ;;
+      branch\ *)
+        if [[ ${line#branch } == "$target_ref" ]]; then
+          printf '%s\n' "$current_path"
+          return 0
+        fi
+        ;;
+      "")
+        current_path=""
+        ;;
+    esac
+  done <<<"$worktree_list"
+  return 1
+}
+
+main_worktree=""
+while IFS= read -r line; do
+  if [[ $line == worktree\ * ]]; then
+    main_worktree=${line#worktree }
+    break
+  fi
+done <<<"$worktree_list"
+[[ -n $main_worktree ]] || fail "could not determine main worktree for $repo_root"
+
+repo_name=$(basename -- "$main_worktree")
+worktree_path="$(dirname -- "$main_worktree")/$repo_name-$branch"
 base_ref=origin/main
 
 step "Fetching origin"
@@ -81,20 +161,72 @@ git -C "$repo_root" rev-parse --verify --quiet "$base_ref^{commit}" >/dev/null |
   fail "$base_ref does not exist"
 [[ $(git -C "$repo_root" cat-file -t "$base_ref:$story" 2>/dev/null) == blob ]] ||
   fail "story not found on $base_ref: $story"
-if git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then
-  fail "branch already exists: $branch"
-fi
-if [[ -e $worktree_path || -L $worktree_path ]]; then
-  fail "destination already exists: $worktree_path"
+
+if [[ $skip_implement == true ]]; then
+  git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch" ||
+    fail "branch does not exist: $branch"
+
+  existing_worktree=""
+  if existing_worktree=$(find_branch_worktree "$branch"); then
+    [[ -d $existing_worktree ]] ||
+      fail "worktree directory is missing: $existing_worktree"
+    if [[ -n $(git -C "$existing_worktree" status --porcelain) ]]; then
+      git -C "$existing_worktree" status --short >&2
+      fail "worktree has uncommitted changes in $existing_worktree; commit them before using --skip-implement"
+    fi
+  fi
+
+  base=$(git -C "$repo_root" merge-base "$base_ref" "$branch") ||
+    fail "branch $branch has no common ancestor with $base_ref"
+  [[ $(git -C "$repo_root" rev-list --count "$base..$branch") -gt 0 ]] ||
+    fail "branch $branch has no commits ahead of $base_ref"
+  if git -C "$repo_root" cat-file -e "$branch:$story" 2>/dev/null; then
+    fail "branch $branch still contains $story"
+  fi
+
+  if [[ -n $existing_worktree ]]; then
+    worktree_path=$existing_worktree
+    step "Using existing worktree $worktree_path on branch $branch"
+  else
+    if [[ -e $worktree_path || -L $worktree_path ]]; then
+      fail "destination already exists: $worktree_path"
+    fi
+    step "Creating worktree $worktree_path for existing branch $branch"
+    # Relative links keep the worktree usable if the parent directory is moved or
+    # mounted at another absolute path, such as inside a container.
+    git -C "$repo_root" -c worktree.useRelativePaths=true \
+      worktree add -- "$worktree_path" "$branch"
+  fi
+  cd -- "$worktree_path"
+  current_branch=$(git symbolic-ref --quiet --short HEAD) ||
+    fail "worktree is not on branch $branch: $worktree_path"
+  [[ $current_branch == "$branch" ]] ||
+    fail "worktree is on branch $current_branch, expected $branch: $worktree_path"
+  if [[ -n $(git status --porcelain) ]]; then
+    git status --short >&2
+    fail "worktree has uncommitted changes in $worktree_path; commit them before using --skip-implement"
+  fi
+else
+  if git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then
+    fail "branch already exists: $branch"
+  fi
+  if [[ -e $worktree_path || -L $worktree_path ]]; then
+    fail "destination already exists: $worktree_path"
+  fi
+
+  step "Creating worktree $worktree_path on branch $branch from $base_ref"
+  # Relative links keep the worktree usable if the parent directory is moved or
+  # mounted at another absolute path, such as inside a container.
+  git -C "$repo_root" -c worktree.useRelativePaths=true \
+    worktree add --no-track -b "$branch" -- "$worktree_path" "$base_ref"
+  cd -- "$worktree_path"
+  base=$(git rev-parse HEAD)
 fi
 
-step "Creating worktree $worktree_path on branch $branch from $base_ref"
-# Relative links keep the worktree usable if the parent directory is moved or
-# mounted at another absolute path, such as inside a container.
-git -C "$repo_root" -c worktree.useRelativePaths=true \
-  worktree add --no-track -b "$branch" -- "$worktree_path" "$base_ref"
-cd -- "$worktree_path"
-base=$(git rev-parse HEAD)
+story_ref=$base
+if ! git cat-file -e "$story_ref:$story" 2>/dev/null; then
+  story_ref=$base_ref
+fi
 
 service_manifest="$worktree_path/service/Cargo.toml"
 feedback_file=$(mktemp "${TMPDIR:-/tmp}/implement-story-$branch.XXXXXX")
@@ -146,15 +278,16 @@ require_clean() {
 }
 
 story_context="The branch implements the backlog story $story and deletes that document on \
-completion; read the original with \`git show $base:$story\`."
+completion; read the original with \`git show $story_ref:$story\`."
 autonomy="Do not push, open a pull request, switch branches, or rewrite history. Work \
 autonomously: no one can answer questions during this session."
 interaction="Do not push, open a pull request, switch branches, or rewrite history. Ask the \
 user when requirements are ambiguous or a decision needs their input."
 
-step "Implementing $story with $implement_model"
-printf 'Answer any Copilot questions, then exit the session when implementation is complete.\n'
-run_copilot "$implement_model" "Implement the backlog story at $story on the current branch \
+if [[ $skip_implement == false ]]; then
+  step "Implementing $story with $implement_model"
+  printf 'Answer any Copilot questions, then exit the session when implementation is complete.\n'
+  run_copilot "$implement_model" "Implement the backlog story at $story on the current branch \
 $branch. Read AGENTS.md and the guide for every subsystem the story affects, and follow them. \
 Complete every acceptance criterion in the story. When the story is implemented, delete $story \
 and its row in docs/backlog/README.md, and update the rest of the backlog as that index \
@@ -162,11 +295,12 @@ describes for finished stories. Run tools/check from the repository root, fix fa
 commit all changes on the current branch with conventional commit messages once it passes. \
 $interaction" -i
 
-if git cat-file -e "HEAD:$story" 2>/dev/null; then
-  fail "implementation did not delete $story"
+  if git cat-file -e "HEAD:$story" 2>/dev/null; then
+    fail "implementation did not delete $story"
+  fi
+  [[ $(git rev-list --count "$base..HEAD") -gt 0 ]] || fail 'implementation created no commits'
+  require_clean 'Implementation'
 fi
-[[ $(git rev-list --count "$base..HEAD") -gt 0 ]] || fail 'implementation created no commits'
-require_clean 'Implementation'
 
 step "Reviewing $branch with $review_model"
 printf 'Answer any Copilot questions, then exit the session when the review is saved.\n'

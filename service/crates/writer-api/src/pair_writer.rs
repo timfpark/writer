@@ -18,16 +18,16 @@ use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use writer_agent::{
-    self as agent, ChatProvider, ChatTurnRequest, ContextDocument, DocumentInput, FindingContext,
-    HistoryMessage, HistoryRole, ReplyError, ReplyErrorKind, ReplyEvent, ReplyStream,
-    ReviewPassageInput as AgentReviewPassageInput, ReviewRequest,
+    self as agent, AgentCoordinator, ChatTurnRequest, ContextDocument, DocumentInput,
+    FindingContext, HistoryMessage, HistoryRole, ReplyError, ReplyErrorKind, ReplyEvent,
+    ReplyStream, ReviewPassageInput as AgentReviewPassageInput, ReviewRequest,
 };
 
 use crate::extract::Json;
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 
-/// The pair-writer provider shared across handlers.
-pub type Agent = Arc<dyn ChatProvider>;
+/// The pair-writer coordinator shared across handlers.
+pub type Agent = Arc<AgentCoordinator>;
 
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
@@ -220,7 +220,9 @@ pub enum ChatSourceKind {
     Selection,
     Finding,
     ContextDocument,
+    LivingArtifact,
     History,
+    Diff,
 }
 
 impl From<agent::ReadSourceKind> for ChatSourceKind {
@@ -230,7 +232,9 @@ impl From<agent::ReadSourceKind> for ChatSourceKind {
             agent::ReadSourceKind::Selection => Self::Selection,
             agent::ReadSourceKind::Finding => Self::Finding,
             agent::ReadSourceKind::ContextDocument => Self::ContextDocument,
+            agent::ReadSourceKind::LivingArtifact => Self::LivingArtifact,
             agent::ReadSourceKind::History => Self::History,
+            agent::ReadSourceKind::Diff => Self::Diff,
         }
     }
 }
@@ -583,6 +587,7 @@ pub(crate) async fn create_pair_writer_reply(
             quote: f.quote,
             note: f.note,
         }),
+        artifacts: Vec::new(),
         context_documents: body
             .context_documents
             .into_iter()
@@ -600,9 +605,13 @@ pub(crate) async fn create_pair_writer_reply(
                 text: msg.text,
             })
             .collect(),
+        revival_diff: None,
     };
 
-    let stream = agent.reply(request).await.map_err(Problem::from)?;
+    let stream = agent
+        .provisional_reply(request)
+        .await
+        .map_err(Problem::from)?;
     Ok(Sse::new(SseReplyStream { inner: stream }).keep_alive(KeepAlive::default()))
 }
 
@@ -901,6 +910,9 @@ pub(crate) async fn create_pair_writer_review(
         document_word_count: body.document_word_count,
     };
 
-    let response = agent.review(request).await.map_err(Problem::from)?;
+    let response = agent
+        .provisional_review(request)
+        .await
+        .map_err(Problem::from)?;
     Ok(AxumJson(response.into()))
 }

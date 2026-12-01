@@ -107,8 +107,8 @@ def load_configs(path: Path) -> Dict[str, Config]:
         name = merged.get("name")
         if not name or name in configs:
             raise ConfigError(f"{path}: each config needs a unique 'name' (got {name!r})")
-        if not merged.get("model") or merged.get("runtime") not in ("ollama", "fake"):
-            raise ConfigError(f"{path}: config '{name}' needs a 'model' and runtime 'ollama'")
+        if not merged.get("model") or merged.get("runtime") not in ("ollama", "service", "fake"):
+            raise ConfigError(f"{path}: config '{name}' needs a 'model' and runtime 'ollama' or 'service'")
         configs[name] = Config(
             name=name, runtime=merged["runtime"], model=merged["model"],
             hypothesis=merged.get("hypothesis", ""), options=merged.get("options", {}),
@@ -223,8 +223,11 @@ def generate(env: Environment, config: Config, case: Case, info: Any,
                             "numCtx": options["num_ctx"], "think": think}
     with env.sampler() as sampler:
         try:
-            gen = env.runtime.chat(config.model, _messages(env, config, case), options=options,
-                                   think=think, fmt=fmt)
+            if hasattr(env.runtime, "chat_case") and case.task == "conversation":
+                gen = env.runtime.chat_case(case)
+            else:
+                gen = env.runtime.chat(config.model, _messages(env, config, case), options=options,
+                                       think=think, fmt=fmt)
         except Exception as err:  # a failed case is recorded, and the run continues
             item["error"] = str(err)[:300]
             env.log(f"  {case.id}: FAILED {item['error']}")

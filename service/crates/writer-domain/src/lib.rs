@@ -5,6 +5,7 @@
 //! tested without a runtime. Storage backends apply [`Tree`]'s checks in the
 //! same serialized step as their writes.
 
+mod agent;
 mod error;
 mod item;
 mod tree;
@@ -13,6 +14,16 @@ mod values;
 #[cfg(test)]
 mod tests;
 
+pub use agent::{
+    AgentStateDump, AuditErrorCode, AuditOutcome, AuditRecord, CreatedThread, CursorError,
+    DEFAULT_PAGE_LIMIT, FindingId, MAX_MESSAGE_BYTES, MAX_PAGE_LIMIT, NewThread, NewTurn, Page,
+    PageQuery, PinnedFinding, PinnedPassage, ReadSource, ReadSourceKind, ReadingScope,
+    ReplyMetrics, SnapshotId, TextSnapshot, Thread, ThreadCursor, ThreadDump, ThreadId,
+    ThreadListQuery, ThreadSummary, TriggerKind, Turn, TurnAddedDocument, TurnAudit,
+    TurnCompletion, TurnCursor, TurnId, TurnInitiator, TurnSelection, TurnStatus, TurnWithAudit,
+    WhatItRead, count_words, derive_thread_title, format_utc_rfc3339, resolve_page_limit,
+    utc_rfc3339_now,
+};
 pub use error::{Conflict, DomainError, Violation};
 pub use item::{
     Document, DocumentContent, Folder, Item, ItemKind, NewItem, Placement, WorkspaceItem,
