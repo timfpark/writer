@@ -176,7 +176,7 @@ export interface FindingsStoreOptions {
 // and F8 navigation. Owned by WorkspaceShell so it survives overlaid pane
 // unmount/remount and never re-renders the editor while typing.
 export class FindingsStore {
-  private assistant: Assistant;
+  private assistant: Pick<Assistant, "reviewPassages">;
   private readonly bridge: EditorBridge;
   private readonly pauseWindowMs: number;
   private readonly onUnavailable: (() => void) | undefined;
@@ -204,7 +204,7 @@ export class FindingsStore {
   private cachedSnapshot: FindingsSnapshot | null = null;
 
   constructor(
-    assistant: Assistant,
+    assistant: Pick<Assistant, "reviewPassages">,
     bridge: EditorBridge,
     options: FindingsStoreOptions = {},
   ) {

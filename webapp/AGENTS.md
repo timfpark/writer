@@ -10,9 +10,9 @@ Vite 8: Writer's editing workspace. Today it shows the workspace shell, a
 header with the open document's editable title, save status, language picker,
 and a keyboard shortcut reference above a collapsible navigator holding the
 workspace tree, the writing region editing the open document with autosave,
-and a collapsible assistant holding ADR 0011 and ADR 0012's `Findings` and
-`Chat` tabs, passage underlines, `Pause`, and in-memory chat threads answered
-by the service's provisional pair-writer endpoints. Browser tests in `e2e/`
+and a collapsible assistant holding ADR 0011, ADR 0012, and ADR 0014's
+`Findings` and `Chat` tabs, passage underlines, `Pause`, and persisted chat
+threads answered through the service's conversation and snapshot endpoints. Browser tests in `e2e/`
 drive it against a running service with the scripted provider enabled.
 People start with [README.md](./README.md), which maps the source folders.
 

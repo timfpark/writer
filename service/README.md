@@ -157,18 +157,22 @@ missing.
    button in the Chat tab):
 
    ```bash
+   thread_id="b7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a"
+   curl -sS -X POST http://127.0.0.1:8888/api/v1/threads \
+     -H 'Content-Type: application/json' \
+     -d "{\"threadId\":\"$thread_id\",\"documentId\":\"c7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a\",\"documentTitle\":\"Harbor Scene\"}"
    passage='The keeper climbed the stairs twice before lighting the lamp. Cold rain rattled against the window pane while the harbor bells counted nine.'
    for prompt in \
      "Give me some ideas about how I can improve this text" \
      "How can I further develop this text?" \
      "What other ideas should I explore?"; do
      echo "=== $prompt ==="
-     curl -sS -N -X POST http://127.0.0.1:8888/api/v1/pair-writer/replies \
+     curl -sS -N -X POST "http://127.0.0.1:8888/api/v1/threads/$thread_id/turns" \
        -H 'Content-Type: application/json' \
-       -d "$(python3 -c 'import json, sys; print(json.dumps({
+       -d "$(python3 -c 'import json, sys, uuid; print(json.dumps({
+         "turnId": str(uuid.uuid4()),
          "message": sys.argv[1],
          "document": {
-           "documentId": "c7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a",
            "title": "Harbor Scene",
            "content": sys.argv[2]
          }
@@ -177,11 +181,12 @@ missing.
    done
    ```
 
-   Each response streams `delta` events containing advice-only notes quoting
-   the synthetic passage verbatim, followed by a `done` event carrying
-   `"model":"gemma4:31b-mlx"`,
-   `"promptVersion":"conversation-grounded@c0a3c0b9f874"`, the sources read,
-   and Ollama's timing and token `metrics`.
+   Each response streams `started` and `delta` events containing advice-only
+   notes quoting the synthetic passage verbatim, followed by a `done` event
+   carrying the persisted turn with `"model":"gemma4:31b-mlx"`,
+   `"promptVersion":"conversation-grounded@c0a3c0b9f874"`, and the sources
+   read; timing and token `metrics` are recorded in
+   `GET /api/v1/threads/{threadId}/audit`.
 
 ### Run with the scripted pair writer
 

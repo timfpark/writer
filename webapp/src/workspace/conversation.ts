@@ -1,26 +1,37 @@
 import { createContext } from "react";
 import {
   client,
-  type ChatReadSource,
+  type ApiPinnedFinding,
   type ChatReplyDelta,
-  type ChatReplyDone,
-  type ChatReplyMetrics,
-  type CreatePairWriterReplyRequest,
   type CreatePairWriterReviewRequest,
+  type CreateThreadRequest,
+  type CreateThreadTurnRequest,
   type PairWriterReviewResponse,
   type PairWriterStatus,
   type Problem,
   type ReadingScope,
-  type ReviewAgentKind,
+  type ReadSource,
+  type TextSnapshot,
+  type Thread,
+  type ThreadExport,
+  type ThreadExportFormat,
+  type ThreadList,
+  type TriggerKind,
+  type Turn,
+  type TurnDoneEvent,
+  type TurnList,
+  type TurnStartedEvent,
+  type TurnStatus,
+  type WhatItRead,
 } from "../api/client";
+import { isNotFound, read, send } from "../api/queries";
 import { readSseStream } from "../api/sse";
 import type { DocumentSnapshot, EditorBridge } from "./editorBridge";
 import {
   buildReadingPlan,
-  countWords,
   formatWords,
   READING_LIMIT_WORDS,
-  scopeLabel,
+  sha256Hex,
   type ContextDocEntry,
   type ReadingPlan,
 } from "./reading";
@@ -37,10 +48,12 @@ export interface AssistantStreamError {
   message: string;
 }
 
-export interface ReplyStreamHandlers {
+export interface ThreadTurnStreamHandlers {
+  onStarted: (event: TurnStartedEvent) => void;
   onDelta: (delta: ChatReplyDelta) => void;
-  onDone: (done: ChatReplyDone) => void;
+  onDone: (done: TurnDoneEvent) => void;
   onError: (error: AssistantStreamError) => void;
+  onInterrupted: () => void;
 }
 
 export type ReviewPassagesResult =
@@ -48,18 +61,76 @@ export type ReviewPassagesResult =
   | { ok: false; unavailable: boolean; aborted?: boolean };
 
 // What answers the writer in the assistant pane. Keeping every service call
-// behind this interface confines a replaced endpoint to this module.
+// behind this interface confines endpoint details to this module.
 export interface Assistant {
   checkReadiness(signal?: AbortSignal): Promise<PairWriterStatus>;
-  streamReply(
-    request: CreatePairWriterReplyRequest,
-    handlers: ReplyStreamHandlers,
+  listThreads(
+    params?: { documentId?: string; cursor?: string; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<ThreadList>;
+  createThread(
+    request: CreateThreadRequest,
+    signal?: AbortSignal,
+  ): Promise<Thread>;
+  getThread(threadId: string, signal?: AbortSignal): Promise<Thread>;
+  listThreadTurns(
+    threadId: string,
+    params?: { cursor?: string; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<TurnList>;
+  streamThreadTurn(
+    threadId: string,
+    request: CreateThreadTurnRequest,
+    handlers: ThreadTurnStreamHandlers,
     signal: AbortSignal,
   ): Promise<void>;
+  stopThreadStream(threadId: string, signal?: AbortSignal): Promise<void>;
+  replaceThreadRead(
+    threadId: string,
+    readValue: boolean,
+    signal?: AbortSignal,
+  ): Promise<Thread>;
+  exportThread(
+    threadId: string,
+    params?: { format?: ThreadExportFormat; includeSnapshots?: boolean },
+    signal?: AbortSignal,
+  ): Promise<ThreadExport>;
+  deleteThread(threadId: string, signal?: AbortSignal): Promise<void>;
+  getSnapshot(snapshotId: string, signal?: AbortSignal): Promise<TextSnapshot>;
   reviewPassages(
     request: CreatePairWriterReviewRequest,
     signal: AbortSignal,
   ): Promise<ReviewPassagesResult>;
+}
+
+const AGENT_LABELS: Record<string, string> = {
+  weakProse: "Weak prose",
+  clarity: "Clarity",
+  openQuestions: "Open questions",
+  povTense: "POV and tense",
+  povAndTense: "POV and tense",
+  repetition: "Repetition",
+  continuity: "Continuity",
+  scenePurposeAndPacing: "Scene purpose and pacing",
+  characterVoice: "Character voice",
+  writerRules: "Writer rules",
+};
+
+export function agentLabelFor(agent: string): string {
+  return AGENT_LABELS[agent] ?? agent;
+}
+
+function errorMessageForCode(code: Problem["code"] | null): string {
+  switch (code) {
+    case "unavailable":
+      return "The pair writer is not ready. Check setup and retry.";
+    case "upstreamTimeout":
+      return "The pair writer timed out before finishing the reply.";
+    case "upstreamFailed":
+      return "The pair writer stopped responding before the reply finished.";
+    default:
+      return "The pair writer could not finish the reply.";
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -115,13 +186,15 @@ function parseProblem(value: unknown): Problem | undefined {
   return { type, title, status, detail, code, errors: fieldErrors };
 }
 
-function isSourceKind(value: unknown): value is ChatReadSource["kind"] {
+function isReadSourceKind(value: unknown): value is ReadSource["kind"] {
   return (
     value === "document" ||
     value === "selection" ||
     value === "finding" ||
     value === "contextDocument" ||
-    value === "history"
+    value === "livingArtifact" ||
+    value === "history" ||
+    value === "diff"
   );
 }
 
@@ -131,77 +204,205 @@ function isReadingScope(value: unknown): value is ReadingScope {
   );
 }
 
-function nullableNumber(value: unknown): number | null {
-  return typeof value === "number" ? value : null;
+function isTriggerKind(value: unknown): value is TriggerKind {
+  return (
+    value === "writerMessage" ||
+    value === "findingHandoff" ||
+    value === "typingPause" ||
+    value === "chapterSettled" ||
+    value === "artifactEdited" ||
+    value === "sessionIdle"
+  );
 }
 
-function parseReplyMetrics(value: unknown): ChatReplyMetrics | null {
-  if (!isRecord(value)) return null;
-  return {
-    firstTokenMs: nullableNumber(value["firstTokenMs"]),
-    totalMs: nullableNumber(value["totalMs"]),
-    loadMs: nullableNumber(value["loadMs"]),
-    promptEvalMs: nullableNumber(value["promptEvalMs"]),
-    evalMs: nullableNumber(value["evalMs"]),
-    promptTokens: nullableNumber(value["promptTokens"]),
-    outputTokens: nullableNumber(value["outputTokens"]),
-  };
+function isTurnStatus(value: unknown): value is TurnStatus {
+  return (
+    value === "streaming" ||
+    value === "completed" ||
+    value === "stopped" ||
+    value === "failed"
+  );
 }
 
-function parseReplyDone(value: unknown): ChatReplyDone | undefined {
-  if (!isRecord(value)) return undefined;
-  const {
-    model,
-    promptVersion,
-    sources,
-    totalWords,
-    droppedHistoryTurns,
-    metrics,
-  } = value;
-  if (
-    typeof model !== "string" ||
-    (promptVersion !== null && typeof promptVersion !== "string") ||
-    !Array.isArray(sources) ||
-    typeof totalWords !== "number" ||
-    typeof droppedHistoryTurns !== "number"
-  ) {
-    return undefined;
-  }
-  const parsedSources: ChatReadSource[] = [];
-  for (const item of sources) {
+function parseReadSources(value: unknown): ReadSource[] {
+  if (!Array.isArray(value)) return [];
+  const parsed: ReadSource[] = [];
+  for (const item of value) {
     if (!isRecord(item)) continue;
-    const { kind, documentId, title, scope, wordCount, label } = item;
+    const {
+      kind,
+      documentId,
+      title,
+      scope,
+      snapshotId,
+      artifactKind,
+      wordCount,
+      label,
+    } = item;
     if (
-      !isSourceKind(kind) ||
+      !isReadSourceKind(kind) ||
       (documentId !== null && typeof documentId !== "string") ||
       (title !== null && typeof title !== "string") ||
       (scope !== null && !isReadingScope(scope)) ||
+      (snapshotId !== null && typeof snapshotId !== "string") ||
+      (artifactKind !== null && typeof artifactKind !== "string") ||
       typeof wordCount !== "number" ||
       typeof label !== "string"
     ) {
       continue;
     }
-    parsedSources.push({
+    parsed.push({
       kind,
       documentId,
       title,
       scope,
+      snapshotId,
+      artifactKind,
       wordCount,
       label,
     });
   }
-  return {
+  return parsed;
+}
+
+function parseWhatItRead(value: unknown): WhatItRead | undefined {
+  if (!isRecord(value)) return undefined;
+  const {
+    sources,
+    reason,
+    trigger,
     model,
     promptVersion,
-    sources: parsedSources,
     totalWords,
     droppedHistoryTurns,
-    metrics: parseReplyMetrics(metrics),
+  } = value;
+  if (
+    typeof reason !== "string" ||
+    !isTriggerKind(trigger) ||
+    typeof model !== "string" ||
+    (promptVersion !== null && typeof promptVersion !== "string") ||
+    typeof totalWords !== "number" ||
+    typeof droppedHistoryTurns !== "number"
+  ) {
+    return undefined;
+  }
+  return {
+    sources: parseReadSources(sources),
+    reason,
+    trigger,
+    model,
+    promptVersion,
+    totalWords,
+    droppedHistoryTurns,
   };
 }
 
-// Calls the service's provisional pair-writer endpoints through openapi-fetch
-// (`parseAs: "stream"` for SSE), using same-origin `/api/` paths only.
+function parseTurnStarted(value: unknown): TurnStartedEvent | undefined {
+  if (!isRecord(value)) return undefined;
+  const { turnId, sequence, continuedAgainstCurrentDraft, sources } = value;
+  if (
+    typeof turnId !== "string" ||
+    typeof sequence !== "number" ||
+    typeof continuedAgainstCurrentDraft !== "boolean"
+  ) {
+    return undefined;
+  }
+  return {
+    turnId,
+    sequence,
+    continuedAgainstCurrentDraft,
+    sources: parseReadSources(sources),
+  };
+}
+
+function parseTurn(value: unknown): Turn | undefined {
+  if (!isRecord(value)) return undefined;
+  const {
+    id,
+    threadId,
+    sequence,
+    initiator,
+    userMessage,
+    assistantReply,
+    status,
+    errorCode,
+    draftSnapshotId,
+    continuedAgainstCurrentDraft,
+    selection,
+    addedDocuments,
+    whatItRead,
+    createdAt,
+    completedAt,
+  } = value;
+  const parsedWhatItRead = parseWhatItRead(whatItRead);
+  if (
+    typeof id !== "string" ||
+    typeof threadId !== "string" ||
+    typeof sequence !== "number" ||
+    (initiator !== "writer" && initiator !== "findingHandoff") ||
+    typeof userMessage !== "string" ||
+    typeof assistantReply !== "string" ||
+    !isTurnStatus(status) ||
+    (errorCode !== null && !isProblemCode(errorCode)) ||
+    typeof draftSnapshotId !== "string" ||
+    typeof continuedAgainstCurrentDraft !== "boolean" ||
+    !parsedWhatItRead ||
+    typeof createdAt !== "string" ||
+    (completedAt !== null && typeof completedAt !== "string")
+  ) {
+    return undefined;
+  }
+  const parsedSelection =
+    isRecord(selection) && typeof selection["text"] === "string"
+      ? { text: selection["text"] }
+      : null;
+  const parsedAddedDocs: Turn["addedDocuments"] = [];
+  if (Array.isArray(addedDocuments)) {
+    for (const doc of addedDocuments) {
+      if (
+        isRecord(doc) &&
+        typeof doc["documentId"] === "string" &&
+        typeof doc["title"] === "string" &&
+        typeof doc["snapshotId"] === "string" &&
+        typeof doc["wordCount"] === "number"
+      ) {
+        parsedAddedDocs.push({
+          documentId: doc["documentId"],
+          title: doc["title"],
+          snapshotId: doc["snapshotId"],
+          wordCount: doc["wordCount"],
+        });
+      }
+    }
+  }
+  return {
+    id,
+    threadId,
+    sequence,
+    initiator,
+    userMessage,
+    assistantReply,
+    status,
+    errorCode,
+    draftSnapshotId,
+    continuedAgainstCurrentDraft,
+    selection: parsedSelection,
+    addedDocuments: parsedAddedDocs,
+    whatItRead: parsedWhatItRead,
+    createdAt,
+    completedAt,
+  };
+}
+
+function parseTurnDone(value: unknown): TurnDoneEvent | undefined {
+  if (!isRecord(value)) return undefined;
+  const turn = parseTurn(value["turn"]);
+  if (!turn || typeof value["unread"] !== "boolean") return undefined;
+  return { turn, unread: value["unread"] };
+}
+
+// Calls the service's persisted thread/snapshot and readiness endpoints through
+// openapi-fetch (`parseAs: "stream"` for SSE), using same-origin `/api/` paths.
 export const serviceAssistant: Assistant = {
   async checkReadiness(signal?: AbortSignal): Promise<PairWriterStatus> {
     try {
@@ -228,15 +429,74 @@ export const serviceAssistant: Assistant = {
     }
   },
 
-  async streamReply(
-    request: CreatePairWriterReplyRequest,
-    handlers: ReplyStreamHandlers,
+  listThreads(
+    params?: { documentId?: string; cursor?: string; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<ThreadList> {
+    const query: {
+      documentId?: string;
+      cursor?: string;
+      limit?: number;
+    } = {};
+    if (params?.documentId !== undefined) query.documentId = params.documentId;
+    if (params?.cursor !== undefined) query.cursor = params.cursor;
+    if (params?.limit !== undefined) query.limit = params.limit;
+    return read(
+      client.GET("/api/v1/threads", {
+        params: { query },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  createThread(
+    request: CreateThreadRequest,
+    signal?: AbortSignal,
+  ): Promise<Thread> {
+    return read(
+      client.POST("/api/v1/threads", {
+        body: request,
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  getThread(threadId: string, signal?: AbortSignal): Promise<Thread> {
+    return read(
+      client.GET("/api/v1/threads/{threadId}", {
+        params: { path: { threadId } },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  listThreadTurns(
+    threadId: string,
+    params?: { cursor?: string; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<TurnList> {
+    const query: { cursor?: string; limit?: number } = {};
+    if (params?.cursor !== undefined) query.cursor = params.cursor;
+    if (params?.limit !== undefined) query.limit = params.limit;
+    return read(
+      client.GET("/api/v1/threads/{threadId}/turns", {
+        params: { path: { threadId }, query },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  async streamThreadTurn(
+    threadId: string,
+    request: CreateThreadTurnRequest,
+    handlers: ThreadTurnStreamHandlers,
     signal: AbortSignal,
   ): Promise<void> {
     let response: Response;
     let initialError: unknown;
     try {
-      const result = await client.POST("/api/v1/pair-writer/replies", {
+      const result = await client.POST("/api/v1/threads/{threadId}/turns", {
+        params: { path: { threadId } },
         body: request,
         signal,
         parseAs: "stream",
@@ -289,14 +549,17 @@ export const serviceAssistant: Assistant = {
         } catch {
           continue;
         }
-        if (
+        if (event.event === "started") {
+          const started = parseTurnStarted(parsed);
+          if (started) handlers.onStarted(started);
+        } else if (
           event.event === "delta" &&
           isRecord(parsed) &&
           typeof parsed["text"] === "string"
         ) {
           handlers.onDelta({ text: parsed["text"] });
         } else if (event.event === "done") {
-          const done = parseReplyDone(parsed);
+          const done = parseTurnDone(parsed);
           if (done) {
             finished = true;
             handlers.onDone(done);
@@ -317,17 +580,75 @@ export const serviceAssistant: Assistant = {
       }
     } catch {
       if (signal.aborted) return;
-      handlers.onError({
-        message: "The connection was interrupted before the reply finished.",
-      });
+      handlers.onInterrupted();
       return;
     }
 
     if (!finished && !signal.aborted) {
-      handlers.onError({
-        message: "The connection closed before the reply finished.",
-      });
+      handlers.onInterrupted();
     }
+  },
+
+  stopThreadStream(threadId: string, signal?: AbortSignal): Promise<void> {
+    return send(
+      client.DELETE("/api/v1/threads/{threadId}/stream", {
+        params: { path: { threadId } },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  replaceThreadRead(
+    threadId: string,
+    readValue: boolean,
+    signal?: AbortSignal,
+  ): Promise<Thread> {
+    return read(
+      client.PUT("/api/v1/threads/{threadId}/read", {
+        params: { path: { threadId } },
+        body: { read: readValue },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  exportThread(
+    threadId: string,
+    params?: { format?: ThreadExportFormat; includeSnapshots?: boolean },
+    signal?: AbortSignal,
+  ): Promise<ThreadExport> {
+    const query: {
+      format?: ThreadExportFormat;
+      includeSnapshots?: boolean;
+    } = {};
+    if (params?.format !== undefined) query.format = params.format;
+    if (params?.includeSnapshots !== undefined) {
+      query.includeSnapshots = params.includeSnapshots;
+    }
+    return read(
+      client.GET("/api/v1/threads/{threadId}/export", {
+        params: { path: { threadId }, query },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  deleteThread(threadId: string, signal?: AbortSignal): Promise<void> {
+    return send(
+      client.DELETE("/api/v1/threads/{threadId}", {
+        params: { path: { threadId } },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  getSnapshot(snapshotId: string, signal?: AbortSignal): Promise<TextSnapshot> {
+    return read(
+      client.GET("/api/v1/snapshots/{snapshotId}", {
+        params: { path: { snapshotId } },
+        ...(signal ? { signal } : {}),
+      }),
+    );
   },
 
   async reviewPassages(
@@ -364,54 +685,29 @@ export interface ReadOnlySourceView {
   documentId: string;
 }
 
-export interface CapturedSourceSnapshot {
-  documentId: string;
-  title: string;
-  subtitle: string;
-  markdown: string;
-}
-
-export interface TurnAudit {
-  model: string;
-  promptVersion: string | null;
-  sources: readonly ChatReadSource[];
-  reason: string;
-  totalWords: number;
-  droppedHistoryTurns: number;
-  snapshots: readonly CapturedSourceSnapshot[];
-}
-
 export interface WriterMessage {
   id: string;
+  turnId: string;
   role: "writer";
   text: string;
   selectionQuote: string | null;
   contextTitles: readonly string[];
-  // Exact full markdown of the open document at the moment this turn was sent,
-  // used to detect whether the document changed since this turn.
-  openDocFullMarkdown: string;
-  // Editor revision and edit version when this turn was sent, so the banner
-  // check stays O(1) without serializing large documents during render.
-  openDocVersion: string;
-  // Exact text read for the open document (whole or windowed), reopened by
-  // "View text then".
-  openDocReadMarkdown: string;
-  openDocScope: ReadingScope;
-  openDocWordCount: number;
 }
 
 export interface AssistantMessage {
   id: string;
+  turnId: string;
   role: "assistant";
   text: string;
   readingWords: number;
   streaming: boolean;
   stopped: boolean;
   error: string | null;
+  persisted: boolean;
   // Writer message text paired with this reply so Retry can resend against
   // the current draft.
   promptText: string;
-  audit: TurnAudit | null;
+  whatItRead: WhatItRead | null;
 }
 
 export interface DividerMessage {
@@ -425,7 +721,7 @@ export type ThreadMessage = WriterMessage | AssistantMessage | DividerMessage;
 export interface PinnedFinding {
   findingId: string;
   documentId: string;
-  agent: ReviewAgentKind;
+  agent: string;
   agentLabel: string;
   quote: string;
   note: string;
@@ -436,9 +732,18 @@ export interface ChatThread {
   title: string;
   documentId: string;
   documentTitle: string;
-  updatedAt: number;
-  unread: boolean;
+  documentDeleted: boolean;
+  findingId: string | null;
   pinnedFinding: PinnedFinding | null;
+  unread: boolean;
+  streaming: boolean;
+  lastTurnDocumentSnapshotId: string | null;
+  lastTurnDraftSnapshotId: string | null;
+  turnCount: number;
+  createdAt: string;
+  lastActivityAt: string;
+  persisted: boolean;
+  turnsLoaded: boolean;
   messages: readonly ThreadMessage[];
 }
 
@@ -459,7 +764,15 @@ export interface PendingSendInfo {
 
 export interface ConversationSnapshot {
   threads: readonly ChatThread[];
+  docThreads: readonly ChatThread[];
+  allNextCursor: string | null;
+  docNextCursor: string | null;
+  loadingMoreAll: boolean;
+  loadingMoreDoc: boolean;
+  loadingThreadId: string | null;
   activeThreadId: string | null;
+  activeThread: ChatThread | null;
+  streamingThread: ChatThread | null;
   view: ChatView;
   draft: string;
   readiness: ReadinessState;
@@ -479,15 +792,6 @@ function makeThreadTitle(prompt: string): string {
   return `${collapsed.slice(0, 44).trimEnd()}…`;
 }
 
-function buildReason(prompt: string, hasSelection: boolean): string {
-  const collapsed = prompt.replace(/\s+/g, " ").trim();
-  const short =
-    collapsed.length > 60 ? `${collapsed.slice(0, 58).trimEnd()}…` : collapsed;
-  return hasSelection
-    ? `You asked “${short}” with a passage selected.`
-    : `You asked “${short}”.`;
-}
-
 export function selectionKey(
   selection: { text: string; from: number; to: number } | null,
 ): string | null {
@@ -495,28 +799,122 @@ export function selectionKey(
   return `${selection.from}:${selection.to}:${selection.text}`;
 }
 
-export function latestWriterTurn(
-  thread: ChatThread | null,
-): WriterMessage | null {
-  if (!thread) return null;
-  for (let i = thread.messages.length - 1; i >= 0; i -= 1) {
-    const msg = thread.messages[i];
-    if (msg?.role === "writer") return msg;
-  }
-  return null;
+function pinnedFromApi(
+  documentId: string,
+  pinned: ApiPinnedFinding | null,
+): PinnedFinding | null {
+  if (!pinned) return null;
+  return {
+    findingId: pinned.findingId,
+    documentId: pinned.passages[0]?.documentId ?? documentId,
+    agent: pinned.agent,
+    agentLabel: agentLabelFor(pinned.agent),
+    quote: pinned.quote,
+    note: pinned.note,
+  };
 }
 
-// Holds all in-memory chat threads, the single active reply stream, `+ Context`
-// documents, readiness state, and read-only source inspection. Owned by
-// WorkspaceShell so it survives overlaid pane unmount/remount and streaming
-// updates never re-render the document editor.
+function threadFromApi(api: Thread, existing?: ChatThread): ChatThread {
+  const sameTurnCount = existing && existing.turnCount === api.turnCount;
+  const keepMessages =
+    existing &&
+    existing.turnsLoaded &&
+    sameTurnCount &&
+    !api.streaming &&
+    !existing.streaming;
+  return {
+    id: api.id,
+    title: api.title,
+    documentId: api.documentId,
+    documentTitle: api.documentTitle,
+    documentDeleted: api.documentDeleted,
+    findingId: api.findingId,
+    pinnedFinding: pinnedFromApi(api.documentId, api.pinnedFinding),
+    unread: api.unread,
+    streaming: api.streaming,
+    lastTurnDocumentSnapshotId: api.lastTurnDocumentSnapshotId,
+    lastTurnDraftSnapshotId: api.lastTurnDraftSnapshotId,
+    turnCount: api.turnCount,
+    createdAt: api.createdAt,
+    lastActivityAt: api.lastActivityAt,
+    persisted: true,
+    turnsLoaded: keepMessages ? existing.turnsLoaded : api.turnCount === 0,
+    messages: keepMessages ? existing.messages : [],
+  };
+}
+
+function messagesFromTurns(turns: readonly Turn[]): ThreadMessage[] {
+  const messages: ThreadMessage[] = [];
+  for (const turn of turns) {
+    if (turn.continuedAgainstCurrentDraft) {
+      messages.push({
+        id: `divider:${turn.id}`,
+        role: "divider",
+        text: "Continuing against the current draft",
+      });
+    }
+    messages.push({
+      id: `writer:${turn.id}`,
+      turnId: turn.id,
+      role: "writer",
+      text: turn.userMessage,
+      selectionQuote: turn.selection?.text ?? null,
+      contextTitles: turn.addedDocuments.map((d) => d.title),
+    });
+    messages.push({
+      id: `assistant:${turn.id}`,
+      turnId: turn.id,
+      role: "assistant",
+      text: turn.assistantReply,
+      readingWords: turn.whatItRead.totalWords,
+      streaming: turn.status === "streaming",
+      stopped: turn.status === "stopped",
+      error:
+        turn.status === "failed" ? errorMessageForCode(turn.errorCode) : null,
+      persisted: true,
+      promptText: turn.userMessage,
+      whatItRead: turn.whatItRead,
+    });
+  }
+  return messages;
+}
+
+function primaryDocumentSnapshotId(turn: Turn): string {
+  const docSource = turn.whatItRead.sources.find(
+    (source) => source.kind === "document" && source.snapshotId !== null,
+  );
+  return docSource?.snapshotId ?? turn.draftSnapshotId;
+}
+
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+    value,
+  );
+}
+
+// Holds persisted chat threads synchronized with the service, the single
+// active reply stream, `+ Context` documents, readiness state, snapshot cache,
+// and read-only source inspection. Owned by WorkspaceShell so it survives
+// overlaid pane unmount/remount and streaming updates never re-render the
+// document editor.
 export class ConversationStore {
   private assistant: Assistant;
   private readonly bridge: EditorBridge;
   private readonly listeners = new Set<() => void>();
 
-  private threads: ChatThread[] = [];
+  private threadsById = new Map<string, ChatThread>();
+  private allThreadIds: string[] = [];
+  private docThreadIds: string[] = [];
+  private allNextCursor: string | null = null;
+  private docNextCursor: string | null = null;
+  private loadingMoreAll = false;
+  private loadingMoreDoc = false;
+  private loadingThreadId: string | null = null;
+  private allLoadSeq = 0;
+  private docLoadSeq = 0;
+
   private activeThreadId: string | null = null;
+  private userSelectedNewChat = false;
   private view: ChatView = "thread";
   private draft = "";
   private readiness: ReadinessState = {
@@ -526,7 +924,10 @@ export class ConversationStore {
   };
   private streaming: {
     threadId: string;
+    turnId: string;
     messageId: string;
+    started: boolean;
+    stopRequested: boolean;
     controller: AbortController;
   } | null = null;
   private pendingSend: {
@@ -543,18 +944,30 @@ export class ConversationStore {
 
   private openDocumentId: string | null = null;
   private openDocumentTitle = "";
+  private workspaceTitles: ReadonlyMap<string, string> | null = null;
   private assistantOpen = false;
   private chatTabVisible = true;
   private lastBusy = false;
+  private disposed = false;
   private readonly busyListeners = new Set<(busy: boolean) => void>();
   private pendingTargetThread: { documentId: string; threadId: string } | null =
     null;
+
+  private readonly snapshotCache = new Map<string, TextSnapshot>();
+  private readonly draftHashCache = new Map<string, string>();
+  private readonly creatingThreads = new Map<string, Promise<Thread | null>>();
+  private readonly loadingTurns = new Set<string>();
+  private readonly resyncTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
 
   private cachedSnapshot: ConversationSnapshot | null = null;
 
   constructor(assistant: Assistant, bridge: EditorBridge) {
     this.assistant = assistant;
     this.bridge = bridge;
+    void this.loadAllThreads();
   }
 
   onBusyChange(listener: (busy: boolean) => void): () => void {
@@ -573,15 +986,40 @@ export class ConversationStore {
 
   getSnapshot = (): ConversationSnapshot => {
     if (!this.cachedSnapshot) {
-      const signal: AssistantSignal =
-        this.streaming || this.pendingSend
-          ? "streaming"
-          : this.threads.some((thread) => thread.unread)
-            ? "unread"
-            : "idle";
+      const threads = this.orderedThreads(this.allThreadIds);
+      const docThreads = this.openDocumentId
+        ? this.orderedThreads(this.docThreadIds).filter(
+            (t) => t.documentId === this.openDocumentId,
+          )
+        : [];
+      const anyStreaming =
+        this.streaming !== null ||
+        this.pendingSend !== null ||
+        threads.some((thread) => thread.streaming) ||
+        docThreads.some((thread) => thread.streaming);
+      const anyUnread =
+        threads.some((thread) => thread.unread) ||
+        docThreads.some((thread) => thread.unread);
+      const signal: AssistantSignal = anyStreaming
+        ? "streaming"
+        : anyUnread
+          ? "unread"
+          : "idle";
       this.cachedSnapshot = {
-        threads: this.threads,
+        threads,
+        docThreads,
+        allNextCursor: this.allNextCursor,
+        docNextCursor: this.docNextCursor,
+        loadingMoreAll: this.loadingMoreAll,
+        loadingMoreDoc: this.loadingMoreDoc,
+        loadingThreadId: this.loadingThreadId,
         activeThreadId: this.activeThreadId,
+        activeThread: this.activeThreadId
+          ? (this.threadsById.get(this.activeThreadId) ?? null)
+          : null,
+        streamingThread: this.streaming?.threadId
+          ? (this.threadsById.get(this.streaming.threadId) ?? null)
+          : null,
         view: this.view,
         draft: this.draft,
         readiness: this.readiness,
@@ -603,7 +1041,17 @@ export class ConversationStore {
     return this.cachedSnapshot;
   };
 
+  private orderedThreads(ids: readonly string[]): ChatThread[] {
+    const out: ChatThread[] = [];
+    for (const id of ids) {
+      const thread = this.threadsById.get(id);
+      if (thread) out.push(thread);
+    }
+    return out;
+  }
+
   private emit(): void {
+    if (this.disposed) return;
     const busy = this.streaming !== null || this.pendingSend !== null;
     if (busy !== this.lastBusy) {
       this.lastBusy = busy;
@@ -614,13 +1062,281 @@ export class ConversationStore {
   }
 
   dispose(): void {
+    this.disposed = true;
     if (this.pendingSend) {
       this.pendingSend.controller.abort();
       this.pendingSend = null;
     }
     if (this.streaming) {
+      // Disconnecting SSE does NOT stop a persisted turn on the service.
       this.streaming.controller.abort();
       this.streaming = null;
+    }
+    for (const timer of this.resyncTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.resyncTimers.clear();
+  }
+
+  private mergeThreadFromApi(api: Thread): ChatThread {
+    const existing = this.threadsById.get(api.id);
+    const merged = threadFromApi(api, existing);
+    // Keep the live workspace title when the document exists and was renamed
+    // since the last turn.
+    if (this.workspaceTitles && !merged.documentDeleted) {
+      const liveTitle = this.workspaceTitles.get(merged.documentId);
+      if (liveTitle) merged.documentTitle = liveTitle;
+    }
+    this.threadsById.set(merged.id, merged);
+    return merged;
+  }
+
+  private promoteThreadId(list: string[], threadId: string): string[] {
+    return [threadId, ...list.filter((id) => id !== threadId)];
+  }
+
+  private async loadAllThreads(): Promise<void> {
+    const seq = ++this.allLoadSeq;
+    try {
+      const page = await this.assistant.listThreads();
+      if (this.disposed || seq !== this.allLoadSeq) return;
+      const ids: string[] = [];
+      for (const item of page.items) {
+        this.mergeThreadFromApi(item);
+        ids.push(item.id);
+      }
+      // Preserve any optimistic unpersisted thread at the top.
+      for (const existingId of this.allThreadIds) {
+        const existing = this.threadsById.get(existingId);
+        if (existing && !existing.persisted && !ids.includes(existingId)) {
+          ids.unshift(existingId);
+        }
+      }
+      this.allThreadIds = ids;
+      this.allNextCursor = page.nextCursor;
+      this.emit();
+    } catch {
+      // Leave existing state intact when the service is temporarily unreachable.
+    }
+  }
+
+  async loadMoreAllThreads(): Promise<void> {
+    if (this.loadingMoreAll || !this.allNextCursor) return;
+    const cursor = this.allNextCursor;
+    const seq = this.allLoadSeq;
+    this.loadingMoreAll = true;
+    this.emit();
+    try {
+      const page = await this.assistant.listThreads({ cursor });
+      if (this.disposed || seq !== this.allLoadSeq) return;
+      const seen = new Set(this.allThreadIds);
+      for (const item of page.items) {
+        this.mergeThreadFromApi(item);
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          this.allThreadIds.push(item.id);
+        }
+      }
+      this.allNextCursor = page.nextCursor;
+    } catch {
+      // Ignore transient errors; writer can retry.
+    } finally {
+      if (!this.disposed) {
+        this.loadingMoreAll = false;
+        this.emit();
+      }
+    }
+  }
+
+  private async loadDocumentThreads(documentId: string): Promise<void> {
+    const seq = ++this.docLoadSeq;
+    try {
+      const page = await this.assistant.listThreads({ documentId });
+      if (
+        this.disposed ||
+        seq !== this.docLoadSeq ||
+        this.openDocumentId !== documentId
+      ) {
+        return;
+      }
+      const ids: string[] = [];
+      for (const item of page.items) {
+        this.mergeThreadFromApi(item);
+        ids.push(item.id);
+      }
+      for (const existingId of this.docThreadIds) {
+        const existing = this.threadsById.get(existingId);
+        if (
+          existing &&
+          existing.documentId === documentId &&
+          !existing.persisted &&
+          !ids.includes(existingId)
+        ) {
+          ids.unshift(existingId);
+        }
+      }
+      this.docThreadIds = ids;
+      this.docNextCursor = page.nextCursor;
+
+      // Auto-select this document's last thread on open/reload unless the
+      // writer already chose New chat, another thread, or the Chats list.
+      if (
+        !this.userSelectedNewChat &&
+        this.view === "thread" &&
+        this.activeThreadId === null &&
+        ids.length > 0
+      ) {
+        const latestId = ids[0] ?? null;
+        if (latestId) {
+          this.activeThreadId = latestId;
+          const latest = this.threadsById.get(latestId);
+          if (latest && latest.persisted && !latest.turnsLoaded) {
+            void this.loadThreadTurns(latestId);
+          }
+          if (this.assistantOpen && this.chatTabVisible && latest?.unread) {
+            void this.markThreadRead(latestId);
+          }
+        }
+      } else if (this.activeThreadId) {
+        const active = this.threadsById.get(this.activeThreadId);
+        if (active && active.persisted && !active.turnsLoaded) {
+          void this.loadThreadTurns(active.id);
+        }
+        if (this.assistantOpen && this.chatTabVisible && active?.unread) {
+          void this.markThreadRead(active.id);
+        }
+      }
+      this.emit();
+    } catch {
+      // Leave existing state intact when the service is temporarily unreachable.
+    }
+  }
+
+  async loadMoreDocumentThreads(): Promise<void> {
+    if (this.loadingMoreDoc || !this.docNextCursor || !this.openDocumentId) {
+      return;
+    }
+    const documentId = this.openDocumentId;
+    const cursor = this.docNextCursor;
+    const seq = this.docLoadSeq;
+    this.loadingMoreDoc = true;
+    this.emit();
+    try {
+      const page = await this.assistant.listThreads({ documentId, cursor });
+      if (
+        this.disposed ||
+        seq !== this.docLoadSeq ||
+        this.openDocumentId !== documentId
+      ) {
+        return;
+      }
+      const seen = new Set(this.docThreadIds);
+      for (const item of page.items) {
+        this.mergeThreadFromApi(item);
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          this.docThreadIds.push(item.id);
+        }
+      }
+      this.docNextCursor = page.nextCursor;
+    } catch {
+      // Ignore transient errors; writer can retry.
+    } finally {
+      if (!this.disposed) {
+        this.loadingMoreDoc = false;
+        this.emit();
+      }
+    }
+  }
+
+  async loadThreadTurns(threadId: string, force = false): Promise<void> {
+    const existing = this.threadsById.get(threadId);
+    if (!existing || !existing.persisted) return;
+    if (!force && existing.turnsLoaded) return;
+    if (this.loadingTurns.has(threadId)) return;
+
+    this.loadingTurns.add(threadId);
+    if (this.activeThreadId === threadId) {
+      this.loadingThreadId = threadId;
+      this.emit();
+    }
+    try {
+      const allTurns: Turn[] = [];
+      let cursor: string | undefined;
+      for (let pageIndex = 0; pageIndex < 20; pageIndex += 1) {
+        const page = await this.assistant.listThreadTurns(threadId, {
+          ...(cursor ? { cursor } : {}),
+          limit: 100,
+        });
+        if (this.disposed) return;
+        allTurns.push(...page.items);
+        if (!page.nextCursor) break;
+        cursor = page.nextCursor;
+      }
+      const current = this.threadsById.get(threadId);
+      if (!current) return;
+      // Do not overwrite live locally-streamed deltas if this thread is
+      // actively streaming in this tab.
+      if (this.streaming?.threadId === threadId) return;
+      const updated: ChatThread = {
+        ...current,
+        turnsLoaded: true,
+        turnCount: Math.max(current.turnCount, allTurns.length),
+        messages: messagesFromTurns(allTurns),
+      };
+      this.threadsById.set(threadId, updated);
+      if (
+        updated.streaming &&
+        this.streaming?.threadId !== threadId &&
+        !this.resyncTimers.has(threadId)
+      ) {
+        this.scheduleResync(threadId);
+      }
+    } catch {
+      // Leave state unchanged on transient load error.
+    } finally {
+      this.loadingTurns.delete(threadId);
+      if (this.loadingThreadId === threadId) {
+        this.loadingThreadId = null;
+      }
+      this.emit();
+    }
+  }
+
+  private scheduleResync(threadId: string): void {
+    if (this.disposed) return;
+    const prev = this.resyncTimers.get(threadId);
+    if (prev !== undefined) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      this.resyncTimers.delete(threadId);
+      void this.resyncThread(threadId);
+    }, 600);
+    this.resyncTimers.set(threadId, timer);
+  }
+
+  private async resyncThread(threadId: string): Promise<void> {
+    if (this.disposed || this.streaming?.threadId === threadId) return;
+    try {
+      const apiThread = await this.assistant.getThread(threadId);
+      if (this.disposed || this.streaming?.threadId === threadId) return;
+      const merged = this.mergeThreadFromApi(apiThread);
+      await this.loadThreadTurns(threadId, true);
+      const after = this.threadsById.get(threadId);
+      if (
+        after &&
+        !after.streaming &&
+        after.unread &&
+        this.assistantOpen &&
+        this.chatTabVisible &&
+        this.view === "thread" &&
+        this.activeThreadId === threadId
+      ) {
+        void this.markThreadRead(threadId);
+      } else if (merged.streaming) {
+        this.scheduleResync(threadId);
+      }
+    } catch {
+      // Ignore transient error; next view change or reload will resync.
     }
   }
 
@@ -633,10 +1349,11 @@ export class ConversationStore {
       this.view === "thread" &&
       this.activeThreadId
     ) {
-      this.markThreadRead(this.activeThreadId);
+      void this.markThreadRead(this.activeThreadId);
     }
     if (becameOpen) {
       void this.checkReadiness();
+      void this.loadAllThreads();
     }
   }
 
@@ -648,45 +1365,130 @@ export class ConversationStore {
       this.view === "thread" &&
       this.activeThreadId
     ) {
-      this.markThreadRead(this.activeThreadId);
+      void this.markThreadRead(this.activeThreadId);
     }
   }
 
   openFindingThread(finding: PinnedFinding): string {
-    const existing = this.threads.find(
+    const existing = [...this.threadsById.values()].find(
       (t) =>
-        t.documentId === finding.documentId &&
-        t.pinnedFinding?.findingId === finding.findingId,
+        t.findingId === finding.findingId ||
+        (t.documentId === finding.documentId &&
+          t.pinnedFinding?.findingId === finding.findingId),
     );
     if (existing) {
       this.activeThreadId = existing.id;
+      this.userSelectedNewChat = false;
       this.view = "thread";
-      if (this.assistantOpen && this.chatTabVisible) {
-        this.markThreadReadSilent(existing.id);
+      if (existing.persisted && !existing.turnsLoaded) {
+        void this.loadThreadTurns(existing.id);
+      }
+      if (this.assistantOpen && this.chatTabVisible && existing.unread) {
+        void this.markThreadRead(existing.id);
       }
       this.emit();
       return existing.id;
     }
 
     const threadId = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
     const quoteSnippet =
       finding.quote.length > 32
         ? `${finding.quote.slice(0, 30).trimEnd()}…`
         : finding.quote;
+    const title = `${finding.agentLabel}: “${quoteSnippet}”`;
+    const documentTitle = this.openDocumentTitle || "Untitled";
     const newThread: ChatThread = {
       id: threadId,
-      title: `${finding.agentLabel}: “${quoteSnippet}”`,
+      title,
       documentId: finding.documentId,
-      documentTitle: this.openDocumentTitle || "Untitled",
-      updatedAt: Date.now(),
-      unread: false,
+      documentTitle,
+      documentDeleted: false,
+      findingId: finding.findingId,
       pinnedFinding: finding,
+      unread: false,
+      streaming: false,
+      lastTurnDocumentSnapshotId: null,
+      lastTurnDraftSnapshotId: null,
+      turnCount: 0,
+      createdAt: nowIso,
+      lastActivityAt: nowIso,
+      persisted: false,
+      turnsLoaded: true,
       messages: [],
     };
-    this.threads = [newThread, ...this.threads];
+    this.threadsById.set(threadId, newThread);
+    this.allThreadIds = this.promoteThreadId(this.allThreadIds, threadId);
+    if (this.openDocumentId === finding.documentId) {
+      this.docThreadIds = this.promoteThreadId(this.docThreadIds, threadId);
+    }
     this.activeThreadId = threadId;
+    this.userSelectedNewChat = false;
     this.view = "thread";
     this.emit();
+
+    const createReq: CreateThreadRequest = {
+      threadId,
+      documentId: finding.documentId,
+      documentTitle,
+      title,
+      ...(isUuid(finding.findingId)
+        ? {
+            findingId: finding.findingId,
+            pinnedFinding: {
+              findingId: finding.findingId,
+              agent: finding.agent,
+              quote: finding.quote,
+              note: finding.note,
+              passages: [],
+            },
+          }
+        : {}),
+    };
+
+    const createPromise = this.assistant
+      .createThread(createReq)
+      .then((serverThread) => {
+        if (this.disposed) return null;
+        this.creatingThreads.delete(threadId);
+        if (serverThread.id !== threadId) {
+          // Idempotent findingId hit an already-persisted thread on the service.
+          this.threadsById.delete(threadId);
+          this.allThreadIds = this.allThreadIds.filter((id) => id !== threadId);
+          this.docThreadIds = this.docThreadIds.filter((id) => id !== threadId);
+          const merged = this.mergeThreadFromApi(serverThread);
+          this.allThreadIds = this.promoteThreadId(
+            this.allThreadIds,
+            merged.id,
+          );
+          if (this.openDocumentId === merged.documentId) {
+            this.docThreadIds = this.promoteThreadId(
+              this.docThreadIds,
+              merged.id,
+            );
+          }
+          if (this.activeThreadId === threadId) {
+            this.activeThreadId = merged.id;
+            if (!merged.turnsLoaded) void this.loadThreadTurns(merged.id);
+            if (this.assistantOpen && this.chatTabVisible && merged.unread) {
+              void this.markThreadRead(merged.id);
+            }
+          }
+          this.emit();
+          return serverThread;
+        }
+        const merged = this.mergeThreadFromApi(serverThread);
+        merged.turnsLoaded = true;
+        this.threadsById.set(merged.id, merged);
+        this.emit();
+        return serverThread;
+      })
+      .catch(() => {
+        this.creatingThreads.delete(threadId);
+        return null;
+      });
+    this.creatingThreads.set(threadId, createPromise);
+
     return threadId;
   }
 
@@ -696,19 +1498,18 @@ export class ConversationStore {
     this.openDocumentTitle = title;
 
     if (!changedDoc) {
-      // Keep matching threads' documentTitle up to date after a rename.
       if (documentId && title) {
         let updated = false;
-        this.threads = this.threads.map((thread) => {
+        for (const [id, thread] of this.threadsById) {
           if (
             thread.documentId === documentId &&
+            !thread.documentDeleted &&
             thread.documentTitle !== title
           ) {
+            this.threadsById.set(id, { ...thread, documentTitle: title });
             updated = true;
-            return { ...thread, documentTitle: title };
           }
-          return thread;
-        });
+        }
         if (updated) this.emit();
       }
       return;
@@ -718,32 +1519,46 @@ export class ConversationStore {
     this.ignoredSelectionKey = null;
     this.viewingSource = null;
     this.view = "thread";
+    this.userSelectedNewChat = false;
+    this.docThreadIds = [];
+    this.docNextCursor = null;
+    this.loadingMoreDoc = false;
 
     if (documentId) {
       if (
         this.pendingTargetThread &&
         this.pendingTargetThread.documentId === documentId &&
-        this.threads.some((t) => t.id === this.pendingTargetThread?.threadId)
+        this.threadsById.has(this.pendingTargetThread.threadId)
       ) {
         this.activeThreadId = this.pendingTargetThread.threadId;
         this.pendingTargetThread = null;
       } else {
-        const latest = this.threads.find((t) => t.documentId === documentId);
-        this.activeThreadId = latest?.id ?? null;
+        const cachedLatest = this.orderedThreads(this.allThreadIds).find(
+          (t) => t.documentId === documentId,
+        );
+        this.activeThreadId = cachedLatest?.id ?? null;
       }
-      if (this.assistantOpen && this.chatTabVisible && this.activeThreadId) {
-        this.markThreadReadSilent(this.activeThreadId);
+      if (this.activeThreadId) {
+        const active = this.threadsById.get(this.activeThreadId);
+        if (active && active.persisted && !active.turnsLoaded) {
+          void this.loadThreadTurns(active.id);
+        }
+        if (this.assistantOpen && this.chatTabVisible && active?.unread) {
+          void this.markThreadRead(active.id);
+        }
       }
+      this.emit();
+      void this.loadDocumentThreads(documentId);
     } else {
       this.activeThreadId = null;
       this.pendingTargetThread = null;
+      this.emit();
     }
-    this.emit();
   }
 
   prepareOpenDocumentForThread(threadId: string): string | null {
-    const thread = this.threads.find((t) => t.id === threadId);
-    if (!thread) return null;
+    const thread = this.threadsById.get(threadId);
+    if (!thread || thread.documentDeleted) return null;
     this.pendingTargetThread = {
       documentId: thread.documentId,
       threadId: thread.id,
@@ -751,16 +1566,25 @@ export class ConversationStore {
     return thread.documentId;
   }
 
-  syncWorkspaceTitles(titlesById: ReadonlyMap<string, string>): void {
+  syncWorkspaceDocuments(titlesById: ReadonlyMap<string, string>): void {
+    this.workspaceTitles = titlesById;
     let changed = false;
-    this.threads = this.threads.map((thread) => {
+    for (const [id, thread] of this.threadsById) {
       const nextTitle = titlesById.get(thread.documentId);
-      if (nextTitle && nextTitle !== thread.documentTitle) {
+      if (nextTitle !== undefined) {
+        if (thread.documentTitle !== nextTitle || thread.documentDeleted) {
+          this.threadsById.set(id, {
+            ...thread,
+            documentTitle: nextTitle,
+            documentDeleted: false,
+          });
+          changed = true;
+        }
+      } else if (!thread.documentDeleted) {
+        this.threadsById.set(id, { ...thread, documentDeleted: true });
         changed = true;
-        return { ...thread, documentTitle: nextTitle };
       }
-      return thread;
-    });
+    }
     if (changed) this.emit();
   }
 
@@ -785,23 +1609,33 @@ export class ConversationStore {
   }
 
   showThreadList(): void {
-    if (this.view === "list") return;
+    const changed = this.view !== "list";
     this.view = "list";
-    this.emit();
+    if (changed) this.emit();
+    void this.loadAllThreads();
+    if (this.openDocumentId) {
+      void this.loadDocumentThreads(this.openDocumentId);
+    }
   }
 
   startNewThread(): void {
     this.activeThreadId = null;
+    this.userSelectedNewChat = true;
     this.view = "thread";
     this.emit();
   }
 
   selectThread(threadId: string): void {
-    if (!this.threads.some((t) => t.id === threadId)) return;
+    const thread = this.threadsById.get(threadId);
+    if (!thread) return;
     this.activeThreadId = threadId;
+    this.userSelectedNewChat = false;
     this.view = "thread";
-    if (this.assistantOpen && this.chatTabVisible) {
-      this.markThreadReadSilent(threadId);
+    if (thread.persisted && !thread.turnsLoaded) {
+      void this.loadThreadTurns(threadId);
+    }
+    if (this.assistantOpen && this.chatTabVisible && thread.unread) {
+      void this.markThreadRead(threadId);
     }
     this.emit();
   }
@@ -815,13 +1649,44 @@ export class ConversationStore {
       this.streaming.controller.abort();
       this.streaming = null;
     }
-    const before = this.threads.length;
-    this.threads = this.threads.filter((t) => t.id !== threadId);
-    if (this.threads.length === before) return;
+    const existing = this.threadsById.get(threadId);
+    if (!existing) return;
+    this.threadsById.delete(threadId);
+    this.allThreadIds = this.allThreadIds.filter((id) => id !== threadId);
+    this.docThreadIds = this.docThreadIds.filter((id) => id !== threadId);
     if (this.activeThreadId === threadId) {
       this.activeThreadId = null;
+      this.userSelectedNewChat = true;
+    }
+    const timer = this.resyncTimers.get(threadId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.resyncTimers.delete(threadId);
     }
     this.emit();
+
+    const pendingCreate = this.creatingThreads.get(threadId);
+    const runDelete = async () => {
+      if (pendingCreate) {
+        const created = await pendingCreate;
+        if (!created) return;
+        await this.assistant.deleteThread(created.id).catch((err: unknown) => {
+          if (!isNotFound(err)) throw err;
+        });
+        return;
+      }
+      if (!existing.persisted) return;
+      await this.assistant.deleteThread(threadId).catch((err: unknown) => {
+        if (!isNotFound(err)) throw err;
+      });
+    };
+    void runDelete().catch(() => {
+      // Restore server truth if delete failed unexpectedly.
+      void this.loadAllThreads();
+      if (this.openDocumentId) {
+        void this.loadDocumentThreads(this.openDocumentId);
+      }
+    });
   }
 
   ignoreSelection(key: string): void {
@@ -861,6 +1726,98 @@ export class ConversationStore {
     this.emit();
   }
 
+  async openSnapshotSource(params: {
+    snapshotId: string;
+    documentId: string;
+    title: string;
+    subtitle?: string;
+  }): Promise<boolean> {
+    try {
+      let snap = this.snapshotCache.get(params.snapshotId);
+      if (!snap) {
+        snap = await this.assistant.getSnapshot(params.snapshotId);
+        if (this.disposed) return false;
+        this.snapshotCache.set(params.snapshotId, snap);
+      }
+      const subtitle =
+        params.subtitle ?? `${formatWords(snap.wordCount)} · as read`;
+      this.openSource({
+        documentId: params.documentId,
+        title: params.title,
+        subtitle,
+        markdown: snap.content,
+      });
+      return true;
+    } catch {
+      this.announcement = {
+        id: this.nextAnnouncementId++,
+        text: `Could not open snapshot for ${params.title}.`,
+      };
+      this.emit();
+      return false;
+    }
+  }
+
+  async exportThread(
+    threadId: string,
+    format: ThreadExportFormat = "markdown",
+  ): Promise<ThreadExport | null> {
+    try {
+      const exported = await this.assistant.exportThread(threadId, {
+        format,
+        ...(format === "json" ? { includeSnapshots: true } : {}),
+      });
+      if (this.disposed) return null;
+      if (
+        typeof document !== "undefined" &&
+        typeof URL.createObjectURL === "function"
+      ) {
+        const blob = new Blob([exported.content], {
+          type: exported.mediaType,
+        });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = exported.suggestedFilename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      this.announcement = {
+        id: this.nextAnnouncementId++,
+        text: `Exported ${exported.suggestedFilename}.`,
+      };
+      this.emit();
+      return exported;
+    } catch {
+      this.announcement = {
+        id: this.nextAnnouncementId++,
+        text: "Could not export this conversation.",
+      };
+      this.emit();
+      return null;
+    }
+  }
+
+  async getDraftSha256(
+    documentId: string,
+    version: string,
+  ): Promise<string | null> {
+    const key = `${documentId}:${version}`;
+    const cached = this.draftHashCache.get(key);
+    if (cached !== undefined) return cached;
+    const snap = this.bridge.readSnapshot(documentId);
+    if (!snap) return null;
+    const digest = await sha256Hex(snap.markdown);
+    if (this.draftHashCache.size > 32) {
+      const firstKey = this.draftHashCache.keys().next().value;
+      if (firstKey !== undefined) this.draftHashCache.delete(firstKey);
+    }
+    this.draftHashCache.set(key, digest);
+    return digest;
+  }
+
   closeSource(): void {
     if (!this.viewingSource) return;
     this.viewingSource = null;
@@ -879,14 +1836,37 @@ export class ConversationStore {
       return;
     }
     if (!this.streaming) return;
-    const { threadId, messageId, controller } = this.streaming;
-    this.streaming = null;
-    controller.abort();
-    this.updateAssistantMessage(threadId, messageId, (msg) => ({
+    const active = this.streaming;
+    active.stopRequested = true;
+    this.updateAssistantMessage(active.threadId, active.messageId, (msg) => ({
       ...msg,
       streaming: false,
       stopped: true,
     }));
+    if (active.started) {
+      void this.requestServerStop(active.threadId, active.messageId);
+    }
+  }
+
+  private async requestServerStop(
+    threadId: string,
+    messageId: string,
+  ): Promise<void> {
+    try {
+      await this.assistant.stopThreadStream(threadId);
+    } catch {
+      // Ignore 404 or network errors; we resync below if SSE didn't finish.
+    }
+    if (this.disposed) return;
+    if (
+      this.streaming?.threadId === threadId &&
+      this.streaming.messageId === messageId
+    ) {
+      this.streaming.controller.abort();
+      this.streaming = null;
+      this.emit();
+      await this.resyncThread(threadId);
+    }
   }
 
   async send(explicitPrompt?: string): Promise<void> {
@@ -895,9 +1875,10 @@ export class ConversationStore {
     if (!documentId) return;
 
     const active = this.activeThreadId
-      ? (this.threads.find((t) => t.id === this.activeThreadId) ?? null)
+      ? (this.threadsById.get(this.activeThreadId) ?? null)
       : null;
-    if (active && active.documentId !== documentId) return;
+    if (active && (active.documentId !== documentId || active.documentDeleted))
+      return;
 
     const text = (explicitPrompt ?? this.draft).trim();
     if (!text) return;
@@ -941,14 +1922,14 @@ export class ConversationStore {
     }
 
     const latestActive = active
-      ? (this.threads.find((t) => t.id === active.id) ?? null)
+      ? (this.threadsById.get(active.id) ?? null)
       : null;
     if (active && !latestActive) {
       this.emit();
       return;
     }
 
-    this.startTurn({
+    await this.startTurn({
       text,
       documentId,
       documentTitle,
@@ -964,8 +1945,10 @@ export class ConversationStore {
     if (this.streaming || this.pendingSend) return;
     const documentId = this.openDocumentId;
     if (!documentId) return;
-    const thread = this.threads.find((t) => t.id === threadId);
-    if (!thread || thread.documentId !== documentId) return;
+    const thread = this.threadsById.get(threadId);
+    if (!thread || thread.documentId !== documentId || thread.documentDeleted) {
+      return;
+    }
     const failed = thread.messages.find(
       (m): m is AssistantMessage =>
         m.role === "assistant" && m.id === failedMessageId,
@@ -1000,13 +1983,13 @@ export class ConversationStore {
       return;
     }
 
-    const latestThread = this.threads.find((t) => t.id === threadId);
+    const latestThread = this.threadsById.get(threadId);
     if (!latestThread) {
       this.emit();
       return;
     }
 
-    this.startTurn({
+    await this.startTurn({
       text: failed.promptText,
       documentId,
       documentTitle,
@@ -1014,11 +1997,11 @@ export class ConversationStore {
       capturedSnapshot,
       capturedContext,
       capturedIgnoredSelectionKey,
-      replaceFailedMessageId: failedMessageId,
+      replaceFailedMessageId: failed.persisted ? null : failedMessageId,
     });
   }
 
-  private startTurn(params: {
+  private async startTurn(params: {
     text: string;
     documentId: string;
     documentTitle: string;
@@ -1027,7 +2010,7 @@ export class ConversationStore {
     capturedContext: readonly ContextDocEntry[];
     capturedIgnoredSelectionKey: string | null;
     replaceFailedMessageId: string | null;
-  }): void {
+  }): Promise<void> {
     const { capturedSnapshot } = params;
     const liveMarkdown = capturedSnapshot.markdown;
     const cursorOffset = capturedSnapshot.cursorOffset;
@@ -1041,15 +2024,21 @@ export class ConversationStore {
       ? capturedSnapshot.selectionOffset
       : null;
 
-    // Build history from existing thread (excluding dividers, errors, or the
-    // failed turn being retried).
-    const baseMessages = params.existingThread
+    let existingThread = params.existingThread;
+    if (existingThread && !existingThread.persisted) {
+      const pendingCreate = this.creatingThreads.get(existingThread.id);
+      if (pendingCreate) {
+        const created = await pendingCreate;
+        if (created) {
+          existingThread = this.threadsById.get(created.id) ?? existingThread;
+        }
+      }
+    }
+
+    const baseMessages = existingThread
       ? params.replaceFailedMessageId
-        ? dropFailedTurn(
-            params.existingThread.messages,
-            params.replaceFailedMessageId,
-          )
-        : [...params.existingThread.messages]
+        ? dropFailedTurn(existingThread.messages, params.replaceFailedMessageId)
+        : [...existingThread.messages]
       : [];
 
     const history = baseMessages
@@ -1071,103 +2060,46 @@ export class ConversationStore {
       history,
     });
 
-    const previousWriter = latestWriterTurn(
-      params.existingThread
-        ? { ...params.existingThread, messages: baseMessages }
-        : null,
+    const cachedDraftHash = this.draftHashCache.get(
+      `${params.documentId}:${capturedSnapshot.version}`,
     );
-    const documentEditedSincePrevious =
-      previousWriter !== null &&
-      previousWriter.openDocFullMarkdown !== liveMarkdown;
+    const optimisticRevival =
+      existingThread?.lastTurnDraftSnapshotId !== null &&
+      existingThread?.lastTurnDraftSnapshotId !== undefined &&
+      cachedDraftHash !== undefined &&
+      cachedDraftHash !== existingThread.lastTurnDraftSnapshotId;
 
-    const now = Date.now();
+    const turnId = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
     const writerMsg: WriterMessage = {
-      id: crypto.randomUUID(),
+      id: `writer:${turnId}`,
+      turnId,
       role: "writer",
       text: params.text,
       selectionQuote: plan.selection,
       contextTitles: plan.contextDocuments.map((d) => d.title),
-      openDocFullMarkdown: liveMarkdown,
-      openDocVersion: capturedSnapshot.version,
-      openDocReadMarkdown: plan.documentText,
-      openDocScope: plan.documentScope,
-      openDocWordCount: plan.documentWordCount,
     };
 
-    const capturedSnapshots: CapturedSourceSnapshot[] = [
-      {
-        documentId: plan.documentId,
-        title: plan.documentTitle,
-        subtitle: `${scopeLabel(plan.documentScope)} · ${formatWords(plan.documentWordCount)}`,
-        markdown: plan.documentText,
-      },
-      ...plan.contextDocuments.map((doc) => ({
-        documentId: doc.documentId,
-        title: doc.title,
-        subtitle: `added · ${formatWords(doc.wordCount)}`,
-        markdown: doc.markdown,
-      })),
-    ];
-
-    const fallbackSources: ChatReadSource[] = [
-      {
-        kind: "document",
-        documentId: plan.documentId,
-        title: plan.documentTitle,
-        scope: plan.documentScope,
-        wordCount: plan.documentWordCount,
-        label: plan.summaryLabel,
-      },
-      ...(plan.selection
-        ? [
-            {
-              kind: "selection" as const,
-              documentId: plan.documentId,
-              title: plan.documentTitle,
-              scope: null,
-              wordCount: countWords(plan.selection),
-              label: `Selection · ${formatWords(countWords(plan.selection))}`,
-            },
-          ]
-        : []),
-      ...plan.contextDocuments.map((doc) => ({
-        kind: "contextDocument" as const,
-        documentId: doc.documentId,
-        title: doc.title,
-        scope: "whole" as const,
-        wordCount: doc.wordCount,
-        label: `${doc.title} · added · ${formatWords(doc.wordCount)}`,
-      })),
-    ];
-
-    const reason = buildReason(params.text, plan.selection !== null);
-
     const assistantMsg: AssistantMessage = {
-      id: crypto.randomUUID(),
+      id: `assistant:${turnId}`,
+      turnId,
       role: "assistant",
       text: "",
       readingWords: plan.totalWords,
       streaming: true,
       stopped: false,
       error: null,
+      persisted: false,
       promptText: params.text,
-      audit: {
-        model: this.readiness.status?.model ?? "scripted-pair-writer",
-        promptVersion: null,
-        sources: fallbackSources,
-        reason,
-        totalWords: plan.totalWords,
-        droppedHistoryTurns: plan.droppedHistoryTurns,
-        snapshots: capturedSnapshots,
-      },
+      whatItRead: null,
     };
 
     const appended: ThreadMessage[] = [
       ...baseMessages,
-      ...(documentEditedSincePrevious
+      ...(optimisticRevival
         ? [
             {
-              id: crypto.randomUUID(),
+              id: `divider:${turnId}`,
               role: "divider" as const,
               text: "Continuing against the current draft",
             },
@@ -1178,32 +2110,51 @@ export class ConversationStore {
     ];
 
     let threadId: string;
-    if (params.existingThread) {
-      threadId = params.existingThread.id;
+    let needsCreate = false;
+    if (existingThread) {
+      threadId = existingThread.id;
+      needsCreate = !existingThread.persisted;
       const updatedThread: ChatThread = {
-        ...params.existingThread,
+        ...existingThread,
         documentTitle: params.documentTitle,
-        updatedAt: now,
+        lastActivityAt: nowIso,
         unread: false,
+        streaming: true,
+        turnsLoaded: true,
         messages: appended,
       };
-      this.threads = [
-        updatedThread,
-        ...this.threads.filter((t) => t.id !== threadId),
-      ];
+      this.threadsById.set(threadId, updatedThread);
+      this.allThreadIds = this.promoteThreadId(this.allThreadIds, threadId);
+      if (this.openDocumentId === params.documentId) {
+        this.docThreadIds = this.promoteThreadId(this.docThreadIds, threadId);
+      }
     } else {
       threadId = crypto.randomUUID();
+      needsCreate = true;
       const newThread: ChatThread = {
         id: threadId,
         title: makeThreadTitle(params.text),
         documentId: params.documentId,
         documentTitle: params.documentTitle,
-        updatedAt: now,
-        unread: false,
+        documentDeleted: false,
+        findingId: null,
         pinnedFinding: null,
+        unread: false,
+        streaming: true,
+        lastTurnDocumentSnapshotId: null,
+        lastTurnDraftSnapshotId: null,
+        turnCount: 0,
+        createdAt: nowIso,
+        lastActivityAt: nowIso,
+        persisted: false,
+        turnsLoaded: true,
         messages: appended,
       };
-      this.threads = [newThread, ...this.threads];
+      this.threadsById.set(threadId, newThread);
+      this.allThreadIds = this.promoteThreadId(this.allThreadIds, threadId);
+      if (this.openDocumentId === params.documentId) {
+        this.docThreadIds = this.promoteThreadId(this.docThreadIds, threadId);
+      }
       // Only switch activeThreadId if the writer is still on this document's
       // new-chat view; if they switched documents or threads while readiness
       // was checked, let the reply stream into its own thread in the background.
@@ -1212,6 +2163,7 @@ export class ConversationStore {
         this.activeThreadId === null
       ) {
         this.activeThreadId = threadId;
+        this.userSelectedNewChat = false;
       }
     }
 
@@ -1226,44 +2178,115 @@ export class ConversationStore {
     const controller = new AbortController();
     this.streaming = {
       threadId,
+      turnId,
       messageId: assistantMsg.id,
+      started: false,
+      stopRequested: false,
       controller,
     };
     this.emit();
 
-    const pinnedFinding = params.existingThread?.pinnedFinding ?? null;
-    const apiRequest: CreatePairWriterReplyRequest = {
+    if (needsCreate) {
+      const current = this.threadsById.get(threadId);
+      if (!current) return;
+      try {
+        const created = await this.assistant.createThread(
+          {
+            threadId,
+            documentId: params.documentId,
+            documentTitle: params.documentTitle,
+            title: current.title,
+            ...(current.pinnedFinding && isUuid(current.pinnedFinding.findingId)
+              ? {
+                  findingId: current.pinnedFinding.findingId,
+                  pinnedFinding: {
+                    findingId: current.pinnedFinding.findingId,
+                    agent: current.pinnedFinding.agent,
+                    quote: current.pinnedFinding.quote,
+                    note: current.pinnedFinding.note,
+                    passages: [],
+                  },
+                }
+              : {}),
+          },
+          controller.signal,
+        );
+        if (this.disposed) return;
+        const afterCreate = this.threadsById.get(threadId);
+        if (!afterCreate) return;
+        this.threadsById.set(threadId, {
+          ...afterCreate,
+          title: created.title,
+          createdAt: created.createdAt,
+          persisted: true,
+        });
+      } catch {
+        if (this.streaming?.messageId !== assistantMsg.id) return;
+        this.streaming = null;
+        this.setThreadStreaming(threadId, false);
+        this.updateAssistantMessage(threadId, assistantMsg.id, (msg) => ({
+          ...msg,
+          streaming: false,
+          error:
+            "Could not save this conversation. Check the service and retry.",
+        }));
+        return;
+      }
+      if (
+        this.streaming?.messageId !== assistantMsg.id ||
+        this.streaming.stopRequested
+      ) {
+        if (this.streaming?.messageId === assistantMsg.id) {
+          this.streaming = null;
+          this.setThreadStreaming(threadId, false);
+          this.emit();
+        }
+        return;
+      }
+    }
+
+    const currentThread = this.threadsById.get(threadId);
+    const initiator =
+      currentThread?.pinnedFinding && currentThread.turnCount === 0
+        ? "findingHandoff"
+        : "writer";
+
+    const turnRequest: CreateThreadTurnRequest = {
+      turnId,
       message: params.text,
+      initiator,
       document: {
-        documentId: plan.documentId,
-        title: plan.documentTitle,
-        content: plan.documentText,
-        scope: plan.documentScope,
+        title: params.documentTitle,
+        content: liveMarkdown,
         cursorOffset: selectionOffset ?? cursorOffset,
       },
       ...(plan.selection ? { selection: { text: plan.selection } } : {}),
-      ...(pinnedFinding
-        ? {
-            finding: {
-              agent: pinnedFinding.agentLabel,
-              quote: pinnedFinding.quote,
-              note: pinnedFinding.note,
-            },
-          }
-        : {}),
       contextDocuments: plan.contextDocuments.map((doc) => ({
         documentId: doc.documentId,
         title: doc.title,
         content: doc.markdown,
       })),
-      history: [...plan.history],
     };
 
-    void this.assistant.streamReply(
-      apiRequest,
+    void this.assistant.streamThreadTurn(
+      threadId,
+      turnRequest,
       {
+        onStarted: (started) => {
+          if (this.streaming?.messageId !== assistantMsg.id) return;
+          this.streaming.started = true;
+          this.reconcileRevivalDivider(
+            threadId,
+            turnId,
+            started.continuedAgainstCurrentDraft,
+          );
+          if (this.streaming.stopRequested) {
+            void this.requestServerStop(threadId, assistantMsg.id);
+          }
+        },
         onDelta: (delta) => {
           if (this.streaming?.messageId !== assistantMsg.id) return;
+          if (this.streaming.stopRequested) return;
           this.updateAssistantMessage(threadId, assistantMsg.id, (msg) => ({
             ...msg,
             text: msg.text + delta.text,
@@ -1272,80 +2295,154 @@ export class ConversationStore {
         onDone: (done) => {
           if (this.streaming?.messageId !== assistantMsg.id) return;
           this.streaming = null;
-          const unseen =
-            !this.assistantOpen ||
-            !this.chatTabVisible ||
-            this.view !== "thread" ||
-            this.activeThreadId !== threadId;
-          const thread = this.threads.find((t) => t.id === threadId);
-          const updated = this.threads.map((t) => {
-            if (t.id !== threadId) return t;
-            return {
-              ...t,
-              updatedAt: Date.now(),
-              unread: unseen ? true : t.unread,
-              messages: t.messages.map((m) =>
-                m.role === "assistant" && m.id === assistantMsg.id
-                  ? {
-                      ...m,
-                      streaming: false,
-                      audit: {
-                        model: done.model,
-                        promptVersion: done.promptVersion,
-                        sources: done.sources,
-                        reason,
-                        totalWords: done.totalWords,
-                        droppedHistoryTurns: done.droppedHistoryTurns,
-                        snapshots: capturedSnapshots,
-                      },
-                    }
-                  : m,
-              ),
-            };
-          });
-          const finished = updated.find((t) => t.id === threadId);
-          this.threads = finished
-            ? [finished, ...updated.filter((t) => t.id !== threadId)]
-            : updated;
-          this.announcement = {
-            id: this.nextAnnouncementId++,
-            text: thread
-              ? `Pair writer finished replying in ${thread.title}.`
-              : "Pair writer finished replying.",
-          };
-          this.emit();
+          this.applyCompletedTurn(threadId, assistantMsg.id, done);
         },
         onError: (err) => {
           if (this.streaming?.messageId !== assistantMsg.id) return;
+          const wasStarted = this.streaming.started;
           this.streaming = null;
           if (err.problem?.code === "unavailable") {
             void this.checkReadiness();
           }
+          this.setThreadStreaming(threadId, false);
           this.updateAssistantMessage(threadId, assistantMsg.id, (msg) => ({
             ...msg,
             streaming: false,
+            persisted: wasStarted,
             error: err.message,
           }));
+        },
+        onInterrupted: () => {
+          if (this.streaming?.messageId !== assistantMsg.id) return;
+          this.streaming = null;
+          this.emit();
+          void this.resyncThread(threadId);
         },
       },
       controller.signal,
     );
   }
 
-  private markThreadReadSilent(threadId: string): boolean {
-    let changed = false;
-    this.threads = this.threads.map((t) => {
-      if (t.id === threadId && t.unread) {
-        changed = true;
-        return { ...t, unread: false };
-      }
-      return t;
-    });
-    return changed;
+  private reconcileRevivalDivider(
+    threadId: string,
+    turnId: string,
+    shouldShow: boolean,
+  ): void {
+    const thread = this.threadsById.get(threadId);
+    if (!thread) return;
+    const dividerId = `divider:${turnId}`;
+    const hasDivider = thread.messages.some((m) => m.id === dividerId);
+    if (shouldShow === hasDivider) return;
+    let nextMessages: ThreadMessage[];
+    if (shouldShow) {
+      const writerIdx = thread.messages.findIndex(
+        (m) => m.id === `writer:${turnId}`,
+      );
+      if (writerIdx === -1) return;
+      nextMessages = [
+        ...thread.messages.slice(0, writerIdx),
+        {
+          id: dividerId,
+          role: "divider",
+          text: "Continuing against the current draft",
+        },
+        ...thread.messages.slice(writerIdx),
+      ];
+    } else {
+      nextMessages = thread.messages.filter((m) => m.id !== dividerId);
+    }
+    this.threadsById.set(threadId, { ...thread, messages: nextMessages });
+    this.emit();
   }
 
-  private markThreadRead(threadId: string): void {
-    if (this.markThreadReadSilent(threadId)) this.emit();
+  private applyCompletedTurn(
+    threadId: string,
+    messageId: string,
+    done: TurnDoneEvent,
+  ): void {
+    const thread = this.threadsById.get(threadId);
+    if (!thread) return;
+    const turn = done.turn;
+    const unseen =
+      !this.assistantOpen ||
+      !this.chatTabVisible ||
+      this.view !== "thread" ||
+      this.activeThreadId !== threadId;
+    const nextUnread =
+      turn.status === "completed" ? (unseen ? done.unread : false) : false;
+
+    const docSnapshotId = primaryDocumentSnapshotId(turn);
+    const messages = thread.messages.map((m) =>
+      m.role === "assistant" && m.id === messageId
+        ? {
+            ...m,
+            text: turn.assistantReply,
+            readingWords: turn.whatItRead.totalWords,
+            streaming: false,
+            stopped: turn.status === "stopped",
+            error:
+              turn.status === "failed"
+                ? errorMessageForCode(turn.errorCode)
+                : null,
+            persisted: true,
+            whatItRead: turn.whatItRead,
+          }
+        : m,
+    );
+
+    const updated: ChatThread = {
+      ...thread,
+      unread: nextUnread,
+      streaming: false,
+      lastTurnDocumentSnapshotId: docSnapshotId,
+      lastTurnDraftSnapshotId: turn.draftSnapshotId,
+      turnCount: Math.max(thread.turnCount, turn.sequence),
+      lastActivityAt: turn.completedAt ?? turn.createdAt,
+      persisted: true,
+      turnsLoaded: true,
+      messages,
+    };
+    this.threadsById.set(threadId, updated);
+    this.allThreadIds = this.promoteThreadId(this.allThreadIds, threadId);
+    if (this.openDocumentId === updated.documentId) {
+      this.docThreadIds = this.promoteThreadId(this.docThreadIds, threadId);
+    }
+
+    if (turn.status === "completed") {
+      this.announcement = {
+        id: this.nextAnnouncementId++,
+        text: `Pair writer finished replying in ${updated.title}.`,
+      };
+      if (!unseen && done.unread) {
+        void this.assistant.replaceThreadRead(threadId, true).catch(() => {});
+      }
+    }
+    this.emit();
+  }
+
+  private setThreadStreaming(threadId: string, streaming: boolean): void {
+    const thread = this.threadsById.get(threadId);
+    if (!thread || thread.streaming === streaming) return;
+    this.threadsById.set(threadId, { ...thread, streaming });
+  }
+
+  private async markThreadRead(threadId: string): Promise<void> {
+    const thread = this.threadsById.get(threadId);
+    if (!thread || !thread.unread) return;
+    this.threadsById.set(threadId, { ...thread, unread: false });
+    this.emit();
+    if (!thread.persisted) return;
+    try {
+      const updated = await this.assistant.replaceThreadRead(threadId, true);
+      if (this.disposed) return;
+      const current = this.threadsById.get(threadId);
+      if (current) {
+        this.threadsById.set(threadId, { ...current, unread: updated.unread });
+        this.emit();
+      }
+    } catch {
+      // Leave unread cleared locally for this session; next reload reconciles.
+    }
   }
 
   private updateAssistantMessage(
@@ -1353,15 +2450,12 @@ export class ConversationStore {
     messageId: string,
     updater: (msg: AssistantMessage) => AssistantMessage,
   ): void {
-    this.threads = this.threads.map((t) => {
-      if (t.id !== threadId) return t;
-      return {
-        ...t,
-        messages: t.messages.map((m) =>
-          m.role === "assistant" && m.id === messageId ? updater(m) : m,
-        ),
-      };
-    });
+    const thread = this.threadsById.get(threadId);
+    if (!thread) return;
+    const messages = thread.messages.map((m) =>
+      m.role === "assistant" && m.id === messageId ? updater(m) : m,
+    );
+    this.threadsById.set(threadId, { ...thread, messages });
     this.emit();
   }
 }
@@ -1373,7 +2467,10 @@ function dropFailedTurn(
   const index = messages.findIndex((m) => m.id === failedMessageId);
   if (index === -1) return [...messages];
   const prev = messages[index - 1];
-  const start = prev?.role === "writer" ? index - 1 : index;
+  let start = prev?.role === "writer" ? index - 1 : index;
+  if (start > 0 && messages[start - 1]?.role === "divider") {
+    start -= 1;
+  }
   return [...messages.slice(0, start), ...messages.slice(index + 1)];
 }
 

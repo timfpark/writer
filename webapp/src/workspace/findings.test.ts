@@ -209,15 +209,7 @@ describe("FindingsStore", () => {
         items: [makeReviewFinding("p-1", p1Text, "very dark")],
       },
     }));
-    const assistant: Assistant = {
-      checkReadiness: async () => ({
-        ready: true,
-        provider: "scripted",
-        model: "scripted-pair-writer",
-        issue: null,
-        detail: null,
-      }),
-      streamReply: async () => {},
+    const assistant: Pick<Assistant, "reviewPassages"> = {
       reviewPassages: reviewMock,
     };
 
@@ -258,15 +250,7 @@ describe("FindingsStore", () => {
       resolve: (res: ReviewPassagesResult) => void;
     }> = [];
 
-    const assistant: Assistant = {
-      checkReadiness: async () => ({
-        ready: true,
-        provider: "scripted",
-        model: "scripted-pair-writer",
-        issue: null,
-        detail: null,
-      }),
-      streamReply: async () => {},
+    const assistant: Pick<Assistant, "reviewPassages"> = {
       reviewPassages: (req, signal) =>
         new Promise<ReviewPassagesResult>((resolve) => {
           pending.push({ req, signal, resolve });
@@ -338,15 +322,7 @@ describe("FindingsStore", () => {
         items: [makeReviewFinding("p-1", p1Text, "very dark")],
       },
     }));
-    const assistant: Assistant = {
-      checkReadiness: async () => ({
-        ready: true,
-        provider: "scripted",
-        model: "scripted-pair-writer",
-        issue: null,
-        detail: null,
-      }),
-      streamReply: async () => {},
+    const assistant: Pick<Assistant, "reviewPassages"> = {
       reviewPassages: reviewMock,
     };
 

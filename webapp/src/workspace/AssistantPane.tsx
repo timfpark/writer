@@ -2,6 +2,7 @@ import { useNavigate, useParams } from "@tanstack/react-router";
 import {
   ArrowLeft,
   ArrowUp,
+  Download,
   FileText,
   Pause,
   Play,
@@ -26,17 +27,26 @@ import {
   Dialog,
   DialogTrigger,
   Form,
+  Menu,
+  MenuItem,
+  MenuTrigger,
   Popover,
   Tab,
   TabList,
   TabPanel,
   Tabs,
+  Text,
   TextArea,
   TextField,
   Tooltip,
   TooltipTrigger,
 } from "react-aria-components";
-import { client, type PairWriterStatus } from "../api/client";
+import {
+  client,
+  type PairWriterStatus,
+  type ReadSource,
+  type ThreadExportFormat,
+} from "../api/client";
 import { read } from "../api/queries";
 import { useWorkspaceTree } from "../api/workspaceChanges";
 import controls from "../shell/controls.module.css";
@@ -44,14 +54,12 @@ import { regionElement } from "../shell/regions";
 import { ariaKeys, keyLabel, pauseKeys } from "../shell/shortcuts";
 import styles from "./AssistantPane.module.css";
 import {
-  latestWriterTurn,
   READING_LIMIT_WORDS,
   selectionKey,
   STARTER_PROMPTS,
   type AssistantMessage,
   type ChatThread,
   type ConversationStore,
-  type TurnAudit,
 } from "./conversation";
 import { useEditorBridge, useEditorSummary } from "./editorBridge";
 import type { FindingsStore, ReviewStatus, TrackedFinding } from "./findings";
@@ -160,22 +168,8 @@ export function AssistantPane({
     ? (docsById.get(openDocumentId) ?? null)
     : null;
 
-  const activeThread = useMemo(
-    () =>
-      snapshot.activeThreadId
-        ? (snapshot.threads.find((t) => t.id === snapshot.activeThreadId) ??
-          null)
-        : null,
-    [snapshot.threads, snapshot.activeThreadId],
-  );
-  const streamingThread = useMemo(
-    () =>
-      snapshot.streamingThreadId
-        ? (snapshot.threads.find((t) => t.id === snapshot.streamingThreadId) ??
-          null)
-        : null,
-    [snapshot.threads, snapshot.streamingThreadId],
-  );
+  const activeThread = snapshot.activeThread;
+  const streamingThread = snapshot.streamingThread;
 
   const [confirmingDeleteKey, setConfirmingDeleteKey] = useState<string | null>(
     null,
@@ -186,6 +180,12 @@ export function AssistantPane({
   const [contextOpen, setContextOpen] = useState(false);
   const [contextNote, setContextNote] = useState<string | null>(null);
   const [loadingContextId, setLoadingContextId] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [draftHashState, setDraftHashState] = useState<{
+    documentId: string;
+    version: string;
+    sha256: string;
+  } | null>(null);
 
   const transcriptRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -277,12 +277,6 @@ export function AssistantPane({
     READING_LIMIT_WORDS - readingTotalWords,
   );
 
-  // Detect whether the open document changed since the active thread's latest
-  // turn (checked lazily when editorSummary.version bumps after debounced edits).
-  const lastWriter = useMemo(
-    () => latestWriterTurn(activeThread),
-    [activeThread],
-  );
   const isPendingHere =
     snapshot.pendingSend !== null &&
     snapshot.pendingSend.documentId === openDocumentId &&
@@ -290,34 +284,78 @@ export function AssistantPane({
   const isStreamingAny =
     snapshot.streamingThreadId !== null || snapshot.pendingSend !== null;
   const isStreamingHere =
-    (activeThread !== null && snapshot.streamingThreadId === activeThread.id) ||
+    (activeThread !== null &&
+      (snapshot.streamingThreadId === activeThread.id ||
+        activeThread.streaming)) ||
     isPendingHere;
 
-  const documentEditedSinceChat = useMemo(() => {
+  // Compute the current draft's SHA-256 lazily when editorSummary.version
+  // changes so revival detection compares full SHA-256 digests against
+  // `thread.lastTurnDraftSnapshotId` without slicing opaque revisions.
+  const editorVersion =
+    openDocumentId && editorSummary?.documentId === openDocumentId
+      ? editorSummary.version
+      : null;
+  const lastTurnDraftSnapshotId = activeThread?.lastTurnDraftSnapshotId ?? null;
+  useEffect(() => {
     if (
-      !activeThread ||
       !openDocumentId ||
+      !editorVersion ||
+      !activeThread ||
       activeThread.documentId !== openDocumentId ||
-      !lastWriter ||
-      isStreamingHere ||
-      !editorSummary ||
-      editorSummary.documentId !== openDocumentId
+      !lastTurnDraftSnapshotId ||
+      isStreamingHere
     ) {
-      return false;
+      return undefined;
     }
-    return editorSummary.version !== lastWriter.openDocVersion;
+    let cancelled = false;
+    void store.getDraftSha256(openDocumentId, editorVersion).then((sha256) => {
+      if (cancelled || !sha256) return;
+      setDraftHashState({
+        documentId: openDocumentId,
+        version: editorVersion,
+        sha256,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [
-    activeThread,
+    store,
     openDocumentId,
-    lastWriter,
+    editorVersion,
+    activeThread,
+    lastTurnDraftSnapshotId,
     isStreamingHere,
-    editorSummary,
   ]);
 
+  const currentDraftSha256 =
+    openDocumentId &&
+    editorVersion &&
+    draftHashState &&
+    draftHashState.documentId === openDocumentId &&
+    draftHashState.version === editorVersion
+      ? draftHashState.sha256
+      : null;
+
+  const documentEditedSinceChat =
+    activeThread !== null &&
+    openDocumentId !== null &&
+    activeThread.documentId === openDocumentId &&
+    !activeThread.documentDeleted &&
+    activeThread.lastTurnDraftSnapshotId !== null &&
+    !isStreamingHere &&
+    currentDraftSha256 !== null &&
+    currentDraftSha256 !== activeThread.lastTurnDraftSnapshotId;
+
   const isOtherDocThread =
-    activeThread !== null && activeThread.documentId !== openDocumentId;
+    activeThread !== null &&
+    (activeThread.documentDeleted ||
+      activeThread.documentId !== openDocumentId);
   const otherDocExists =
-    activeThread !== null && docsById.has(activeThread.documentId);
+    activeThread !== null &&
+    !activeThread.documentDeleted &&
+    (items === undefined || docsById.has(activeThread.documentId));
   const isReady = snapshot.readiness.status?.ready === true;
   const showSetupNotice =
     snapshot.readiness.checked &&
@@ -347,20 +385,15 @@ export function AssistantPane({
   const sendDisabled =
     !canSendInCurrentContext || !isReady || !snapshot.draft.trim();
 
-  const thisDocThreads = useMemo(
-    () =>
-      openDocumentId
-        ? snapshot.threads.filter((t) => t.documentId === openDocumentId)
-        : [],
-    [snapshot.threads, openDocumentId],
-  );
+  const thisDocThreads = snapshot.docThreads;
   const otherStreaming =
     (snapshot.streamingThreadId !== null &&
       snapshot.streamingThreadId !== activeThread?.id) ||
-    (snapshot.pendingSend !== null && !isPendingHere);
-  const otherUnread = snapshot.threads.some(
-    (t) => t.id !== activeThread?.id && t.unread,
-  );
+    (snapshot.pendingSend !== null && !isPendingHere) ||
+    snapshot.threads.some((t) => t.id !== activeThread?.id && t.streaming);
+  const otherUnread =
+    snapshot.threads.some((t) => t.id !== activeThread?.id && t.unread) ||
+    snapshot.docThreads.some((t) => t.id !== activeThread?.id && t.unread);
   const otherActivitySignal = otherStreaming
     ? "streaming"
     : otherUnread
@@ -377,6 +410,20 @@ export function AssistantPane({
     setConfirmingDeleteKey(null);
     pendingFocusViewRef.current = "thread";
     store.selectThread(threadId);
+  }
+
+  function focusAfterConfirmClose(section: "header" | "doc" | "all") {
+    if (section === "header") {
+      if (inputRef.current && openDocumentId !== null) {
+        inputRef.current.focus({ preventScroll: true });
+      } else {
+        backButtonRef.current?.focus({ preventScroll: true });
+      }
+    } else if (newChatButtonRef.current && !newChatButtonRef.current.disabled) {
+      newChatButtonRef.current.focus({ preventScroll: true });
+    } else {
+      listViewRef.current?.focus({ preventScroll: true });
+    }
   }
 
   function handleStartNewThread() {
@@ -449,27 +496,58 @@ export function AssistantPane({
     });
   }
 
-  function viewTextThen() {
-    if (!activeThread || !lastWriter) return;
-    store.openSource({
+  async function viewTextThen() {
+    if (!activeThread || !activeThread.lastTurnDocumentSnapshotId) return;
+    const snapshotId = activeThread.lastTurnDocumentSnapshotId;
+    let subtitle: string | undefined;
+    let title = activeThread.documentTitle;
+    for (let i = activeThread.messages.length - 1; i >= 0; i -= 1) {
+      const msg = activeThread.messages[i];
+      if (msg?.role === "assistant" && msg.whatItRead) {
+        const docSource = msg.whatItRead.sources.find(
+          (source) =>
+            source.kind === "document" && source.snapshotId === snapshotId,
+        );
+        if (docSource) {
+          title = docSource.title ?? title;
+          subtitle = `${scopeLabel(docSource.scope ?? "whole")} · ${formatWords(docSource.wordCount)} · as read`;
+          break;
+        }
+      }
+    }
+    const opened = await store.openSnapshotSource({
+      snapshotId,
       documentId: activeThread.documentId,
-      title: activeThread.documentTitle,
-      subtitle: `${scopeLabel(lastWriter.openDocScope)} · ${formatWords(lastWriter.openDocWordCount)} · as read`,
-      markdown: lastWriter.openDocReadMarkdown,
+      title,
+      ...(subtitle ? { subtitle } : {}),
     });
-    onRevealWriting?.();
+    if (opened) onRevealWriting?.();
   }
 
-  function openAuditSource(audit: TurnAudit, documentIdToOpen: string) {
-    const snap = audit.snapshots.find((s) => s.documentId === documentIdToOpen);
-    if (!snap) return;
-    store.openSource({
-      documentId: snap.documentId,
-      title: snap.title,
-      subtitle: `${snap.subtitle} · as read`,
-      markdown: snap.markdown,
+  async function openReadSource(source: ReadSource) {
+    if (!source.snapshotId || !activeThread) return;
+    const title = source.title ?? activeThread.documentTitle;
+    const subtitle =
+      source.kind === "contextDocument"
+        ? `added · ${formatWords(source.wordCount)} · as read`
+        : `${scopeLabel(source.scope ?? "whole")} · ${formatWords(source.wordCount)} · as read`;
+    const opened = await store.openSnapshotSource({
+      snapshotId: source.snapshotId,
+      documentId: source.documentId ?? activeThread.documentId,
+      title,
+      subtitle,
     });
-    onRevealWriting?.();
+    if (opened) onRevealWriting?.();
+  }
+
+  async function handleExportThread(format: ThreadExportFormat) {
+    if (!activeThread || exporting) return;
+    setExporting(true);
+    try {
+      await store.exportThread(activeThread.id, format);
+    } finally {
+      setExporting(false);
+    }
   }
 
   function renderReplyText(message: AssistantMessage) {
@@ -573,7 +651,8 @@ export function AssistantPane({
   ) {
     const confirmKey = `${section}:${thread.id}`;
     const confirmingRowDelete = confirmingDeleteKey === confirmKey;
-    const isThreadStreaming = snapshot.streamingThreadId === thread.id;
+    const isThreadStreaming =
+      snapshot.streamingThreadId === thread.id || thread.streaming;
     const signal = isThreadStreaming
       ? "streaming"
       : thread.unread
@@ -589,7 +668,10 @@ export function AssistantPane({
           <div className={styles.confirmButtons}>
             <Button
               className={styles.smallButton}
-              onPress={() => setConfirmingDeleteKey(null)}
+              onPress={() => {
+                setConfirmingDeleteKey(null);
+                focusAfterConfirmClose(section);
+              }}
             >
               Cancel
             </Button>
@@ -598,6 +680,7 @@ export function AssistantPane({
               onPress={() => {
                 store.deleteThread(thread.id);
                 setConfirmingDeleteKey(null);
+                focusAfterConfirmClose(section);
               }}
             >
               Confirm delete
@@ -680,20 +763,36 @@ export function AssistantPane({
                   No chats for this document yet.
                 </p>
               ) : (
-                <ul className={styles.threadList}>
-                  {thisDocThreads.map((thread) => {
-                    const turns = thread.messages.filter(
-                      (m) => m.role === "writer",
-                    ).length;
-                    const meta =
-                      snapshot.streamingThreadId === thread.id
-                        ? "Replying…"
-                        : turns === 1
-                          ? "1 message"
-                          : `${turns} messages`;
-                    return renderThreadRow(thread, "doc", meta);
-                  })}
-                </ul>
+                <>
+                  <ul className={styles.threadList}>
+                    {thisDocThreads.map((thread) => {
+                      const turns = Math.max(
+                        thread.turnCount,
+                        thread.messages.filter((m) => m.role === "writer")
+                          .length,
+                      );
+                      const meta =
+                        snapshot.streamingThreadId === thread.id ||
+                        thread.streaming
+                          ? "Replying…"
+                          : turns === 1
+                            ? "1 message"
+                            : `${turns} messages`;
+                      return renderThreadRow(thread, "doc", meta);
+                    })}
+                  </ul>
+                  {snapshot.docNextCursor ? (
+                    <Button
+                      className={styles.loadMoreButton}
+                      isDisabled={snapshot.loadingMoreDoc}
+                      onPress={() => void store.loadMoreDocumentThreads()}
+                    >
+                      {snapshot.loadingMoreDoc
+                        ? "Loading…"
+                        : "Load more chats for this document"}
+                    </Button>
+                  ) : null}
+                </>
               )}
             </section>
           ) : null}
@@ -703,15 +802,28 @@ export function AssistantPane({
             {snapshot.threads.length === 0 ? (
               <p className={styles.emptySection}>No chats yet.</p>
             ) : (
-              <ul className={styles.threadList}>
-                {snapshot.threads.map((thread) => {
-                  const deleted = !docsById.has(thread.documentId);
-                  const meta = deleted
-                    ? `${thread.documentTitle} · Deleted document`
-                    : thread.documentTitle;
-                  return renderThreadRow(thread, "all", meta);
-                })}
-              </ul>
+              <>
+                <ul className={styles.threadList}>
+                  {snapshot.threads.map((thread) => {
+                    const deleted =
+                      thread.documentDeleted ||
+                      (items !== undefined && !docsById.has(thread.documentId));
+                    const meta = deleted
+                      ? `${thread.documentTitle} · Deleted document`
+                      : thread.documentTitle;
+                    return renderThreadRow(thread, "all", meta);
+                  })}
+                </ul>
+                {snapshot.allNextCursor ? (
+                  <Button
+                    className={styles.loadMoreButton}
+                    isDisabled={snapshot.loadingMoreAll}
+                    onPress={() => void store.loadMoreAllThreads()}
+                  >
+                    {snapshot.loadingMoreAll ? "Loading…" : "Load more chats"}
+                  </Button>
+                ) : null}
+              </>
             )}
           </section>
         </div>
@@ -752,6 +864,50 @@ export function AssistantPane({
                 <Plus aria-hidden size={14} />
                 <span>New</span>
               </Button>
+              {activeThread &&
+              activeThread.persisted &&
+              !confirmingHeaderDelete ? (
+                <MenuTrigger>
+                  <Button
+                    className={styles.headerButton}
+                    aria-label="Export chat"
+                    isDisabled={exporting}
+                  >
+                    <Download aria-hidden size={14} />
+                    <span>Export</span>
+                  </Button>
+                  <Popover
+                    className={styles.exportPopover}
+                    placement="bottom end"
+                    offset={4}
+                  >
+                    <Menu
+                      className={styles.exportMenu}
+                      aria-label="Export format"
+                      onAction={(key) => {
+                        if (key === "markdown" || key === "json") {
+                          void handleExportThread(key);
+                        }
+                      }}
+                    >
+                      <MenuItem
+                        id="markdown"
+                        className={styles.exportMenuItem}
+                        textValue="Export as Markdown"
+                      >
+                        <Text slot="label">Markdown (.md)</Text>
+                      </MenuItem>
+                      <MenuItem
+                        id="json"
+                        className={styles.exportMenuItem}
+                        textValue="Export as JSON"
+                      >
+                        <Text slot="label">JSON with snapshots (.json)</Text>
+                      </MenuItem>
+                    </Menu>
+                  </Popover>
+                </MenuTrigger>
+              ) : null}
               {activeThread && !confirmingHeaderDelete ? (
                 <Button
                   className={styles.headerButton}
@@ -782,7 +938,10 @@ export function AssistantPane({
             <div className={styles.confirmButtons}>
               <Button
                 className={styles.smallButton}
-                onPress={() => setConfirmingDeleteKey(null)}
+                onPress={() => {
+                  setConfirmingDeleteKey(null);
+                  focusAfterConfirmClose("header");
+                }}
               >
                 Cancel
               </Button>
@@ -791,6 +950,7 @@ export function AssistantPane({
                 onPress={() => {
                   store.deleteThread(activeThread.id);
                   setConfirmingDeleteKey(null);
+                  focusAfterConfirmClose("header");
                 }}
               >
                 Confirm delete
@@ -815,6 +975,13 @@ export function AssistantPane({
               >
                 Open document
               </Button>
+            ) : activeThread.lastTurnDocumentSnapshotId ? (
+              <Button
+                className={styles.smallButton}
+                onPress={() => void viewTextThen()}
+              >
+                View text then
+              </Button>
             ) : null}
           </div>
         ) : null}
@@ -822,7 +989,10 @@ export function AssistantPane({
         {documentEditedSinceChat ? (
           <div className={styles.banner}>
             <p className={styles.bannerText}>Document edited since this chat</p>
-            <Button className={styles.smallButton} onPress={viewTextThen}>
+            <Button
+              className={styles.smallButton}
+              onPress={() => void viewTextThen()}
+            >
               View text then
             </Button>
           </div>
@@ -903,13 +1073,16 @@ export function AssistantPane({
             )
           ) : activeThread.messages.length === 0 ? (
             <p className={styles.emptyHint}>
-              {pinnedFinding?.agent === "openQuestions"
-                ? "Answer this question below to explore where the scene could go."
-                : "Discuss this finding below. Suggestions stay advice; nothing edits your document."}
+              {snapshot.loadingThreadId === activeThread.id ||
+              (!activeThread.turnsLoaded && activeThread.turnCount > 0)
+                ? "Loading conversation…"
+                : pinnedFinding?.agent === "openQuestions"
+                  ? "Answer this question below to explore where the scene could go."
+                  : "Discuss this finding below. Suggestions stay advice; nothing edits your document."}
             </p>
           ) : (
             <ol className={styles.messages}>
-              {activeThread.messages.map((message) => {
+              {activeThread.messages.map((message, messageIndex) => {
                 if (message.role === "divider") {
                   return (
                     <li key={message.id} className={styles.divider}>
@@ -939,6 +1112,8 @@ export function AssistantPane({
                     </li>
                   );
                 }
+                const isLatestMessage =
+                  messageIndex === activeThread.messages.length - 1;
                 return (
                   <li
                     key={message.id}
@@ -954,55 +1129,46 @@ export function AssistantPane({
                       {message.error ? (
                         <div className={styles.inlineError} role="alert">
                           <span>{message.error}</span>
-                          <Button
-                            className={styles.smallButton}
-                            isDisabled={
-                              isStreamingAny ||
-                              !openDocumentId ||
-                              isOtherDocThread
-                            }
-                            onPress={() =>
-                              void store.retry(activeThread.id, message.id)
-                            }
-                          >
-                            <RotateCcw aria-hidden size={13} />
-                            <span>Retry</span>
-                          </Button>
+                          {isLatestMessage ? (
+                            <Button
+                              className={styles.smallButton}
+                              isDisabled={
+                                isStreamingAny ||
+                                !openDocumentId ||
+                                isOtherDocThread
+                              }
+                              onPress={() =>
+                                void store.retry(activeThread.id, message.id)
+                              }
+                            >
+                              <RotateCcw aria-hidden size={13} />
+                              <span>Retry</span>
+                            </Button>
+                          ) : null}
                         </div>
                       ) : null}
-                      {!message.streaming && message.audit ? (
+                      {!message.streaming &&
+                      !message.error &&
+                      message.whatItRead ? (
                         <details className={styles.audit}>
                           <summary className={styles.auditSummary}>
                             What it read
                           </summary>
                           <div className={styles.auditBody}>
                             <ul className={styles.sourceList}>
-                              {message.audit.sources.map((source, idx) => {
-                                const docSnap =
+                              {message.whatItRead.sources.map((source, idx) => {
+                                const canOpen =
                                   (source.kind === "document" ||
                                     source.kind === "contextDocument") &&
-                                  source.documentId
-                                    ? message.audit?.snapshots.find(
-                                        (s) =>
-                                          s.documentId === source.documentId,
-                                      )
-                                    : undefined;
+                                  source.snapshotId !== null;
                                 return (
                                   <li key={idx} className={styles.sourceItem}>
-                                    {docSnap && source.documentId ? (
+                                    {canOpen ? (
                                       <Button
                                         className={styles.sourceLink}
-                                        onPress={() => {
-                                          if (
-                                            message.audit &&
-                                            source.documentId
-                                          ) {
-                                            openAuditSource(
-                                              message.audit,
-                                              source.documentId,
-                                            );
-                                          }
-                                        }}
+                                        onPress={() =>
+                                          void openReadSource(source)
+                                        }
                                       >
                                         <FileText aria-hidden size={13} />
                                         <span>{source.label}</span>
@@ -1015,14 +1181,14 @@ export function AssistantPane({
                               })}
                             </ul>
                             <p className={styles.auditFact}>
-                              {`Why it ran: ${message.audit.reason}`}
+                              {`Why it ran: ${message.whatItRead.reason}`}
                             </p>
                             <p className={styles.auditFact}>
-                              {`Model: ${message.audit.model}`}
+                              {`Model: ${message.whatItRead.model}`}
                             </p>
-                            {message.audit.promptVersion ? (
+                            {message.whatItRead.promptVersion ? (
                               <p className={styles.auditFact}>
-                                {`Prompt: ${message.audit.promptVersion}`}
+                                {`Prompt: ${message.whatItRead.promptVersion}`}
                               </p>
                             ) : null}
                           </div>

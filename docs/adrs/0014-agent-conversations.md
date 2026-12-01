@@ -1043,7 +1043,7 @@ also document `400`, `413`, `415`, and `422`.
 * Provisional endpoint retirement:
   * Backlog 60's `POST /api/v1/pair-writer/replies` remains active through
     backlog 12 and is removed
-    in [backlog 34](../backlog/0034-assistant-pane-agent.md) once the webapp
+    in backlog 34 once the webapp
     moves onto `threads`.
   * Backlog 62's `POST /api/v1/pair-writer/reviews` remains active through
     [backlog 35](../backlog/0035-service-background-review.md) and is removed

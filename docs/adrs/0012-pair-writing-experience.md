@@ -566,8 +566,7 @@ cheap:
 * Backlog 62 built the
   `Findings` tab, the underlines, `Pause`, the amended pause trigger, and
   `F8` against scripted findings.
-* Backlog 12 and
-  [backlog 34](../backlog/0034-assistant-pane-agent.md) keep threads, what
+* Backlog 12 and backlog 34 keep threads, what
   each turn read, and audit records across sessions.
 * [Backlog 35](../backlog/0035-service-background-review.md) and
   [backlog 36](../backlog/0036-background-findings-view.md) replace the

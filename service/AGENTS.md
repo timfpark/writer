@@ -56,11 +56,10 @@ start with [README.md](./README.md).
   `/api/v1/threads` (`listThreads`, `createThread`, `getThread`,
   `listThreadTurns`, `createThreadTurn`, `deleteThreadStream`,
   `replaceThreadRead`, `getThreadAudit`, `getThreadExport`, `deleteThread`)
-  and `/api/v1/snapshots/{snapshotId}` (`getSnapshot`). Provisional
-  pair-writer routes remain under `/api/v1/pair-writer` (`getPairWriter`,
-  `createPairWriterReply` on `POST /api/v1/pair-writer/replies` until backlog
-  34 removes it, and `createPairWriterReview` on
-  `POST /api/v1/pair-writer/reviews` until backlog 36 removes it). By default
+  and `/api/v1/snapshots/{snapshotId}` (`getSnapshot`). Pair-writer
+  readiness (`getPairWriter`) and the provisional review route
+  (`createPairWriterReview` on `POST /api/v1/pair-writer/reviews` until
+  backlog 36 removes it) live under `/api/v1/pair-writer`. By default
   (`WRITER_PAIR_WRITER=ollama` or unset), `writer-server` uses
   `OllamaProvider` against `OLLAMA_HOST` (default `http://127.0.0.1:11434`,
   or `http://host.docker.internal:11434` inside the development container) and
@@ -72,11 +71,9 @@ start with [README.md](./README.md).
 * For persisted turns (`POST /api/v1/threads/{threadId}/turns`), closing the
   SSE stream does not stop generation; the turn finishes with `unread = true`,
   and only `DELETE /api/v1/threads/{threadId}/stream` (`Stop`) or
-  `DELETE /api/v1/threads/{threadId}` cancels it early. For provisional
-  stateless `POST /api/v1/pair-writer/replies`, dropping the SSE stream
-  cancels generation immediately. Never log request, document, title,
-  snapshot, or reply text; verify with the synthetic markers in
-  [writer-api/tests/pair_writer.rs](./crates/writer-api/tests/pair_writer.rs)
+  `DELETE /api/v1/threads/{threadId}` cancels it early. Never log request,
+  document, title, snapshot, or reply text; verify with the synthetic markers
+  in [writer-api/tests/pair_writer.rs](./crates/writer-api/tests/pair_writer.rs)
   and [writer-api/tests/threads.rs](./crates/writer-api/tests/threads.rs).
 * Give every `#[utoipa::path]` an explicit camelCase `operation_id` (such as
   `getHealth`) and exactly one `tag` equal to the first path segment after the

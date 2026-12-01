@@ -16,6 +16,7 @@ import type { SaveManager } from "../saving/saveManager";
 import { titleId } from "../shell/Header";
 import { regionElement } from "../shell/regions";
 import {
+  countWords,
   useEditorBridge,
   type EditorSelection,
 } from "../workspace/editorBridge";
@@ -110,24 +111,6 @@ function toBoundary(editor: Editor, end: boolean, extend: boolean): boolean {
     : target;
   view.dispatch(state.tr.setSelection(selection).scrollIntoView());
   return true;
-}
-
-function countWords(text: string): number {
-  let count = 0;
-  let inWord = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    const space =
-      code === 32 ||
-      (code >= 9 && code <= 13) ||
-      (code > 127 && /\s/.test(text[i] ?? ""));
-    if (space) inWord = false;
-    else if (!inWord) {
-      inWord = true;
-      count += 1;
-    }
-  }
-  return count;
 }
 
 function activeSelection(editor: Editor): EditorSelection | null {

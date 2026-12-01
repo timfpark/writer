@@ -62,6 +62,33 @@ async function openFindingsTab(
 }
 
 const createdDocuments = new WeakMap<Page, string[]>();
+const createdThreads = new WeakMap<Page, string[]>();
+
+test.beforeEach(({ page }) => {
+  page.on("response", async (res) => {
+    if (
+      res.request().method() === "POST" &&
+      res.url().endsWith("/api/v1/threads") &&
+      (res.status() === 200 || res.status() === 201)
+    ) {
+      try {
+        const body: unknown = await res.json();
+        if (
+          typeof body === "object" &&
+          body !== null &&
+          "id" in body &&
+          typeof body.id === "string"
+        ) {
+          const list = createdThreads.get(page) ?? [];
+          if (!list.includes(body.id)) list.push(body.id);
+          createdThreads.set(page, list);
+        }
+      } catch {
+        // Ignore if page closed before reading body.
+      }
+    }
+  });
+});
 
 async function createDocument(
   page: Page,
@@ -80,6 +107,10 @@ async function createDocument(
 }
 
 test.afterEach(async ({ page }) => {
+  const threadIds = createdThreads.get(page) ?? [];
+  for (const id of threadIds) {
+    await page.request.delete(`/api/v1/threads/${id}`).catch(() => {});
+  }
   const ids = createdDocuments.get(page) ?? [];
   for (const id of ids) {
     await page.request.delete(`/api/v1/documents/${id}`).catch(() => {});
@@ -571,7 +602,11 @@ test("stops reviews while paused and while a Chat reply streams, keeping Chat av
   // Now hold a Chat reply in flight, edit the document, and confirm ZERO review
   // requests leave while the Chat reply streams!
   const chatResolvers: Array<() => void> = [];
-  await page.route("**/api/v1/pair-writer/replies", async (route) => {
+  await page.route("**/api/v1/threads/*/turns", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
     const response = await route.fetch();
     await new Promise<void>((resolve) => {
       chatResolvers.push(resolve);
