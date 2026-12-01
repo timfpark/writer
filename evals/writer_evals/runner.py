@@ -16,7 +16,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import monitor
 from .cases import Case, Document, contains, tree_digest
@@ -107,8 +107,8 @@ def load_configs(path: Path) -> Dict[str, Config]:
         name = merged.get("name")
         if not name or name in configs:
             raise ConfigError(f"{path}: each config needs a unique 'name' (got {name!r})")
-        if not merged.get("model") or merged.get("runtime") not in ("ollama", "fake"):
-            raise ConfigError(f"{path}: config '{name}' needs a 'model' and runtime 'ollama'")
+        if not merged.get("model") or merged.get("runtime") not in ("ollama", "service", "fake"):
+            raise ConfigError(f"{path}: config '{name}' needs a 'model' and runtime 'ollama' or 'service'")
         configs[name] = Config(
             name=name, runtime=merged["runtime"], model=merged["model"],
             hypothesis=merged.get("hypothesis", ""), options=merged.get("options", {}),
@@ -208,27 +208,61 @@ def _messages(env: Environment, config: Config, case: Case) -> List[dict]:
     return prompt_for(config, case.task, env.templates).render(case_values(case))
 
 
+def _parse_prompt_version(
+    version: Optional[str], digest: Optional[str]
+) -> Tuple[Optional[str], Optional[str]]:
+    short_digest = digest[:12] if digest else None
+    if version:
+        if "@" in version:
+            name, parsed_digest = version.split("@", 1)
+            return name or None, parsed_digest or short_digest
+        return version, short_digest
+    return None, short_digest
+
+
 def generate(env: Environment, config: Config, case: Case, info: Any,
              run_id: str) -> Dict[str, Any]:
     """Run one case and return its result item; raw output goes to the raw folder."""
-    settings = config.task(case.task)
-    template = prompt_for(config, case.task, env.templates)
-    options = dict(settings["options"])
-    options["num_ctx"] = context_for(case, int(options.get("num_predict", 2048)), info.context_length)
-    think = resolve_think(settings.get("think"), info)
-    fmt = REVIEW_SCHEMA if case.task == "review" and settings.get("structured", True) else None
-    item: Dict[str, Any] = {"case": case.id, "task": case.task, "split": case.split,
-                            "length": case.length, "words": case.words,
-                            "prompt": template.name, "promptDigest": template.digest,
-                            "numCtx": options["num_ctx"], "think": think}
+    via_service = hasattr(env.runtime, "chat_case") and case.task == "conversation"
+    if via_service:
+        item: Dict[str, Any] = {
+            "case": case.id, "task": case.task, "split": case.split,
+            "length": case.length, "words": case.words,
+            "prompt": None, "promptDigest": None,
+            "numCtx": None, "think": None,
+        }
+        raw_prompt: Optional[str] = None
+        raw_digest: Optional[str] = None
+    else:
+        settings = config.task(case.task)
+        template = prompt_for(config, case.task, env.templates)
+        options = dict(settings["options"])
+        options["num_ctx"] = context_for(case, int(options.get("num_predict", 2048)), info.context_length)
+        think = resolve_think(settings.get("think"), info)
+        fmt = REVIEW_SCHEMA if case.task == "review" and settings.get("structured", True) else None
+        item = {"case": case.id, "task": case.task, "split": case.split,
+                "length": case.length, "words": case.words,
+                "prompt": template.name, "promptDigest": template.digest,
+                "numCtx": options["num_ctx"], "think": think}
+        raw_prompt = template.name
+        raw_digest = template.digest
     with env.sampler() as sampler:
         try:
-            gen = env.runtime.chat(config.model, _messages(env, config, case), options=options,
-                                   think=think, fmt=fmt)
+            if via_service:
+                gen = env.runtime.chat_case(case)
+            else:
+                gen = env.runtime.chat(config.model, _messages(env, config, case), options=options,
+                                       think=think, fmt=fmt)
         except Exception as err:  # a failed case is recorded, and the run continues
             item["error"] = str(err)[:300]
             env.log(f"  {case.id}: FAILED {item['error']}")
             return item
+    if via_service:
+        raw_prompt, raw_digest = _parse_prompt_version(gen.prompt_version, gen.prompt_digest)
+        item["prompt"] = raw_prompt
+        item["promptDigest"] = raw_digest
+        if gen.model:
+            item["model"] = gen.model
     # A speculative-decoding drafter loads as a second model, so count every
     # loaded model: run_config unloads all others first, and in a pair run
     # the total is both models together.
@@ -253,8 +287,8 @@ def generate(env: Environment, config: Config, case: Case, info: Any,
     item["scores"] = score_review(case, gen.text) if case.task == "review" else score_conversation(case, gen.text)
     raw = env.raw_dir / run_id / f"{case.id}.json"
     raw.parent.mkdir(parents=True, exist_ok=True)
-    raw.write_text(json.dumps({"case": case.id, "model": config.model,
-                               "prompt": template.name, "promptDigest": template.digest,
+    raw.write_text(json.dumps({"case": case.id, "model": gen.model or config.model,
+                               "prompt": raw_prompt, "promptDigest": raw_digest,
                                "text": gen.text, "thinking": gen.thinking}, indent=2) + "\n", encoding="utf-8")
     env.log(f"  {case.id}: ttft {item['ttftSeconds']}s, {item['tokensPerSecond']} tok/s, "
             f"{item['outputTokens']} tok, total {item['totalSeconds']}s")
@@ -284,6 +318,17 @@ def run_config(env: Environment, config: Config, cases: List[Case]) -> Path:
     result["coldLoadSeconds"] = _round(env.runtime.load(config.model, {"num_ctx": first_ctx}))
     ordered = sorted(cases, key=lambda c: (context_for(c, 2048, info.context_length), c.task, c.id))
     result["items"] = [generate(env, config, case, info, result["id"]) for case in ordered]
+    if env.runtime.name == "service":
+        first_conv = next(
+            (i for i in result["items"] if i.get("task") == "conversation" and "error" not in i),
+            None,
+        )
+        result["config"]["conversation"] = {
+            "prompt": first_conv.get("prompt") if first_conv else None,
+            "promptDigest": first_conv.get("promptDigest") if first_conv else None,
+        }
+        if first_conv and first_conv.get("model"):
+            result["config"]["model"]["name"] = first_conv["model"]
     result["finished"] = now_iso()
     return write_result(env.results_dir, result)
 

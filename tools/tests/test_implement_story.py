@@ -157,17 +157,39 @@ else:
         )
         return log
 
-    def run_script(self, *args, env_override=None):
+    def run_script(self, *args, cwd=None, script_path=None, env_override=None):
         env = dict(os.environ, PATH=str(self.bin), **GIT_ENV)
         if env_override:
             env.update(env_override)
         return subprocess.run(
-            [str(self.repo / "tools/implement-story"), *args],
-            cwd=self.repo,
+            [str(script_path or (self.repo / "tools/implement-story")), *args],
+            cwd=self.repo if cwd is None else cwd,
             env=env,
             capture_output=True,
             text=True,
         )
+
+    def create_implemented_branch(self, create_worktree=True, delete_story=True):
+        wt_path = self.base / "writer-0099-demo-story"
+        if create_worktree:
+            self.git(
+                ["worktree", "add", "--no-track", "-b", "0099-demo-story", str(wt_path), "origin/main"],
+                cwd=self.repo,
+            )
+            work_dir = wt_path
+        else:
+            self.git(["checkout", "-b", "0099-demo-story", "origin/main"], cwd=self.repo)
+            work_dir = self.repo
+
+        (work_dir / "feature.txt").write_text("implemented manually\n", encoding="utf-8")
+        if delete_story:
+            (work_dir / "docs/backlog/0099-demo-story.md").unlink()
+        self.git(["add", "-A"], cwd=work_dir)
+        self.git(["commit", "-m", "feat: implement demo story"], cwd=work_dir)
+
+        if not create_worktree:
+            self.git(["checkout", "main"], cwd=self.repo)
+        return wt_path
 
     def test_help_usage_and_prerequisites(self):
         self.add_copilot_stub()
@@ -177,6 +199,15 @@ else:
 
         self.assertEqual(self.run_script().returncode, 2)
         self.assertEqual(self.run_script("--flag").returncode, 2)
+        self.assertEqual(self.run_script("--skip-implement").returncode, 2)
+        self.assertEqual(
+            self.run_script("docs/backlog/0099-demo-story.md", "extra.md").returncode,
+            2,
+        )
+        self.assertEqual(
+            self.run_script("", "docs/backlog/0099-demo-story.md").returncode,
+            2,
+        )
 
         bad_branch = self.run_script("docs/backlog/bad..story.md")
         self.assertEqual(bad_branch.returncode, 2)
@@ -272,6 +303,91 @@ else:
         res2 = self.run_script("docs/backlog/0099-demo-story.md")
         self.assertEqual(res2.returncode, 1)
         self.assertIn("code review produced no feedback", res2.stderr)
+
+    def test_skip_implement_reuses_existing_worktree_from_main_or_worktree(self):
+        base_sha = self.git(["rev-parse", "origin/main"], cwd=self.repo).stdout.strip()
+        wt_path = self.create_implemented_branch(create_worktree=True)
+        copilot_log = self.add_copilot_stub(advance_main=True)
+
+        # Invoke from inside the sibling worktree with the flag after the path.
+        res = self.run_script(
+            "docs/backlog/0099-demo-story.md",
+            "--skip-implement",
+            cwd=wt_path,
+            script_path=wt_path / "tools/implement-story",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertIn(f"Using existing worktree {wt_path} on branch 0099-demo-story", res.stdout)
+        self.assertIn(f"Pushed 0099-demo-story from {wt_path}", res.stdout)
+
+        calls = [
+            json.loads(line)
+            for line in copilot_log.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(
+            [c["model"] for c in calls],
+            ["claude-opus-5.5", "gemini-4-neon", "gemini-4-neon"],
+        )
+        self.assertTrue(calls[0]["args"][-1].startswith("Review the changes"))
+        self.assertIn(f"git show {base_sha}:docs/backlog/0099-demo-story.md", calls[0]["args"][-1])
+        self.assertEqual(calls[0]["cwd"], str(wt_path))
+        self.assertTrue((wt_path / "upstream.txt").is_file())
+
+        remote_ref = self.git(
+            ["ls-remote", "--heads", str(self.origin), "0099-demo-story"]
+        ).stdout.strip()
+        self.assertNotEqual(remote_ref, "")
+
+    def test_skip_implement_creates_worktree_for_existing_branch_not_checked_out(self):
+        wt_path = self.create_implemented_branch(create_worktree=False)
+        copilot_log = self.add_copilot_stub(advance_main=False)
+
+        res = self.run_script("--skip-implement", "docs/backlog/0099-demo-story.md")
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertTrue(wt_path.is_dir())
+        self.assertIn(f"Creating worktree {wt_path} for existing branch 0099-demo-story", res.stdout)
+
+        calls = [
+            json.loads(line)
+            for line in copilot_log.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual([c["model"] for c in calls], ["claude-opus-5.5", "gemini-4-neon"])
+        self.assertEqual(calls[0]["cwd"], str(wt_path))
+
+    def test_skip_implement_validates_branch_and_worktree_preconditions(self):
+        copilot_log = self.add_copilot_stub()
+
+        missing_branch = self.run_script("--skip-implement", "docs/backlog/0099-demo-story.md")
+        self.assertEqual(missing_branch.returncode, 1)
+        self.assertIn("branch does not exist: 0099-demo-story", missing_branch.stderr)
+
+        # Branch exists with no commits ahead of origin/main.
+        self.git(["branch", "0099-demo-story", "origin/main"], cwd=self.repo)
+        no_commits = self.run_script("--skip-implement", "docs/backlog/0099-demo-story.md")
+        self.assertEqual(no_commits.returncode, 1)
+        self.assertIn("has no commits ahead of origin/main", no_commits.stderr)
+        self.git(["branch", "-D", "0099-demo-story"], cwd=self.repo)
+
+        # Branch has a commit ahead of origin/main, but still contains the story document.
+        self.create_implemented_branch(create_worktree=False, delete_story=False)
+        still_present = self.run_script("--skip-implement", "docs/backlog/0099-demo-story.md")
+        self.assertEqual(still_present.returncode, 1)
+        self.assertIn("still contains docs/backlog/0099-demo-story.md", still_present.stderr)
+        self.assertFalse((self.base / "writer-0099-demo-story").exists())
+        self.git(["branch", "-D", "0099-demo-story"], cwd=self.repo)
+
+        # Existing worktree with uncommitted changes (even before any commits) reports dirty first.
+        wt_path = self.base / "writer-0099-demo-story"
+        self.git(
+            ["worktree", "add", "--no-track", "-b", "0099-demo-story", str(wt_path), "origin/main"],
+            cwd=self.repo,
+        )
+        (wt_path / "dirty.txt").write_text("uncommitted\n", encoding="utf-8")
+        dirty = self.run_script("--skip-implement", "docs/backlog/0099-demo-story.md")
+        self.assertEqual(dirty.returncode, 1)
+        self.assertIn("uncommitted changes", dirty.stderr)
+        self.assertFalse(copilot_log.exists())
+        self.assertFalse(self.cargo_log.exists())
 
 
 if __name__ == "__main__":

@@ -1,9 +1,12 @@
-//! The storage interface of ADR 0006, the revision derivation every backend
-//! shares, the conformance suite, and the filesystem backend.
+//! The storage interfaces of ADR 0006 and ADR 0014, the revision and
+//! snapshot digest derivations every backend shares, the conformance suites,
+//! and the filesystem backend.
 //!
 //! No type here comes from axum, Tower, or utoipa, and nothing logs a path
 //! inside the workspace, a title, or content.
 
+#[cfg(any(test, feature = "conformance"))]
+pub mod agent_conformance;
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
 mod error;
@@ -14,15 +17,17 @@ use std::future::Future;
 use std::pin::Pin;
 
 use writer_domain::{
-    Document, DocumentContent, Item, ItemId, ItemKind, Language, Markdown, NewItem, Placement,
-    Revision, Title, WorkspaceItem,
+    AgentStateDump, CreatedThread, Document, DocumentContent, Item, ItemId, ItemKind, Language,
+    Markdown, NewItem, NewThread, NewTurn, Page, PageQuery, Placement, Revision, SnapshotId,
+    TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit,
+    TurnCompletion, WorkspaceItem,
 };
 
 pub use error::{Cause, InternalError, Operation, StoreError, Unreadable};
 pub use filesystem::{FilesystemStore, OpenError};
-pub use revision::revision_of;
+pub use revision::{revision_of, snapshot_id_of};
 
-/// A boxed future, so [`WorkspaceStore`] is object-safe.
+/// A boxed future, so [`WorkspaceStore`] and [`AgentStore`] are object-safe.
 pub type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
 
 /// Whether a create made a new item, for 201, or found it, for 200.
@@ -90,4 +95,33 @@ pub trait WorkspaceStore: Send + Sync {
 
     /// Permanently deletes an item with its subtree.
     fn delete(&self, id: ItemId, kind: ItemKind) -> StoreFuture<'_, ()>;
+}
+
+/// Object-safe async persistence interface for ADR 0014 agent conversations,
+/// immutable content-addressed snapshots, audit records, workspace deletion
+/// coordination, and backend-agnostic copy/migration.
+pub trait AgentStore: Send + Sync {
+    // Content-addressed immutable snapshots
+    fn put_snapshot(&self, content: Markdown) -> StoreFuture<'_, TextSnapshot>;
+    fn get_snapshot(&self, id: &SnapshotId) -> StoreFuture<'_, TextSnapshot>;
+
+    // Chat threads, turns, unread state, audit, and permanent deletion with GC
+    fn list_threads(&self, query: ThreadListQuery) -> StoreFuture<'_, Page<ThreadSummary>>;
+    fn create_thread(&self, thread: NewThread) -> StoreFuture<'_, CreatedThread>;
+    fn get_thread(&self, id: ThreadId) -> StoreFuture<'_, Thread>;
+    fn list_turns(&self, id: ThreadId, page: PageQuery) -> StoreFuture<'_, Page<Turn>>;
+    fn begin_turn(&self, turn: NewTurn) -> StoreFuture<'_, Turn>;
+    fn finish_turn(&self, update: TurnCompletion) -> StoreFuture<'_, Turn>;
+    fn mark_thread_read(&self, id: ThreadId, read: bool) -> StoreFuture<'_, Thread>;
+    fn thread_audit(&self, id: ThreadId) -> StoreFuture<'_, Vec<TurnAudit>>;
+    fn delete_thread(&self, id: ThreadId) -> StoreFuture<'_, ()>;
+
+    // Workspace lifecycle coordination and backend-agnostic copy/migration
+    fn on_documents_deleted(
+        &self,
+        document_ids: &[ItemId],
+        deleted_book_roots: &[ItemId],
+    ) -> StoreFuture<'_, ()>;
+    fn export_agent_state(&self) -> StoreFuture<'_, AgentStateDump>;
+    fn import_agent_state(&self, dump: AgentStateDump) -> StoreFuture<'_, ()>;
 }

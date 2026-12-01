@@ -13,7 +13,8 @@ from .prompts import PromptError, load_templates
 from .report import report
 from .runner import (CONFIG_TASKS, ConfigError, Environment, load_configs, run_config,
                      run_continuity, run_pair, run_sustained, validate_config_prompts)
-from .runtimes import GenerationFailed, OllamaRuntime, RuntimeUnavailable, ollama_url_from_env
+from .runtimes import (GenerationFailed, OllamaRuntime, RuntimeUnavailable, ServiceRuntime,
+                       ollama_url_from_env, service_url_from_env)
 
 EVALS = Path(__file__).resolve().parent.parent
 REPO = EVALS.parent
@@ -22,6 +23,7 @@ REPO = EVALS.parent
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="writer_evals", description="Score models and prompts on Writer's synthetic cases.")
     p.add_argument("--ollama-url", default=None, help="Ollama's address (default: OLLAMA_HOST or http://127.0.0.1:11434)")
+    p.add_argument("--service-url", default=None, help="Writer service address (default: WRITER_SERVICE_URL or http://127.0.0.1:8888)")
     p.add_argument("--configs", type=Path, default=EVALS / "configs.json")
     p.add_argument("--cases-dir", type=Path, default=EVALS / "cases")
     p.add_argument("--prompts-dir", type=Path, default=EVALS / "prompts")
@@ -149,11 +151,17 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
         out(f"rescored {rescore(env, args.results, by_id)} outputs")
         return 0
 
-    if runtime is None:
-        runtime = OllamaRuntime(args.ollama_url or ollama_url_from_env())
-    env = Environment(runtime=runtime, templates=templates,
-                      cases_digest=cases_mod.tree_digest(args.cases_dir),
-                      results_dir=args.results_dir, raw_dir=args.raw_dir, repo_root=REPO, log=out)
+    def make_env(cfg_runtime: str) -> Environment:
+        chosen_runtime = runtime
+        if chosen_runtime is None:
+            if cfg_runtime == "service":
+                chosen_runtime = ServiceRuntime(args.service_url or service_url_from_env())
+            else:
+                chosen_runtime = OllamaRuntime(args.ollama_url or ollama_url_from_env())
+        return Environment(runtime=chosen_runtime, templates=templates,
+                           cases_digest=cases_mod.tree_digest(args.cases_dir),
+                           results_dir=args.results_dir, raw_dir=args.raw_dir, repo_root=REPO, log=out)
+
     try:
         if args.command == "run":
             chosen = cases_mod.select(all_cases, args.case_ids, args.task, args.split)
@@ -165,7 +173,7 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
             overrides = _parse_prompt_overrides(args.prompts, chosen, args.task, templates)
             for name in args.config:
                 cfg = config(name).with_prompts(overrides)
-                out(f"wrote {run_config(env, cfg, chosen)}")
+                out(f"wrote {run_config(make_env(cfg.runtime), cfg, chosen)}")
         elif args.command == "continuity":
             chosen = cases_mod.select(all_cases, args.case_ids, "continuity", args.split)
             if not chosen:
@@ -185,14 +193,17 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
                     overrides[task_name] = prompt_name
             for name in args.config:
                 cfg = config(name).with_prompts(overrides)
-                out(f"wrote {run_continuity(env, cfg, chosen, include_whole=not args.skip_whole, include_incremental=not args.skip_incremental)}")
+                out(f"wrote {run_continuity(make_env(cfg.runtime), cfg, chosen, include_whole=not args.skip_whole, include_incremental=not args.skip_incremental)}")
         elif args.command == "pair":
             chat_cases = cases_mod.select(all_cases, task="conversation", split="tune")
-            out(f"wrote {run_pair(env, config(args.chat), config(args.reviewer), chat_cases, by_id[args.review_case])}")
+            chat_cfg = config(args.chat)
+            out(f"wrote {run_pair(make_env(chat_cfg.runtime), chat_cfg, config(args.reviewer), chat_cases, by_id[args.review_case])}")
         elif args.command == "sustained":
-            out(f"wrote {run_sustained(env, config(args.config), by_id[args.case], args.minutes)}")
+            cfg = config(args.config)
+            out(f"wrote {run_sustained(make_env(cfg.runtime), cfg, by_id[args.case], args.minutes)}")
         elif args.command == "judge":
-            out(f"judged {judge_results(env, config(args.config), args.results, by_id, args.force)} outputs")
+            cfg = config(args.config)
+            out(f"judged {judge_results(make_env(cfg.runtime), cfg, args.results, by_id, args.force)} outputs")
     except (ConfigError, RuntimeUnavailable, cases_mod.CaseError) as error:
         err(f"writer_evals: {error}")
         return 2

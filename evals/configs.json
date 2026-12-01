@@ -232,6 +232,15 @@
       }
     },
     {
+      "name": "service-gemma4-31b-mlx",
+      "runtime": "service",
+      "model": "gemma4:31b-mlx",
+      "hypothesis": "End-to-end conversation evaluation through writer-server's persisted threads, turns, snapshots, and audit API on ADR 0010's chosen model",
+      "conversation": {
+        "prompt": "conversation-grounded"
+      }
+    },
+    {
       "name": "judge-qwen3.8-flash-next",
       "runtime": "ollama",
       "model": "qwen3.8-flash-next:125b-mlx",

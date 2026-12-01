@@ -22,12 +22,43 @@ const CREATE_ATTEMPTS: usize = 8;
 /// How many times a save starts again after an edit made outside Writer.
 const SAVE_ATTEMPTS: usize = 3;
 
+/// Document and top-level book-root IDs removed by workspace operations or
+/// external reconciliation, queued for `AgentState::on_documents_deleted`.
+#[derive(Debug, Default)]
+pub(crate) struct DeletedItems {
+    pub documents: Vec<ItemId>,
+    pub book_roots: Vec<ItemId>,
+}
+
+impl DeletedItems {
+    pub fn is_empty(&self) -> bool {
+        self.documents.is_empty() && self.book_roots.is_empty()
+    }
+
+    pub fn extend(&mut self, other: DeletedItems) {
+        self.documents.extend(other.documents);
+        self.book_roots.extend(other.book_roots);
+    }
+}
+
+fn collect_subtree_documents(node: &Node<String>, out: &mut Vec<ItemId>) {
+    if node.kind == ItemKind::Document {
+        out.push(node.id.clone());
+    }
+    for child in &node.children {
+        collect_subtree_documents(child, out);
+    }
+}
+
 pub(crate) struct State {
     pub disk: Disk,
     pub index: Index,
     /// A committed change whose record could not be cleared from the index;
     /// every write retries clearing it first.
     pub pending: Option<Pending>,
+    /// Documents and book roots removed during this operation, drained into
+    /// `AgentState::on_documents_deleted` before releasing the workspace lock.
+    pub deleted: DeletedItems,
     /// Held for the life of the store, including blocking tasks that outlive
     /// a dropped request.
     pub _lock: File,
@@ -41,10 +72,14 @@ pub(crate) enum Lookup<T> {
 }
 
 fn io_error(operation: Operation, id: Option<&ItemId>) -> impl Fn(io::Error) -> StoreError + '_ {
-    move |error| StoreError::io(operation, id, &error)
+    move |error| StoreError::io(operation, id.map(ItemId::as_str), &error)
 }
 
 impl State {
+    pub fn take_deleted(&mut self) -> DeletedItems {
+        std::mem::take(&mut self.deleted)
+    }
+
     /// The item's path as names relative to the workspace root.
     fn relative(&self, id: &ItemId) -> Option<Vec<String>> {
         self.index
@@ -64,6 +99,8 @@ impl State {
         let counts = reconcile::reconcile(&self.disk.root, &mut self.index)
             .map_err(io_error(operation, None))?;
         if counts.changed() {
+            self.deleted.documents.extend(counts.removed_documents);
+            self.deleted.book_roots.extend(counts.removed_book_roots);
             tracing::info!(
                 adopted = counts.adopted,
                 removed = counts.removed,
@@ -88,7 +125,7 @@ impl State {
             .and_then(|()| self.save_index());
         result.map_err(|error| {
             self.pending = Some(pending);
-            StoreError::io(operation, Some(id), &error)
+            StoreError::io(operation, Some(id.as_str()), &error)
         })
     }
 
@@ -370,7 +407,7 @@ impl State {
         match fs::symlink_metadata(self.disk.abs(relative)) {
             Ok(meta) => Ok(identity(&meta)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Err(StoreError::NotFound),
-            Err(error) => Err(StoreError::io(operation, Some(id), &error)),
+            Err(error) => Err(StoreError::io(operation, Some(id.as_str()), &error)),
         }
     }
 
@@ -406,7 +443,7 @@ impl State {
         if name == current {
             if let Err(error) = self.save_index() {
                 self.index = before;
-                return Err(StoreError::io(OP, Some(id), &error));
+                return Err(StoreError::io(OP, Some(id.as_str()), &error));
             }
         } else {
             node.data.clone_from(&name);
@@ -449,7 +486,7 @@ impl State {
             self.index.relocate(id, &check.to);
             if let Err(error) = self.save_index() {
                 self.index = before;
-                return Err(StoreError::io(OP, Some(id), &error));
+                return Err(StoreError::io(OP, Some(id.as_str()), &error));
             }
             return self.item_now(id, kind, OP);
         }
@@ -512,13 +549,21 @@ impl State {
             target,
             source_identity: own,
             previous: Some(Previous {
-                parent_id: position.parent_id.map(|parent| parent.to_string()),
+                parent_id: position.parent_id.as_ref().map(|parent| parent.to_string()),
                 position: position.index,
                 entry: index::entry(&node),
             }),
         };
-        self.commit(pending, before, &mut |from, to| fs::rename(from, to))
-            .map_err(io_error(OP, Some(id)))?;
+        let commit_result = self.commit(pending, before, &mut |from, to| fs::rename(from, to));
+        // If the rename committed (even if dir-sync or clearing `pending` failed),
+        // queue the deleted IDs for `AgentState::on_documents_deleted`.
+        if commit_result.is_ok() || self.pending.is_some() {
+            if position.parent_id.is_none() {
+                self.deleted.book_roots.push(node.id.clone());
+            }
+            collect_subtree_documents(&node, &mut self.deleted.documents);
+        }
+        commit_result.map_err(io_error(OP, Some(id)))?;
         if let Err(error) = self
             .disk
             .step("delete.purge")
@@ -628,7 +673,7 @@ impl State {
             node.language = Some(language);
             if let Err(error) = self.save_index() {
                 self.index = before;
-                return Err(StoreError::io(OP, Some(id), &error));
+                return Err(StoreError::io(OP, Some(id.as_str()), &error));
             }
         }
         match self.item_now(id, ItemKind::Document, OP)? {
@@ -640,8 +685,13 @@ impl State {
 
 /// Settles a structural change recorded in the index when the store last
 /// stopped: keeps it if its rename happened, and otherwise restores the
-/// item's previous entry.
-pub(crate) fn recover(disk: &Disk, index: &mut Index, pending: Pending) -> io::Result<()> {
+/// item's previous entry. Returns any documents/book roots whose deletion was
+/// committed so `AgentState::on_documents_deleted` can catch up on startup.
+pub(crate) fn recover(
+    disk: &Disk,
+    index: &mut Index,
+    pending: Pending,
+) -> io::Result<DeletedItems> {
     let id = ItemId::parse(&pending.id).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
     let source = disk.abs(&pending.source);
     let target = disk.abs(&pending.target);
@@ -651,10 +701,20 @@ pub(crate) fn recover(disk: &Disk, index: &mut Index, pending: Pending) -> io::R
         (Some(_), _) => Some(false),
         (None, None) => None,
     };
+    let mut deleted = DeletedItems::default();
     match committed {
         Some(true) => {
             sync_dir(disk::parent(&source))?;
             sync_dir(disk::parent(&target))?;
+            if pending.operation == index::Operation::Delete
+                && let Some(previous) = pending.previous
+                && let Ok(node) = index::node(previous.entry)
+            {
+                if previous.parent_id.is_none() {
+                    deleted.book_roots.push(node.id.clone());
+                }
+                collect_subtree_documents(&node, &mut deleted.documents);
+            }
         }
         Some(false) => {
             index.remove(&id);
@@ -678,6 +738,15 @@ pub(crate) fn recover(disk: &Disk, index: &mut Index, pending: Pending) -> io::R
         }
         None => {
             index.remove(&id);
+            if pending.operation == index::Operation::Delete
+                && let Some(previous) = pending.previous
+                && let Ok(node) = index::node(previous.entry)
+            {
+                if previous.parent_id.is_none() {
+                    deleted.book_roots.push(node.id.clone());
+                }
+                collect_subtree_documents(&node, &mut deleted.documents);
+            }
         }
     }
     let outcome = match committed {
@@ -686,7 +755,7 @@ pub(crate) fn recover(disk: &Disk, index: &mut Index, pending: Pending) -> io::R
         None => "dropped",
     };
     tracing::info!(%id, operation = ?pending.operation, outcome, "settled an interrupted change");
-    Ok(())
+    Ok(deleted)
 }
 
 fn check_bytes(bytes: &[u8]) -> Result<&str, Unreadable> {
@@ -717,8 +786,10 @@ fn unreadable(id: &ItemId, reason: Unreadable) -> StoreError {
 fn read_error(operation: Operation, id: &ItemId, failure: ReadFailure) -> StoreError {
     match failure {
         ReadFailure::Missing => StoreError::NotFound,
-        ReadFailure::Unstable => StoreError::internal(operation, Some(id), Cause::Unstable),
-        ReadFailure::Io(error) => StoreError::io(operation, Some(id), &error),
+        ReadFailure::Unstable => {
+            StoreError::internal(operation, Some(id.as_str()), Cause::Unstable)
+        }
+        ReadFailure::Io(error) => StoreError::io(operation, Some(id.as_str()), &error),
     }
 }
 

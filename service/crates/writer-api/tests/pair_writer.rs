@@ -18,10 +18,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
 use writer_agent::{
-    AgentFuture, ChatProvider, ChatTurnRequest, DEFAULT_CONVERSATION_MODEL, DEFAULT_SCRIPTED_MODEL,
-    OllamaConfig, OllamaProvider, PairWriterStatus, ReplyError, ReplyEvent, ReplyStream,
-    ReviewRequest, ReviewResponse, ScriptedConfig, ScriptedMode, ScriptedProvider,
-    UnconfiguredProvider,
+    AgentCoordinator, AgentFuture, DEFAULT_CONVERSATION_MODEL, DEFAULT_SCRIPTED_MODEL,
+    ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent, OllamaConfig,
+    OllamaProvider, PairWriterStatus, PromptRegistry, ReplyError, ReviewRequest, ReviewResponse,
+    ScriptedConfig, ScriptedMode, ScriptedProvider, UnconfiguredProvider,
 };
 use writer_api::{
     ChatReplyDelta, ChatReplyDone, PairWriterIssue, PairWriterReviewResponse,
@@ -64,15 +64,16 @@ fn assert_no_marker_in_logs() {
     );
 }
 
-async fn router_for(agent: Arc<dyn ChatProvider>) -> (TempDir, Router) {
+async fn router_for(provider: Arc<dyn ModelProvider>) -> (TempDir, Router) {
     capture_logs();
     let dir = tempfile::tempdir().unwrap();
-    let store = FilesystemStore::open(dir.path()).await.unwrap();
-    let router = writer_api::router_with_agent(Arc::new(store), agent);
+    let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let coordinator = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let router = writer_api::router_with_agent(store.clone(), store, coordinator);
     (dir, router)
 }
 
-fn fast_scripted(mode: ScriptedMode) -> Arc<dyn ChatProvider> {
+fn fast_scripted(mode: ScriptedMode) -> Arc<dyn ModelProvider> {
     Arc::new(ScriptedProvider::new(ScriptedConfig {
         first_token_delay: Duration::from_millis(1),
         per_1000_words_delay: Duration::ZERO,
@@ -386,7 +387,7 @@ struct DisconnectProbeProvider {
     cancelled: Arc<tokio::sync::Notify>,
 }
 
-impl ChatProvider for DisconnectProbeProvider {
+impl ModelProvider for DisconnectProbeProvider {
     fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
         Box::pin(async {
             PairWriterStatus {
@@ -399,16 +400,23 @@ impl ChatProvider for DisconnectProbeProvider {
         })
     }
 
-    fn reply(&self, _request: ChatTurnRequest) -> AgentFuture<'_, Result<ReplyStream, ReplyError>> {
+    fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
+        Box::pin(async { Ok(vec!["probe".to_owned()]) })
+    }
+
+    fn stream_chat(
+        &self,
+        _request: ModelChatRequest,
+    ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
         let cancelled = Arc::clone(&self.cancelled);
         Box::pin(async move {
             let (tx, rx) = tokio::sync::mpsc::channel(4);
             tokio::spawn(async move {
-                let _ = tx.send(ReplyEvent::Delta("start ".to_owned())).await;
+                let _ = tx.send(ModelStreamEvent::Delta("start ".to_owned())).await;
                 tx.closed().await;
                 cancelled.notify_one();
             });
-            Ok(ReplyStream::from_receiver(rx))
+            Ok(ModelReplyStream::from_receiver(rx))
         })
     }
 
@@ -423,6 +431,10 @@ impl ChatProvider for DisconnectProbeProvider {
                 prompt_version: None,
             })
         })
+    }
+
+    fn uses_prompt_template(&self) -> bool {
+        false
     }
 }
 

@@ -10,17 +10,22 @@ pub struct ItemId(String);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidId;
 
+/// Checks that `value` has the exact lowercase hyphenated UUID form
+/// `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`.
+pub(crate) fn is_lowercase_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, &byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
 impl ItemId {
     /// Accepts exactly the form `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` in
     /// lowercase hexadecimal.
     pub fn parse(value: &str) -> Result<Self, InvalidId> {
-        let bytes = value.as_bytes();
-        let valid = bytes.len() == 36
-            && bytes.iter().enumerate().all(|(index, &byte)| match index {
-                8 | 13 | 18 | 23 => byte == b'-',
-                _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
-            });
-        if valid {
+        if is_lowercase_uuid(value) {
             Ok(Self(value.to_owned()))
         } else {
             Err(InvalidId)

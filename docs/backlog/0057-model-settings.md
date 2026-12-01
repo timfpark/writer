@@ -24,7 +24,7 @@ about every six months. [ADR 0013](../adrs/0013-pair-writing-agent-architecture.
 defines how `AgentCoordinator` configures a model per mode
 (`WRITER_CONVERSATION_MODEL`, `WRITER_REVIEW_MODEL`, and runtime switching
 behind `Arc<RwLock<ModelSettings>>` initialized from persisted workspace
-settings), [backlog 12](./0012-first-pair-writing-agent.md) introduces
+settings), backlog 12 introduced
 `AgentCoordinator` and `ModelProvider` on
 [ADR 0014](../adrs/0014-agent-conversations.md)'s `AgentStore` layout,
 and backlog 61 reads the conversation model from
@@ -65,4 +65,4 @@ follows in [backlog 55](./0055-compare-models-in-use.md).
 
 ## Prerequisites
 
-* [Keep the pair writer's conversations in the service](./0012-first-pair-writing-agent.md)
+None.

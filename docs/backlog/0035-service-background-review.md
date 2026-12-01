@@ -47,8 +47,8 @@ backlog 61 built the agent crate, its scripted
 provider, and `service/prompts/`,
 backlog 62 added scripted findings behind a
 provisional review endpoint, and
-[backlog 12](./0012-first-pair-writing-agent.md) aligns them with the agent
-ADR and adds the conversation cases in `evals/`, all of which this story
+backlog 12 aligned them with the agent
+ADR and added the conversation cases in `evals/`, all of which this story
 extends. [Backlog 48](./0048-background-agent-evals.md) wrote
 cases and a first prompt for each agent this story ships and measured
 which are feasible, and
@@ -143,5 +143,4 @@ agent ADR, amend it in the same pull request.
 
 ## Prerequisites
 
-* [Keep the pair writer's conversations in the service](./0012-first-pair-writing-agent.md)
 * [Measure the first background agents](./0048-background-agent-evals.md)

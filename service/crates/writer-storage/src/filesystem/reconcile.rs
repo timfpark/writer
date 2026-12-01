@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 
 use unicode_normalization::UnicodeNormalization;
-use writer_domain::{ItemKind, MAX_DEPTH, MAX_ITEMS, Node, Tree};
+use writer_domain::{ItemId, ItemKind, MAX_DEPTH, MAX_ITEMS, Node, Tree};
 
 use super::disk::{self, new_id};
 use super::index::Index;
@@ -19,12 +19,28 @@ pub(crate) struct Counts {
     pub adopted: usize,
     /// Items whose entries were removed outside Writer.
     pub removed: usize,
+    /// Document identifiers removed outside Writer.
+    pub removed_documents: Vec<ItemId>,
+    /// Top-level book root identifiers removed outside Writer.
+    pub removed_book_roots: Vec<ItemId>,
     /// Items whose recorded name differed only in normalization.
     pub renamed: usize,
     /// Entries that are never items: hidden, linked, not UTF-8, or not `.md`.
     pub skipped: usize,
     /// Entries beyond the depth or item limit, left untouched and unlisted.
     pub unlisted: usize,
+}
+
+fn collect_removed_node(node: &Node<String>, depth: usize, counts: &mut Counts) {
+    if depth == 1 {
+        counts.removed_book_roots.push(node.id.clone());
+    }
+    if node.kind == ItemKind::Document {
+        counts.removed_documents.push(node.id.clone());
+    }
+    for child in &node.children {
+        collect_removed_node(child, depth + 1, counts);
+    }
 }
 
 impl Counts {
@@ -61,6 +77,9 @@ fn walk(
         // The folder went away during the walk; the next walk drops it.
         Err(error) if error.kind() == io::ErrorKind::NotFound && depth > 1 => {
             counts.removed += entries.iter().map(Node::count).sum::<usize>();
+            for entry in &entries {
+                collect_removed_node(entry, depth, counts);
+            }
             return Ok(Vec::new());
         }
         Err(error) => return Err(error),
@@ -109,6 +128,7 @@ fn walk(
     for (mut node, pair) in entries.into_iter().zip(pairs) {
         let Some(j) = pair else {
             counts.removed += node.count();
+            collect_removed_node(&node, depth, counts);
             continue;
         };
         if node.data != listed[j].0 {

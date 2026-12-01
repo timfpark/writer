@@ -50,6 +50,10 @@ pub enum Conflict {
     OtherKind,
     /// A save's base revision is not the stored content's revision.
     StaleRevision,
+    /// Another conversation turn is already streaming.
+    StreamActive,
+    /// A turn with the requested identifier already exists in the thread.
+    DuplicateTurn,
 }
 
 impl Conflict {
@@ -62,6 +66,8 @@ impl Conflict {
             Self::Cycle => "A folder cannot move into itself or a folder it contains.",
             Self::OtherKind => "The identifier belongs to an item of the other kind.",
             Self::StaleRevision => "The document changed after the base revision.",
+            Self::StreamActive => "Another conversation turn is already streaming.",
+            Self::DuplicateTurn => "A turn with this identifier already exists.",
         }
     }
 }

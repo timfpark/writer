@@ -18,18 +18,21 @@ pub(crate) const WORKSPACE_DIR: &str = "workspace";
 pub(crate) const META_DIR: &str = ".writer";
 pub(crate) const TMP_DIR: &str = "tmp";
 pub(crate) const TRASH_DIR: &str = "trash";
+pub(crate) const AGENT_DIR: &str = "agent";
 const INDEX_FILE: &str = "workspace.json";
 const LOCK_FILE: &str = "lock";
 /// How many times a read starts again when the file changes during it.
 const STABLE_READ_ATTEMPTS: usize = 5;
 
 /// Where the backend keeps the workspace and its own files.
+#[derive(Clone)]
 pub(crate) struct Disk {
     pub data: PathBuf,
     pub root: PathBuf,
     pub meta: PathBuf,
     pub tmp: PathBuf,
     pub trash: PathBuf,
+    pub agent: PathBuf,
     pub index: PathBuf,
     pub lock: PathBuf,
     #[cfg(test)]
@@ -43,6 +46,7 @@ impl Disk {
         Self {
             tmp: meta.join(TMP_DIR),
             trash: meta.join(TRASH_DIR),
+            agent: meta.join(AGENT_DIR),
             index: meta.join(INDEX_FILE),
             lock: meta.join(LOCK_FILE),
             meta,

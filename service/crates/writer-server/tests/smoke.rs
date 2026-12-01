@@ -339,4 +339,103 @@ fn defaults_to_ollama_and_supports_none_and_scripted_pair_writer_settings() {
     let (exit, stderr) = invalid_host.wait();
     assert_eq!(exit.code(), Some(2));
     assert!(stderr.contains("OLLAMA_HOST"), "{stderr}");
+
+    // Invalid WRITER_PROMPTS_DIR -> exit 2 naming the variable.
+    let invalid_prompts = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", unused_port().to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .env("WRITER_PROMPTS_DIR", dir.path().join("no-such-prompts-dir"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("writer-server starts");
+    let mut invalid_prompts = Server(invalid_prompts);
+    let (exit, stderr) = invalid_prompts.wait();
+    assert_eq!(exit.code(), Some(2));
+    assert!(stderr.contains("WRITER_PROMPTS_DIR"), "{stderr}");
+}
+
+#[test]
+fn threads_turns_snapshots_and_audit_survive_a_service_restart() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    let thread_id = "b0f0a000-0000-4000-8000-000000000051";
+    let doc_id = "c0f0a000-0000-4000-8000-000000000051";
+
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .env("WRITER_SCRIPTED_FIRST_TOKEN_MS", "1")
+        .env("WRITER_SCRIPTED_TOKENS_PER_SEC", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("writer-server starts");
+    let mut server = Server(child);
+    wait_for_health(&mut server, port);
+
+    let created = http_request(
+        port,
+        "POST",
+        "/api/v1/threads",
+        Some(&format!(
+            r#"{{"threadId":"{thread_id}","documentId":"{doc_id}","documentTitle":"Harbor","title":"Restart check"}}"#
+        )),
+    );
+    assert!(created.starts_with("HTTP/1.1 201 Created\r\n"), "{created}");
+
+    let streamed = http_request(
+        port,
+        "POST",
+        &format!("/api/v1/threads/{thread_id}/turns"),
+        Some(
+            r#"{"turnId":"d0f0a000-0000-4000-8000-000000000051","message":"Give me some ideas about how I can improve this text","document":{"title":"Harbor","content":"The keeper climbed the stairs twice before lighting the lamp.\n"}}"#,
+        ),
+    );
+    assert!(streamed.starts_with("HTTP/1.1 200 OK\r\n"), "{streamed}");
+    assert!(streamed.contains("event: done"), "{streamed}");
+
+    let (exit, stderr) = terminate(&mut server);
+    assert_eq!(exit.code(), Some(0), "writer-server stderr: {stderr}");
+
+    // Restart on a new port against the same data folder.
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("writer-server restarts");
+    let mut restarted = Server(child);
+    wait_for_health(&mut restarted, port);
+
+    let thread_res = http_request(port, "GET", &format!("/api/v1/threads/{thread_id}"), None);
+    assert!(
+        thread_res.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{thread_res}"
+    );
+    assert!(thread_res.contains(r#""turnCount":1"#), "{thread_res}");
+
+    let audit_res = http_request(
+        port,
+        "GET",
+        &format!("/api/v1/threads/{thread_id}/audit"),
+        None,
+    );
+    assert!(audit_res.starts_with("HTTP/1.1 200 OK\r\n"), "{audit_res}");
+    assert!(
+        audit_res.contains(r#""outcome":"completed""#),
+        "{audit_res}"
+    );
+
+    let (exit, stderr) = terminate(&mut restarted);
+    assert_eq!(exit.code(), Some(0), "writer-server stderr: {stderr}");
 }

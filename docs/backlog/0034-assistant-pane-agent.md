@@ -23,7 +23,7 @@ Backlog 60 built
 [ADR 0012](../adrs/0012-pair-writing-experience.md)'s `Chat` tab with its
 threads, and what each turn read, held in browser memory, so a reload
 clears them, and backlog 61 answered it from the
-local model. [Backlog 12](./0012-first-pair-writing-agent.md) adds the
+local model. Backlog 12 added the
 `threads`, `turns`, `snapshots`, `read`, `audit`, and `export` resources
 [ADR 0014](../adrs/0014-agent-conversations.md) defines. ADR 0012's
 journeys 5 and 6 return to and revive earlier threads, and journey 8
@@ -73,4 +73,4 @@ service.
 
 ## Prerequisites
 
-* [Keep the pair writer's conversations in the service](./0012-first-pair-writing-agent.md)
+None.

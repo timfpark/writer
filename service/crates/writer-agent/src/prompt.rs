@@ -1,9 +1,12 @@
-//! Product pair-writer prompt templates and prefix-cached message assembly.
+//! Product pair-writer prompt templates, registry, and prefix-cached message
+//! assembly.
 //!
 //! Prompts live in `service/prompts/` (kept separate from coding-agent files)
 //! and follow the `[system]` / `[user]` format used by `evals/prompts/`.
 
 use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
@@ -30,11 +33,14 @@ pub struct PromptTemplate {
     pub user: String,
     /// First 12 lowercase hex characters of the raw template file's SHA-256.
     pub digest: String,
+    /// Full 64 lowercase hex characters of the raw template file's SHA-256.
+    pub full_digest: String,
 }
 
 impl PromptTemplate {
     /// Parses a `[system]` + `[user]` template file and computes its 12-char
-    /// SHA-256 digest over the exact raw UTF-8 bytes, matching `evals/`.
+    /// and full 64-char SHA-256 digests over the exact raw UTF-8 bytes,
+    /// matching `evals/`.
     pub fn parse(name: impl Into<String>, raw: &str) -> Result<Self, String> {
         let rest = raw
             .strip_prefix("[system]\n")
@@ -44,16 +50,18 @@ impl PromptTemplate {
             .ok_or_else(|| "prompt must contain a [user] section after [system]".to_owned())?;
 
         let hash = Sha256::digest(raw.as_bytes());
-        let mut digest = String::with_capacity(12);
-        for byte in &hash[..6] {
-            let _ = write!(&mut digest, "{byte:02x}");
+        let mut full_digest = String::with_capacity(64);
+        for byte in hash {
+            let _ = write!(&mut full_digest, "{byte:02x}");
         }
+        let digest = full_digest[..12].to_owned();
 
         Ok(Self {
             name: name.into(),
             system: system.trim().to_owned(),
             user: user.trim().to_owned(),
             digest,
+            full_digest,
         })
     }
 
@@ -63,11 +71,16 @@ impl PromptTemplate {
     }
 
     /// Renders `reading` and `request` into chat messages with the documents
-    /// placed first so Ollama can reuse its KV cache on follow-up turns.
+    /// and living artifacts placed first so Ollama can reuse its KV cache on
+    /// follow-up turns. Any revived-thread bounded diff is attached to the
+    /// follow-up user message so later turns keep a byte-identical prefix.
     pub fn render_messages(&self, reading: &AssembledReading, request: &str) -> Vec<PromptMessage> {
         let documents = render_documents(reading);
-        let selection_block =
-            render_selection_and_finding(reading.selection.as_deref(), reading.finding.as_ref());
+        let selection_block = render_selection_finding_and_diff(
+            reading.selection.as_deref(),
+            reading.finding.as_ref(),
+            reading.revival_diff.as_deref(),
+        );
         let trimmed_request = request.trim();
 
         let mut messages = Vec::with_capacity(reading.history.len() + 2);
@@ -139,6 +152,55 @@ impl PromptTemplate {
     }
 }
 
+/// Central registry of product prompts (ADR 0013), embedded at compile time by
+/// default and optionally overridden from `WRITER_PROMPTS_DIR` at startup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptRegistry {
+    conversation: PromptTemplate,
+}
+
+impl PromptRegistry {
+    /// Loads every committed prompt template embedded via `include_str!`.
+    pub fn embedded() -> Self {
+        Self {
+            conversation: conversation_grounded_prompt(),
+        }
+    }
+
+    /// Loads and eagerly validates required prompts from `dir` (for
+    /// `WRITER_PROMPTS_DIR`), returning a clear error naming the failing file
+    /// if any template is missing, unreadable, or malformed.
+    pub fn from_dir(dir: &Path) -> Result<Self, String> {
+        if !dir.is_dir() {
+            return Err(format!(
+                "WRITER_PROMPTS_DIR '{}' is not a readable directory",
+                dir.display()
+            ));
+        }
+        let path = dir.join(format!("{CONVERSATION_GROUNDED_NAME}.txt"));
+        let raw = fs::read_to_string(&path).map_err(|error| {
+            format!(
+                "WRITER_PROMPTS_DIR cannot read required prompt '{}': {error}",
+                path.display()
+            )
+        })?;
+        let conversation = PromptTemplate::parse(CONVERSATION_GROUNDED_NAME, &raw)
+            .map_err(|reason| format!("invalid prompt '{}': {reason}", path.display()))?;
+        Ok(Self { conversation })
+    }
+
+    /// The active conversation prompt template.
+    pub fn conversation(&self) -> &PromptTemplate {
+        &self.conversation
+    }
+}
+
+impl Default for PromptRegistry {
+    fn default() -> Self {
+        Self::embedded()
+    }
+}
+
 /// Loads ADR 0010's built-in `conversation-grounded` prompt template.
 pub fn conversation_grounded_prompt() -> PromptTemplate {
     PromptTemplate::parse(CONVERSATION_GROUNDED_NAME, CONVERSATION_GROUNDED_RAW)
@@ -153,7 +215,8 @@ fn fill_user_template(template: &str, documents: &str, selection: &str, request:
 }
 
 fn render_documents(reading: &AssembledReading) -> String {
-    let mut blocks = Vec::with_capacity(1 + reading.context_documents.len());
+    let mut blocks =
+        Vec::with_capacity(1 + reading.context_documents.len() + reading.artifacts.len());
     blocks.push(render_one_document(
         &reading.document_id,
         &reading.document_title,
@@ -165,6 +228,18 @@ fn render_documents(reading: &AssembledReading) -> String {
             &doc.title,
             &doc.content,
         ));
+    }
+    if !reading.artifacts.is_empty() {
+        let mut inner = Vec::with_capacity(reading.artifacts.len());
+        for artifact in &reading.artifacts {
+            let safe_title = artifact.title.replace('"', "&quot;");
+            let safe_kind = artifact.kind.replace('"', "&quot;");
+            inner.push(format!(
+                "<artifact kind=\"{safe_kind}\" title=\"{safe_title}\">\n{}\n</artifact>",
+                artifact.content.trim()
+            ));
+        }
+        blocks.push(format!("<artifacts>\n{}\n</artifacts>", inner.join("\n")));
     }
     blocks.join("\n\n")
 }
@@ -178,9 +253,10 @@ fn render_one_document(id: &str, title: &str, text: &str) -> String {
     )
 }
 
-fn render_selection_and_finding(
+fn render_selection_finding_and_diff(
     selection: Option<&str>,
     finding: Option<&crate::FindingContext>,
+    revival_diff: Option<&str>,
 ) -> String {
     let mut out = String::new();
     if let Some(pinned) = finding {
@@ -190,6 +266,9 @@ fn render_selection_and_finding(
             pinned.quote.trim(),
             pinned.note.trim()
         ));
+    }
+    if let Some(diff) = revival_diff.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(&format!("\n<draft-changes>\n{diff}\n</draft-changes>\n"));
     }
     if let Some(sel) = selection.map(str::trim).filter(|s| !s.is_empty()) {
         out.push_str(&format!(
@@ -229,12 +308,14 @@ mod tests {
             },
             selection: Some("The lamp burned low above the harbor stones.".to_owned()),
             finding: None,
+            artifacts: vec![],
             context_documents: vec![ContextDocument {
                 document_id: "doc-2".to_owned(),
                 title: "Notes".to_owned(),
                 content: "The ferry departs at dawn.".to_owned(),
             }],
             history: vec![],
+            revival_diff: None,
         };
         let reading = assemble_reading(&req);
         let messages = prompt.render_messages(&reading, &req.message);
@@ -277,17 +358,20 @@ mod tests {
             document: doc.clone(),
             selection: None,
             finding: None,
+            artifacts: vec![],
             context_documents: vec![],
             history: vec![],
+            revival_diff: None,
         };
         let first_reading = assemble_reading(&first_req);
         let first_messages = prompt.render_messages(&first_reading, &first_req.message);
 
         let followup_req = ChatTurnRequest {
             message: "What other ideas should I explore?".to_owned(),
-            document: doc,
+            document: doc.clone(),
             selection: None,
             finding: None,
+            artifacts: vec![],
             context_documents: vec![],
             history: vec![
                 HistoryMessage {
@@ -299,6 +383,7 @@ mod tests {
                     text: "1. Build on \"The lantern swayed above the harbor stones.\"".to_owned(),
                 },
             ],
+            revival_diff: None,
         };
         let followup_reading = assemble_reading(&followup_req);
         let followup_messages = prompt.render_messages(&followup_reading, &followup_req.message);
@@ -316,5 +401,53 @@ mod tests {
                 content: "The writer asks: What other ideas should I explore?".to_owned(),
             }
         );
+
+        // Revival diff attaches to the follow-up user message, keeping the
+        // `[system]` + `<document>` initial prefix identical on later turns.
+        let revived_req = ChatTurnRequest {
+            revival_diff: Some(
+                "Changes since the previous turn:\n+ Added paragraph: Fog rolled in.".to_owned(),
+            ),
+            ..followup_req
+        };
+        let revived_reading = assemble_reading(&revived_req);
+        let revived_messages = prompt.render_messages(&revived_reading, &revived_req.message);
+        assert_eq!(revived_messages[0], first_messages[0]);
+        assert_eq!(revived_messages[1], first_messages[1]);
+        assert!(revived_messages[3].content.contains("<draft-changes>"));
+        assert!(revived_messages[3].content.contains("Fog rolled in."));
+    }
+
+    #[test]
+    fn prompt_registry_loads_embedded_and_disk_overrides() {
+        let embedded = PromptRegistry::embedded();
+        assert_eq!(embedded.conversation().full_digest.len(), 64);
+        assert_eq!(
+            &embedded.conversation().full_digest[..12],
+            embedded.conversation().digest
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "writer-prompt-registry-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("conversation-grounded.txt"),
+            "[system]\nCustom system prompt.\n[user]\n{{documents}}\n{{selection}}\nThe writer asks: {{request}}\n",
+        )
+        .unwrap();
+
+        let overridden = PromptRegistry::from_dir(&dir).unwrap();
+        assert_eq!(overridden.conversation().system, "Custom system prompt.");
+        assert_ne!(
+            overridden.conversation().digest,
+            embedded.conversation().digest
+        );
+
+        std::fs::write(dir.join("conversation-grounded.txt"), "not valid").unwrap();
+        assert!(PromptRegistry::from_dir(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
