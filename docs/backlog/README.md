@@ -2,7 +2,7 @@
 title: Backlog
 description: Prioritized index of planned work for the Writer service and clients
 author: Tim Park
-ms.date: 2026-11-30
+ms.date: 2026-12-01
 ms.topic: reference
 keywords:
   - backlog
@@ -36,24 +36,24 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 
 | #  | Work item                                                                                     | Subsystems                       | Outcome                                                                                      | Prerequisite       |
 |----|-----------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|--------------------|
-| 34 | [Keep chat threads across sessions in the assistant pane](./0034-assistant-pane-agent.md)     | `service`, `webapp`              | Chat threads, and what each turn read, survive reloads and restarts.                         | None               |
-| 57 | [Choose the model for each mode in settings](./0057-model-settings.md)                        | `service`, `webapp`              | Writers switch the model behind each mode at run time from the models Ollama has pulled.     | None               |
-| 44 | [Record the cloud model proxy ADR](./0044-cloud-model-proxy-adr.md)                           | `repository`, `evals`, `service` | An accepted ADR picks a local proxy to Azure AI Foundry with keyless auth and spending caps. | None               |
-| 45 | [Run the cloud model proxy with a first set of Foundry models](./0045-cloud-model-proxy.md)   | `repository`, `evals`            | The proxy runs with cheap and frontier Foundry models, and the harness calls it.             | 44                 |
-| 48 | [Measure the first background agents](./0048-background-agent-evals.md)                       | `evals`                          | The five pause-triggered agents are measured on local models with a first prompt.            | None               |
-| 35 | [Review documents in the background in the service](./0035-service-background-review.md)      | `service`, `webapp`, `evals`     | The service returns the first background agents' findings, with tuned prompts.               | 48                 |
-| 36 | [Show background findings in the webapp](./0036-background-findings-view.md)                  | `service`, `webapp`              | Real findings replace scripted ones, restore when a document reopens, and stay dismissed.    | 34, 35             |
-| 59 | [Measure battery drain and host typing during review](./0059-battery-and-typing-check.md)     | `evals`, `webapp`                | ADR 0010 records unplugged battery drain and host-browser typing during review.              | None               |
 | 64 | [Isolate worktree dev container Git and builds](./0064-worktree-devcontainer-isolation.md)    | `repository`                     | Git works in worktree containers and container artifacts stay isolated from host mounts.     | None               |
+| 48 | [Measure the first background agents](./0048-background-agent-evals.md)                       | `evals`                          | The five pause-triggered agents are measured on local models with a first prompt.            | None               |
+| 34 | [Keep chat threads across sessions in the assistant pane](./0034-assistant-pane-agent.md)     | `service`, `webapp`              | Chat threads, and what each turn read, survive reloads and restarts.                         | None               |
+| 35 | [Review documents in the background in the service](./0035-service-background-review.md)      | `service`, `webapp`, `evals`     | The service returns the first background agents' findings, with tuned prompts.               | 48                 |
 | 63 | [Measure the remaining background agents](./0063-remaining-background-agent-evals.md)         | `evals`                          | The other ten first-wave agents are measured on local models with a first prompt.            | 48                 |
+| 36 | [Show background findings in the webapp](./0036-background-findings-view.md)                  | `service`, `webapp`              | Real findings replace scripted ones, restore when a document reopens, and stay dismissed.    | 34, 35             |
 | 49 | [Keep story notes and check continuity](./0049-story-notes-continuity.md)                     | `service`, `webapp`, `evals`     | Story notes and a timeline stay current, and contradictions are flagged against them.        | 35, 36, 63         |
 | 50 | [Track open threads and keep a reverse outline](./0050-threads-and-outline.md)                | `service`, `webapp`, `evals`     | Writers see what each scene does and which setups have no payoff.                            | 49                 |
 | 51 | [Review finished chapters](./0051-chapter-review.md)                                          | `service`, `webapp`, `evals`     | Settled chapters get pacing, voice, and first-reader reviews from story notes and outline.   | 49, 50             |
 | 53 | [Check the writer's own rules](./0053-writer-rules.md)                                        | `service`, `webapp`, `evals`     | Writers set style rules, and background review flags text that breaks them.                  | 35, 36, 63         |
 | 52 | [Recap the last session when Writer opens](./0052-session-recap.md)                           | `service`, `webapp`, `evals`     | Returning writers get workspace, folder, and document recaps with a suggested next step.     | 35, 63             |
 | 54 | [Turn background agents on and off across the workspace tree](./0054-agent-settings-tree.md)  | `service`, `webapp`              | Writers turn agents on or off for folders and documents, inherited down the tree.            | 49, 50, 51, 52, 53 |
+| 59 | [Measure battery drain and host typing during review](./0059-battery-and-typing-check.md)     | `evals`, `webapp`                | ADR 0010 records unplugged battery drain and host-browser typing during review.              | None               |
+| 57 | [Choose the model for each mode in settings](./0057-model-settings.md)                        | `service`, `webapp`              | Writers switch the model behind each mode at run time from the models Ollama has pulled.     | None               |
 | 58 | [Check technical nonfiction](./0058-nonfiction-agents.md)                                     | `service`, `webapp`, `evals`     | Technical books get terminology, concept order, code, and cross-reference checks.            | 54                 |
 | 55 | [Compare models while writing](./0055-compare-models-in-use.md)                               | `service`, `webapp`, `evals`     | Writers trial new models side by side on their own work and adopt the better one.            | 36, 57             |
+| 44 | [Record the cloud model proxy ADR](./0044-cloud-model-proxy-adr.md)                           | `repository`, `evals`, `service` | An accepted ADR picks a local proxy to Azure AI Foundry with keyless auth and spending caps. | None               |
+| 45 | [Run the cloud model proxy with a first set of Foundry models](./0045-cloud-model-proxy.md)   | `repository`, `evals`            | The proxy runs with cheap and frontier Foundry models, and the harness calls it.             | 44                 |
 | 43 | [Measure cloud models for pair writing](./0043-cloud-model-evals.md)                          | `evals`                          | Cheap and frontier cloud models are measured beside local ones for quality and price.        | 35, 45             |
 | 40 | [Record the cloud model fallback ADR](./0040-cloud-model-fallback-adr.md)                     | `service`, `webapp`              | An accepted ADR decides whether and where a cloud model backs up the local one.              | 36, 43             |
 | 27 | [Record the change control ADR](./0027-change-control-adr.md)                                 | `service`, `webapp`              | An accepted ADR fixes the commit model, commit timing, restore, and progress measures.       | None               |
@@ -158,36 +158,40 @@ and `PromptRegistry` (with the 2,000-word over-limit reading reserve, bounded
 500-word revived-thread diff, and `WRITER_PROMPTS_DIR`), added `AgentStore`
 and `agent_conformance_tests!` on `.writer/agent/` with document-deletion
 coordination, exposed ADR 0014's `threads` and `snapshots` API resources, and
-added `ServiceRuntime` and passage cases in `evals/`. Item 34 restores chat
-threads across sessions in the webapp, and item 57 lets writers switch the
-model behind each mode.
+added `ServiceRuntime` and passage cases in `evals/`.
 
-Cloud models are hosted in Azure AI Foundry and reached only through a
-local proxy that holds the credentials and caps spending: item 44 chooses
-it, and item 45 runs it with a first set of models, which items 48 and 63 use
-as a ceiling for local results.
+Background review comes next so real background agents reach Writer as
+quickly as possible. Item 64 isolates Git and build artifacts in worktree
+development containers so independent stories can run in parallel without
+clobbering host toolchains. Item 48 measures the five pause-triggered agents
+that ship first, each with a first prompt, without waiting on the agents that
+ship later, while item 34 restores chat threads across sessions in the webapp
+ahead of item 36's handoffs. Item 35 tunes those five agents' prompts and
+adds background review to the service, item 63 measures the other ten
+first-wave agents in parallel once item 48 finishes, and item 36 puts real
+findings in place of item 62's scripted ones. Items 49 to 53 add the
+remaining first-wave agents on that plumbing, each tuning its own prompts:
+story notes and continuity checks, open threads and a reverse outline,
+chapter reviews, the writer's own rules, and a session recap. Item 54 then
+lets writers turn each agent on or off for a folder or document, inherited
+down the tree.
 
-Background review follows. Item 48 measures the five pause-triggered agents
-that ship first, each with a first prompt, without waiting on the agents
-that ship later. Item 35 tunes those agents' prompts and adds background
-review to the service, and item 36 puts its findings in place of item 62's
-scripted ones. Beside them, item 63 measures the other ten first-wave
-agents the same way, ahead of the stories that build them. Item
-59 runs the unplugged battery and host-browser typing check ADR 0010 left
-open without blocking the first agents, so battery targets can be adjusted
-before the full set runs. Items 49 to 53 add the remaining agents on that
-plumbing, each tuning its own prompts: story notes and continuity checks,
-open threads and a reverse outline, chapter reviews, the writer's own rules,
-and a session recap. Item 54 then lets writers turn each agent on or off for
-a folder or document, inherited down the tree, and item 58 adds the
-nonfiction agents a technical book needs. Item 55 trials candidate models
+Follow-on tuning, settings, and nonfiction coverage come after the first wave
+is in place. Item 59 runs the unplugged battery and host-browser typing check
+ADR 0010 left open without blocking background review delivery, item 57 lets
+writers switch the model behind each mode at run time, item 58 adds the
+nonfiction agents a technical book needs, and item 55 trials candidate models
 side by side in real use.
 
-Only after writers have used the local pair writer does item 43 measure
-inexpensive and frontier cloud models on the prompts the service ships, and
-item 40 decide, from those measurements and the gaps writers felt, whether a
-cloud model should stand in where local models fall short, and how writers
-consent before their text leaves the machine.
+Cloud models follow only after writers have used the local pair writer. They
+are hosted in Azure AI Foundry and reached only through a local proxy that
+holds the credentials and caps spending: item 44 chooses it, and item 45 runs
+it with a first set of models (which items 48 and 63 can also use as a
+ceiling if the proxy is already running). Item 43 measures inexpensive and
+frontier cloud models on the prompts the service ships, and item 40 decides,
+from those measurements and the gaps writers felt, whether a cloud model
+should stand in where local models fall short, and how writers consent before
+their text leaves the machine.
 
 Change control, the later release the
 [README](../../README.md#product-direction) promises, follows. Item 27
