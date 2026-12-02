@@ -197,6 +197,7 @@
 
 .headerRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-1);
@@ -287,8 +288,73 @@
 .headerActions {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
+}
+
+.exportPopover {
+  z-index: 30;
+  min-inline-size: 13rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-chrome-raised);
+  color: var(--color-text);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.16);
+}
+
+.exportMenu {
+  padding: var(--space-1);
+  outline: none;
+}
+
+.exportMenuItem {
+  display: flex;
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  outline: none;
+}
+
+.exportMenuItem[data-focused] {
+  background: var(--color-current);
+}
+
+@media (pointer: coarse) {
+  .exportMenuItem {
+    min-block-size: 2.75rem;
+  }
+}
+
+.loadMoreButton {
+  align-self: flex-start;
+  margin-block-start: var(--space-1);
+  margin-inline-start: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-chrome-raised);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.loadMoreButton[data-hovered] {
+  background: var(--color-current);
+}
+
+.loadMoreButton[data-disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.loadMoreButton[data-focus-visible] {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
 }
 
 .headerButton {

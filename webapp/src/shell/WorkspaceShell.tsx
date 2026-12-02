@@ -168,7 +168,7 @@ function ConversationSync({
     for (const item of items) {
       if (item.kind === "document") titles.set(item.id, item.title);
     }
-    store.syncWorkspaceTitles(titles);
+    store.syncWorkspaceDocuments(titles);
   }, [store, items]);
 
   return null;

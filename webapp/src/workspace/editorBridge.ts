@@ -4,6 +4,24 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 // workspace shell / assistant pane. Importing this module pulls in nothing
 // from src/editor/, preserving ADR 0008's editor chunk split.
 
+export function countWords(text: string): number {
+  let count = 0;
+  let inWord = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    const space =
+      code === 32 ||
+      (code >= 9 && code <= 13) ||
+      (code > 127 && /\s/.test(text[i] ?? ""));
+    if (space) inWord = false;
+    else if (!inWord) {
+      inWord = true;
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export interface EditorSelection {
   text: string;
   from: number;

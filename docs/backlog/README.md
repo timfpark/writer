@@ -38,9 +38,8 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 |----|-------------------------------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|--------------------|
 | 64 | [Isolate worktree dev container Git and builds](./0064-worktree-devcontainer-isolation.md)                        | `repository`                     | Git works in worktree containers and container artifacts stay isolated from host mounts.     | None               |
 | 48 | [Measure the first background agents](./0048-background-agent-evals.md)                                           | `evals`                          | The five pause-triggered agents are measured on local models with a first prompt.            | None               |
-| 34 | [Keep chat threads across sessions in the assistant pane](./0034-assistant-pane-agent.md)                         | `service`, `webapp`              | Chat threads, and what each turn read, survive reloads and restarts.                         | None               |
 | 35 | [Review documents in the background in the service](./0035-service-background-review.md)                          | `service`, `webapp`, `evals`     | The service returns the first background agents' findings, with tuned prompts.               | 48                 |
-| 36 | [Show background findings in the webapp](./0036-background-findings-view.md)                                      | `service`, `webapp`              | Real findings replace scripted ones, restore when a document reopens, and stay dismissed.    | 34, 35             |
+| 36 | [Show background findings in the webapp](./0036-background-findings-view.md)                                      | `service`, `webapp`              | Real findings replace scripted ones, restore when a document reopens, and stay dismissed.    | 35                 |
 | 65 | [Run multi-trial evals and report pass@k and pass^k](./0065-multi-trial-eval-reliability.md)                      | `evals`                          | The harness runs k trials across seeds and reports pass@k, pass^k, and variance.             | None               |
 | 66 | [Calibrate per-dimension LLM judges against human spot-checks](./0066-calibrated-per-dimension-judge.md)          | `evals`                          | Judges grade one criterion per call with an unknown option and human calibration.            | None               |
 | 67 | [Add transcript inspection and reference-solution validation](./0067-eval-transcripts-and-reference-solutions.md) | `evals`                          | An inspect command renders local transcripts, and cases carry verified references.           | None               |
@@ -164,17 +163,21 @@ and `PromptRegistry` (with the 2,000-word over-limit reading reserve, bounded
 500-word revived-thread diff, and `WRITER_PROMPTS_DIR`), added `AgentStore`
 and `agent_conformance_tests!` on `.writer/agent/` with document-deletion
 coordination, exposed ADR 0014's `threads` and `snapshots` API resources, and
-added `ServiceRuntime` and passage cases in `evals/`.
+added `ServiceRuntime` and passage cases in `evals/`. Item 34 moved the
+webapp's `Chat` tab onto ADR 0014's persisted `threads`, `stream`, `read`,
+`export`, and `snapshots` resources, added SHA-256 revival detection and
+on-demand thread export, removed backlog 60's provisional
+`POST /api/v1/pair-writer/replies` endpoint, and verified survival across
+reloads and service restarts.
 
 Background review comes next so real background agents reach Writer as
 quickly as possible. Item 64 isolates Git and build artifacts in worktree
 development containers so independent stories can run in parallel without
 clobbering host toolchains. Item 48 measures the five pause-triggered agents
 that ship first, each with a first prompt, without waiting on the agents that
-ship later, while item 34 restores chat threads across sessions in the webapp
-ahead of item 36's handoffs. Item 35 tunes those five agents' prompts and
-adds background review to the service, and item 36 puts real findings in
-place of item 62's scripted ones.
+ship later. Item 35 tunes those five agents' prompts and adds background
+review to the service, and item 36 puts real findings in place of item 62's
+scripted ones.
 
 Alongside and immediately following the first five agents, items 65 through
 70 strengthen the `evals/` harness before scaling up to the remaining ten

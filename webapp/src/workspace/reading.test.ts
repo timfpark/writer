@@ -4,6 +4,8 @@ import {
   MAX_HISTORY_MESSAGES,
   parseReplyInline,
   READING_LIMIT_WORDS,
+  sha256FallbackHex,
+  sha256Hex,
 } from "./reading";
 
 function makeWords(prefix: string, count: number): string {
@@ -132,5 +134,23 @@ describe("reading assembly", () => {
       { kind: "italic", text: "a sharper image" },
       { kind: "text", text: " here." },
     ]);
+  });
+
+  it("computes standard lowercase SHA-256 digests matching Web Crypto and fallback", async () => {
+    // Known SHA-256 vectors ("", "abc", and UTF-8 prose).
+    const emptyExpected =
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    const abcExpected =
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    expect(await sha256Hex("")).toBe(emptyExpected);
+    expect(sha256FallbackHex(new TextEncoder().encode(""))).toBe(emptyExpected);
+    expect(await sha256Hex("abc")).toBe(abcExpected);
+    expect(sha256FallbackHex(new TextEncoder().encode("abc"))).toBe(
+      abcExpected,
+    );
+    const prose = "The lamp burned *low* — across the harbor.\n";
+    expect(await sha256Hex(prose)).toBe(
+      sha256FallbackHex(new TextEncoder().encode(prose)),
+    );
   });
 });

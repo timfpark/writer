@@ -220,27 +220,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/pair-writer/replies": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Stream a pair-writer reply for one conversation turn.
-         * @description Streams `text/event-stream` with `delta` (`ChatReplyDelta`) events, ending
-         *     in either a `done` (`ChatReplyDone`) event or an `error` (`Problem`) event.
-         */
-        post: operations["createPairWriterReply"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/pair-writer/reviews": {
         parameters: {
             query?: never;
@@ -464,43 +443,6 @@ export interface components {
             documentId: string;
             title: string;
         };
-        /**
-         * @description The open document as it stands when the writer sends, unsaved edits
-         *     included.
-         */
-        ChatDocumentInput: {
-            /**
-             * @description Current Markdown or prose text of the open document (or its window
-             *     around the selection or cursor when past the reading limit).
-             */
-            content: string;
-            /**
-             * Format: int32
-             * @description Approximate character offset of the caret in `content` when no
-             *     selection is active.
-             */
-            cursorOffset?: number;
-            documentId: string;
-            /** @description Scope used if the caller already windowed a document past the limit. */
-            scope?: components["schemas"]["ReadingScope"];
-            title: string;
-        };
-        /** @description A pinned finding handed off from the Findings tab to a Chat thread. */
-        ChatFindingInput: {
-            agent: string;
-            note: string;
-            quote: string;
-        };
-        /** @description One earlier message in the active thread. */
-        ChatHistoryMessage: {
-            role: components["schemas"]["ChatHistoryRole"];
-            text: string;
-        };
-        /**
-         * @description Who spoke an earlier turn in a thread.
-         * @enum {string}
-         */
-        ChatHistoryRole: "writer" | "assistant";
         /** @description One source recorded in a reply's `done` event for `What it read`. */
         ChatReadSource: {
             documentId: string | null;
@@ -514,21 +456,6 @@ export interface components {
         /** @description Payload of a `delta` SSE event carrying streamed reply text. */
         ChatReplyDelta: {
             text: string;
-        };
-        /**
-         * @description Payload of a `done` SSE event carrying the facts `What it read` shows and
-         *     runtime timing and token counts for audit and measurement.
-         */
-        ChatReplyDone: {
-            /** Format: int32 */
-            droppedHistoryTurns: number;
-            metrics: components["schemas"]["ChatReplyMetrics"] | null;
-            model: string;
-            /** @description Prompt name and digest when a prompt is used, or `null` otherwise. */
-            promptVersion: string | null;
-            sources: components["schemas"]["ChatReadSource"][];
-            /** Format: int32 */
-            totalWords: number;
         };
         /** @description Timing and token counts reported by the model runtime for one reply. */
         ChatReplyMetrics: {
@@ -611,21 +538,6 @@ export interface components {
              *     characters.
              */
             title: string;
-        };
-        /** @description A stateless conversation turn sent to the pair writer. */
-        CreatePairWriterReplyRequest: {
-            /** @description Additional documents added with `+ Context`. */
-            contextDocuments?: components["schemas"]["ChatContextDocument"][];
-            /** @description The open document as it stands. */
-            document: components["schemas"]["ChatDocumentInput"];
-            /** @description Optional pinned finding when the thread was opened from the Findings tab. */
-            finding?: components["schemas"]["ChatFindingInput"];
-            /** @description Earlier messages in the current thread, oldest first. */
-            history?: components["schemas"]["ChatHistoryMessage"][];
-            /** @description The writer's question or prompt for this turn. */
-            message: string;
-            /** @description Optional active selection in the open document. */
-            selection?: components["schemas"]["ChatSelectionInput"];
         };
         /** @description Request to review changed paragraphs or scenes of one document. */
         CreatePairWriterReviewRequest: {
@@ -2031,84 +1943,6 @@ export interface operations {
             };
             /** @description The service failed unexpectedly. */
             500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    createPairWriterReply: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreatePairWriterReplyRequest"];
-            };
-        };
-        responses: {
-            /** @description Server-sent event stream (`text/event-stream`). Events: `delta` (`ChatReplyDelta`), ending with `done` (`ChatReplyDone`) or `error` (`Problem`). */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "text/event-stream": string;
-                };
-            };
-            /** @description The request body is not valid JSON. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The request body exceeds the size limit. */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The request body is not sent as application/json. */
-            415: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The service failed unexpectedly. */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The pair writer is not configured or not ready. */
-            503: {
                 headers: {
                     [name: string]: unknown;
                 };

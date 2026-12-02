@@ -1,26 +1,17 @@
-//! Provisional pair-writer readiness and streamed chat reply endpoints.
+//! Provisional pair-writer readiness and background review endpoints.
 //!
-//! Follows ADR 0004's SSE framing: pre-stream failures return `Problem`
-//! (`application/problem+json`), and in-stream failures emit an `error` event
-//! carrying a `Problem` before closing. No message, document, or reply text
-//! is ever logged or placed in an error response.
+//! No message, document, or reply text is ever logged or placed in an error
+//! response.
 
-use std::convert::Infallible;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 
 use axum::Json as AxumJson;
 use axum::extract::State;
-use axum::response::Sse;
-use axum::response::sse::{Event, KeepAlive};
-use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use writer_agent::{
-    self as agent, AgentCoordinator, ChatTurnRequest, ContextDocument, DocumentInput,
-    FindingContext, HistoryMessage, HistoryRole, ReplyError, ReplyErrorKind, ReplyEvent,
-    ReplyStream, ReviewPassageInput as AgentReviewPassageInput, ReviewRequest,
+    self as agent, AgentCoordinator, ReplyError, ReplyErrorKind,
+    ReviewPassageInput as AgentReviewPassageInput, ReviewRequest,
 };
 
 use crate::extract::Json;
@@ -29,14 +20,10 @@ use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 /// The pair-writer coordinator shared across handlers.
 pub type Agent = Arc<AgentCoordinator>;
 
-const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 const MAX_TITLE_BYTES: usize = 1024;
-const MAX_CONTEXT_DOCUMENTS: usize = 20;
-const MAX_HISTORY_MESSAGES: usize = 200;
 const MAX_REVIEW_PASSAGES: usize = 200;
 const MAX_PASSAGE_ID_BYTES: usize = 256;
-const MAX_FINDING_TEXT_BYTES: usize = 16 * 1024;
 
 /// Why the pair writer is not ready to answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -117,66 +104,11 @@ impl From<agent::ReadingScope> for ReadingScope {
     }
 }
 
-/// Who spoke an earlier turn in a thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum ChatHistoryRole {
-    Writer,
-    Assistant,
-}
-
-impl From<ChatHistoryRole> for HistoryRole {
-    fn from(role: ChatHistoryRole) -> Self {
-        match role {
-            ChatHistoryRole::Writer => Self::Writer,
-            ChatHistoryRole::Assistant => Self::Assistant,
-        }
-    }
-}
-
-/// One earlier message in the active thread.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ChatHistoryMessage {
-    pub role: ChatHistoryRole,
-    pub text: String,
-}
-
-/// The open document as it stands when the writer sends, unsaved edits
-/// included.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ChatDocumentInput {
-    pub document_id: String,
-    pub title: String,
-    /// Current Markdown or prose text of the open document (or its window
-    /// around the selection or cursor when past the reading limit).
-    pub content: String,
-    /// Scope used if the caller already windowed a document past the limit.
-    #[serde(default)]
-    #[schema(nullable = false)]
-    pub scope: Option<ReadingScope>,
-    /// Approximate character offset of the caret in `content` when no
-    /// selection is active.
-    #[serde(default)]
-    #[schema(nullable = false)]
-    pub cursor_offset: Option<u32>,
-}
-
 /// The editor's active selection, used as the turn's focus.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatSelectionInput {
     pub text: String,
-}
-
-/// A pinned finding handed off from the Findings tab to a Chat thread.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ChatFindingInput {
-    pub agent: String,
-    pub quote: String,
-    pub note: String,
 }
 
 /// Another document added to the turn with `+ Context`.
@@ -186,30 +118,6 @@ pub struct ChatContextDocument {
     pub document_id: String,
     pub title: String,
     pub content: String,
-}
-
-/// A stateless conversation turn sent to the pair writer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreatePairWriterReplyRequest {
-    /// The writer's question or prompt for this turn.
-    pub message: String,
-    /// The open document as it stands.
-    pub document: ChatDocumentInput,
-    /// Optional active selection in the open document.
-    #[serde(default)]
-    #[schema(nullable = false)]
-    pub selection: Option<ChatSelectionInput>,
-    /// Optional pinned finding when the thread was opened from the Findings tab.
-    #[serde(default)]
-    #[schema(nullable = false)]
-    pub finding: Option<ChatFindingInput>,
-    /// Additional documents added with `+ Context`.
-    #[serde(default)]
-    pub context_documents: Vec<ChatContextDocument>,
-    /// Earlier messages in the current thread, oldest first.
-    #[serde(default)]
-    pub history: Vec<ChatHistoryMessage>,
 }
 
 /// The kind of source recorded in `What it read`.
@@ -315,37 +223,6 @@ impl From<agent::ReplyMetrics> for ChatReplyMetrics {
     }
 }
 
-/// Payload of a `done` SSE event carrying the facts `What it read` shows and
-/// runtime timing and token counts for audit and measurement.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatReplyDone {
-    pub model: String,
-    /// Prompt name and digest when a prompt is used, or `null` otherwise.
-    #[schema(required = true)]
-    pub prompt_version: Option<String>,
-    pub sources: Vec<ChatReadSource>,
-    pub total_words: u32,
-    pub dropped_history_turns: u32,
-    /// Timing and token counts reported by the model runtime, or `null` when
-    /// none are reported.
-    #[schema(required = true)]
-    pub metrics: Option<ChatReplyMetrics>,
-}
-
-impl From<agent::ReplyDone> for ChatReplyDone {
-    fn from(done: agent::ReplyDone) -> Self {
-        Self {
-            model: done.model,
-            prompt_version: done.prompt_version,
-            sources: done.sources.into_iter().map(Into::into).collect(),
-            total_words: done.total_words,
-            dropped_history_turns: done.dropped_history_turns,
-            metrics: done.metrics.map(Into::into),
-        }
-    }
-}
-
 impl From<ReplyError> for Problem {
     fn from(error: ReplyError) -> Self {
         let code = match error.kind {
@@ -354,119 +231,6 @@ impl From<ReplyError> for Problem {
             ReplyErrorKind::UpstreamTimeout => ProblemCode::UpstreamTimeout,
         };
         Self::new(code, error.detail)
-    }
-}
-
-fn validate_request(body: &CreatePairWriterReplyRequest) -> Result<(), Problem> {
-    let mut errors = Vec::new();
-    if body.message.trim().is_empty() {
-        errors.push(ProblemFieldError {
-            pointer: "/message".to_owned(),
-            detail: "Must not be empty.".to_owned(),
-        });
-    } else if body.message.len() > MAX_MESSAGE_BYTES {
-        errors.push(ProblemFieldError {
-            pointer: "/message".to_owned(),
-            detail: "Exceeds the maximum message size.".to_owned(),
-        });
-    } else if body.message.contains('\0') {
-        errors.push(ProblemFieldError {
-            pointer: "/message".to_owned(),
-            detail: "Must not contain NUL characters.".to_owned(),
-        });
-    }
-
-    if body.document.document_id.trim().is_empty() {
-        errors.push(ProblemFieldError {
-            pointer: "/document/documentId".to_owned(),
-            detail: "Must not be empty.".to_owned(),
-        });
-    }
-    if body.document.title.trim().is_empty() || body.document.title.len() > MAX_TITLE_BYTES {
-        errors.push(ProblemFieldError {
-            pointer: "/document/title".to_owned(),
-            detail: "Must be between 1 and 1,024 bytes.".to_owned(),
-        });
-    }
-    if body.document.content.len() > MAX_DOCUMENT_BYTES {
-        errors.push(ProblemFieldError {
-            pointer: "/document/content".to_owned(),
-            detail: "Exceeds the 1 MiB document size limit.".to_owned(),
-        });
-    } else if body.document.content.contains('\0') {
-        errors.push(ProblemFieldError {
-            pointer: "/document/content".to_owned(),
-            detail: "Must not contain NUL characters.".to_owned(),
-        });
-    }
-
-    if body.context_documents.len() > MAX_CONTEXT_DOCUMENTS {
-        errors.push(ProblemFieldError {
-            pointer: "/contextDocuments".to_owned(),
-            detail: "Exceeds the maximum number of context documents.".to_owned(),
-        });
-    }
-    for (idx, doc) in body.context_documents.iter().enumerate() {
-        if doc.document_id.trim().is_empty() {
-            errors.push(ProblemFieldError {
-                pointer: format!("/contextDocuments/{idx}/documentId"),
-                detail: "Must not be empty.".to_owned(),
-            });
-        }
-        if doc.title.trim().is_empty() || doc.title.len() > MAX_TITLE_BYTES {
-            errors.push(ProblemFieldError {
-                pointer: format!("/contextDocuments/{idx}/title"),
-                detail: "Must be between 1 and 1,024 bytes.".to_owned(),
-            });
-        }
-        if doc.content.len() > MAX_DOCUMENT_BYTES || doc.content.contains('\0') {
-            errors.push(ProblemFieldError {
-                pointer: format!("/contextDocuments/{idx}/content"),
-                detail: "Exceeds the 1 MiB limit or contains NUL characters.".to_owned(),
-            });
-        }
-    }
-
-    if let Some(ref finding) = body.finding {
-        if finding.agent.trim().is_empty() || finding.agent.len() > MAX_PASSAGE_ID_BYTES {
-            errors.push(ProblemFieldError {
-                pointer: "/finding/agent".to_owned(),
-                detail: "Must be between 1 and 256 bytes.".to_owned(),
-            });
-        }
-        if finding.quote.trim().is_empty()
-            || finding.quote.len() > MAX_FINDING_TEXT_BYTES
-            || finding.quote.contains('\0')
-        {
-            errors.push(ProblemFieldError {
-                pointer: "/finding/quote".to_owned(),
-                detail: "Must be non-empty, within 16 KiB, and contain no NUL characters."
-                    .to_owned(),
-            });
-        }
-        if finding.note.trim().is_empty()
-            || finding.note.len() > MAX_FINDING_TEXT_BYTES
-            || finding.note.contains('\0')
-        {
-            errors.push(ProblemFieldError {
-                pointer: "/finding/note".to_owned(),
-                detail: "Must be non-empty, within 16 KiB, and contain no NUL characters."
-                    .to_owned(),
-            });
-        }
-    }
-
-    if body.history.len() > MAX_HISTORY_MESSAGES {
-        errors.push(ProblemFieldError {
-            pointer: "/history".to_owned(),
-            detail: "Exceeds the maximum number of history messages.".to_owned(),
-        });
-    }
-
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(Problem::validation_failed(errors))
     }
 }
 
@@ -493,126 +257,6 @@ fn validate_request(body: &CreatePairWriterReplyRequest) -> Result<(), Problem> 
 )]
 pub(crate) async fn get_pair_writer(State(agent): State<Agent>) -> AxumJson<PairWriterStatus> {
     AxumJson(agent.status().await.into())
-}
-
-struct SseReplyStream {
-    inner: ReplyStream,
-}
-
-impl Stream for SseReplyStream {
-    type Item = Result<Event, Infallible>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        match self.inner.poll_recv(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(None) => Poll::Ready(None),
-            Poll::Ready(Some(event)) => {
-                let sse_event = match event {
-                    ReplyEvent::Delta(text) => Event::default()
-                        .event("delta")
-                        .json_data(ChatReplyDelta { text })
-                        .unwrap_or_else(|_| {
-                            Event::default().event("delta").data("{\"text\":\"\"}")
-                        }),
-                    ReplyEvent::Done(done) => Event::default()
-                        .event("done")
-                        .json_data(ChatReplyDone::from(done))
-                        .unwrap_or_else(|_| Event::default().event("done").data("{}")),
-                    ReplyEvent::Error(err) => Event::default()
-                        .event("error")
-                        .json_data(Problem::from(err))
-                        .unwrap_or_else(|_| {
-                            Event::default()
-                                .event("error")
-                                .json_data(Problem::internal_error())
-                                .expect("Problem serializes to JSON")
-                        }),
-                };
-                Poll::Ready(Some(Ok(sse_event)))
-            }
-        }
-    }
-}
-
-/// Stream a pair-writer reply for one conversation turn.
-///
-/// Streams `text/event-stream` with `delta` (`ChatReplyDelta`) events, ending
-/// in either a `done` (`ChatReplyDone`) event or an `error` (`Problem`) event.
-#[utoipa::path(
-    post,
-    path = "/pair-writer/replies",
-    operation_id = "createPairWriterReply",
-    tag = "pair-writer",
-    request_body = CreatePairWriterReplyRequest,
-    responses(
-        (
-            status = 200,
-            description = "Server-sent event stream (`text/event-stream`). Events: `delta` (`ChatReplyDelta`), ending with `done` (`ChatReplyDone`) or `error` (`Problem`).",
-            content_type = "text/event-stream",
-            body = String
-        ),
-        (
-            status = 503,
-            description = "The pair writer is not configured or not ready.",
-            body = Problem,
-            content_type = "application/problem+json"
-        ),
-        (
-            status = 500,
-            description = "The service failed unexpectedly.",
-            body = Problem,
-            content_type = "application/problem+json"
-        ),
-        BodyProblems,
-    )
-)]
-pub(crate) async fn create_pair_writer_reply(
-    State(agent): State<Agent>,
-    Json(body): Json<CreatePairWriterReplyRequest>,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Problem> {
-    validate_request(&body)?;
-
-    let request = ChatTurnRequest {
-        message: body.message,
-        document: DocumentInput {
-            document_id: body.document.document_id,
-            title: body.document.title,
-            content: body.document.content,
-            scope: body.document.scope.map(Into::into),
-            cursor_offset: body.document.cursor_offset.map(|n| n as usize),
-        },
-        selection: body.selection.map(|s| s.text),
-        finding: body.finding.map(|f| FindingContext {
-            agent: f.agent,
-            quote: f.quote,
-            note: f.note,
-        }),
-        artifacts: Vec::new(),
-        context_documents: body
-            .context_documents
-            .into_iter()
-            .map(|doc| ContextDocument {
-                document_id: doc.document_id,
-                title: doc.title,
-                content: doc.content,
-            })
-            .collect(),
-        history: body
-            .history
-            .into_iter()
-            .map(|msg| HistoryMessage {
-                role: msg.role.into(),
-                text: msg.text,
-            })
-            .collect(),
-        revival_diff: None,
-    };
-
-    let stream = agent
-        .provisional_reply(request)
-        .await
-        .map_err(Problem::from)?;
-    Ok(Sse::new(SseReplyStream { inner: stream }).keep_alive(KeepAlive::default()))
 }
 
 /// One changed paragraph or scene sent for provisional background review.

@@ -31,12 +31,10 @@ pub use documents::{Document, DocumentContent};
 pub use folders::Folder;
 pub use health::{Health, HealthStatus};
 pub use pair_writer::{
-    Agent, ChatContextDocument, ChatDocumentInput, ChatFindingInput, ChatHistoryMessage,
-    ChatHistoryRole, ChatReadSource, ChatReplyDelta, ChatReplyDone, ChatReplyMetrics,
-    ChatSelectionInput, ChatSourceKind, CreatePairWriterReplyRequest,
-    CreatePairWriterReviewRequest, FindingAnchor, FindingAudit, FindingCategory, PairWriterIssue,
-    PairWriterReviewResponse, PairWriterStatus, ReadingScope, ReviewAgentKind, ReviewFinding,
-    ReviewPassageInput,
+    Agent, ChatContextDocument, ChatReadSource, ChatReplyDelta, ChatReplyMetrics,
+    ChatSelectionInput, ChatSourceKind, CreatePairWriterReviewRequest, FindingAnchor, FindingAudit,
+    FindingCategory, PairWriterIssue, PairWriterReviewResponse, PairWriterStatus, ReadingScope,
+    ReviewAgentKind, ReviewFinding, ReviewPassageInput,
 };
 pub use problem::{Problem, ProblemCode, ProblemFieldError};
 pub use snapshots::TextSnapshot;
@@ -93,13 +91,12 @@ impl FromRef<AppState> for Agent {
         (name = "workspace", description = "The whole tree of folders and documents"),
         (name = "folders", description = "Folders, which hold folders and documents"),
         (name = "documents", description = "Documents and their Markdown content"),
-        (name = "pair-writer", description = "Pair-writer readiness and provisional streaming endpoints"),
+        (name = "pair-writer", description = "Pair-writer readiness and provisional review endpoint"),
         (name = "threads", description = "Persisted pair-writer conversation threads, turns, audit records, and exports"),
         (name = "snapshots", description = "Immutable content-addressed text snapshots read by turns and findings")
     ),
     components(schemas(
         ChatReplyDelta,
-        ChatReplyDone,
         ChatReplyMetrics,
         ChatReadSource,
         ChatSourceKind,
@@ -139,10 +136,6 @@ fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(documents::replace_document_language))
         .routes(routes!(documents::replace_document_position))
         .routes(routes!(pair_writer::get_pair_writer))
-        .routes(
-            routes!(pair_writer::create_pair_writer_reply)
-                .layer(DefaultBodyLimit::max(CONTENT_BODY_LIMIT)),
-        )
         .routes(
             routes!(pair_writer::create_pair_writer_review)
                 .layer(DefaultBodyLimit::max(CONTENT_BODY_LIMIT)),

@@ -24,7 +24,7 @@ passage underlines, the edit-versus-delete lifecycle, `Discuss in Chat` and
 `Answer in Chat` handoffs, `Pause`, and the collapsed badge against
 scripted findings. [Backlog 35](./0035-service-background-review.md)
 returns real findings anchored to passages, and
-[backlog 34](./0034-assistant-pane-agent.md) keeps chat threads across
+backlog 34 keeps chat threads across
 sessions. [ADR 0011](../adrs/0011-background-agents-ux.md) picks the five
 pause-triggered agents, the battery cadence, and low-battery auto-pause
 with `Resume anyway`. [ADR 0012](../adrs/0012-pair-writing-experience.md)
@@ -94,5 +94,4 @@ typing latency, which a review must never degrade.
 
 ## Prerequisites
 
-* [Keep chat threads across sessions in the assistant pane](./0034-assistant-pane-agent.md)
 * [Review documents in the background in the service](./0035-service-background-review.md)
