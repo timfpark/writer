@@ -23,9 +23,11 @@ use crate::reading::{AssembledReading, assemble_reading, count_words};
 use crate::review::{ReviewRequest, ReviewResponse};
 use crate::{
     AgentFuture, ChatTurnRequest, ContextDocument, DocumentInput, FindingContext, HistoryMessage,
-    HistoryRole, PairWriterStatus, ReadSource, ReadSourceKind, ReadingScope, ReplyDone, ReplyError,
-    ReplyErrorKind, ReplyEvent, ReplyMetrics, ReplyStream, UnconfiguredProvider,
+    HistoryRole, PairWriterStatus, ReadSource, ReadSourceKind, ReadingScope, ReplyError,
+    ReplyErrorKind, ReplyMetrics, UnconfiguredProvider,
 };
+#[cfg(test)]
+use crate::{ReplyDone, ReplyEvent, ReplyStream};
 
 /// Context passed alongside rendered prompt messages so [`crate::ScriptedProvider`]
 /// can synthesize deterministic replies without parsing XML prompt blocks.
@@ -280,9 +282,11 @@ impl AgentCoordinator {
         self.provider.list_models().await
     }
 
-    /// Runs the provisional stateless streaming reply (backlog 60/61), kept
-    /// working until backlog 34 removes `POST /api/v1/pair-writer/replies`.
-    pub async fn provisional_reply(
+    /// Test-only stateless streaming helper used by provider unit tests to
+    /// exercise reading assembly, prompt rendering, and drop cancellation
+    /// without a persistence repository.
+    #[cfg(test)]
+    pub(crate) async fn test_reply(
         &self,
         request: ChatTurnRequest,
     ) -> Result<ReplyStream, ReplyError> {
@@ -296,9 +300,6 @@ impl AgentCoordinator {
         let uses_prompt = self.provider.uses_prompt_template();
         let prompt_version = uses_prompt.then(|| prompt.version());
         let sources = reading.sources.clone();
-        let total_words = u32::try_from(reading.total_words).unwrap_or(u32::MAX);
-        let dropped_history_turns =
-            u32::try_from(reading.dropped_history_turns).unwrap_or(u32::MAX);
 
         let permit = self
             .gpu_permit
@@ -347,8 +348,6 @@ impl AgentCoordinator {
                                 model,
                                 prompt_version,
                                 sources,
-                                total_words,
-                                dropped_history_turns,
                                 metrics,
                             }))
                             .await;

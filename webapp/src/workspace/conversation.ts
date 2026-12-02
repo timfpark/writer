@@ -786,10 +786,62 @@ export interface ConversationSnapshot {
   announcement: { id: number; text: string } | null;
 }
 
+// Control characters (U+0000-U+001F, U+007F-U+009F) plus Unicode line and
+// paragraph separators (U+2028, U+2029), matching Title::parse in writer-domain.
+const FORBIDDEN_TITLE_CHARS = /[\p{Cc}\u2028\u2029]/gu;
+const MAX_SERVER_TITLE_CHARS = 200;
+
+function stripLoneSurrogates(raw: string): string {
+  let out = "";
+  for (const ch of raw) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp < 0xd800 || cp > 0xdfff) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function sanitizeTitleText(raw: string): string {
+  return stripLoneSurrogates(raw)
+    .replace(FORBIDDEN_TITLE_CHARS, " ")
+    .replace(/\p{White_Space}+/gu, " ")
+    .trim();
+}
+
+function truncateCodePoints(
+  text: string,
+  maxChars: number,
+  keepChars: number,
+): string {
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return text;
+  const cut = chars.slice(0, Math.max(1, keepChars)).join("").trimEnd();
+  return cut ? `${cut}…` : `${chars[0]}…`;
+}
+
 function makeThreadTitle(prompt: string): string {
-  const collapsed = prompt.replace(/\s+/g, " ").trim();
-  if (collapsed.length <= 46) return collapsed;
-  return `${collapsed.slice(0, 44).trimEnd()}…`;
+  const clean = sanitizeTitleText(prompt);
+  if (!clean) return "New chat";
+  return truncateCodePoints(clean, 46, 44);
+}
+
+function makeFindingThreadTitle(agentLabel: string, quote: string): string {
+  const cleanLabel = sanitizeTitleText(agentLabel) || "Finding";
+  const cleanQuote = sanitizeTitleText(quote);
+  if (!cleanQuote) {
+    return truncateCodePoints(
+      cleanLabel,
+      MAX_SERVER_TITLE_CHARS,
+      MAX_SERVER_TITLE_CHARS - 1,
+    );
+  }
+  const snippet = truncateCodePoints(cleanQuote, 32, 30);
+  return truncateCodePoints(
+    `${cleanLabel}: “${snippet}”`,
+    MAX_SERVER_TITLE_CHARS,
+    MAX_SERVER_TITLE_CHARS - 1,
+  );
 }
 
 export function selectionKey(
@@ -814,10 +866,37 @@ function pinnedFromApi(
   };
 }
 
-function threadFromApi(api: Thread, existing?: ChatThread): ChatThread {
+function threadFromApi(
+  api: Thread,
+  existing?: ChatThread,
+  locallyStreaming = false,
+): ChatThread {
+  if (locallyStreaming && existing) {
+    return {
+      id: api.id,
+      title: api.title,
+      documentId: api.documentId,
+      documentTitle: api.documentTitle,
+      documentDeleted: api.documentDeleted,
+      findingId: api.findingId,
+      pinnedFinding: pinnedFromApi(api.documentId, api.pinnedFinding),
+      unread: existing.unread,
+      streaming: true,
+      lastTurnDocumentSnapshotId:
+        api.lastTurnDocumentSnapshotId ?? existing.lastTurnDocumentSnapshotId,
+      lastTurnDraftSnapshotId:
+        api.lastTurnDraftSnapshotId ?? existing.lastTurnDraftSnapshotId,
+      turnCount: Math.max(existing.turnCount, api.turnCount),
+      createdAt: api.createdAt,
+      lastActivityAt: existing.lastActivityAt,
+      persisted: true,
+      turnsLoaded: existing.turnsLoaded,
+      messages: existing.messages,
+    };
+  }
   const sameTurnCount = existing && existing.turnCount === api.turnCount;
-  const keepMessages =
-    existing &&
+  const turnsUpToDate =
+    existing !== undefined &&
     existing.turnsLoaded &&
     sameTurnCount &&
     !api.streaming &&
@@ -838,8 +917,8 @@ function threadFromApi(api: Thread, existing?: ChatThread): ChatThread {
     createdAt: api.createdAt,
     lastActivityAt: api.lastActivityAt,
     persisted: true,
-    turnsLoaded: keepMessages ? existing.turnsLoaded : api.turnCount === 0,
-    messages: keepMessages ? existing.messages : [],
+    turnsLoaded: turnsUpToDate ? true : api.turnCount === 0 && !api.streaming,
+    messages: existing ? existing.messages : [],
   };
 }
 
@@ -1080,7 +1159,8 @@ export class ConversationStore {
 
   private mergeThreadFromApi(api: Thread): ChatThread {
     const existing = this.threadsById.get(api.id);
-    const merged = threadFromApi(api, existing);
+    const locallyStreaming = this.streaming?.threadId === api.id;
+    const merged = threadFromApi(api, existing, locallyStreaming);
     // Keep the live workspace title when the document exists and was renamed
     // since the last turn.
     if (this.workspaceTitles && !merged.documentDeleted) {
@@ -1114,6 +1194,17 @@ export class ConversationStore {
       }
       this.allThreadIds = ids;
       this.allNextCursor = page.nextCursor;
+      if (this.activeThreadId && this.view === "thread") {
+        const active = this.threadsById.get(this.activeThreadId);
+        if (
+          active &&
+          active.persisted &&
+          !active.turnsLoaded &&
+          this.streaming?.threadId !== active.id
+        ) {
+          void this.loadThreadTurns(active.id);
+        }
+      }
       this.emit();
     } catch {
       // Leave existing state intact when the service is temporarily unreachable.
@@ -1263,14 +1354,16 @@ export class ConversationStore {
     try {
       const allTurns: Turn[] = [];
       let cursor: string | undefined;
-      for (let pageIndex = 0; pageIndex < 20; pageIndex += 1) {
+      const seenCursors = new Set<string>();
+      for (;;) {
         const page = await this.assistant.listThreadTurns(threadId, {
           ...(cursor ? { cursor } : {}),
           limit: 100,
         });
         if (this.disposed) return;
         allTurns.push(...page.items);
-        if (!page.nextCursor) break;
+        if (!page.nextCursor || seenCursors.has(page.nextCursor)) break;
+        seenCursors.add(page.nextCursor);
         cursor = page.nextCursor;
       }
       const current = this.threadsById.get(threadId);
@@ -1317,10 +1410,25 @@ export class ConversationStore {
   private async resyncThread(threadId: string): Promise<void> {
     if (this.disposed || this.streaming?.threadId === threadId) return;
     try {
+      const prev = this.threadsById.get(threadId);
+      const prevTurnCount = prev?.turnCount ?? -1;
+      const prevTurnsLoaded = prev?.turnsLoaded ?? false;
       const apiThread = await this.assistant.getThread(threadId);
       if (this.disposed || this.streaming?.threadId === threadId) return;
       const merged = this.mergeThreadFromApi(apiThread);
-      await this.loadThreadTurns(threadId, true);
+      // Only reload turns once streaming finishes or when the persisted turn
+      // count changed; intermediate deltas are not persisted between begin_turn
+      // and finish_turn.
+      const needsTurnReload =
+        !merged.streaming ||
+        !prevTurnsLoaded ||
+        apiThread.turnCount !== prevTurnCount;
+      if (needsTurnReload) {
+        await this.loadThreadTurns(threadId, true);
+      } else {
+        this.threadsById.set(threadId, { ...merged, turnsLoaded: true });
+        this.emit();
+      }
       const after = this.threadsById.get(threadId);
       if (
         after &&
@@ -1392,11 +1500,7 @@ export class ConversationStore {
 
     const threadId = crypto.randomUUID();
     const nowIso = new Date().toISOString();
-    const quoteSnippet =
-      finding.quote.length > 32
-        ? `${finding.quote.slice(0, 30).trimEnd()}…`
-        : finding.quote;
-    const title = `${finding.agentLabel}: “${quoteSnippet}”`;
+    const title = makeFindingThreadTitle(finding.agentLabel, finding.quote);
     const documentTitle = this.openDocumentTitle || "Untitled";
     const newThread: ChatThread = {
       id: threadId,

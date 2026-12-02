@@ -15,8 +15,8 @@ pub mod scripted;
 
 use std::future::Future;
 use std::pin::Pin;
-use std::task::{Context, Poll};
 
+#[cfg(test)]
 use tokio::sync::mpsc;
 
 pub use coordinator::{
@@ -176,14 +176,13 @@ pub struct ReplyMetrics {
     pub output_tokens: Option<u64>,
 }
 
-/// Facts reported when a streamed reply finishes.
+/// Facts reported when a test reply finishes.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReplyDone {
+pub(crate) struct ReplyDone {
     pub model: String,
     pub prompt_version: Option<String>,
     pub sources: Vec<ReadSource>,
-    pub total_words: u32,
-    pub dropped_history_turns: u32,
     pub metrics: Option<ReplyMetrics>,
 }
 
@@ -202,32 +201,31 @@ pub struct ReplyError {
     pub detail: String,
 }
 
-/// Events produced by a streaming reply.
+/// Events produced by a streaming test reply.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReplyEvent {
+pub(crate) enum ReplyEvent {
     Delta(String),
     Done(ReplyDone),
     Error(ReplyError),
 }
 
 /// A stream of [`ReplyEvent`] items that cancels generation when dropped.
-pub struct ReplyStream {
+#[cfg(test)]
+pub(crate) struct ReplyStream {
     rx: mpsc::Receiver<ReplyEvent>,
 }
 
+#[cfg(test)]
 impl ReplyStream {
     /// Creates a stream from a channel receiver; dropping the stream closes
     /// the channel so the producer can cancel immediately.
-    pub fn from_receiver(rx: mpsc::Receiver<ReplyEvent>) -> Self {
+    pub(crate) fn from_receiver(rx: mpsc::Receiver<ReplyEvent>) -> Self {
         Self { rx }
     }
 
-    pub async fn recv(&mut self) -> Option<ReplyEvent> {
+    pub(crate) async fn recv(&mut self) -> Option<ReplyEvent> {
         self.rx.recv().await
-    }
-
-    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<ReplyEvent>> {
-        self.rx.poll_recv(cx)
     }
 }
 

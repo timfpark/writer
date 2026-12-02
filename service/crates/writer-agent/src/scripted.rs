@@ -603,7 +603,7 @@ mod tests {
         let coord = coordinator(ScriptedProvider::new(fast_config(ScriptedMode::Ready)));
         assert!(coord.status().await.ready);
 
-        let mut stream = coord.provisional_reply(sample_request()).await.unwrap();
+        let mut stream = coord.test_reply(sample_request()).await.unwrap();
         let mut text = String::new();
         let mut done = None;
         while let Some(event) = stream.recv().await {
@@ -641,11 +641,7 @@ mod tests {
         assert!(!status.ready);
         assert_eq!(status.issue, Some(PairWriterIssue::ModelMissing));
 
-        let err = coord
-            .provisional_reply(sample_request())
-            .await
-            .err()
-            .unwrap();
+        let err = coord.test_reply(sample_request()).await.err().unwrap();
         assert_eq!(err.kind, ReplyErrorKind::Unavailable);
     }
 
@@ -654,7 +650,7 @@ mod tests {
         let coord = coordinator(ScriptedProvider::new(fast_config(
             ScriptedMode::FailMidStream,
         )));
-        let mut stream = coord.provisional_reply(sample_request()).await.unwrap();
+        let mut stream = coord.test_reply(sample_request()).await.unwrap();
         let mut deltas = 0usize;
         let mut error = None;
         while let Some(event) = stream.recv().await {
@@ -691,7 +687,7 @@ mod tests {
         });
         let provider_handle = provider.clone();
         let coord = coordinator(provider);
-        let stream = coord.provisional_reply(sample_request()).await.unwrap();
+        let stream = coord.test_reply(sample_request()).await.unwrap();
         assert_eq!(provider_handle.active_generations(), 1);
         // Dropping the stream closes the channel and wakes the sleeper without
         // waiting 60 seconds.
@@ -713,7 +709,7 @@ mod tests {
         });
         let mid_handle = mid_provider.clone();
         let mid_coord = coordinator(mid_provider);
-        let mut mid_stream = mid_coord.provisional_reply(sample_request()).await.unwrap();
+        let mut mid_stream = mid_coord.test_reply(sample_request()).await.unwrap();
         assert!(matches!(
             mid_stream.recv().await,
             Some(ReplyEvent::Delta(_))
@@ -738,7 +734,7 @@ mod tests {
             role: HistoryRole::Writer,
             text: "Earlier question".to_owned(),
         }];
-        let mut stream = coord.provisional_reply(req).await.unwrap();
+        let mut stream = coord.test_reply(req).await.unwrap();
         let mut text = String::new();
         while let Some(event) = stream.recv().await {
             if let ReplyEvent::Delta(chunk) = event {

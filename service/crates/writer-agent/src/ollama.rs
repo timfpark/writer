@@ -1181,7 +1181,7 @@ mod tests {
         assert_eq!(status.issue, None);
 
         let mut stream = coordinator
-            .provisional_reply(sample_request(vec![]))
+            .test_reply(sample_request(vec![]))
             .await
             .unwrap();
         let mut text = String::new();
@@ -1229,13 +1229,13 @@ mod tests {
         );
 
         let mut first = coordinator
-            .provisional_reply(sample_request(vec![]))
+            .test_reply(sample_request(vec![]))
             .await
             .unwrap();
         while first.recv().await.is_some() {}
 
         let mut followup = coordinator
-            .provisional_reply(sample_request(vec![
+            .test_reply(sample_request(vec![
                 HistoryMessage {
                     role: HistoryRole::Writer,
                     text: "Give me some ideas about how I can improve this text".to_owned(),
@@ -1275,7 +1275,7 @@ mod tests {
         let status = unreachable.status().await;
         assert!(!status.ready);
         assert_eq!(status.issue, Some(PairWriterIssue::RuntimeUnreachable));
-        let err = match unreachable.provisional_reply(sample_request(vec![])).await {
+        let err = match unreachable.test_reply(sample_request(vec![])).await {
             Err(err) => err,
             Ok(_) => panic!("expected Unavailable when Ollama is unreachable"),
         };
@@ -1295,7 +1295,7 @@ mod tests {
         let status = missing.status().await;
         assert!(!status.ready);
         assert_eq!(status.issue, Some(PairWriterIssue::ModelMissing));
-        let err = match missing.provisional_reply(sample_request(vec![])).await {
+        let err = match missing.test_reply(sample_request(vec![])).await {
             Err(err) => err,
             Ok(_) => panic!("expected Unavailable when model is missing"),
         };
@@ -1319,7 +1319,7 @@ mod tests {
                 .unwrap(),
             );
             let mut stream = coordinator
-                .provisional_reply(sample_request(vec![]))
+                .test_reply(sample_request(vec![]))
                 .await
                 .unwrap();
             let mut saw_error = None;
@@ -1347,7 +1347,7 @@ mod tests {
         );
 
         let mut stream = coordinator
-            .provisional_reply(sample_request(vec![]))
+            .test_reply(sample_request(vec![]))
             .await
             .unwrap();
         let first = stream.recv().await;
@@ -1375,7 +1375,7 @@ mod tests {
         );
 
         let stream = coordinator
-            .provisional_reply(sample_request(vec![]))
+            .test_reply(sample_request(vec![]))
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), state.chat_started.notified())
@@ -1398,7 +1398,7 @@ mod tests {
         );
 
         let mut stream = coordinator
-            .provisional_reply(sample_request(vec![]))
+            .test_reply(sample_request(vec![]))
             .await
             .unwrap();
         let first = stream.recv().await;
