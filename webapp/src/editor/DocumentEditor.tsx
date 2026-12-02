@@ -102,6 +102,7 @@ function linkTarget(editor: Editor): LinkTarget {
 // of view skip layout (see DocumentEditor.module.css), and browsers then
 // place a caret moved there natively at an estimated position.
 function toBoundary(editor: Editor, end: boolean, extend: boolean): boolean {
+  readSelection(editor);
   const { state, view } = editor;
   const target = end
     ? Selection.atEnd(state.doc)

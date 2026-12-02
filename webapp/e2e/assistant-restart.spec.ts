@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { expect, expectAccessible, test } from "./fixtures";
+import { expect, expectAccessible, test, trackCreated } from "./fixtures";
 import { readTextFile, restartService } from "./outside.js";
 import { servicePort } from "./ports";
 
@@ -32,47 +32,6 @@ async function openAssistant(page: Page) {
   await expect(pane).toBeVisible();
 }
 
-const createdDocuments: string[] = [];
-const createdFolders: string[] = [];
-const createdThreads: string[] = [];
-
-test.beforeEach(({ page }) => {
-  page.on("response", async (res) => {
-    if (
-      res.request().method() === "POST" &&
-      res.url().endsWith("/api/v1/threads") &&
-      (res.status() === 200 || res.status() === 201)
-    ) {
-      try {
-        const body: unknown = await res.json();
-        if (
-          typeof body === "object" &&
-          body !== null &&
-          "id" in body &&
-          typeof body.id === "string" &&
-          !createdThreads.includes(body.id)
-        ) {
-          createdThreads.push(body.id);
-        }
-      } catch {
-        // Ignore if page closed before reading body.
-      }
-    }
-  });
-});
-
-test.afterEach(async ({ page }) => {
-  for (const id of createdThreads.splice(0)) {
-    await page.request.delete(`/api/v1/threads/${id}`).catch(() => {});
-  }
-  for (const id of createdDocuments.splice(0)) {
-    await page.request.delete(`/api/v1/documents/${id}`).catch(() => {});
-  }
-  for (const id of createdFolders.splice(0)) {
-    await page.request.delete(`/api/v1/folders/${id}`).catch(() => {});
-  }
-});
-
 test("persists threads, snapshots, revival, deletions, and exports across reload and service restart", async ({
   page,
 }) => {
@@ -101,7 +60,7 @@ test("persists threads, snapshots, revival, deletions, and exports across reload
       })
     ).status(),
   ).toBe(201);
-  createdFolders.push(folderId);
+  trackCreated(page, "folder", folderId);
 
   const docA = crypto.randomUUID();
   expect(
@@ -117,7 +76,7 @@ test("persists threads, snapshots, revival, deletions, and exports across reload
       })
     ).status(),
   ).toBe(201);
-  createdDocuments.push(docA);
+  trackCreated(page, "document", docA);
 
   const docB = crypto.randomUUID();
   expect(
@@ -133,7 +92,7 @@ test("persists threads, snapshots, revival, deletions, and exports across reload
       })
     ).status(),
   ).toBe(201);
-  createdDocuments.push(docB);
+  trackCreated(page, "document", docB);
 
   const docC = crypto.randomUUID();
   expect(
@@ -149,7 +108,7 @@ test("persists threads, snapshots, revival, deletions, and exports across reload
       })
     ).status(),
   ).toBe(201);
-  createdDocuments.push(docC);
+  trackCreated(page, "document", docC);
 
   // 1. Open Doc A, attach Doc B via + Context, and send Turn 1.
   await page.goto(`/documents/${docA}`);
@@ -422,7 +381,7 @@ test("paginates This document and All chats with real service cursors", async ({
       })
     ).status(),
   ).toBe(201);
-  createdDocuments.push(docId);
+  trackCreated(page, "document", docId);
 
   const threadTitles = [
     unique("First paged chat"),
@@ -443,7 +402,7 @@ test("paginates This document and All chats with real service cursors", async ({
         })
       ).status(),
     ).toBe(201);
-    createdThreads.push(threadId);
+    trackCreated(page, "thread", threadId);
   }
 
   // Forward GET /api/v1/threads to the real service with limit=2 so the

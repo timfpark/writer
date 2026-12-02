@@ -3,6 +3,11 @@ import { expect, expectAccessible, test } from "./fixtures";
 import { itemLocation } from "./outside.js";
 import { servicePort } from "./ports";
 
+// Navigator tests drag and delete rows in the shared tree; deferring cleanup
+// until the navigator projects finish prevents sibling workers from losing a
+// tree row mid-drag or mid-focus.
+test.use({ cleanupAfterTest: false });
+
 // ADR 0007's navigator breakpoint, 60 rem, in CSS pixels at the 16 px root.
 function docked(viewport: ViewportSize | null): boolean {
   return (viewport?.width ?? 0) >= 960;

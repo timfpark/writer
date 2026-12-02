@@ -7,10 +7,16 @@ const baseURL = `http://127.0.0.1:${webappPort}`;
 // Tests that measure ADR 0008's responsiveness targets.
 const timed = /responsiveness\.spec\.ts$/;
 // Tests that drive persisted chat threads / single-stream AgentCoordinator or
-// assert the workspace-wide Assistant toggle signal, so each file runs one
-// project at a time after the parallel workspace specs finish.
+// assert the workspace-wide Assistant toggle signal, so only one assistant or
+// findings test runs at a time while shell and writing specs run alongside
+// them on the remaining workers.
 const assistantTests = /assistant\.spec\.ts$/;
 const findingsTests = /findings\.spec\.ts$/;
+// Tests that drag and delete live tree rows; they run together after the
+// per-test-cleanup specs finish so no sibling worker removes a row mid-drag
+// or mid-focus, followed by a single workspace cleanup before persistence.
+const navigatorTests = /navigator\.spec\.ts$/;
+const workspaceCleanup = /cleanup\.setup\.ts$/;
 // Tests that restart the shared writer-server process in place, so they run
 // alone after the browser projects finish.
 const restart = /assistant-restart\.spec\.ts$/;
@@ -47,16 +53,14 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   projects: [
-    ...browserDevices.map((project) => ({
-      ...project,
-      testIgnore: [timed, assistantTests, findingsTests, restart],
-    })),
+    // Listed first so one worker immediately drives the serial assistant and
+    // findings chain while the remaining workers run the parallel workspace
+    // specs alongside it.
     {
       name: "assistant-chromium",
       use: { ...devices["Desktop Chrome"] },
       testMatch: assistantTests,
       fullyParallel: false,
-      dependencies: ["chromium", "webkit", "ipad-portrait", "ipad-landscape"],
     },
     {
       name: "findings-chromium",
@@ -107,13 +111,43 @@ export default defineConfig({
       fullyParallel: false,
       dependencies: ["assistant-ipad-landscape"],
     },
+    ...browserDevices.map((project) => ({
+      ...project,
+      testIgnore: [
+        timed,
+        assistantTests,
+        findingsTests,
+        navigatorTests,
+        workspaceCleanup,
+        restart,
+      ],
+    })),
+    ...browserDevices.map((project) => ({
+      name: `navigator-${project.name}`,
+      use: project.use,
+      testMatch: navigatorTests,
+      dependencies: [
+        "chromium",
+        "webkit",
+        "ipad-portrait",
+        "ipad-landscape",
+        "findings-ipad-landscape",
+      ],
+    })),
+    {
+      name: "cleanup",
+      testMatch: workspaceCleanup,
+      dependencies: browserDevices.map(
+        (project) => `navigator-${project.name}`,
+      ),
+    },
     // Restarts the shared service process to verify durable disk persistence.
     {
       name: "persistence",
       use: { ...devices["Desktop Chrome"] },
       testMatch: restart,
       fullyParallel: false,
-      dependencies: ["findings-ipad-landscape"],
+      dependencies: ["cleanup"],
     },
     // Timing targets hold only on an otherwise idle machine, so these tests
     // run alone, after every other project has finished.

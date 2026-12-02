@@ -1,5 +1,5 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
-import { expect, expectAccessible, test } from "./fixtures";
+import { expect, expectAccessible, test, trackCreated } from "./fixtures";
 
 // ADR 0007's breakpoints, 60 and 75 rem, in CSS pixels at the 16 px root.
 function navigatorDocked(viewport: ViewportSize | null): boolean {
@@ -66,35 +66,6 @@ async function closeAssistant(
   await expect(assistantPane(page)).toBeHidden();
 }
 
-const createdDocuments = new WeakMap<Page, string[]>();
-const createdThreads = new WeakMap<Page, string[]>();
-
-test.beforeEach(({ page }) => {
-  page.on("response", async (res) => {
-    if (
-      res.request().method() === "POST" &&
-      res.url().endsWith("/api/v1/threads") &&
-      (res.status() === 200 || res.status() === 201)
-    ) {
-      try {
-        const body: unknown = await res.json();
-        if (
-          typeof body === "object" &&
-          body !== null &&
-          "id" in body &&
-          typeof body.id === "string"
-        ) {
-          const list = createdThreads.get(page) ?? [];
-          if (!list.includes(body.id)) list.push(body.id);
-          createdThreads.set(page, list);
-        }
-      } catch {
-        // Ignore if page closed before reading body.
-      }
-    }
-  });
-});
-
 async function createDocument(
   page: Page,
   title: string,
@@ -105,22 +76,9 @@ async function createDocument(
     data: { documentId, parentId: null, beforeId: null, title, markdown },
   });
   expect(created.status()).toBe(201);
-  const list = createdDocuments.get(page) ?? [];
-  list.push(documentId);
-  createdDocuments.set(page, list);
+  trackCreated(page, "document", documentId);
   return documentId;
 }
-
-test.afterEach(async ({ page }) => {
-  const threadIds = createdThreads.get(page) ?? [];
-  for (const id of threadIds) {
-    await page.request.delete(`/api/v1/threads/${id}`).catch(() => {});
-  }
-  const ids = createdDocuments.get(page) ?? [];
-  for (const id of ids) {
-    await page.request.delete(`/api/v1/documents/${id}`).catch(() => {});
-  }
-});
 
 test("answers about an open document with quote links, What it read, and no-document state", async ({
   page,
