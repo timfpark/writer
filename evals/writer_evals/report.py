@@ -260,6 +260,7 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
             anchors = sum(s.get("anchors", 0) for s in valid)
             resolved = sum(s.get("anchorsResolved", 0) for s in valid)
             med_s = _median(i.get("totalSeconds") for i in items)
+            med_tok = _median(i.get("outputTokens") for i in items)
             mean_w = _mean((i.get("resources") or {}).get("meanWatts") for i in items)
             med_wh = _median((i.get("resources") or {}).get("energyWh") for i in items)
             if med_s is not None:
@@ -277,7 +278,7 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
                 _fmt((resolved / anchors) * 100 if anchors else None, 0),
                 f"{planted_hit}/{planted_tot}",
                 str(coherent_fa), str(tech_fa),
-                _fmt(med_s, 1), _fmt(mean_w, 1), _fmt(med_wh, 4),
+                _fmt(med_s, 1), _fmt(med_tok, 0), _fmt(mean_w, 1), _fmt(med_wh, 4),
                 _fmt(_mean(judge_scores), 1),
             ])
 
@@ -320,7 +321,7 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
     if agent_rows:
         sections.append(_table(
             ["Config", "Agent", "Prompt", "Cases", "Valid", "Anchored %", "Planted",
-             "Coherent FA findings", "Tech NF FA findings", "Med s", "Mean W", "Med Wh", "Judge"],
+             "Coherent FA findings", "Tech NF FA findings", "Med s", "Med tok", "Mean W", "Med Wh", "Judge"],
             agent_rows,
         ))
     if rollup_rows:

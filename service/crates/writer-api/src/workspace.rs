@@ -1,6 +1,7 @@
 //! Reading the workspace tree, and the transport types and request parsing
 //! that the folder and document operations share.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -12,6 +13,7 @@ use writer_domain::{self as domain, Conflict, Item, ItemId, Placement, Title};
 use writer_storage::{Created, StoreError, WorkspaceStore};
 
 use crate::extract::Json;
+use crate::pair_writer::Agent;
 use crate::problem::Problem;
 
 /// The storage every workspace handler reaches through router state.
@@ -184,8 +186,47 @@ pub(crate) async fn place(
     }
 }
 
-pub(crate) async fn delete(store: &Store, id: &str, kind: ItemKind) -> Result<StatusCode, Problem> {
-    store.delete(path_id(id)?, kind.into()).await?;
+async fn descendant_document_ids(
+    store: &Store,
+    folder_id: &ItemId,
+) -> Result<Vec<ItemId>, Problem> {
+    let items = store.workspace().await?;
+    let mut folders = HashSet::new();
+    folders.insert(folder_id.clone());
+    let mut docs = Vec::new();
+    for item in items {
+        let in_subtree = item
+            .parent_id
+            .as_ref()
+            .is_some_and(|parent| folders.contains(parent));
+        if !in_subtree {
+            continue;
+        }
+        match item.kind {
+            domain::ItemKind::Folder => {
+                folders.insert(item.id);
+            }
+            domain::ItemKind::Document => {
+                docs.push(item.id);
+            }
+        }
+    }
+    Ok(docs)
+}
+
+pub(crate) async fn delete(
+    store: &Store,
+    agent: &Agent,
+    id: &str,
+    kind: ItemKind,
+) -> Result<StatusCode, Problem> {
+    let item_id = path_id(id)?;
+    let deleted_docs = match kind {
+        ItemKind::Document => vec![item_id.clone()],
+        ItemKind::Folder => descendant_document_ids(store, &item_id).await?,
+    };
+    agent.cancel_reviews_for_documents(&deleted_docs).await;
+    store.delete(item_id, kind.into()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

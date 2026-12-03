@@ -20,8 +20,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import monitor
 from .cases import PAUSE_AGENTS, Case, Document, contains, tree_digest
-from .prompts import (CONTINUITY_SCHEMA, REVIEW_SCHEMA, STORY_NOTES_SCHEMA, Template, agent_schema,
-                      case_values, chapter_values, continuity_values, render_story_notes)
+from .prompts import (CONTINUITY_SCHEMA, PAUSE_COMBINED_SCHEMA, REVIEW_SCHEMA, STORY_NOTES_SCHEMA,
+                      Template, agent_schema, case_values, chapter_values, continuity_values,
+                      is_combined_pause_prompt, render_story_notes)
 from .scoring import (deduplicate_findings, merge_story_notes, parse_findings, parse_story_notes,
                       score_conversation, score_findings_list, score_review, score_story_notes)
 
@@ -54,13 +55,16 @@ class Config:
         settings["options"] = options
         return settings
 
-    def with_prompts(self, overrides: Dict[str, str]) -> "Config":
-        """Return a copy of this configuration with prompt overrides applied per task."""
-        if not overrides:
+    def with_prompts(self, overrides: Dict[str, str], think_override: Any = None) -> "Config":
+        """Return a copy of this configuration with prompt and optional think overrides applied."""
+        if not overrides and think_override is None:
             return self
         tasks = copy.deepcopy(self.tasks)
         for task_name, prompt_name in overrides.items():
             tasks.setdefault(task_name, {})["prompt"] = prompt_name
+        if think_override is not None:
+            for task_name in CONFIG_TASKS:
+                tasks.setdefault(task_name, {})["think"] = think_override
         return Config(
             name=self.name, runtime=self.runtime, model=self.model,
             hypothesis=self.hypothesis, options=copy.deepcopy(self.options), tasks=tasks,
@@ -223,7 +227,9 @@ def _parse_prompt_version(
 def generate(env: Environment, config: Config, case: Case, info: Any,
              run_id: str) -> Dict[str, Any]:
     """Run one case and return its result item; raw output goes to the raw folder."""
-    via_service = hasattr(env.runtime, "chat_case") and case.task == "conversation"
+    via_service_chat = hasattr(env.runtime, "chat_case") and case.task == "conversation"
+    via_service_review = hasattr(env.runtime, "review_case") and case.task in PAUSE_AGENTS
+    via_service = via_service_chat or via_service_review
     if via_service:
         item: Dict[str, Any] = {
             "case": case.id, "task": case.task, "split": case.split,
@@ -231,6 +237,10 @@ def generate(env: Environment, config: Config, case: Case, info: Any,
             "prompt": None, "promptDigest": None,
             "numCtx": None, "think": None,
         }
+        if case.domain != "fiction":
+            item["domain"] = case.domain
+        if case.changed_paragraph:
+            item["hasChangedParagraph"] = True
         raw_prompt: Optional[str] = None
         raw_digest: Optional[str] = None
     else:
@@ -242,7 +252,7 @@ def generate(env: Environment, config: Config, case: Case, info: Any,
         if case.task == "review" and settings.get("structured", True):
             fmt = REVIEW_SCHEMA
         elif case.task in PAUSE_AGENTS and settings.get("structured", True):
-            fmt = agent_schema(case.task)
+            fmt = PAUSE_COMBINED_SCHEMA if is_combined_pause_prompt(template.name) else agent_schema(case.task)
         else:
             fmt = None
         item = {"case": case.id, "task": case.task, "split": case.split,
@@ -257,8 +267,10 @@ def generate(env: Environment, config: Config, case: Case, info: Any,
         raw_digest = template.digest
     with env.sampler() as sampler:
         try:
-            if via_service:
+            if via_service_chat:
                 gen = env.runtime.chat_case(case)
+            elif via_service_review:
+                gen = env.runtime.review_case(case)
             else:
                 gen = env.runtime.chat(config.model, _messages(env, config, case), options=options,
                                        think=think, fmt=fmt)
@@ -293,8 +305,9 @@ def generate(env: Environment, config: Config, case: Case, info: Any,
         "resources": sampler.summary(),
         "outputDigest": hashlib.sha256(gen.text.encode("utf-8")).hexdigest()[:12],
     })
+    combined = is_combined_pause_prompt(raw_prompt)
     item["scores"] = (
-        score_review(case, gen.text)
+        score_review(case, gen.text, combined=combined)
         if case.task == "review" or case.task in PAUSE_AGENTS
         else score_conversation(case, gen.text)
     )

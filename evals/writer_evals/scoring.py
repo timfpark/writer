@@ -412,7 +412,19 @@ def score_findings_list(case: Case, findings: List[dict], stray_text: bool = Fal
     return result
 
 
-def score_review(case: Case, text: str) -> Dict[str, object]:
+def score_review(case: Case, text: str, combined: bool = False) -> Dict[str, object]:
+    if combined and case.task in PAUSE_AGENTS:
+        findings, note = parse_findings(text, allowed_kinds=PAUSE_AGENTS)
+        if findings is None:
+            return {"valid": False, "error": note, "findings": 0,
+                    "planted": {e.id: False for e in case.expected}}
+        scoped = [f for f in findings if f["kind"] == case.task]
+        result = score_findings_list(case, scoped, stray_text=bool(note), allowed_kinds=(case.task,))
+        result["allFindings"] = len(findings)
+        result["allByKind"] = {k: sum(1 for f in findings if f["kind"] == k) for k in PAUSE_AGENTS}
+        if case.expect_none:
+            result["allFalseAlarms"] = len(findings)
+        return result
     allowed = (case.task,) if case.task in PAUSE_AGENTS else KINDS
     findings, note = parse_findings(text, allowed_kinds=allowed)
     if findings is None:

@@ -120,6 +120,10 @@ uuid_newtype!(
     FindingId,
     "A background finding's identifier: a lowercase hyphenated UUID."
 );
+uuid_newtype!(
+    DismissalId,
+    "A finding dismissal's identifier: a lowercase hyphenated UUID."
+);
 
 /// A content-addressed text snapshot identifier: 64 lowercase hexadecimal
 /// characters representing the full SHA-256 digest of the snapshot's UTF-8
@@ -462,11 +466,304 @@ pub struct ThreadDump {
     pub turns: Vec<TurnWithAudit>,
 }
 
-/// Backend-agnostic export of persisted agent state for copy/migration.
+/// Top-level ProseMirror block kind addressed by a passage anchor (ADR 0013).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BlockKind {
+    Paragraph,
+    Heading,
+    CodeBlock,
+    Other,
+}
+
+impl BlockKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Paragraph => "paragraph",
+            Self::Heading => "heading",
+            Self::CodeBlock => "codeBlock",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "paragraph" => Some(Self::Paragraph),
+            "heading" => Some(Self::Heading),
+            "codeBlock" => Some(Self::CodeBlock),
+            "other" => Some(Self::Other),
+            _ => None,
+        }
+    }
+}
+
+/// Category filter tabs defined in ADR 0011 and ADR 0014.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FindingCategory {
+    Prose,
+    Continuity,
+    Questions,
+    Chapter,
+    Rules,
+}
+
+impl FindingCategory {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Prose => "prose",
+            Self::Continuity => "continuity",
+            Self::Questions => "questions",
+            Self::Chapter => "chapter",
+            Self::Rules => "rules",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "prose" => Some(Self::Prose),
+            "continuity" => Some(Self::Continuity),
+            "questions" => Some(Self::Questions),
+            "chapter" => Some(Self::Chapter),
+            "rules" => Some(Self::Rules),
+            _ => None,
+        }
+    }
+}
+
+/// Background agent identifiers from ADR 0014.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BackgroundAgent {
+    WeakProse,
+    Clarity,
+    OpenQuestions,
+    PovAndTense,
+    Repetition,
+    Continuity,
+    ScenePurposeAndPacing,
+    CharacterVoice,
+    WriterRules,
+}
+
+impl BackgroundAgent {
+    /// The five pause-triggered agents shipped in backlog 35.
+    pub const PAUSE_AGENTS: [Self; 5] = [
+        Self::WeakProse,
+        Self::Clarity,
+        Self::OpenQuestions,
+        Self::PovAndTense,
+        Self::Repetition,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WeakProse => "weakProse",
+            Self::Clarity => "clarity",
+            Self::OpenQuestions => "openQuestions",
+            Self::PovAndTense => "povAndTense",
+            Self::Repetition => "repetition",
+            Self::Continuity => "continuity",
+            Self::ScenePurposeAndPacing => "scenePurposeAndPacing",
+            Self::CharacterVoice => "characterVoice",
+            Self::WriterRules => "writerRules",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::WeakProse => "Weak prose",
+            Self::Clarity => "Clarity",
+            Self::OpenQuestions => "Open questions",
+            Self::PovAndTense => "Point of view and tense",
+            Self::Repetition => "Repetition",
+            Self::Continuity => "Continuity check",
+            Self::ScenePurposeAndPacing => "Scene purpose and pacing",
+            Self::CharacterVoice => "Character voice",
+            Self::WriterRules => "The writer's own rules",
+        }
+    }
+
+    pub const fn category(self) -> FindingCategory {
+        match self {
+            Self::WeakProse | Self::Clarity | Self::PovAndTense | Self::Repetition => {
+                FindingCategory::Prose
+            }
+            Self::OpenQuestions => FindingCategory::Questions,
+            Self::Continuity => FindingCategory::Continuity,
+            Self::ScenePurposeAndPacing | Self::CharacterVoice => FindingCategory::Chapter,
+            Self::WriterRules => FindingCategory::Rules,
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "weakProse" | "weak-prose" => Some(Self::WeakProse),
+            "clarity" => Some(Self::Clarity),
+            "openQuestions" | "open-questions" => Some(Self::OpenQuestions),
+            "povAndTense" | "povTense" | "pov-tense" => Some(Self::PovAndTense),
+            "repetition" => Some(Self::Repetition),
+            "continuity" => Some(Self::Continuity),
+            "scenePurposeAndPacing" => Some(Self::ScenePurposeAndPacing),
+            "characterVoice" => Some(Self::CharacterVoice),
+            "writerRules" => Some(Self::WriterRules),
+            _ => None,
+        }
+    }
+}
+
+/// Durable passage anchor persisted on a background finding (ADR 0013 / ADR 0014).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindingPassage {
+    pub document_id: ItemId,
+    pub content_hash: String,
+    pub block_kind: BlockKind,
+    pub quote: String,
+    pub snapshot_id: SnapshotId,
+}
+
+/// One persisted advice-only background finding (ADR 0014).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finding {
+    pub id: FindingId,
+    pub document_id: ItemId,
+    pub agent: BackgroundAgent,
+    pub category: FindingCategory,
+    /// Confidence score in `0.0..=1.0`.
+    pub confidence: f64,
+    pub note: String,
+    pub passages: Vec<FindingPassage>,
+    pub what_it_read: WhatItRead,
+    pub created_at: String,
+}
+
+/// One finding paired with its full [`AuditRecord`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FindingWithAudit {
+    pub finding: Finding,
+    pub audit: AuditRecord,
+}
+
+/// Per-chapter Reader reaction card returned alongside document findings (ADR 0014).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReaderReaction {
+    pub document_id: ItemId,
+    pub content_hash: String,
+    pub snapshot_id: SnapshotId,
+    pub engagement: String,
+    pub confusion: String,
+    pub predictions: String,
+    pub stale: bool,
+    pub what_it_read: WhatItRead,
+    pub created_at: String,
+}
+
+/// Active findings and optional chapter reader reaction for one document.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DocumentFindings {
+    pub items: Vec<Finding>,
+    pub reader_reaction: Option<ReaderReaction>,
+}
+
+/// Input to replace active findings for reviewed passages or agents on a document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FindingsUpdate {
+    pub document_id: ItemId,
+    /// Agents whose findings on the targeted passages are replaced. Empty means
+    /// all pause agents on the targeted passages.
+    pub replaced_agents: Vec<BackgroundAgent>,
+    /// Passage content hashes covered by this review. `None` replaces all
+    /// findings for `replaced_agents` on the document.
+    pub replaced_passage_hashes: Option<Vec<String>>,
+    /// Current passage content hashes in the document, used to prune findings
+    /// and reviewed hashes for deleted or edited passages.
+    pub active_passage_hashes: Option<Vec<String>>,
+    /// New findings with their audit records to persist.
+    pub findings: Vec<FindingWithAudit>,
+    /// Snapshot contents to persist atomically before claiming ownership.
+    pub snapshots: Vec<Markdown>,
+}
+
+/// Persisted dismissal suppressing one agent on one exact passage quote (ADR 0014).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dismissal {
+    pub id: DismissalId,
+    pub document_id: ItemId,
+    pub agent: BackgroundAgent,
+    pub quote: String,
+    pub quote_sha256: String,
+    pub dismissed_at: String,
+}
+
+/// Input to idempotently create a dismissal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewDismissal {
+    pub id: DismissalId,
+    pub document_id: ItemId,
+    pub agent: BackgroundAgent,
+    pub quote: String,
+    pub quote_sha256: String,
+}
+
+/// Whether `create_dismissal` created a new dismissal (`201`) or returned an
+/// existing one (`200`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CreatedDismissal {
+    New(Dismissal),
+    Existing(Dismissal),
+}
+
+impl CreatedDismissal {
+    pub fn dismissal(&self) -> &Dismissal {
+        match self {
+            Self::New(d) | Self::Existing(d) => d,
+        }
+    }
+
+    pub fn into_dismissal(self) -> Dismissal {
+        match self {
+            Self::New(d) | Self::Existing(d) => d,
+        }
+    }
+
+    pub fn is_new(&self) -> bool {
+        matches!(self, Self::New(_))
+    }
+}
+
+/// Persisted record of an already-reviewed passage so unchanged text skips
+/// model calls across sessions and restarts (ADR 0013 / ADR 0014).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewedPassageHash {
+    pub document_id: ItemId,
+    pub passage_content_hash: String,
+    pub agent: BackgroundAgent,
+    pub prompt_version: String,
+    pub reviewed_at: String,
+}
+
+/// Persisted pair-writer settings (global Pause and per-mode model choices).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentSettings {
+    pub paused: bool,
+    pub conversation_model: Option<String>,
+    pub pause_review_model: Option<String>,
+    pub review_model: Option<String>,
+}
+
+/// Per-document background review state exported in [`AgentStateDump`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocumentFindingsDump {
+    pub document_id: ItemId,
+    pub findings: Vec<FindingWithAudit>,
+    pub dismissals: Vec<Dismissal>,
+    pub reviewed_hashes: Vec<ReviewedPassageHash>,
+}
+
+/// Backend-agnostic export of persisted agent state for copy/migration.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AgentStateDump {
     pub snapshots: Vec<TextSnapshot>,
     pub threads: Vec<ThreadDump>,
+    pub findings: Vec<DocumentFindingsDump>,
+    pub settings: AgentSettings,
 }
 
 /// Pagination parameters for cursor-paginated queries.

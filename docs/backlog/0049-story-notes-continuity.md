@@ -29,7 +29,7 @@ downstream continuity re-evaluation. Item 56
 tested the story notes and continuity chain on local models, and
 [backlog 63](./0063-remaining-background-agent-evals.md) added cases and a first
 prompt for the timeline. The service's
-background review from [backlog 35](./0035-service-background-review.md) and
+background review from backlog 35 and
 the findings view from [backlog 36](./0036-background-findings-view.md)
 provide the review plumbing and the way findings appear.
 [ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) specifies
@@ -109,6 +109,5 @@ staleness are persisted behind `AgentStore` and exposed under
 
 ## Prerequisites
 
-* [Review documents in the background in the service](./0035-service-background-review.md)
 * [Show background findings in the webapp](./0036-background-findings-view.md)
 * [Measure the remaining background agents](./0063-remaining-background-agent-evals.md)

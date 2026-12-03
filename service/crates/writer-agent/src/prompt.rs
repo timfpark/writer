@@ -16,7 +16,11 @@ use crate::{HistoryRole, reading::strip_markdown_inline};
 /// Name of ADR 0010's chosen conversation prompt.
 pub const CONVERSATION_GROUNDED_NAME: &str = "conversation-grounded";
 
+/// Name of ADR 0010's chosen short-pause background review prompt.
+pub const PAUSE_REVIEW_PROMPT_NAME: &str = "pause-combined-focused";
+
 const CONVERSATION_GROUNDED_RAW: &str = include_str!("../../../prompts/conversation-grounded.txt");
+const PAUSE_REVIEW_RAW: &str = include_str!("../../../prompts/pause-combined-focused.txt");
 
 /// One message in a chat-completion request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +154,49 @@ impl PromptTemplate {
 
         messages
     }
+    /// Renders a pause-triggered background review prompt with the document
+    /// and changed paragraph(s) placed inside `<document>` and
+    /// `<changed_paragraph>` blocks matching `evals/`.
+    pub fn render_pause_review(
+        &self,
+        document_id: &str,
+        title: &str,
+        document_content: &str,
+        changed_passages: &[&str],
+    ) -> Vec<PromptMessage> {
+        let documents = render_one_document(document_id, title, document_content);
+        let changed_block = if changed_passages.is_empty() {
+            String::new()
+        } else {
+            let joined = changed_passages
+                .iter()
+                .map(|p| strip_markdown_inline(p).trim().to_owned())
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            if joined.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\nThe writer just edited this paragraph:\n<changed_paragraph>\n{joined}\n</changed_paragraph>\n"
+                )
+            }
+        };
+        let user = self
+            .user
+            .replace("{{documents}}", &documents)
+            .replace("{{changed_paragraph}}", &changed_block);
+        vec![
+            PromptMessage {
+                role: "system",
+                content: self.system.clone(),
+            },
+            PromptMessage {
+                role: "user",
+                content: user,
+            },
+        ]
+    }
 }
 
 /// Central registry of product prompts (ADR 0013), embedded at compile time by
@@ -157,6 +204,7 @@ impl PromptTemplate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptRegistry {
     conversation: PromptTemplate,
+    pause_review: PromptTemplate,
 }
 
 impl PromptRegistry {
@@ -164,6 +212,7 @@ impl PromptRegistry {
     pub fn embedded() -> Self {
         Self {
             conversation: conversation_grounded_prompt(),
+            pause_review: pause_review_prompt(),
         }
     }
 
@@ -177,22 +226,40 @@ impl PromptRegistry {
                 dir.display()
             ));
         }
-        let path = dir.join(format!("{CONVERSATION_GROUNDED_NAME}.txt"));
-        let raw = fs::read_to_string(&path).map_err(|error| {
-            format!(
-                "WRITER_PROMPTS_DIR cannot read required prompt '{}': {error}",
-                path.display()
-            )
-        })?;
-        let conversation = PromptTemplate::parse(CONVERSATION_GROUNDED_NAME, &raw)
-            .map_err(|reason| format!("invalid prompt '{}': {reason}", path.display()))?;
-        Ok(Self { conversation })
+        let conversation = load_override_prompt(dir, CONVERSATION_GROUNDED_NAME)?;
+        let pause_path = dir.join(format!("{PAUSE_REVIEW_PROMPT_NAME}.txt"));
+        let pause_review = if pause_path.exists() {
+            load_override_prompt(dir, PAUSE_REVIEW_PROMPT_NAME)?
+        } else {
+            pause_review_prompt()
+        };
+        Ok(Self {
+            conversation,
+            pause_review,
+        })
     }
 
     /// The active conversation prompt template.
     pub fn conversation(&self) -> &PromptTemplate {
         &self.conversation
     }
+
+    /// The active short-pause background review prompt template.
+    pub fn pause_review(&self) -> &PromptTemplate {
+        &self.pause_review
+    }
+}
+
+fn load_override_prompt(dir: &Path, name: &str) -> Result<PromptTemplate, String> {
+    let path = dir.join(format!("{name}.txt"));
+    let raw = fs::read_to_string(&path).map_err(|error| {
+        format!(
+            "WRITER_PROMPTS_DIR cannot read required prompt '{}': {error}",
+            path.display()
+        )
+    })?;
+    PromptTemplate::parse(name, &raw)
+        .map_err(|reason| format!("invalid prompt '{}': {reason}", path.display()))
 }
 
 impl Default for PromptRegistry {
@@ -205,6 +272,12 @@ impl Default for PromptRegistry {
 pub fn conversation_grounded_prompt() -> PromptTemplate {
     PromptTemplate::parse(CONVERSATION_GROUNDED_NAME, CONVERSATION_GROUNDED_RAW)
         .expect("committed service/prompts/conversation-grounded.txt must be valid")
+}
+
+/// Loads ADR 0010's built-in short-pause background review prompt template.
+pub fn pause_review_prompt() -> PromptTemplate {
+    PromptTemplate::parse(PAUSE_REVIEW_PROMPT_NAME, PAUSE_REVIEW_RAW)
+        .expect("committed service/prompts/pause-combined-focused.txt must be valid")
 }
 
 fn fill_user_template(template: &str, documents: &str, selection: &str, request: &str) -> String {

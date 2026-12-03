@@ -8,7 +8,9 @@
 pub mod coordinator;
 pub mod diff;
 pub mod ollama;
+pub mod power;
 pub mod prompt;
+pub mod quietness;
 pub mod reading;
 pub mod review;
 pub mod scripted;
@@ -20,18 +22,32 @@ use std::pin::Pin;
 use tokio::sync::mpsc;
 
 pub use coordinator::{
-    AgentCoordinator, ConversationRepository, CoordinatorError, ModelChatRequest, ModelProvider,
-    ModelReplyStream, ModelStreamEvent, RepositoryError, ScriptedChatHint, StartThreadTurnRequest,
-    StartTurnContextDocument, ThreadTurnEvent, ThreadTurnStarted, ThreadTurnStream,
+    AgentCoordinator, ConversationRepository, CoordinatorError, DocumentReviewDoneStatus,
+    DocumentReviewEvent, DocumentReviewPassageInput, DocumentReviewStream, FindingsRepository,
+    LiveFindingAnchor, LiveReviewFinding, ModelChatRequest, ModelProvider, ModelReplyStream,
+    ModelStreamEvent, ModelStructuredRequest, PauseState, RepositoryError, ScriptedChatHint,
+    StartDocumentReviewRequest, StartThreadTurnRequest, StartTurnContextDocument,
+    StructuredCompletion, ThreadTurnEvent, ThreadTurnStarted, ThreadTurnStream,
+    WorkspaceAgentEvent, WorkspaceEventStream,
 };
 pub use diff::{MAX_REVIVAL_DIFF_WORDS, compute_revival_diff};
 pub use ollama::{
-    DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, OllamaConfig, OllamaProvider,
-    normalize_ollama_host,
+    DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, DEFAULT_PAUSE_REVIEW_MODEL,
+    DEFAULT_REVIEW_MODEL, OllamaConfig, OllamaProvider, normalize_ollama_host,
+};
+pub use power::{
+    AC_PAUSE_WINDOW_MS, BATTERY_DUTY_BUDGET, BATTERY_DUTY_WINDOW, BATTERY_PAUSE_WINDOW_MS,
+    FixedPowerMonitor, LOW_BATTERY_PERCENT, OsPowerMonitor, PowerMonitor, PowerPolicy,
+    PowerPolicyStatus, PowerSource, RawPowerReading,
 };
 pub use prompt::{
     CONVERSATION_GROUNDED_NAME, PromptMessage, PromptRegistry, PromptTemplate,
     conversation_grounded_prompt,
+};
+pub use quietness::{
+    CHAPTER_MIN_WORDS, CapCandidate, DocumentShape, MAX_FINDINGS_PER_CHAPTER,
+    MAX_PAUSE_FINDINGS_PER_SCENE, SCENE_MIN_WORDS, apply_density_caps, detect_document_shape,
+    is_fiction_only_agent, pause_quietness_skip_reason,
 };
 pub use reading::{
     AssembledReading, READING_LIMIT_WORDS, RESERVE_WORDS, assemble_reading, count_words,
@@ -55,7 +71,25 @@ pub enum PairWriterIssue {
     ModelMissing,
 }
 
-/// Whether the pair writer can answer and, if not, what is missing.
+/// Per-mode model readiness reported in [`PairWriterStatus`] (ADR 0013).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeReadiness {
+    pub ready: bool,
+    pub model: Option<String>,
+    pub issue: Option<PairWriterIssue>,
+    pub detail: Option<String>,
+}
+
+/// Readiness for each pair-writer execution mode (ADR 0013).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairWriterModes {
+    pub conversation: ModeReadiness,
+    pub pause_review: ModeReadiness,
+    pub review: ModeReadiness,
+}
+
+/// Whether the pair writer can answer and, if not, what is missing, plus
+/// per-mode readiness, global Pause state, and OS power/battery policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairWriterStatus {
     pub ready: bool,
@@ -63,6 +97,10 @@ pub struct PairWriterStatus {
     pub model: Option<String>,
     pub issue: Option<PairWriterIssue>,
     pub detail: Option<String>,
+    pub modes: PairWriterModes,
+    pub paused: bool,
+    pub resume_anyway: bool,
+    pub power: PowerPolicyStatus,
 }
 
 /// How much of the open document a turn reads.
@@ -237,15 +275,27 @@ pub struct UnconfiguredProvider;
 impl ModelProvider for UnconfiguredProvider {
     fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
         Box::pin(async {
+            let detail = "No pair-writer provider is configured. Set WRITER_PAIR_WRITER=scripted to try the scripted pair writer.".to_owned();
+            let mode = ModeReadiness {
+                ready: false,
+                model: None,
+                issue: Some(PairWriterIssue::NotConfigured),
+                detail: Some(detail.clone()),
+            };
             PairWriterStatus {
                 ready: false,
                 provider: None,
                 model: None,
                 issue: Some(PairWriterIssue::NotConfigured),
-                detail: Some(
-                    "No pair-writer provider is configured. Set WRITER_PAIR_WRITER=scripted to try the scripted pair writer."
-                        .to_owned(),
-                ),
+                detail: Some(detail),
+                modes: PairWriterModes {
+                    conversation: mode.clone(),
+                    pause_review: mode.clone(),
+                    review: mode,
+                },
+                paused: false,
+                resume_anyway: false,
+                power: RawPowerReading::default().evaluate_policy(false, false, false),
             }
         })
     }
@@ -263,6 +313,18 @@ impl ModelProvider for UnconfiguredProvider {
         &self,
         _request: ModelChatRequest,
     ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
+        Box::pin(async {
+            Err(ReplyError {
+                kind: ReplyErrorKind::Unavailable,
+                detail: "No pair-writer provider is configured.".to_owned(),
+            })
+        })
+    }
+
+    fn complete_structured(
+        &self,
+        _request: ModelStructuredRequest,
+    ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>> {
         Box::pin(async {
             Err(ReplyError {
                 kind: ReplyErrorKind::Unavailable,

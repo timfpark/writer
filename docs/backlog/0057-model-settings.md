@@ -30,7 +30,7 @@ settings), backlog 12 introduced
 [ADR 0014](../adrs/0014-agent-conversations.md)'s `AgentStore` layout,
 and backlog 61 reads the conversation model from
 settings at start and answers in the `Chat` tab. Background review arrives
-with [backlog 35](./0035-service-background-review.md), which adds its mode
+with backlog 35, which adds its mode
 to these settings. Comparing models side by side on the writer's own work
 follows in [backlog 55](./0055-compare-models-in-use.md).
 

@@ -22,7 +22,7 @@ shipping agents, their shapes, triggers, structural quietness gates, and
 ranked order. Item 48
 ([ADR 0010](../adrs/0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02))
 measured the five pause-triggered agents that
-[backlog 35](./0035-service-background-review.md) ships first. This story
+backlog 35 ships first. This story
 measures the other ten, which the later delivery stories build:
 
 * `Story notes`, `Continuity check`, and `Timeline` in

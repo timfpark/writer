@@ -400,10 +400,8 @@ violate ADR 0010's latency (75 to 92 seconds per manuscript pass) and power
    [ADR 0010](./0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02)
    measured the first five individually at 4.9 to 8.6 s (30.3 s and 0.550 Wh
    for five sequential passes on fiction) on `gemma4:31b-mlx`, and
-   [backlog 35](../backlog/0035-service-background-review.md) measures
-   whether grouping compatible prose checks or running tightly scoped
-   sequential passes gives better quality per watt and brings full
-   five-agent completion inside 20 s.
+   backlog 35 swept grouped versus separate passes and chose the combined
+   `pause-combined-focused` pass to finish all five in 6.8 to 8.3 s median.
 2. Incremental per-chapter extraction on settle: when a chapter settles,
    extraction reads only that changed chapter (about 8 to 17 seconds on
    ADR 0010's chosen models) to emit incremental deltas for Story notes,

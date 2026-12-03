@@ -29,7 +29,7 @@ whole workspace at first; scoping them to folders and documents comes with
 [backlog 54](./0054-agent-settings-tree.md), and
 [backlog 63](./0063-remaining-background-agent-evals.md) measures how reliably local
 models follow them. Background review from
-[backlog 35](./0035-service-background-review.md) runs the checks, and
+backlog 35 runs the checks, and
 [backlog 36](./0036-background-findings-view.md) shows the findings.
 
 ## Scope
@@ -63,6 +63,5 @@ models follow them. Background review from
 
 ## Prerequisites
 
-* [Review documents in the background in the service](./0035-service-background-review.md)
 * [Show background findings in the webapp](./0036-background-findings-view.md)
 * [Measure the remaining background agents](./0063-remaining-background-agent-evals.md)

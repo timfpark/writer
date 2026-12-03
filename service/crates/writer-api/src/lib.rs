@@ -10,6 +10,7 @@ mod folders;
 mod health;
 mod pair_writer;
 mod problem;
+mod reviews;
 mod snapshots;
 mod threads;
 mod workspace;
@@ -33,10 +34,19 @@ pub use health::{Health, HealthStatus};
 pub use pair_writer::{
     Agent, ChatContextDocument, ChatReadSource, ChatReplyDelta, ChatReplyMetrics,
     ChatSelectionInput, ChatSourceKind, CreatePairWriterReviewRequest, FindingAnchor, FindingAudit,
-    FindingCategory, PairWriterIssue, PairWriterReviewResponse, PairWriterStatus, ReadingScope,
-    ReviewAgentKind, ReviewFinding, ReviewPassageInput,
+    FindingCategory, FindingsUpdatedEvent, ModeReadiness, PairWriterIssue, PairWriterModes,
+    PairWriterPauseStatus, PairWriterReviewResponse, PairWriterStatus, PauseChangedEvent,
+    PowerChangedEvent, PowerPolicy, PowerPolicyStatus, PowerSource, ReadingScope,
+    ReplacePairWriterPauseRequest, ReviewAgentKind, ReviewFinding, ReviewPassageInput,
+    ThreadActivityEvent,
 };
 pub use problem::{Problem, ProblemCode, ProblemFieldError};
+pub use reviews::{
+    BackgroundAgent, BlockKind, CreateDocumentDismissalRequest, CreateDocumentReviewRequest,
+    Dismissal, DismissalList, DocumentFindings, DocumentReviewPassage, Finding, FindingPassage,
+    LiveFindingAnchor, PersistedFindingCategory, ReaderReaction, ReviewDoneEvent, ReviewDoneStatus,
+    ReviewFindingEvent,
+};
 pub use snapshots::TextSnapshot;
 pub use threads::{
     AuditOutcome, AuditRecord, CreateThreadRequest, CreateThreadTurnRequest, PinnedFinding,
@@ -91,7 +101,8 @@ impl FromRef<AppState> for Agent {
         (name = "workspace", description = "The whole tree of folders and documents"),
         (name = "folders", description = "Folders, which hold folders and documents"),
         (name = "documents", description = "Documents and their Markdown content"),
-        (name = "pair-writer", description = "Pair-writer readiness and provisional review endpoint"),
+        (name = "pair-writer", description = "Pair-writer readiness, pause control, workspace events, and provisional review endpoint"),
+        (name = "findings", description = "Background review finding audits and lifecycle"),
         (name = "threads", description = "Persisted pair-writer conversation threads, turns, audit records, and exports"),
         (name = "snapshots", description = "Immutable content-addressed text snapshots read by turns and findings")
     ),
@@ -108,7 +119,15 @@ impl FromRef<AppState> for Agent {
         WhatItRead,
         TriggerKind,
         AuditRecord,
-        AuditOutcome
+        AuditOutcome,
+        ReviewFindingEvent,
+        ReviewDoneEvent,
+        ReviewDoneStatus,
+        LiveFindingAnchor,
+        FindingsUpdatedEvent,
+        PauseChangedEvent,
+        PowerChangedEvent,
+        ThreadActivityEvent
     ))
 )]
 struct ApiDoc;
@@ -135,7 +154,21 @@ fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(documents::replace_document_title))
         .routes(routes!(documents::replace_document_language))
         .routes(routes!(documents::replace_document_position))
+        .routes(
+            routes!(reviews::create_document_review)
+                .layer(DefaultBodyLimit::max(CONTENT_BODY_LIMIT)),
+        )
+        .routes(routes!(reviews::list_document_findings))
+        .routes(routes!(
+            reviews::list_document_dismissals,
+            reviews::create_document_dismissal
+        ))
+        .routes(routes!(reviews::delete_document_dismissal))
+        .routes(routes!(reviews::get_finding_audit))
+        .routes(routes!(reviews::delete_finding))
         .routes(routes!(pair_writer::get_pair_writer))
+        .routes(routes!(pair_writer::replace_pair_writer_pause))
+        .routes(routes!(pair_writer::get_pair_writer_events))
         .routes(
             routes!(pair_writer::create_pair_writer_review)
                 .layer(DefaultBodyLimit::max(CONTENT_BODY_LIMIT)),

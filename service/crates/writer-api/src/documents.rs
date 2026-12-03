@@ -11,6 +11,7 @@ use writer_domain::{
 use writer_storage::Created;
 
 use crate::extract::{Json, Path};
+use crate::pair_writer::Agent;
 use crate::problem::{BodyProblems, Problem};
 use crate::workspace::{
     ItemKind, ReplacePositionRequest, ReplaceTitleRequest, Store, created_response, delete,
@@ -287,15 +288,18 @@ pub(crate) async fn get_document_content(
 )]
 pub(crate) async fn replace_document_content(
     State(store): State<Store>,
+    State(agent): State<Agent>,
     Path(document_id): Path<String>,
     Json(body): Json<ReplaceContentRequest>,
 ) -> Result<Json<Document>, Problem> {
     let id = path_id(&document_id)?;
     let markdown =
         Markdown::parse(body.markdown).map_err(|violation| Problem::violations([violation]))?;
+    let updated_text = markdown.as_str().to_owned();
     let document = store
-        .replace_content(id, markdown, Revision::new(body.base_revision))
+        .replace_content(id.clone(), markdown, Revision::new(body.base_revision))
         .await?;
+    agent.notify_document_updated(&id, &updated_text);
     Ok(Json(document.into()))
 }
 
@@ -435,7 +439,8 @@ pub(crate) async fn replace_document_position(
 )]
 pub(crate) async fn delete_document(
     State(store): State<Store>,
+    State(agent): State<Agent>,
     Path(document_id): Path<String>,
 ) -> Result<StatusCode, Problem> {
-    delete(&store, &document_id, ItemKind::Document).await
+    delete(&store, &agent, &document_id, ItemKind::Document).await
 }

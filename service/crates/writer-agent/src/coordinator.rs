@@ -2,25 +2,42 @@
 //! [`ConversationRepository`] persistence port, and [`AgentCoordinator`]
 //! orchestration engine (ADR 0013 and ADR 0014).
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot, watch};
 use writer_domain::{
-    AuditErrorCode, ItemId, Markdown, NewTurn, Page, PageQuery, ReadSource as DomainReadSource,
+    AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent, BlockKind, Dismissal,
+    DocumentFindings, Finding, FindingId, FindingPassage, FindingWithAudit, FindingsUpdate, ItemId,
+    Markdown, NewTurn, Page, PageQuery, ReadSource as DomainReadSource,
     ReadSourceKind as DomainReadSourceKind, ReadingScope as DomainReadingScope,
-    ReplyMetrics as DomainReplyMetrics, SnapshotId, TextSnapshot, Thread, ThreadId, Title,
-    TriggerKind, Turn, TurnAddedDocument, TurnCompletion, TurnId, TurnInitiator, TurnSelection,
-    TurnStatus, WhatItRead,
+    ReplyMetrics as DomainReplyMetrics, ReviewedPassageHash, SnapshotId, TextSnapshot, Thread,
+    ThreadId, Title, TriggerKind, Turn, TurnAddedDocument, TurnCompletion, TurnId, TurnInitiator,
+    TurnSelection, TurnStatus, WhatItRead, utc_rfc3339_now,
 };
 
 use crate::diff::compute_revival_diff;
+use crate::power::{
+    BATTERY_DUTY_BUDGET, BATTERY_DUTY_WINDOW, FixedPowerMonitor, PowerMonitor, PowerPolicyStatus,
+    PowerSource,
+};
 use crate::prompt::{PromptMessage, PromptRegistry};
-use crate::reading::{AssembledReading, assemble_reading, count_words};
-use crate::review::{ReviewRequest, ReviewResponse};
+use crate::quietness::{
+    CapCandidate, MAX_FINDINGS_PER_CHAPTER, MAX_PAUSE_FINDINGS_PER_SCENE, apply_density_caps,
+    detect_document_shape, pause_quietness_skip_reason,
+};
+use crate::reading::{AssembledReading, assemble_reading, count_words, format_words};
+use crate::review::{
+    DocumentBlock, ReviewAgentKind, ReviewPassageInput, ReviewRequest, ReviewResponse,
+    SCRIPTED_REVIEW_PROMPT_VERSION, deterministic_uuid_v5, parse_structured_findings,
+    pause_findings_schema, resolve_quote_in_text, scripted_review, sha256_hex,
+    split_document_blocks,
+};
 use crate::{
     AgentFuture, ChatTurnRequest, ContextDocument, DocumentInput, FindingContext, HistoryMessage,
     HistoryRole, PairWriterStatus, ReadSource, ReadSourceKind, ReadingScope, ReplyError,
@@ -72,6 +89,25 @@ impl ModelReplyStream {
     }
 }
 
+/// Low-level schema-constrained JSON completion request sent to a [`ModelProvider`].
+#[derive(Debug, Clone)]
+pub struct ModelStructuredRequest {
+    pub model: Option<String>,
+    pub messages: Vec<PromptMessage>,
+    pub schema: serde_json::Value,
+    pub num_ctx: u32,
+    pub num_predict: u32,
+    pub think_override: Option<serde_json::Value>,
+}
+
+/// Completed schema-constrained JSON response and runtime metrics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuredCompletion {
+    pub content: String,
+    pub model: String,
+    pub metrics: Option<ReplyMetrics>,
+}
+
 /// Low-level model runtime transport (ADR 0013), decoupled from prompt loading,
 /// reading assembly, GPU scheduling, and conversation storage.
 pub trait ModelProvider: Send + Sync {
@@ -89,6 +125,13 @@ pub trait ModelProvider: Send + Sync {
         request: ModelChatRequest,
     ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>>;
 
+    /// Runs a schema-constrained JSON completion (Ollama `/api/chat` `format`).
+    /// Dropping the returned future cancels generation immediately.
+    fn complete_structured(
+        &self,
+        request: ModelStructuredRequest,
+    ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>>;
+
     /// Runs a provisional pause-triggered background review.
     fn review(&self, request: ReviewRequest)
     -> AgentFuture<'_, Result<ReviewResponse, ReplyError>>;
@@ -98,6 +141,165 @@ pub trait ModelProvider: Send + Sync {
     fn uses_prompt_template(&self) -> bool {
         true
     }
+
+    /// Returns `Some(delay)` for [`crate::ScriptedProvider`] so the coordinator
+    /// can run deterministic pause-review detectors with simulated latency.
+    fn scripted_review_delay(&self) -> Option<Duration> {
+        None
+    }
+}
+
+/// Narrow async persistence port for background findings, dismissals, and
+/// reviewed-passage hashes (ADR 0013 / ADR 0014).
+pub trait FindingsRepository: Send + Sync {
+    fn put_snapshot(
+        &self,
+        content: Markdown,
+    ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>>;
+    fn list_document_findings(
+        &self,
+        document_id: ItemId,
+    ) -> AgentFuture<'_, Result<DocumentFindings, RepositoryError>>;
+    fn replace_document_findings(
+        &self,
+        update: FindingsUpdate,
+    ) -> AgentFuture<'_, Result<Vec<Finding>, RepositoryError>>;
+    fn list_dismissals(
+        &self,
+        document_id: ItemId,
+    ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>>;
+    fn reviewed_hashes(
+        &self,
+        document_id: ItemId,
+    ) -> AgentFuture<'_, Result<Vec<ReviewedPassageHash>, RepositoryError>>;
+    fn record_reviewed_hashes(
+        &self,
+        document_id: ItemId,
+        hashes: Vec<ReviewedPassageHash>,
+        active_passage_hashes: Option<Vec<String>>,
+    ) -> AgentFuture<'_, Result<(), RepositoryError>>;
+}
+
+/// One changed passage submitted to `POST /api/v1/documents/{documentId}/reviews`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentReviewPassageInput {
+    pub passage_id: String,
+    pub index: u32,
+    pub block_kind: BlockKind,
+    pub text: String,
+    pub content_hash: String,
+}
+
+/// Request to run a pause-triggered SSE background review on one document.
+#[derive(Debug, Clone)]
+pub struct StartDocumentReviewRequest {
+    pub document_id: ItemId,
+    pub title: Title,
+    pub content: Markdown,
+    pub passages: Vec<DocumentReviewPassageInput>,
+    pub active_passage_hashes: Option<Vec<String>>,
+    pub agents: Option<Vec<BackgroundAgent>>,
+}
+
+/// Live-session dual-layer passage anchor (ADR 0013): UTF-16 block offsets
+/// plus durable `documentId`, `blockKind`, `contentHash`, `quote`, `snapshotId`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveFindingAnchor {
+    pub document_id: ItemId,
+    pub passage_id: Option<String>,
+    pub block_kind: BlockKind,
+    pub content_hash: String,
+    pub start_offset: u32,
+    pub end_offset: u32,
+    pub quote: String,
+    pub snapshot_id: SnapshotId,
+}
+
+/// One persisted finding paired with its live-session UTF-16 anchor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveReviewFinding {
+    pub finding: Finding,
+    pub anchor: LiveFindingAnchor,
+}
+
+/// Terminal status of an SSE pause-review stream (ADR 0013 / ADR 0014).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentReviewDoneStatus {
+    Completed,
+    Preempted,
+    Paused,
+}
+
+/// Events streamed by `POST /api/v1/documents/{documentId}/reviews`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DocumentReviewEvent {
+    Finding(Box<LiveReviewFinding>),
+    Done {
+        status: DocumentReviewDoneStatus,
+        findings_count: usize,
+    },
+    Error(ReplyError),
+}
+
+/// SSE subscriber stream for one pause review; dropping it cancels any
+/// in-flight model call immediately.
+pub struct DocumentReviewStream {
+    rx: mpsc::Receiver<DocumentReviewEvent>,
+}
+
+impl DocumentReviewStream {
+    pub async fn recv(&mut self) -> Option<DocumentReviewEvent> {
+        self.rx.recv().await
+    }
+
+    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<DocumentReviewEvent>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+/// Global Pause state plus per-session `resumeAnyway` low-battery override.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PauseState {
+    pub paused: bool,
+    pub resume_anyway: bool,
+}
+
+/// Stream of [`WorkspaceAgentEvent`] items for `GET /api/v1/pair-writer/events`.
+/// Dropping the stream ends its subscription cleanly.
+pub struct WorkspaceEventStream {
+    rx: mpsc::Receiver<WorkspaceAgentEvent>,
+}
+
+impl WorkspaceEventStream {
+    pub async fn recv(&mut self) -> Option<WorkspaceAgentEvent> {
+        self.rx.recv().await
+    }
+
+    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<WorkspaceAgentEvent>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+/// Workspace-wide asynchronous events broadcast on `GET /api/v1/pair-writer/events`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceAgentEvent {
+    FindingsUpdated {
+        document_id: ItemId,
+        count: usize,
+    },
+    PauseChanged {
+        paused: bool,
+        resume_anyway: bool,
+    },
+    PowerChanged {
+        power: PowerPolicyStatus,
+    },
+    ThreadActivity {
+        thread_id: ThreadId,
+        document_id: ItemId,
+        unread: bool,
+        status: TurnStatus,
+    },
 }
 
 /// Narrow storage error returned by [`ConversationRepository`].
@@ -243,27 +445,191 @@ impl Drop for ActiveTurnGuard {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewCancelReason {
+    Running,
+    PreemptedByChat,
+    Paused,
+    EditedInside,
+    Deleted,
+}
+
+struct ActiveReview {
+    id: u64,
+    document_id: ItemId,
+    required_block_hashes: HashMap<String, usize>,
+    cancel_tx: watch::Sender<ReviewCancelReason>,
+    done: Arc<Notify>,
+}
+
+struct ActiveReviewGuard {
+    id: u64,
+    slot: Arc<std::sync::Mutex<Option<ActiveReview>>>,
+    done: Arc<Notify>,
+    released: bool,
+}
+
+impl ActiveReviewGuard {
+    fn release_now(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        {
+            let mut guard = self
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.as_ref().is_some_and(|active| active.id == self.id) {
+                *guard = None;
+            }
+        }
+        self.done.notify_waiters();
+    }
+}
+
+impl Drop for ActiveReviewGuard {
+    fn drop(&mut self) {
+        self.release_now();
+    }
+}
+
+struct ReviewRateGuard {
+    rate_state: Arc<std::sync::Mutex<ReviewRateState>>,
+    document_id: ItemId,
+    started: Instant,
+    on_battery: bool,
+    recorded: bool,
+}
+
+impl ReviewRateGuard {
+    fn record_now(&mut self) {
+        if self.recorded {
+            return;
+        }
+        self.recorded = true;
+        let mut rate = self
+            .rate_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rate.record_review(
+            self.document_id.clone(),
+            Instant::now(),
+            self.started.elapsed(),
+            self.on_battery,
+        );
+    }
+}
+
+impl Drop for ReviewRateGuard {
+    fn drop(&mut self) {
+        self.record_now();
+    }
+}
+
+/// Rolling period limits: at most 12 reviews per document per 60 s window and
+/// ADR 0011/0013's 10% GPU duty cycle (60 s per 10-minute rolling window) on battery.
+const DOC_REVIEW_PERIOD: Duration = Duration::from_secs(60);
+const MAX_REVIEWS_PER_DOC_PER_PERIOD: usize = 12;
+
+#[derive(Default)]
+struct ReviewRateState {
+    battery_gpu_spans: Vec<(Instant, Duration)>,
+    doc_reviews: HashMap<ItemId, Vec<Instant>>,
+}
+
+impl ReviewRateState {
+    fn prune(&mut self, now: Instant) {
+        self.battery_gpu_spans
+            .retain(|(at, _)| now.saturating_duration_since(*at) < BATTERY_DUTY_WINDOW);
+        for timestamps in self.doc_reviews.values_mut() {
+            timestamps.retain(|at| now.saturating_duration_since(*at) < DOC_REVIEW_PERIOD);
+        }
+        self.doc_reviews.retain(|_, v| !v.is_empty());
+    }
+
+    fn is_battery_duty_limited(&mut self, now: Instant) -> bool {
+        self.prune(now);
+        let used: Duration = self.battery_gpu_spans.iter().map(|(_, d)| *d).sum();
+        used >= BATTERY_DUTY_BUDGET
+    }
+
+    fn is_doc_rate_limited(&mut self, doc_id: &ItemId, now: Instant) -> bool {
+        self.prune(now);
+        self.doc_reviews
+            .get(doc_id)
+            .is_some_and(|ts| ts.len() >= MAX_REVIEWS_PER_DOC_PER_PERIOD)
+    }
+
+    fn record_review(
+        &mut self,
+        doc_id: ItemId,
+        now: Instant,
+        duration: Duration,
+        on_battery: bool,
+    ) {
+        self.prune(now);
+        self.doc_reviews.entry(doc_id).or_default().push(now);
+        if on_battery {
+            self.battery_gpu_spans.push((now, duration));
+        }
+    }
+}
+
 /// Application-level pair-writing engine (ADR 0013): owns prompt registry,
-/// reading assembly, single GPU permit, and active turn lifecycle.
+/// reading assembly, single GPU permit, chat preemption, Pause, OS power
+/// policy, quietness gates, density caps, and workspace event broadcast.
 pub struct AgentCoordinator {
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
+    power_monitor: Arc<dyn PowerMonitor>,
     gpu_permit: Arc<Semaphore>,
     active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
+    active_review: Arc<std::sync::Mutex<Option<ActiveReview>>>,
+    doc_deletion_seq: Arc<std::sync::Mutex<HashMap<ItemId, u64>>>,
+    next_review_id: AtomicU64,
+    pause_state: Arc<std::sync::RwLock<PauseState>>,
+    rate_state: Arc<std::sync::Mutex<ReviewRateState>>,
+    events_tx: broadcast::Sender<WorkspaceAgentEvent>,
 }
 
 impl AgentCoordinator {
     pub fn new(provider: Arc<dyn ModelProvider>, prompts: PromptRegistry) -> Self {
+        Self::new_with_power(provider, prompts, Arc::new(FixedPowerMonitor::ac()))
+    }
+
+    pub fn new_with_power(
+        provider: Arc<dyn ModelProvider>,
+        prompts: PromptRegistry,
+        power_monitor: Arc<dyn PowerMonitor>,
+    ) -> Self {
+        let (events_tx, _) = broadcast::channel(64);
         Self {
             provider,
             prompts: Arc::new(prompts),
+            power_monitor,
             gpu_permit: Arc::new(Semaphore::new(1)),
             active_turn: Arc::new(std::sync::Mutex::new(None)),
+            active_review: Arc::new(std::sync::Mutex::new(None)),
+            doc_deletion_seq: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            next_review_id: AtomicU64::new(1),
+            pause_state: Arc::new(std::sync::RwLock::new(PauseState::default())),
+            rate_state: Arc::new(std::sync::Mutex::new(ReviewRateState::default())),
+            events_tx,
         }
     }
 
     pub fn unconfigured() -> Self {
         Self::new(Arc::new(UnconfiguredProvider), PromptRegistry::embedded())
+    }
+
+    /// Initializes the in-memory Pause flag from persisted `AgentStore` settings on startup.
+    pub fn initialize_pause(&self, paused: bool) {
+        let mut guard = self
+            .pause_state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.paused = paused;
     }
 
     pub fn prompts(&self) -> &PromptRegistry {
@@ -274,12 +640,201 @@ impl AgentCoordinator {
         &self.provider
     }
 
+    pub fn pause_state(&self) -> PauseState {
+        *self
+            .pause_state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Updates global Pause and session `resumeAnyway` override, immediately
+    /// cancelling any in-flight background review if Pause is engaged.
+    pub fn set_pause_state(&self, paused: bool, resume_anyway: bool) -> PauseState {
+        let updated = PauseState {
+            paused,
+            resume_anyway,
+        };
+        {
+            let mut guard = self
+                .pause_state
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = updated;
+        }
+        if paused {
+            self.cancel_active_review(ReviewCancelReason::Paused);
+        }
+        let _ = self.events_tx.send(WorkspaceAgentEvent::PauseChanged {
+            paused,
+            resume_anyway,
+        });
+        updated
+    }
+
+    /// Subscribes to asynchronous workspace events (`GET /api/v1/pair-writer/events`).
+    pub fn subscribe_events(&self) -> broadcast::Receiver<WorkspaceAgentEvent> {
+        self.events_tx.subscribe()
+    }
+
+    /// Returns a pollable stream of asynchronous workspace events that cleans
+    /// up automatically when dropped.
+    pub fn event_stream(&self) -> WorkspaceEventStream {
+        let mut bcast = self.events_tx.subscribe();
+        let (tx, rx) = mpsc::channel(64);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = tx.closed() => break,
+                    res = bcast.recv() => match res {
+                        Ok(event) => {
+                            if tx.send(event).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        });
+        WorkspaceEventStream { rx }
+    }
+
+    /// Evaluates current OS power state against global Pause, session
+    /// `resumeAnyway`, and battery duty cycle.
+    pub async fn power_status(&self) -> PowerPolicyStatus {
+        let pause = self.pause_state();
+        let raw = self.power_monitor.read().await;
+        let duty_limited = {
+            let mut rate = self
+                .rate_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            rate.is_battery_duty_limited(Instant::now())
+        };
+        raw.evaluate_policy(pause.paused, pause.resume_anyway, duty_limited)
+    }
+
     pub async fn status(&self) -> PairWriterStatus {
-        self.provider.status().await
+        let mut status = self.provider.status().await;
+        let pause = self.pause_state();
+        let power = self.power_status().await;
+        status.paused = pause.paused;
+        status.resume_anyway = pause.resume_anyway;
+        status.power = power;
+        status
     }
 
     pub async fn list_models(&self) -> Result<Vec<String>, ReplyError> {
         self.provider.list_models().await
+    }
+
+    /// Notifies the coordinator that `document_id`'s content changed (ADR 0012):
+    /// if a background review is active on `document_id` and any block under
+    /// review was modified (including appending or prepending to it), cancels
+    /// that review immediately; edits outside the blocks under review leave the
+    /// review running.
+    pub fn notify_document_updated(&self, document_id: &ItemId, new_content: &str) {
+        let matches_active = {
+            let guard = self
+                .active_review
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .as_ref()
+                .is_some_and(|active| &active.document_id == document_id)
+        };
+        if !matches_active {
+            return;
+        }
+
+        let mut new_counts: HashMap<String, usize> = HashMap::new();
+        for block in split_document_blocks(new_content) {
+            *new_counts.entry(block.content_hash).or_insert(0) += 1;
+        }
+
+        let cancel_tx = {
+            let guard = self
+                .active_review
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(active) = guard.as_ref() else {
+                return;
+            };
+            if &active.document_id != document_id {
+                return;
+            }
+            let all_untouched = active
+                .required_block_hashes
+                .iter()
+                .all(|(hash, &min_count)| new_counts.get(hash).copied().unwrap_or(0) >= min_count);
+            if all_untouched {
+                return;
+            }
+            active.cancel_tx.clone()
+        };
+        let _ = cancel_tx.send(ReviewCancelReason::EditedInside);
+    }
+
+    /// Cancels any active background review for `document_ids` before permanent
+    /// deletion so in-flight reviews cannot resurrect findings or snapshots after
+    /// `on_documents_deleted` runs (ADR 0014).
+    pub async fn cancel_reviews_for_documents(&self, document_ids: &[ItemId]) {
+        if document_ids.is_empty() {
+            return;
+        }
+        {
+            let mut seq = self
+                .doc_deletion_seq
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for doc_id in document_ids {
+                let entry = seq.entry(doc_id.clone()).or_insert(0);
+                *entry = entry.wrapping_add(1);
+            }
+        }
+        let done = {
+            let guard = self
+                .active_review
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match guard.as_ref() {
+                Some(active) if document_ids.contains(&active.document_id) => {
+                    Arc::clone(&active.done)
+                }
+                _ => return,
+            }
+        };
+        let notified = done.notified_owned();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let guard = self
+                .active_review
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match guard.as_ref() {
+                Some(active) if document_ids.contains(&active.document_id) => {
+                    let _ = active.cancel_tx.send(ReviewCancelReason::Deleted);
+                }
+                _ => return,
+            }
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(5), notified).await;
+    }
+
+    fn cancel_active_review(&self, reason: ReviewCancelReason) {
+        let cancel_tx = {
+            let guard = self
+                .active_review
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.as_ref().map(|active| active.cancel_tx.clone())
+        };
+        if let Some(tx) = cancel_tx {
+            let _ = tx.send(reason);
+        }
     }
 
     /// Test-only stateless streaming helper used by provider unit tests to
@@ -389,7 +944,8 @@ impl AgentCoordinator {
         let (cancel_tx, cancel_rx) = watch::channel(CancelMode::Running);
         let done = Arc::new(Notify::new());
 
-        // Enforce one active streaming turn across the workspace at a time.
+        // Enforce one active streaming turn across the workspace at a time,
+        // and immediately preempt any in-flight background review (ADR 0013).
         {
             let mut slot = self
                 .active_turn
@@ -404,6 +960,7 @@ impl AgentCoordinator {
                 done: Arc::clone(&done),
             });
         }
+        self.cancel_active_review(ReviewCancelReason::PreemptedByChat);
 
         let active_guard = ActiveTurnGuard {
             slot: Arc::clone(&self.active_turn),
@@ -415,12 +972,14 @@ impl AgentCoordinator {
         let provider = Arc::clone(&self.provider);
         let prompts = Arc::clone(&self.prompts);
         let gpu_permit = Arc::clone(&self.gpu_permit);
+        let events_tx = self.events_tx.clone();
 
         tokio::spawn(async move {
             run_thread_turn_task(
                 provider,
                 prompts,
                 gpu_permit,
+                events_tx,
                 repo,
                 request,
                 cancel_rx,
@@ -431,6 +990,58 @@ impl AgentCoordinator {
         });
 
         ready_rx.await.unwrap_or(Err(CoordinatorError::Internal))
+    }
+
+    /// Starts an SSE pause-triggered background review on `request.document_id`
+    /// (ADR 0013 and ADR 0014). Dropping the returned [`DocumentReviewStream`]
+    /// immediately cancels any in-flight provider request.
+    pub fn start_document_review(
+        &self,
+        repo: Arc<dyn FindingsRepository>,
+        request: StartDocumentReviewRequest,
+    ) -> DocumentReviewStream {
+        let (tx, rx) = mpsc::channel(32);
+        let review_id = self.next_review_id.fetch_add(1, Ordering::Relaxed);
+        let start_deletion_seq = self
+            .doc_deletion_seq
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&request.document_id)
+            .copied()
+            .unwrap_or(0);
+        let provider = Arc::clone(&self.provider);
+        let prompts = Arc::clone(&self.prompts);
+        let power_monitor = Arc::clone(&self.power_monitor);
+        let gpu_permit = Arc::clone(&self.gpu_permit);
+        let active_turn = Arc::clone(&self.active_turn);
+        let active_review = Arc::clone(&self.active_review);
+        let doc_deletion_seq = Arc::clone(&self.doc_deletion_seq);
+        let pause_state = Arc::clone(&self.pause_state);
+        let rate_state = Arc::clone(&self.rate_state);
+        let events_tx = self.events_tx.clone();
+
+        tokio::spawn(async move {
+            run_document_review_task(
+                review_id,
+                start_deletion_seq,
+                provider,
+                prompts,
+                power_monitor,
+                gpu_permit,
+                active_turn,
+                active_review,
+                doc_deletion_seq,
+                pause_state,
+                rate_state,
+                events_tx,
+                repo,
+                request,
+                tx,
+            )
+            .await;
+        });
+
+        DocumentReviewStream { rx }
     }
 
     /// Explicit writer `Stop` (`DELETE /api/v1/threads/{threadId}/stream`):
@@ -506,6 +1117,7 @@ async fn run_thread_turn_task(
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
     gpu_permit: Arc<Semaphore>,
+    events_tx: broadcast::Sender<WorkspaceAgentEvent>,
     repo: Arc<dyn ConversationRepository>,
     request: StartThreadTurnRequest,
     mut cancel_rx: watch::Receiver<CancelMode>,
@@ -884,6 +1496,12 @@ async fn run_thread_turn_task(
                         .await
                     {
                         Ok(finished) => {
+                            let _ = events_tx.send(WorkspaceAgentEvent::ThreadActivity {
+                                thread_id: thread_id.clone(),
+                                document_id: thread.document_id.clone(),
+                                unread: true,
+                                status: TurnStatus::Completed,
+                            });
                             let _ = sse_tx
                                 .send(ThreadTurnEvent::Done {
                                     turn: Box::new(finished),
@@ -950,6 +1568,932 @@ async fn run_thread_turn_task(
     }
 
     active_guard.release_now();
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_document_review_task(
+    review_id: u64,
+    start_deletion_seq: u64,
+    provider: Arc<dyn ModelProvider>,
+    prompts: Arc<PromptRegistry>,
+    power_monitor: Arc<dyn PowerMonitor>,
+    gpu_permit: Arc<Semaphore>,
+    active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
+    active_review: Arc<std::sync::Mutex<Option<ActiveReview>>>,
+    doc_deletion_seq: Arc<std::sync::Mutex<HashMap<ItemId, u64>>>,
+    pause_state: Arc<std::sync::RwLock<PauseState>>,
+    rate_state: Arc<std::sync::Mutex<ReviewRateState>>,
+    events_tx: broadcast::Sender<WorkspaceAgentEvent>,
+    repo: Arc<dyn FindingsRepository>,
+    request: StartDocumentReviewRequest,
+    tx: mpsc::Sender<DocumentReviewEvent>,
+) {
+    let is_doc_deleted = || {
+        doc_deletion_seq
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&request.document_id)
+            .copied()
+            .unwrap_or(0)
+            != start_deletion_seq
+    };
+    let send_done = |tx: &mpsc::Sender<DocumentReviewEvent>,
+                     status: DocumentReviewDoneStatus,
+                     findings_count: usize| {
+        let tx = tx.clone();
+        async move {
+            let _ = tx
+                .send(DocumentReviewEvent::Done {
+                    status,
+                    findings_count,
+                })
+                .await;
+        }
+    };
+
+    // 1. Check Pause & OS power / low-battery auto-pause before any model work.
+    let pause = *pause_state
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let raw_power = power_monitor.read().await;
+    let duty_limited = {
+        let mut rate = rate_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rate.is_battery_duty_limited(Instant::now())
+    };
+    let policy = raw_power.evaluate_policy(pause.paused, pause.resume_anyway, duty_limited);
+    if !policy.background_allowed {
+        tracing::debug!(
+            document_id = request.document_id.as_str(),
+            "skipping pause review: paused or low-battery auto-pause active"
+        );
+        send_done(&tx, DocumentReviewDoneStatus::Paused, 0).await;
+        return;
+    }
+
+    // 2. Stop review while a chat reply streams (ADR 0012 / ADR 0013).
+    let chat_streaming = active_turn
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some();
+    if chat_streaming {
+        tracing::debug!(
+            document_id = request.document_id.as_str(),
+            "preempting pause review: chat reply is streaming"
+        );
+        send_done(&tx, DocumentReviewDoneStatus::Preempted, 0).await;
+        return;
+    }
+
+    // 3. Enforce battery 10% duty-cycle cap and per-document period cap.
+    if policy.duty_cycle_limited {
+        tracing::debug!(
+            document_id = request.document_id.as_str(),
+            "skipping pause review: battery duty-cycle cap reached"
+        );
+        send_done(&tx, DocumentReviewDoneStatus::Completed, 0).await;
+        return;
+    }
+    let doc_rate_limited = rate_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_doc_rate_limited(&request.document_id, Instant::now());
+    if doc_rate_limited {
+        tracing::debug!(
+            document_id = request.document_id.as_str(),
+            "skipping pause review: per-document period cap reached"
+        );
+        send_done(&tx, DocumentReviewDoneStatus::Completed, 0).await;
+        return;
+    }
+
+    // 4. Zero-cost structural quietness gates before any model call.
+    let shape = detect_document_shape(request.content.as_str());
+    let requested_agents: Vec<BackgroundAgent> = match request.agents.as_ref() {
+        Some(list) if !list.is_empty() => list.clone(),
+        _ => BackgroundAgent::PAUSE_AGENTS.to_vec(),
+    };
+    let active_agents: Vec<BackgroundAgent> = requested_agents
+        .into_iter()
+        .filter(|agent| pause_quietness_skip_reason(&shape, *agent, true).is_none())
+        .collect();
+    if active_agents.is_empty() {
+        tracing::debug!(
+            document_id = request.document_id.as_str(),
+            word_count = shape.word_count,
+            technical_nonfiction = shape.is_technical_nonfiction,
+            "skipping pause review: quietness gate silenced all agents"
+        );
+        send_done(&tx, DocumentReviewDoneStatus::Completed, 0).await;
+        return;
+    }
+
+    // 5. Build target passages (explicitly submitted or derived from document blocks).
+    let doc_blocks = split_document_blocks(request.content.as_str());
+    let passages: Vec<DocumentReviewPassageInput> = if request.passages.is_empty() {
+        doc_blocks
+            .iter()
+            .map(|b| DocumentReviewPassageInput {
+                passage_id: format!("block-{}", b.index),
+                index: b.index,
+                block_kind: b.block_kind,
+                text: b.plain_text.clone(),
+                content_hash: b.content_hash.clone(),
+            })
+            .collect()
+    } else {
+        request.passages.clone()
+    };
+    if passages.is_empty() {
+        send_done(&tx, DocumentReviewDoneStatus::Completed, 0).await;
+        return;
+    }
+
+    let active_passage_hashes: Vec<String> = match request.active_passage_hashes.clone() {
+        Some(hashes) if !hashes.is_empty() => hashes,
+        _ => {
+            let mut hashes: Vec<String> =
+                doc_blocks.iter().map(|b| b.content_hash.clone()).collect();
+            for p in &passages {
+                if !hashes.contains(&p.content_hash) {
+                    hashes.push(p.content_hash.clone());
+                }
+            }
+            hashes
+        }
+    };
+
+    // 6. Skip unchanged passages whose (documentId, passageContentHash, agent, promptVersion)
+    //    is already persisted (ADR 0013 / ADR 0014) — zero model calls.
+    let uses_prompt = provider.uses_prompt_template();
+    let prompt_template = prompts.pause_review();
+    let prompt_version = if uses_prompt {
+        prompt_template.version()
+    } else {
+        SCRIPTED_REVIEW_PROMPT_VERSION.to_owned()
+    };
+    let prompt_digest = uses_prompt.then(|| prompt_template.full_digest.clone());
+
+    let existing_reviewed = match repo.reviewed_hashes(request.document_id.clone()).await {
+        Ok(list) => list,
+        Err(_) => {
+            let _ = tx
+                .send(DocumentReviewEvent::Error(ReplyError {
+                    kind: ReplyErrorKind::UpstreamFailed,
+                    detail: "Could not read reviewed passage hashes.".to_owned(),
+                }))
+                .await;
+            return;
+        }
+    };
+    let reviewed_set: HashSet<(&str, BackgroundAgent, &str)> = existing_reviewed
+        .iter()
+        .map(|h| {
+            (
+                h.passage_content_hash.as_str(),
+                h.agent,
+                h.prompt_version.as_str(),
+            )
+        })
+        .collect();
+
+    let unreviewed_passages: Vec<DocumentReviewPassageInput> = passages
+        .iter()
+        .filter(|p| {
+            active_agents.iter().any(|agent| {
+                !reviewed_set.contains(&(p.content_hash.as_str(), *agent, prompt_version.as_str()))
+            })
+        })
+        .cloned()
+        .collect();
+
+    if unreviewed_passages.is_empty() {
+        tracing::debug!(
+            document_id = request.document_id.as_str(),
+            "skipping pause review: all requested passages already reviewed"
+        );
+        send_done(&tx, DocumentReviewDoneStatus::Completed, 0).await;
+        return;
+    }
+
+    let unreviewed_agents: Vec<BackgroundAgent> = active_agents
+        .iter()
+        .copied()
+        .filter(|agent| {
+            unreviewed_passages.iter().any(|p| {
+                !reviewed_set.contains(&(p.content_hash.as_str(), *agent, prompt_version.as_str()))
+            })
+        })
+        .collect();
+
+    // 7. Register active review for preemption / Pause / edit-inside / delete
+    //    cancellation and acquire the single GPU execution permit.
+    let required_block_hashes = reviewed_block_requirements(&doc_blocks, &unreviewed_passages);
+    let (cancel_tx, mut cancel_rx) = watch::channel(ReviewCancelReason::Running);
+    let review_done = Arc::new(Notify::new());
+    {
+        let mut slot = active_review
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(prev) = slot.take() {
+            let _ = prev.cancel_tx.send(ReviewCancelReason::PreemptedByChat);
+        }
+        *slot = Some(ActiveReview {
+            id: review_id,
+            document_id: request.document_id.clone(),
+            required_block_hashes,
+            cancel_tx,
+            done: Arc::clone(&review_done),
+        });
+    }
+    let mut review_guard = ActiveReviewGuard {
+        id: review_id,
+        slot: Arc::clone(&active_review),
+        done: review_done,
+        released: false,
+    };
+
+    // Re-check delete, chat turn, and Pause after registration to close any
+    // check-then-register race.
+    if is_doc_deleted() {
+        send_done(&tx, DocumentReviewDoneStatus::Preempted, 0).await;
+        return;
+    }
+    let chat_active_now = active_turn
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some();
+    if chat_active_now {
+        send_done(&tx, DocumentReviewDoneStatus::Preempted, 0).await;
+        return;
+    }
+    let paused_now = pause_state
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .paused;
+    if paused_now {
+        send_done(&tx, DocumentReviewDoneStatus::Paused, 0).await;
+        return;
+    }
+
+    let permit = tokio::select! {
+        biased;
+        () = tx.closed() => return,
+        _ = cancel_rx.changed() => {
+            let status = cancel_to_done_status(*cancel_rx.borrow());
+            send_done(&tx, status, 0).await;
+            return;
+        }
+        res = gpu_permit.acquire_owned() => match res {
+            Ok(permit) => permit,
+            Err(_) => {
+                send_done(&tx, DocumentReviewDoneStatus::Preempted, 0).await;
+                return;
+            }
+        }
+    };
+    let permit = permit;
+
+    // 8. Run provider (scripted or schema-constrained Ollama) under cancellation.
+    //    Once the model call starts, `rate_guard` ensures GPU elapsed time and the
+    //    per-document review count are recorded even on cancel, disconnect, or error.
+    let started_at = utc_rfc3339_now();
+    let on_battery = raw_power.source == PowerSource::Battery;
+    let mut rate_guard: ReviewRateGuard;
+    let snapshot_id = sha256_snapshot_id(request.content.as_str().as_bytes());
+    let doc_words = u32::try_from(count_words(request.content.as_str())).unwrap_or(u32::MAX);
+    let scope_phrase = if unreviewed_passages.len() == 1 {
+        "1 changed paragraph".to_owned()
+    } else {
+        format!("{} changed paragraphs", unreviewed_passages.len())
+    };
+
+    type FindingCandidate = CapCandidate<(LiveReviewFinding, AuditRecord)>;
+    let (candidates, metrics, model_name): (Vec<FindingCandidate>, Option<ReplyMetrics>, String) =
+        if let Some(delay) = provider.scripted_review_delay() {
+            let status_info = provider.status().await;
+            if !status_info.modes.pause_review.ready {
+                let _ = tx
+                    .send(DocumentReviewEvent::Error(ReplyError {
+                        kind: ReplyErrorKind::Unavailable,
+                        detail: status_info.modes.pause_review.detail.unwrap_or_else(|| {
+                            "The configured pair-writer model is not installed.".to_owned()
+                        }),
+                    }))
+                    .await;
+                return;
+            }
+            rate_guard = ReviewRateGuard {
+                rate_state: Arc::clone(&rate_state),
+                document_id: request.document_id.clone(),
+                started: Instant::now(),
+                on_battery,
+                recorded: false,
+            };
+            if !delay.is_zero() {
+                tokio::select! {
+                    biased;
+                    () = tx.closed() => return,
+                    _ = cancel_rx.changed() => {
+                        let status = cancel_to_done_status(*cancel_rx.borrow());
+                        send_done(&tx, status, 0).await;
+                        return;
+                    }
+                    () = tokio::time::sleep(delay) => {}
+                }
+            }
+            if *cancel_rx.borrow() != ReviewCancelReason::Running {
+                let status = cancel_to_done_status(*cancel_rx.borrow());
+                send_done(&tx, status, 0).await;
+                return;
+            }
+
+            let model_name = status_info
+                .modes
+                .pause_review
+                .model
+                .unwrap_or_else(|| "scripted-pair-writer".to_owned());
+            let review_req = ReviewRequest {
+                document_id: request.document_id.as_str().to_owned(),
+                title: request.title.as_str().to_owned(),
+                passages: unreviewed_passages
+                    .iter()
+                    .map(|p| ReviewPassageInput {
+                        passage_id: p.passage_id.clone(),
+                        index: p.index,
+                        text: p.text.clone(),
+                        content_hash: p.content_hash.clone(),
+                    })
+                    .collect(),
+                document_word_count: Some(doc_words),
+            };
+            let resp = scripted_review(&review_req, &model_name);
+            let completed_at = utc_rfc3339_now();
+            let mut built = Vec::new();
+            for item in resp.items {
+                let agent = map_provisional_agent(item.agent);
+                if !unreviewed_agents.contains(&agent) {
+                    continue;
+                }
+                let matching_passage = unreviewed_passages
+                    .iter()
+                    .find(|p| p.passage_id == item.anchor.passage_id);
+                let block_kind = matching_passage.map_or(BlockKind::Paragraph, |p| p.block_kind);
+                let passage_index = matching_passage.map_or(0, |p| p.index);
+                let quote = item.anchor.quote.clone();
+                let quote_sha = sha256_hex(quote.as_bytes());
+                let fid = FindingId::parse(&item.finding_id).unwrap_or_else(|_| {
+                    FindingId::parse(&deterministic_uuid_v5(
+                        agent.as_str(),
+                        &item.anchor.passage_id,
+                        &quote,
+                    ))
+                    .expect("valid uuid")
+                });
+                let confidence = (f64::from(item.confidence) / 100.0).clamp(0.0, 1.0);
+                let what_it_read = WhatItRead {
+                    sources: vec![DomainReadSource {
+                        kind: DomainReadSourceKind::Document,
+                        document_id: Some(request.document_id.clone()),
+                        title: Some(request.title.as_str().to_owned()),
+                        scope: Some(DomainReadingScope::Whole),
+                        snapshot_id: Some(snapshot_id.clone()),
+                        artifact_kind: None,
+                        word_count: doc_words,
+                        label: format!(
+                            "{} · {} · {}",
+                            request.title.as_str(),
+                            scope_phrase,
+                            format_words(doc_words as usize)
+                        ),
+                    }],
+                    reason: format!("Pause review by {} on {}", agent.label(), scope_phrase),
+                    trigger: TriggerKind::TypingPause,
+                    model: model_name.clone(),
+                    prompt_version: Some(prompt_version.clone()),
+                    total_words: doc_words,
+                    dropped_history_turns: 0,
+                };
+                let finding = Finding {
+                    id: fid,
+                    document_id: request.document_id.clone(),
+                    agent,
+                    category: agent.category(),
+                    confidence,
+                    note: item.note,
+                    passages: vec![FindingPassage {
+                        document_id: request.document_id.clone(),
+                        content_hash: item.anchor.content_hash.clone(),
+                        block_kind,
+                        quote: quote.clone(),
+                        snapshot_id: snapshot_id.clone(),
+                    }],
+                    what_it_read: what_it_read.clone(),
+                    created_at: completed_at.clone(),
+                };
+                let audit = AuditRecord {
+                    what_it_read,
+                    prompt_digest: prompt_digest.clone(),
+                    outcome: AuditOutcome::Completed,
+                    error_code: None,
+                    started_at: started_at.clone(),
+                    completed_at: Some(completed_at.clone()),
+                    metrics: None,
+                };
+                let live = LiveReviewFinding {
+                    finding,
+                    anchor: LiveFindingAnchor {
+                        document_id: request.document_id.clone(),
+                        passage_id: Some(item.anchor.passage_id.clone()),
+                        block_kind,
+                        content_hash: item.anchor.content_hash,
+                        start_offset: item.anchor.start_offset,
+                        end_offset: item.anchor.end_offset,
+                        quote,
+                        snapshot_id: snapshot_id.clone(),
+                    },
+                };
+                built.push(CapCandidate {
+                    agent,
+                    quote_sha256: quote_sha,
+                    passage_key: item.anchor.passage_id,
+                    passage_index,
+                    start_offset: live.anchor.start_offset,
+                    end_offset: live.anchor.end_offset,
+                    confidence,
+                    item: (live, audit),
+                });
+            }
+            (built, None, model_name)
+        } else {
+            // Real LLM provider: schema-constrained structured JSON via `/api/chat` `format`.
+            let changed_texts: Vec<&str> = unreviewed_passages
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect();
+            let messages = prompt_template.render_pause_review(
+                request.document_id.as_str(),
+                request.title.as_str(),
+                request.content.as_str(),
+                &changed_texts,
+            );
+            // Always give Ollama's structured grammar all five pause kinds matching
+            // `pause-combined-focused.txt` so it never mislabels one agent's finding
+            // under another kind when a subset is requested; `parse_structured_findings`
+            // filters strictly to `unreviewed_agents`.
+            let schema = pause_findings_schema(&BackgroundAgent::PAUSE_AGENTS);
+            let num_ctx = context_for_words(doc_words as usize, 2_048);
+
+            let mut last_err: Option<ReplyError> = None;
+            let mut parsed_result = None;
+            let mut final_model = String::new();
+            let mut final_metrics: Option<ReplyMetrics> = None;
+
+            rate_guard = ReviewRateGuard {
+                rate_state: Arc::clone(&rate_state),
+                document_id: request.document_id.clone(),
+                started: Instant::now(),
+                on_battery,
+                recorded: false,
+            };
+
+            // Bounded JSON-parse retry (at most 1 retry per ADR 0013).
+            for attempt in 0..2 {
+                let fut = provider.complete_structured(ModelStructuredRequest {
+                    model: None,
+                    messages: messages.clone(),
+                    schema: schema.clone(),
+                    num_ctx,
+                    num_predict: 2_048,
+                    think_override: None,
+                });
+                let completion = tokio::select! {
+                    biased;
+                    () = tx.closed() => return,
+                    _ = cancel_rx.changed() => {
+                        let status = cancel_to_done_status(*cancel_rx.borrow());
+                        send_done(&tx, status, 0).await;
+                        return;
+                    }
+                    res = fut => match res {
+                        Ok(c) => c,
+                        Err(err) => {
+                            let _ = tx.send(DocumentReviewEvent::Error(err)).await;
+                            return;
+                        }
+                    }
+                };
+                final_model = completion.model;
+                final_metrics = completion.metrics;
+                match parse_structured_findings(&completion.content, &unreviewed_agents) {
+                    Ok(parsed) => {
+                        parsed_result = Some(parsed);
+                        break;
+                    }
+                    Err(_) if attempt == 0 => {
+                        tracing::debug!(
+                            document_id = request.document_id.as_str(),
+                            "retrying pause review after malformed JSON response"
+                        );
+                    }
+                    Err(_) => {
+                        last_err = Some(ReplyError {
+                            kind: ReplyErrorKind::UpstreamFailed,
+                            detail: "The pair writer returned malformed findings JSON.".to_owned(),
+                        });
+                    }
+                }
+            }
+
+            let Some(parsed_findings) = parsed_result else {
+                let _ = tx
+                    .send(DocumentReviewEvent::Error(last_err.unwrap_or_else(|| {
+                        ReplyError {
+                            kind: ReplyErrorKind::UpstreamFailed,
+                            detail: "The pair writer returned malformed findings JSON.".to_owned(),
+                        }
+                    })))
+                    .await;
+                return;
+            };
+
+            let completed_at = utc_rfc3339_now();
+            let domain_metrics = final_metrics.clone().map(to_domain_metrics);
+            let mut built = Vec::new();
+            for (idx, item) in parsed_findings.into_iter().enumerate() {
+                let Some(resolved) = anchor_parsed_finding(
+                    &request.document_id,
+                    &item.quotes,
+                    &passages,
+                    &doc_blocks,
+                ) else {
+                    continue;
+                };
+                let confidence = (0.95 - (idx as f64) * 0.05).clamp(0.5, 0.99);
+                let quote = resolved.quote.clone();
+                let quote_sha = sha256_hex(quote.as_bytes());
+                let passage_key = resolved
+                    .passage_id
+                    .clone()
+                    .unwrap_or_else(|| resolved.content_hash.clone());
+                let fid = FindingId::parse(&deterministic_uuid_v5(
+                    item.agent.as_str(),
+                    &passage_key,
+                    &quote,
+                ))
+                .expect("valid deterministic uuid");
+
+                let what_it_read = WhatItRead {
+                    sources: vec![DomainReadSource {
+                        kind: DomainReadSourceKind::Document,
+                        document_id: Some(request.document_id.clone()),
+                        title: Some(request.title.as_str().to_owned()),
+                        scope: Some(DomainReadingScope::Whole),
+                        snapshot_id: Some(snapshot_id.clone()),
+                        artifact_kind: None,
+                        word_count: doc_words,
+                        label: format!(
+                            "{} · {} · {}",
+                            request.title.as_str(),
+                            scope_phrase,
+                            format_words(doc_words as usize)
+                        ),
+                    }],
+                    reason: format!("Pause review by {} on {}", item.agent.label(), scope_phrase),
+                    trigger: TriggerKind::TypingPause,
+                    model: final_model.clone(),
+                    prompt_version: Some(prompt_version.clone()),
+                    total_words: doc_words,
+                    dropped_history_turns: 0,
+                };
+                let finding = Finding {
+                    id: fid,
+                    document_id: request.document_id.clone(),
+                    agent: item.agent,
+                    category: item.agent.category(),
+                    confidence,
+                    note: item.text,
+                    passages: vec![FindingPassage {
+                        document_id: request.document_id.clone(),
+                        content_hash: resolved.content_hash.clone(),
+                        block_kind: resolved.block_kind,
+                        quote: quote.clone(),
+                        snapshot_id: snapshot_id.clone(),
+                    }],
+                    what_it_read: what_it_read.clone(),
+                    created_at: completed_at.clone(),
+                };
+                let audit = AuditRecord {
+                    what_it_read,
+                    prompt_digest: prompt_digest.clone(),
+                    outcome: AuditOutcome::Completed,
+                    error_code: None,
+                    started_at: started_at.clone(),
+                    completed_at: Some(completed_at.clone()),
+                    metrics: domain_metrics.clone(),
+                };
+                let live = LiveReviewFinding {
+                    finding,
+                    anchor: LiveFindingAnchor {
+                        document_id: request.document_id.clone(),
+                        passage_id: resolved.passage_id,
+                        block_kind: resolved.block_kind,
+                        content_hash: resolved.content_hash,
+                        start_offset: resolved.start_offset,
+                        end_offset: resolved.end_offset,
+                        quote,
+                        snapshot_id: snapshot_id.clone(),
+                    },
+                };
+                built.push(CapCandidate {
+                    agent: item.agent,
+                    quote_sha256: quote_sha,
+                    passage_key,
+                    passage_index: resolved.passage_index,
+                    start_offset: live.anchor.start_offset,
+                    end_offset: live.anchor.end_offset,
+                    confidence,
+                    item: (live, audit),
+                });
+            }
+            (built, final_metrics, final_model)
+        };
+
+    // Cancellation check before reading persistence state for capping.
+    let cancel_now = *cancel_rx.borrow();
+    if cancel_now != ReviewCancelReason::Running || is_doc_deleted() {
+        send_done(&tx, cancel_to_done_status(cancel_now), 0).await;
+        return;
+    }
+
+    // 9. Apply persisted dismissals and ADR 0011/0013 density caps (3/scene, 6/chapter).
+    let dismissals = tokio::select! {
+        biased;
+        () = tx.closed() => return,
+        _ = cancel_rx.changed() => {
+            let status = cancel_to_done_status(*cancel_rx.borrow());
+            send_done(&tx, status, 0).await;
+            return;
+        }
+        res = repo.list_dismissals(request.document_id.clone()) => res.unwrap_or_default(),
+    };
+    let dismissed_set: HashSet<(BackgroundAgent, String)> = dismissals
+        .into_iter()
+        .map(|d| (d.agent, d.quote_sha256))
+        .collect();
+
+    let capped = apply_density_caps(candidates, &dismissed_set, MAX_PAUSE_FINDINGS_PER_SCENE);
+    let existing_findings = tokio::select! {
+        biased;
+        () = tx.closed() => return,
+        _ = cancel_rx.changed() => {
+            let status = cancel_to_done_status(*cancel_rx.borrow());
+            send_done(&tx, status, 0).await;
+            return;
+        }
+        res = repo.list_document_findings(request.document_id.clone()) => {
+            res.map(|d| d.items).unwrap_or_default()
+        }
+    };
+    let replaced_hashes: Vec<String> = unreviewed_passages
+        .iter()
+        .map(|p| p.content_hash.clone())
+        .collect();
+    let surviving_existing = existing_findings
+        .iter()
+        .filter(|f| {
+            let primary_hash = f
+                .passages
+                .first()
+                .map(|p| p.content_hash.as_str())
+                .unwrap_or_default();
+            active_passage_hashes.iter().any(|h| h == primary_hash)
+                && !(unreviewed_agents.contains(&f.agent)
+                    && replaced_hashes.iter().any(|h| h == primary_hash))
+        })
+        .count();
+    let remaining_chapter_budget = MAX_FINDINGS_PER_CHAPTER.saturating_sub(surviving_existing);
+    let final_pairs: Vec<(LiveReviewFinding, AuditRecord)> =
+        capped.into_iter().take(remaining_chapter_budget).collect();
+
+    // Final cancellation & document-deletion check immediately before committing
+    // findings or snapshots to storage.
+    let cancel_now = *cancel_rx.borrow();
+    if cancel_now != ReviewCancelReason::Running || is_doc_deleted() {
+        send_done(&tx, cancel_to_done_status(cancel_now), 0).await;
+        return;
+    }
+    if tx.is_closed() {
+        return;
+    }
+
+    // 10. Persist findings (pruning superseded snapshots) and record reviewed hashes.
+    let findings_with_audit: Vec<FindingWithAudit> = final_pairs
+        .iter()
+        .map(|(live, audit)| FindingWithAudit {
+            finding: live.finding.clone(),
+            audit: audit.clone(),
+        })
+        .collect();
+    let snapshots = if findings_with_audit.is_empty() {
+        Vec::new()
+    } else {
+        vec![request.content.clone()]
+    };
+
+    if repo
+        .replace_document_findings(FindingsUpdate {
+            document_id: request.document_id.clone(),
+            replaced_agents: unreviewed_agents.clone(),
+            replaced_passage_hashes: Some(replaced_hashes),
+            active_passage_hashes: Some(active_passage_hashes.clone()),
+            findings: findings_with_audit,
+            snapshots,
+        })
+        .await
+        .is_err()
+    {
+        let _ = tx
+            .send(DocumentReviewEvent::Error(ReplyError {
+                kind: ReplyErrorKind::UpstreamFailed,
+                detail: "Findings finished but could not be saved.".to_owned(),
+            }))
+            .await;
+        return;
+    }
+
+    if *cancel_rx.borrow() == ReviewCancelReason::Running && !is_doc_deleted() {
+        let now_ts = utc_rfc3339_now();
+        let mut hashes_to_record =
+            Vec::with_capacity(unreviewed_passages.len() * unreviewed_agents.len());
+        for p in &unreviewed_passages {
+            for agent in &unreviewed_agents {
+                hashes_to_record.push(ReviewedPassageHash {
+                    document_id: request.document_id.clone(),
+                    passage_content_hash: p.content_hash.clone(),
+                    agent: *agent,
+                    prompt_version: prompt_version.clone(),
+                    reviewed_at: now_ts.clone(),
+                });
+            }
+        }
+        let _ = repo
+            .record_reviewed_hashes(
+                request.document_id.clone(),
+                hashes_to_record,
+                Some(active_passage_hashes),
+            )
+            .await;
+    }
+
+    // Record GPU time now and release both the GPU permit and active-review slot
+    // before streaming SSE events so slow clients do not block subsequent work or
+    // document deletion.
+    rate_guard.record_now();
+    drop(permit);
+    review_guard.release_now();
+
+    let cancel_after = *cancel_rx.borrow();
+    if cancel_after != ReviewCancelReason::Running || is_doc_deleted() {
+        send_done(&tx, cancel_to_done_status(cancel_after), 0).await;
+        return;
+    }
+
+    // 11. Stream findings over SSE and notify workspace subscribers.
+    let count = final_pairs.len();
+    for (live, _) in final_pairs {
+        if tx
+            .send(DocumentReviewEvent::Finding(Box::new(live)))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+
+    tracing::info!(
+        document_id = request.document_id.as_str(),
+        model = model_name.as_str(),
+        findings_count = count,
+        total_ms = metrics.and_then(|m| m.total_ms),
+        "completed pause background review"
+    );
+
+    let _ = events_tx.send(WorkspaceAgentEvent::FindingsUpdated {
+        document_id: request.document_id,
+        count,
+    });
+    send_done(&tx, DocumentReviewDoneStatus::Completed, count).await;
+}
+
+fn reviewed_block_requirements(
+    doc_blocks: &[DocumentBlock],
+    passages: &[DocumentReviewPassageInput],
+) -> HashMap<String, usize> {
+    let mut doc_counts: HashMap<&str, usize> = HashMap::new();
+    for block in doc_blocks {
+        *doc_counts.entry(block.content_hash.as_str()).or_insert(0) += 1;
+    }
+
+    let mut required: HashMap<String, usize> = HashMap::new();
+    for passage in passages {
+        let p_blocks = split_document_blocks(&passage.text);
+        for pb in p_blocks {
+            if let Some(&count) = doc_counts.get(pb.content_hash.as_str()) {
+                required.insert(pb.content_hash, count);
+                continue;
+            }
+            let mut matched_container = false;
+            for block in doc_blocks {
+                if block.plain_text.contains(pb.plain_text.as_str()) {
+                    let count = doc_counts
+                        .get(block.content_hash.as_str())
+                        .copied()
+                        .unwrap_or(1);
+                    required.insert(block.content_hash.clone(), count);
+                    matched_container = true;
+                }
+            }
+            if !matched_container {
+                required.insert(pb.content_hash, 1);
+            }
+        }
+    }
+    required
+}
+
+fn cancel_to_done_status(reason: ReviewCancelReason) -> DocumentReviewDoneStatus {
+    match reason {
+        ReviewCancelReason::Paused => DocumentReviewDoneStatus::Paused,
+        ReviewCancelReason::PreemptedByChat
+        | ReviewCancelReason::EditedInside
+        | ReviewCancelReason::Deleted
+        | ReviewCancelReason::Running => DocumentReviewDoneStatus::Preempted,
+    }
+}
+
+const fn map_provisional_agent(agent: ReviewAgentKind) -> BackgroundAgent {
+    match agent {
+        ReviewAgentKind::WeakProse => BackgroundAgent::WeakProse,
+        ReviewAgentKind::Clarity => BackgroundAgent::Clarity,
+        ReviewAgentKind::OpenQuestions => BackgroundAgent::OpenQuestions,
+        ReviewAgentKind::PovTense => BackgroundAgent::PovAndTense,
+        ReviewAgentKind::Repetition => BackgroundAgent::Repetition,
+    }
+}
+
+struct ResolvedQuoteAnchor {
+    passage_id: Option<String>,
+    passage_index: u32,
+    block_kind: BlockKind,
+    content_hash: String,
+    start_offset: u32,
+    end_offset: u32,
+    quote: String,
+}
+
+fn anchor_parsed_finding(
+    _document_id: &ItemId,
+    quotes: &[(String, String)],
+    passages: &[DocumentReviewPassageInput],
+    doc_blocks: &[crate::review::DocumentBlock],
+) -> Option<ResolvedQuoteAnchor> {
+    for (_, raw_quote) in quotes {
+        // Prefer explicitly submitted passages first so `passageId` matches live editor blocks.
+        for p in passages {
+            if let Some((start_offset, end_offset, exact)) =
+                resolve_quote_in_text(&p.text, raw_quote)
+            {
+                return Some(ResolvedQuoteAnchor {
+                    passage_id: Some(p.passage_id.clone()),
+                    passage_index: p.index,
+                    block_kind: p.block_kind,
+                    content_hash: p.content_hash.clone(),
+                    start_offset,
+                    end_offset,
+                    quote: exact,
+                });
+            }
+        }
+        // Fall back to surrounding blocks in the full scene.
+        for block in doc_blocks {
+            if let Some((start_offset, end_offset, exact)) =
+                resolve_quote_in_text(&block.plain_text, raw_quote)
+            {
+                return Some(ResolvedQuoteAnchor {
+                    passage_id: None,
+                    passage_index: block.index,
+                    block_kind: block.block_kind,
+                    content_hash: block.content_hash.clone(),
+                    start_offset,
+                    end_offset,
+                    quote: exact,
+                });
+            }
+        }
+    }
+    None
 }
 
 fn map_repo_err(err: RepositoryError) -> CoordinatorError {
@@ -1124,18 +2668,45 @@ mod tests {
     impl ModelProvider for BlockingProvider {
         fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
             Box::pin(async {
+                let mode = crate::ModeReadiness {
+                    ready: true,
+                    model: Some("blocking-test".to_owned()),
+                    issue: None,
+                    detail: None,
+                };
                 PairWriterStatus {
                     ready: true,
                     provider: Some("blocking".to_owned()),
                     model: Some("blocking-test".to_owned()),
                     issue: None,
                     detail: None,
+                    modes: crate::PairWriterModes {
+                        conversation: mode.clone(),
+                        pause_review: mode.clone(),
+                        review: mode,
+                    },
+                    paused: false,
+                    resume_anyway: false,
+                    power: crate::RawPowerReading::default().evaluate_policy(false, false, false),
                 }
             })
         }
 
         fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
             Box::pin(async { Ok(vec!["blocking-test".to_owned()]) })
+        }
+
+        fn complete_structured(
+            &self,
+            _request: ModelStructuredRequest,
+        ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>> {
+            Box::pin(async {
+                Ok(StructuredCompletion {
+                    content: "{\"findings\":[]}".to_owned(),
+                    model: "blocking-test".to_owned(),
+                    metrics: None,
+                })
+            })
         }
 
         fn stream_chat(
@@ -1360,5 +2931,271 @@ mod tests {
         assert!(saw_done);
         assert_eq!(repo.turns.lock().unwrap().len(), 1);
         assert!(!repo.thread.lock().unwrap().streaming);
+    }
+
+    struct GatedReviewProvider {
+        entered: Option<Arc<Notify>>,
+        release: Option<Arc<Notify>>,
+        response_json: String,
+    }
+
+    impl ModelProvider for GatedReviewProvider {
+        fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
+            Box::pin(async {
+                let mode = crate::ModeReadiness {
+                    ready: true,
+                    model: Some("gated-review".to_owned()),
+                    issue: None,
+                    detail: None,
+                };
+                PairWriterStatus {
+                    ready: true,
+                    provider: Some("gated".to_owned()),
+                    model: Some("gated-review".to_owned()),
+                    issue: None,
+                    detail: None,
+                    modes: crate::PairWriterModes {
+                        conversation: mode.clone(),
+                        pause_review: mode.clone(),
+                        review: mode,
+                    },
+                    paused: false,
+                    resume_anyway: false,
+                    power: crate::power::RawPowerReading::default()
+                        .evaluate_policy(false, false, false),
+                }
+            })
+        }
+
+        fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
+            Box::pin(async { Ok(vec!["gated-review".to_owned()]) })
+        }
+
+        fn complete_structured(
+            &self,
+            _request: ModelStructuredRequest,
+        ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>> {
+            let entered = self.entered.clone();
+            let release = self.release.clone();
+            let content = self.response_json.clone();
+            Box::pin(async move {
+                if let Some(notify) = entered {
+                    notify.notify_one();
+                }
+                if let Some(gate) = release {
+                    gate.notified().await;
+                }
+                Ok(StructuredCompletion {
+                    content,
+                    model: "gated-review".to_owned(),
+                    metrics: None,
+                })
+            })
+        }
+
+        fn stream_chat(
+            &self,
+            _request: ModelChatRequest,
+        ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
+            Box::pin(async {
+                Err(ReplyError {
+                    kind: ReplyErrorKind::Unavailable,
+                    detail: "unused".to_owned(),
+                })
+            })
+        }
+
+        fn review(
+            &self,
+            _request: ReviewRequest,
+        ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
+            Box::pin(async {
+                Err(ReplyError {
+                    kind: ReplyErrorKind::Unavailable,
+                    detail: "unused".to_owned(),
+                })
+            })
+        }
+    }
+
+    struct GatedFindingsRepo {
+        dismissals_entered: Option<Arc<Notify>>,
+        dismissals_release: Option<Arc<Notify>>,
+        replace_calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl FindingsRepository for GatedFindingsRepo {
+        fn put_snapshot(
+            &self,
+            _content: Markdown,
+        ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>> {
+            Box::pin(async { Err(RepositoryError::Internal) })
+        }
+
+        fn list_document_findings(
+            &self,
+            _document_id: ItemId,
+        ) -> AgentFuture<'_, Result<DocumentFindings, RepositoryError>> {
+            Box::pin(async {
+                Ok(DocumentFindings {
+                    items: vec![],
+                    reader_reaction: None,
+                })
+            })
+        }
+
+        fn replace_document_findings(
+            &self,
+            _update: FindingsUpdate,
+        ) -> AgentFuture<'_, Result<Vec<Finding>, RepositoryError>> {
+            self.replace_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(vec![]) })
+        }
+
+        fn list_dismissals(
+            &self,
+            _document_id: ItemId,
+        ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>> {
+            let entered = self.dismissals_entered.clone();
+            let release = self.dismissals_release.clone();
+            Box::pin(async move {
+                if let Some(notify) = entered {
+                    notify.notify_one();
+                }
+                if let Some(gate) = release {
+                    gate.notified().await;
+                }
+                Ok(vec![])
+            })
+        }
+
+        fn reviewed_hashes(
+            &self,
+            _document_id: ItemId,
+        ) -> AgentFuture<'_, Result<Vec<ReviewedPassageHash>, RepositoryError>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+
+        fn record_reviewed_hashes(
+            &self,
+            _document_id: ItemId,
+            _hashes: Vec<ReviewedPassageHash>,
+            _active_passage_hashes: Option<Vec<String>>,
+        ) -> AgentFuture<'_, Result<(), RepositoryError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn long_synthetic_prose() -> String {
+        let p = "Mara climbed the slate stairwell with a very bright brass lantern in her left hand while salt fog curled beneath the timber beams of the watchtower and the iron bell struck nine across the harbor channel below the stone seawall.";
+        format!("{p}\n\n{p}\n\n{p}\n\n{p}\n\n{p}\n")
+    }
+
+    #[tokio::test]
+    async fn cancelled_battery_review_records_gpu_duty_span() {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let provider = Arc::new(GatedReviewProvider {
+            entered: Some(Arc::clone(&entered)),
+            release: Some(Arc::clone(&release)),
+            response_json: "{\"findings\":[]}".to_owned(),
+        });
+        let battery = Arc::new(FixedPowerMonitor::new(crate::power::RawPowerReading {
+            source: PowerSource::Battery,
+            battery_percent: Some(65),
+            low_power_mode: false,
+        }));
+        let coordinator =
+            AgentCoordinator::new_with_power(provider, PromptRegistry::embedded(), battery);
+        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000010").unwrap();
+        let repo = Arc::new(GatedFindingsRepo {
+            dismissals_entered: None,
+            dismissals_release: None,
+            replace_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+
+        let mut stream = coordinator.start_document_review(
+            repo,
+            StartDocumentReviewRequest {
+                document_id: doc_id.clone(),
+                title: Title::parse("Harbor").unwrap(),
+                content: Markdown::parse(long_synthetic_prose()).unwrap(),
+                passages: vec![],
+                active_passage_hashes: None,
+                agents: None,
+            },
+        );
+        entered.notified().await;
+        coordinator.set_pause_state(true, false);
+
+        let mut done_status = None;
+        while let Some(ev) = stream.recv().await {
+            if let DocumentReviewEvent::Done { status, .. } = ev {
+                done_status = Some(status);
+            }
+        }
+        assert_eq!(done_status, Some(DocumentReviewDoneStatus::Paused));
+
+        let rate = coordinator.rate_state.lock().unwrap();
+        assert_eq!(rate.battery_gpu_spans.len(), 1);
+        assert_eq!(rate.doc_reviews.get(&doc_id).map(Vec::len), Some(1));
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_dismissals_lookup_skips_persisting_findings() {
+        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000011").unwrap();
+        let dismissals_entered = Arc::new(Notify::new());
+        let dismissals_release = Arc::new(Notify::new());
+        let replace_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let provider = Arc::new(GatedReviewProvider {
+            entered: None,
+            release: None,
+            response_json: serde_json::json!({
+                "findings": [{
+                    "kind": "weak-prose",
+                    "text": "Tighten the intensifier.",
+                    "passages": [{
+                        "document": doc_id.as_str(),
+                        "quote": "a very bright brass lantern"
+                    }]
+                }]
+            })
+            .to_string(),
+        });
+        let coordinator = AgentCoordinator::new(provider, PromptRegistry::embedded());
+        let repo = Arc::new(GatedFindingsRepo {
+            dismissals_entered: Some(Arc::clone(&dismissals_entered)),
+            dismissals_release: Some(Arc::clone(&dismissals_release)),
+            replace_calls: Arc::clone(&replace_calls),
+        });
+
+        let mut stream = coordinator.start_document_review(
+            repo,
+            StartDocumentReviewRequest {
+                document_id: doc_id,
+                title: Title::parse("Harbor").unwrap(),
+                content: Markdown::parse(long_synthetic_prose()).unwrap(),
+                passages: vec![],
+                active_passage_hashes: None,
+                agents: None,
+            },
+        );
+        dismissals_entered.notified().await;
+        coordinator.set_pause_state(true, false);
+        dismissals_release.notify_one();
+
+        let mut saw_finding = false;
+        let mut done_status = None;
+        while let Some(ev) = stream.recv().await {
+            match ev {
+                DocumentReviewEvent::Finding(_) => saw_finding = true,
+                DocumentReviewEvent::Done { status, .. } => done_status = Some(status),
+                DocumentReviewEvent::Error(e) => panic!("unexpected error: {e:?}"),
+            }
+        }
+        assert!(!saw_finding);
+        assert_eq!(done_status, Some(DocumentReviewDoneStatus::Paused));
+        assert_eq!(replace_calls.load(Ordering::SeqCst), 0);
     }
 }

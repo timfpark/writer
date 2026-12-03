@@ -101,6 +101,12 @@ function registerEditor(bridge: EditorBridge, documentId: string, md: string) {
 }
 
 function createMockAssistant(overrides: Partial<Assistant> = {}): Assistant {
+  const readyMode = {
+    ready: true,
+    model: "scripted-pair-writer",
+    issue: null,
+    detail: null,
+  };
   return {
     checkReadiness: vi.fn<Assistant["checkReadiness"]>().mockResolvedValue({
       ready: true,
@@ -108,6 +114,23 @@ function createMockAssistant(overrides: Partial<Assistant> = {}): Assistant {
       model: "scripted-pair-writer",
       issue: null,
       detail: null,
+      modes: {
+        conversation: readyMode,
+        pauseReview: readyMode,
+        review: readyMode,
+      },
+      paused: false,
+      resumeAnyway: false,
+      power: {
+        source: "ac",
+        batteryPercent: null,
+        lowPowerMode: false,
+        policy: "ac",
+        pauseWindowMs: 2600,
+        backgroundAllowed: true,
+        chapterSettledDeferred: false,
+        dutyCycleLimited: false,
+      },
     }),
     listThreads: vi
       .fn<Assistant["listThreads"]>()

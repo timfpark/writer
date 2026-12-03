@@ -14,10 +14,12 @@ use std::future::Future;
 use std::sync::Arc;
 
 use writer_domain::{
-    AuditErrorCode, AuditOutcome, Conflict, CursorError, FindingId, ItemId, Markdown, NewThread,
-    NewTurn, PageQuery, PinnedFinding, PinnedPassage, ReadSource, ReadSourceKind, ReadingScope,
-    ReplyMetrics, ThreadId, ThreadListQuery, Title, TriggerKind, TurnAddedDocument, TurnCompletion,
-    TurnId, TurnInitiator, TurnSelection, TurnStatus, WhatItRead,
+    AgentSettings, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent, BlockKind, Conflict,
+    CursorError, DismissalId, Finding, FindingId, FindingPassage, FindingWithAudit, FindingsUpdate,
+    ItemId, Markdown, NewDismissal, NewThread, NewTurn, PageQuery, PinnedFinding, PinnedPassage,
+    ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics, ReviewedPassageHash, ThreadId,
+    ThreadListQuery, Title, TriggerKind, TurnAddedDocument, TurnCompletion, TurnId, TurnInitiator,
+    TurnSelection, TurnStatus, WhatItRead,
 };
 
 use crate::{AgentStore, StoreError, revision_of, snapshot_id_of};
@@ -49,6 +51,10 @@ macro_rules! agent_conformance_tests {
             delete_thread_removes_everything_and_gcs_unreferenced_snapshots,
             on_documents_deleted_marks_threads_and_preserves_snapshots,
             export_and_import_agent_state_round_trip,
+            findings_replace_audit_delete_and_gc_superseded_snapshots,
+            dismissals_create_idempotently_clear_findings_and_suppress_replacements,
+            reviewed_hashes_record_prune_and_survive_reopen,
+            settings_persist_pause_across_reopen,
         );
     };
     (@cases $harness:ty; $($case:ident),+ $(,)?) => {
@@ -75,6 +81,10 @@ fn turn_id(n: u32) -> TurnId {
 
 fn finding_id(n: u32) -> FindingId {
     FindingId::parse(&format!("d0000000-0000-4000-8000-{n:012x}")).expect("valid UUID")
+}
+
+fn dismissal_id(n: u32) -> DismissalId {
+    DismissalId::parse(&format!("e0000000-0000-4000-8000-{n:012x}")).expect("valid UUID")
 }
 
 fn title(text: &str) -> Title {
@@ -904,6 +914,401 @@ pub async fn export_and_import_agent_state_round_trip<H: AgentHarness>() {
             .as_str(),
         "Salt air clung to the iron rail.\n"
     );
+}
+
+fn sample_finding(
+    fid: FindingId,
+    doc: ItemId,
+    agent: BackgroundAgent,
+    content_hash: &str,
+    quote: &str,
+    snap_id: writer_domain::SnapshotId,
+) -> FindingWithAudit {
+    let what_it_read = WhatItRead {
+        sources: vec![ReadSource {
+            kind: ReadSourceKind::Document,
+            document_id: Some(doc.clone()),
+            title: Some("Harbor Scene".to_owned()),
+            scope: Some(ReadingScope::Whole),
+            snapshot_id: Some(snap_id.clone()),
+            artifact_kind: None,
+            word_count: 12,
+            label: "Harbor Scene · 1 changed paragraph · 12 words".to_owned(),
+        }],
+        reason: format!("Pause review by {} on 1 changed paragraph", agent.label()),
+        trigger: TriggerKind::TypingPause,
+        model: "scripted".to_owned(),
+        prompt_version: Some("weak-prose@123456789abc".to_owned()),
+        total_words: 12,
+        dropped_history_turns: 0,
+    };
+    let finding = Finding {
+        id: fid,
+        document_id: doc.clone(),
+        agent,
+        category: agent.category(),
+        confidence: 0.9,
+        note: "Tighten the stock phrasing.".to_owned(),
+        passages: vec![FindingPassage {
+            document_id: doc,
+            content_hash: content_hash.to_owned(),
+            block_kind: BlockKind::Paragraph,
+            quote: quote.to_owned(),
+            snapshot_id: snap_id,
+        }],
+        what_it_read: what_it_read.clone(),
+        created_at: String::new(),
+    };
+    let audit = AuditRecord {
+        what_it_read,
+        prompt_digest: Some("a".repeat(64)),
+        outcome: AuditOutcome::Completed,
+        error_code: None,
+        started_at: "2026-12-03T10:00:00.000000Z".to_owned(),
+        completed_at: Some("2026-12-03T10:00:02.000000Z".to_owned()),
+        metrics: Some(ReplyMetrics {
+            first_token_ms: Some(400),
+            total_ms: Some(1200),
+            load_ms: Some(0),
+            prompt_eval_ms: Some(300),
+            eval_ms: Some(900),
+            prompt_tokens: Some(150),
+            output_tokens: Some(45),
+        }),
+    };
+    FindingWithAudit { finding, audit }
+}
+
+pub async fn findings_replace_audit_delete_and_gc_superseded_snapshots<H: AgentHarness>() {
+    let harness = H::open().await;
+    let store = harness.agent_store();
+
+    let draft1 = markdown("Her blood ran cold as fear gripped her heart.\n");
+    let snap1_id = snapshot_id_of(draft1.as_str().as_bytes());
+    let f1 = sample_finding(
+        finding_id(1),
+        doc_id(1),
+        BackgroundAgent::WeakProse,
+        "hash-p1",
+        "Her blood ran cold as fear gripped her heart.",
+        snap1_id.clone(),
+    );
+
+    let saved = store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_id(1),
+            replaced_agents: vec![BackgroundAgent::WeakProse],
+            replaced_passage_hashes: Some(vec!["hash-p1".to_owned()]),
+            active_passage_hashes: Some(vec!["hash-p1".to_owned()]),
+            findings: vec![f1],
+            snapshots: vec![draft1],
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].id, finding_id(1));
+    assert!(store.get_snapshot(&snap1_id).await.is_ok());
+
+    // Audit returns full metrics and prompt digest.
+    let audit = store.finding_audit(finding_id(1)).await.unwrap();
+    assert_eq!(audit.outcome, AuditOutcome::Completed);
+    assert_eq!(audit.metrics.unwrap().output_tokens, Some(45));
+
+    // Re-emitting a finding with the same deterministic ID over unchanged text must
+    // keep its snapshot owned and readable (e.g., after a prompt-version change).
+    let f1_same_snap = sample_finding(
+        finding_id(1),
+        doc_id(1),
+        BackgroundAgent::WeakProse,
+        "hash-p1",
+        "Her blood ran cold as fear gripped her heart.",
+        snap1_id.clone(),
+    );
+    let reemitted_same = store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_id(1),
+            replaced_agents: vec![BackgroundAgent::WeakProse],
+            replaced_passage_hashes: Some(vec!["hash-p1".to_owned()]),
+            active_passage_hashes: Some(vec!["hash-p1".to_owned()]),
+            findings: vec![f1_same_snap],
+            snapshots: vec![markdown("Her blood ran cold as fear gripped her heart.\n")],
+        })
+        .await
+        .unwrap();
+    assert_eq!(reemitted_same.len(), 1);
+    assert_eq!(reemitted_same[0].id, finding_id(1));
+    assert!(store.get_snapshot(&snap1_id).await.is_ok());
+
+    // Re-emitting a finding with the same ID over an edited paragraph must prune the
+    // old snapshot while keeping the new snapshot owned and readable.
+    let draft1_edited =
+        markdown("Her blood ran cold as fear gripped her heart. Rain tapped the sill.\n");
+    let snap1_edited_id = snapshot_id_of(draft1_edited.as_str().as_bytes());
+    let f1_new_snap = sample_finding(
+        finding_id(1),
+        doc_id(1),
+        BackgroundAgent::WeakProse,
+        "hash-p1-edited",
+        "Her blood ran cold as fear gripped her heart.",
+        snap1_edited_id.clone(),
+    );
+    let reemitted_new = store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_id(1),
+            replaced_agents: vec![BackgroundAgent::WeakProse],
+            replaced_passage_hashes: Some(vec!["hash-p1-edited".to_owned()]),
+            active_passage_hashes: Some(vec!["hash-p1-edited".to_owned()]),
+            findings: vec![f1_new_snap],
+            snapshots: vec![draft1_edited],
+        })
+        .await
+        .unwrap();
+    assert_eq!(reemitted_new.len(), 1);
+    assert_eq!(reemitted_new[0].id, finding_id(1));
+    assert!(matches!(
+        store.get_snapshot(&snap1_id).await,
+        Err(StoreError::NotFound)
+    ));
+    assert!(store.get_snapshot(&snap1_edited_id).await.is_ok());
+
+    // Replacing with a new draft immediately prunes the superseded finding-only snapshot.
+    let draft2 = markdown("Cold sweat beaded on her collar.\n");
+    let snap2_id = snapshot_id_of(draft2.as_str().as_bytes());
+    let f2 = sample_finding(
+        finding_id(2),
+        doc_id(1),
+        BackgroundAgent::WeakProse,
+        "hash-p2",
+        "Cold sweat beaded on her collar.",
+        snap2_id.clone(),
+    );
+    let replaced = store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_id(1),
+            replaced_agents: vec![BackgroundAgent::WeakProse],
+            replaced_passage_hashes: None,
+            active_passage_hashes: Some(vec!["hash-p2".to_owned()]),
+            findings: vec![f2],
+            snapshots: vec![draft2],
+        })
+        .await
+        .unwrap();
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(replaced[0].id, finding_id(2));
+    assert!(matches!(
+        store.get_snapshot(&snap1_edited_id).await,
+        Err(StoreError::NotFound)
+    ));
+    assert!(store.get_snapshot(&snap2_id).await.is_ok());
+
+    // Reopen preserves active findings and audit.
+    drop(store);
+    let harness = harness.reopen().await;
+    let store = harness.agent_store();
+    let listed = store.list_document_findings(doc_id(1)).await.unwrap();
+    assert_eq!(listed.items.len(), 1);
+    assert_eq!(listed.items[0].id, finding_id(2));
+    assert!(store.finding_audit(finding_id(2)).await.is_ok());
+
+    // Deleting the finding removes it and GCs snap2.
+    store.delete_finding(finding_id(2)).await.unwrap();
+    assert!(
+        store
+            .list_document_findings(doc_id(1))
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(matches!(
+        store.get_snapshot(&snap2_id).await,
+        Err(StoreError::NotFound)
+    ));
+    assert!(matches!(
+        store.delete_finding(finding_id(2)).await,
+        Err(StoreError::NotFound)
+    ));
+}
+
+pub async fn dismissals_create_idempotently_clear_findings_and_suppress_replacements<
+    H: AgentHarness,
+>() {
+    let harness = H::open().await;
+    let store = harness.agent_store();
+
+    let quote = "Her blood ran cold as fear gripped her heart.";
+    let draft = markdown(&format!("{quote}\n"));
+    let snap_id = snapshot_id_of(draft.as_str().as_bytes());
+    let quote_sha = snapshot_id_of(quote.as_bytes()).as_str().to_owned();
+
+    let f1 = sample_finding(
+        finding_id(1),
+        doc_id(1),
+        BackgroundAgent::WeakProse,
+        "hash-p1",
+        quote,
+        snap_id.clone(),
+    );
+    let f2 = sample_finding(
+        finding_id(2),
+        doc_id(1),
+        BackgroundAgent::Clarity,
+        "hash-p1",
+        quote,
+        snap_id.clone(),
+    );
+    store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_id(1),
+            replaced_agents: vec![],
+            replaced_passage_hashes: None,
+            active_passage_hashes: Some(vec!["hash-p1".to_owned()]),
+            findings: vec![f1, f2],
+            snapshots: vec![draft.clone()],
+        })
+        .await
+        .unwrap();
+
+    // Dismissing WeakProse on quote clears f1 but leaves Clarity f2 intact.
+    let created = store
+        .create_dismissal(NewDismissal {
+            id: dismissal_id(1),
+            document_id: doc_id(1),
+            agent: BackgroundAgent::WeakProse,
+            quote: quote.to_owned(),
+            quote_sha256: quote_sha.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(created.is_new());
+
+    // Repeating with another dismissal ID returns the existing dismissal idempotently.
+    let dup = store
+        .create_dismissal(NewDismissal {
+            id: dismissal_id(2),
+            document_id: doc_id(1),
+            agent: BackgroundAgent::WeakProse,
+            quote: quote.to_owned(),
+            quote_sha256: quote_sha.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(!dup.is_new());
+    assert_eq!(dup.dismissal().id, dismissal_id(1));
+
+    let active = store.list_document_findings(doc_id(1)).await.unwrap().items;
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].agent, BackgroundAgent::Clarity);
+
+    // Re-submitting a WeakProse finding for the dismissed quote stays suppressed.
+    let f3 = sample_finding(
+        finding_id(3),
+        doc_id(1),
+        BackgroundAgent::WeakProse,
+        "hash-p1",
+        quote,
+        snap_id.clone(),
+    );
+    let after = store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_id(1),
+            replaced_agents: vec![BackgroundAgent::WeakProse],
+            replaced_passage_hashes: Some(vec!["hash-p1".to_owned()]),
+            active_passage_hashes: Some(vec!["hash-p1".to_owned()]),
+            findings: vec![f3],
+            snapshots: vec![draft],
+        })
+        .await
+        .unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].agent, BackgroundAgent::Clarity);
+
+    // Deleting the dismissal works and returns NotFound on repeat.
+    assert_eq!(store.list_dismissals(doc_id(1)).await.unwrap().len(), 1);
+    store
+        .delete_dismissal(doc_id(1), dismissal_id(1))
+        .await
+        .unwrap();
+    assert!(store.list_dismissals(doc_id(1)).await.unwrap().is_empty());
+    assert!(matches!(
+        store.delete_dismissal(doc_id(1), dismissal_id(1)).await,
+        Err(StoreError::NotFound)
+    ));
+}
+
+pub async fn reviewed_hashes_record_prune_and_survive_reopen<H: AgentHarness>() {
+    let harness = H::open().await;
+    let store = harness.agent_store();
+
+    store
+        .record_reviewed_hashes(
+            doc_id(1),
+            vec![
+                ReviewedPassageHash {
+                    document_id: doc_id(1),
+                    passage_content_hash: "p1-hash".to_owned(),
+                    agent: BackgroundAgent::WeakProse,
+                    prompt_version: "weak-prose@123456789abc".to_owned(),
+                    reviewed_at: String::new(),
+                },
+                ReviewedPassageHash {
+                    document_id: doc_id(1),
+                    passage_content_hash: "p2-hash".to_owned(),
+                    agent: BackgroundAgent::Clarity,
+                    prompt_version: "clarity@123456789abc".to_owned(),
+                    reviewed_at: String::new(),
+                },
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+
+    drop(store);
+    let harness = harness.reopen().await;
+    let store = harness.agent_store();
+    assert_eq!(store.reviewed_hashes(doc_id(1)).await.unwrap().len(), 2);
+
+    // Pruning with active_passage_hashes drops removed passage hashes.
+    store
+        .record_reviewed_hashes(doc_id(1), vec![], Some(vec!["p2-hash".to_owned()]))
+        .await
+        .unwrap();
+    let remaining = store.reviewed_hashes(doc_id(1)).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].passage_content_hash, "p2-hash");
+
+    // Document deletion clears findings, dismissals, and reviewed hashes.
+    store.on_documents_deleted(&[doc_id(1)], &[]).await.unwrap();
+    assert!(store.reviewed_hashes(doc_id(1)).await.unwrap().is_empty());
+}
+
+pub async fn settings_persist_pause_across_reopen<H: AgentHarness>() {
+    let harness = H::open().await;
+    let store = harness.agent_store();
+
+    assert!(!store.get_settings().await.unwrap().paused);
+    let updated = store
+        .replace_settings(AgentSettings {
+            paused: true,
+            conversation_model: Some("gemma4:31b-mlx".to_owned()),
+            pause_review_model: Some("gemma4:31b-mlx".to_owned()),
+            review_model: Some("muse-glimmer:30b-mlx".to_owned()),
+        })
+        .await
+        .unwrap();
+    assert!(updated.paused);
+
+    drop(store);
+    let harness = harness.reopen().await;
+    let store = harness.agent_store();
+    assert_eq!(store.get_settings().await.unwrap(), updated);
+
+    // Export/import preserves settings too.
+    let dump = store.export_agent_state().await.unwrap();
+    let target = H::open().await;
+    target.agent_store().import_agent_state(dump).await.unwrap();
+    assert_eq!(target.agent_store().get_settings().await.unwrap(), updated);
 }
 
 pub async fn begin_turn_rejects_duplicate_turn_id_and_missing_snapshots<H: AgentHarness>() {

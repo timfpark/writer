@@ -63,6 +63,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/documents/{documentId}/dismissals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List persisted dismissals for a document. */
+        get: operations["listDocumentDismissals"];
+        put?: never;
+        /**
+         * Idempotently record a `(documentId, agent, exactQuote)` dismissal and clear
+         *     any matching active finding.
+         */
+        post: operations["createDocumentDismissal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/{documentId}/dismissals/{dismissalId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a persisted dismissal. */
+        delete: operations["deleteDocumentDismissal"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/{documentId}/findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List persisted active findings and optional chapter reader reaction for a
+         *     document with zero model calls.
+         */
+        get: operations["listDocumentFindings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/documents/{documentId}/language": {
         parameters: {
             query?: never;
@@ -97,6 +155,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/documents/{documentId}/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run pause-triggered background review over changed passages and stream
+         *     findings as Server-Sent Events (`finding` -> `done` or `error`).
+         */
+        post: operations["createDocumentReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/documents/{documentId}/title": {
         parameters: {
             query?: never;
@@ -107,6 +185,46 @@ export interface paths {
         get?: never;
         /** Rename a document. */
         put: operations["replaceDocumentTitle"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/findings/{findingId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a persisted finding and garbage-collect any snapshots referenced only
+         *     by it.
+         */
+        delete: operations["deleteFinding"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/findings/{findingId}/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Return the full audit record (prompt digest, outcome, timings, and token
+         *     counts) for one persisted finding.
+         */
+        get: operations["getFindingAudit"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -213,6 +331,47 @@ export interface paths {
          */
         get: operations["getPairWriter"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pair-writer/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Workspace-wide SSE event stream for background findings updates, Pause
+         *     changes, OS power state transitions, and chat thread activity (ADR 0013).
+         */
+        get: operations["getPairWriterEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pair-writer/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Persist global background-review Pause state and session low-battery
+         *     `resumeAnyway` override, immediately cancelling any in-flight review when
+         *     paused (ADR 0011 / ADR 0013 / ADR 0014).
+         */
+        put: operations["replacePairWriterPause"];
         post?: never;
         delete?: never;
         options?: never;
@@ -437,6 +596,16 @@ export interface components {
             startedAt: string;
             whatItRead: components["schemas"]["WhatItRead"];
         };
+        /**
+         * @description Background agent identifier (ADR 0014).
+         * @enum {string}
+         */
+        BackgroundAgent: "weakProse" | "clarity" | "openQuestions" | "povAndTense" | "repetition" | "continuity" | "scenePurposeAndPacing" | "characterVoice" | "writerRules";
+        /**
+         * @description Top-level block kind addressed by a passage anchor (ADR 0013).
+         * @enum {string}
+         */
+        BlockKind: "paragraph" | "heading" | "codeBlock" | "other";
         /** @description Another document added to the turn with `+ Context`. */
         ChatContextDocument: {
             content: string;
@@ -504,6 +673,12 @@ export interface components {
          * @enum {string}
          */
         ChatSourceKind: "document" | "selection" | "finding" | "contextDocument" | "livingArtifact" | "history" | "diff";
+        /** @description Request body for `POST /api/v1/documents/{documentId}/dismissals`. */
+        CreateDocumentDismissalRequest: {
+            agent: components["schemas"]["BackgroundAgent"];
+            dismissalId: string;
+            quote: string;
+        };
         /** @description A document to create with a client-generated identifier. */
         CreateDocumentRequest: {
             /** @description The sibling to create it before, or `null` for the end. */
@@ -523,6 +698,24 @@ export interface components {
              * @description 1 to 200 characters with no surrounding whitespace or control
              *     characters.
              */
+            title: string;
+        };
+        /** @description Request body for `POST /api/v1/documents/{documentId}/reviews`. */
+        CreateDocumentReviewRequest: {
+            /**
+             * @description Current set of passage content hashes in the document, used to prune
+             *     stale findings and reviewed-passage hashes.
+             */
+            activePassageHashes?: string[];
+            /** @description Optional subset of pause-triggered agents to run (defaults to all five). */
+            agents?: components["schemas"]["BackgroundAgent"][];
+            /** @description Full live Markdown content of the document, unsaved edits included. */
+            content: string;
+            /**
+             * @description Changed passages to inspect; when omitted or empty, all top-level blocks
+             *     are derived from `content`.
+             */
+            passages?: components["schemas"]["DocumentReviewPassage"][];
             title: string;
         };
         /** @description A folder to create with a client-generated identifier. */
@@ -581,6 +774,19 @@ export interface components {
             /** @description Client-generated lowercase hyphenated UUID for this turn. */
             turnId: string;
         };
+        /** @description Persisted dismissal suppressing one agent on one exact passage quote (ADR 0014). */
+        Dismissal: {
+            agent: components["schemas"]["BackgroundAgent"];
+            dismissedAt: string;
+            documentId: string;
+            id: string;
+            quote: string;
+            quoteSha256: string;
+        };
+        /** @description List of persisted dismissals for one document. */
+        DismissalList: {
+            items: components["schemas"]["Dismissal"][];
+        };
         /** @description A document's metadata and the revision of its content. */
         Document: {
             id: string;
@@ -600,6 +806,34 @@ export interface components {
             /** @description The document's Markdown, exactly as stored. */
             markdown: string;
             revision: string;
+        };
+        /** @description Active persisted findings and optional chapter reader reaction for one document. */
+        DocumentFindings: {
+            items: components["schemas"]["Finding"][];
+            readerReaction: components["schemas"]["ReaderReaction"] | null;
+        };
+        /** @description One changed passage submitted for SSE pause-triggered review. */
+        DocumentReviewPassage: {
+            blockKind?: components["schemas"]["BlockKind"];
+            contentHash: string;
+            /** Format: int32 */
+            index: number;
+            passageId: string;
+            text: string;
+        };
+        /** @description One persisted advice-only background finding (ADR 0014). */
+        Finding: {
+            agent: components["schemas"]["BackgroundAgent"];
+            agentLabel: string;
+            category: components["schemas"]["PersistedFindingCategory"];
+            /** Format: double */
+            confidence: number;
+            createdAt: string;
+            documentId: string;
+            id: string;
+            note: string;
+            passages: components["schemas"]["FindingPassage"][];
+            whatItRead: components["schemas"]["WhatItRead"];
         };
         /**
          * @description Provisional passage anchor pointing to an exact substring inside one
@@ -630,6 +864,19 @@ export interface components {
          * @enum {string}
          */
         FindingCategory: "prose" | "continuity" | "questions" | "chapter" | "rules";
+        /** @description Durable passage anchor persisted on a background finding (ADR 0013 / ADR 0014). */
+        FindingPassage: {
+            blockKind: components["schemas"]["BlockKind"];
+            contentHash: string;
+            documentId: string;
+            quote: string;
+            snapshotId: string;
+        };
+        /** @description Payload of a `findingsUpdated` event on `GET /api/v1/pair-writer/events`. */
+        FindingsUpdatedEvent: {
+            count: number;
+            documentId: string;
+        };
         /** @description A folder, which holds folders and documents. */
         Folder: {
             id: string;
@@ -645,11 +892,43 @@ export interface components {
         HealthStatus: "ok";
         /** @enum {string} */
         ItemKind: "folder" | "document";
+        /** @description Live-session UTF-16 passage anchor carried on SSE `finding` events (ADR 0013). */
+        LiveFindingAnchor: {
+            blockKind: components["schemas"]["BlockKind"];
+            contentHash: string;
+            documentId: string;
+            /** Format: int32 */
+            endOffset: number;
+            passageId: string | null;
+            quote: string;
+            snapshotId: string;
+            /** Format: int32 */
+            startOffset: number;
+        };
+        /** @description Per-mode readiness for conversation, pause review, and chapter-settled review. */
+        ModeReadiness: {
+            detail: string | null;
+            issue: components["schemas"]["PairWriterIssue"] | null;
+            model: string | null;
+            ready: boolean;
+        };
         /**
          * @description Why the pair writer is not ready to answer.
          * @enum {string}
          */
         PairWriterIssue: "notConfigured" | "runtimeUnreachable" | "modelMissing";
+        /** @description Per-mode readiness map exposed on `GET /api/v1/pair-writer` (ADR 0013). */
+        PairWriterModes: {
+            conversation: components["schemas"]["ModeReadiness"];
+            pauseReview: components["schemas"]["ModeReadiness"];
+            review: components["schemas"]["ModeReadiness"];
+        };
+        /** @description Response returned by `PUT /api/v1/pair-writer/pause`. */
+        PairWriterPauseStatus: {
+            paused: boolean;
+            power: components["schemas"]["PowerPolicyStatus"];
+            resumeAnyway: boolean;
+        };
         /** @description Advice-only findings produced for one background review request. */
         PairWriterReviewResponse: {
             items: components["schemas"]["ReviewFinding"][];
@@ -657,17 +936,38 @@ export interface components {
             /** @description Prompt name and version when a prompt or rule set is used, or `null`. */
             promptVersion: string | null;
         };
-        /** @description Whether the pair writer can answer and, if not, what is missing. */
+        /**
+         * @description Whether the pair writer can answer and, if not, what is missing, plus
+         *     per-mode status, global Pause state, and OS power/battery policy.
+         */
         PairWriterStatus: {
             /** @description Short service-authored explanation of what is missing; otherwise `null`. */
             detail: string | null;
             issue: components["schemas"]["PairWriterIssue"] | null;
             /** @description Configured model name, or `null` when none is configured. */
             model: string | null;
+            /** @description Per-mode model readiness for conversation, short-pause review, and chapter review. */
+            modes: components["schemas"]["PairWriterModes"];
+            /** @description Whether the writer has paused background work globally. */
+            paused: boolean;
+            /** @description Active OS power and battery policy. */
+            power: components["schemas"]["PowerPolicyStatus"];
             /** @description Configured provider name, or `null` when none is configured. */
             provider: string | null;
             ready: boolean;
+            /** @description Whether the writer has enabled the per-session `Resume anyway` override on low battery. */
+            resumeAnyway: boolean;
         };
+        /** @description Payload of a `pauseChanged` event on `GET /api/v1/pair-writer/events`. */
+        PauseChangedEvent: {
+            paused: boolean;
+            resumeAnyway: boolean;
+        };
+        /**
+         * @description Finding category filter from ADR 0011 and ADR 0014.
+         * @enum {string}
+         */
+        PersistedFindingCategory: "prose" | "continuity" | "questions" | "chapter" | "rules";
         /** @description Self-contained finding copy pinned to a chat thread on handoff. */
         PinnedFinding: {
             agent: string;
@@ -700,6 +1000,39 @@ export interface components {
             quote: string;
             snapshotId?: string;
         };
+        /** @description Payload of a `powerChanged` event on `GET /api/v1/pair-writer/events`. */
+        PowerChangedEvent: {
+            power: components["schemas"]["PowerPolicyStatus"];
+        };
+        /**
+         * @description Active background-review battery policy (ADR 0011 / ADR 0013).
+         * @enum {string}
+         */
+        PowerPolicy: "ac" | "battery" | "lowBatteryAutoPaused";
+        /** @description OS power and battery policy exposed by `GET /api/v1/pair-writer`. */
+        PowerPolicyStatus: {
+            backgroundAllowed: boolean;
+            /**
+             * Format: int32
+             * @description Battery charge percentage (0-100), or `null` when unavailable.
+             */
+            batteryPercent: number | null;
+            chapterSettledDeferred: boolean;
+            dutyCycleLimited: boolean;
+            lowPowerMode: boolean;
+            /**
+             * Format: int32
+             * @description Recommended short typing-pause window in milliseconds (2,600 on AC; 12,000 on battery).
+             */
+            pauseWindowMs: number;
+            policy: components["schemas"]["PowerPolicy"];
+            source: components["schemas"]["PowerSource"];
+        };
+        /**
+         * @description Host OS power source reported by the service (ADR 0011 / ADR 0013).
+         * @enum {string}
+         */
+        PowerSource: "ac" | "battery";
         /** @description An RFC 9457 problem details object describing why a request failed. */
         Problem: {
             code: components["schemas"]["ProblemCode"];
@@ -746,6 +1079,18 @@ export interface components {
          * @enum {string}
          */
         ReadSourceKind: "document" | "selection" | "finding" | "contextDocument" | "livingArtifact" | "history" | "diff";
+        /** @description Per-chapter Reader reaction card returned alongside findings (ADR 0014). */
+        ReaderReaction: {
+            confusion: string;
+            contentHash: string;
+            createdAt: string;
+            documentId: string;
+            engagement: string;
+            predictions: string;
+            snapshotId: string;
+            stale: boolean;
+            whatItRead: components["schemas"]["WhatItRead"];
+        };
         /**
          * @description How much of the open document a turn reads.
          * @enum {string}
@@ -765,6 +1110,13 @@ export interface components {
         ReplaceLanguageRequest: {
             /** @description A supported BCP 47 language tag (`en` or `es`). */
             language: string;
+        };
+        /** @description Request body for `PUT /api/v1/pair-writer/pause`. */
+        ReplacePairWriterPauseRequest: {
+            /** @description Whether background review work is globally paused (persisted). */
+            paused: boolean;
+            /** @description Per-session low-battery `Resume anyway` override (`false` when omitted). */
+            resumeAnyway?: boolean;
         };
         /** @description Where to move a folder or document with its subtree. */
         ReplacePositionRequest: {
@@ -791,6 +1143,16 @@ export interface components {
          * @enum {string}
          */
         ReviewAgentKind: "weakProse" | "clarity" | "openQuestions" | "povTense" | "repetition";
+        /** @description Payload of the terminal `done` SSE event emitted by `POST /api/v1/documents/{documentId}/reviews`. */
+        ReviewDoneEvent: {
+            findingsCount: number;
+            status: components["schemas"]["ReviewDoneStatus"];
+        };
+        /**
+         * @description Terminal status of an SSE pause-review stream.
+         * @enum {string}
+         */
+        ReviewDoneStatus: "completed" | "preempted" | "paused";
         /** @description One advice-only background review finding. */
         ReviewFinding: {
             agent: components["schemas"]["ReviewAgentKind"];
@@ -802,6 +1164,11 @@ export interface components {
             confidence: number;
             findingId: string;
             note: string;
+        };
+        /** @description Payload of a `finding` SSE event emitted by `POST /api/v1/documents/{documentId}/reviews`. */
+        ReviewFindingEvent: {
+            anchor: components["schemas"]["LiveFindingAnchor"];
+            finding: components["schemas"]["Finding"];
         };
         /** @description One changed paragraph or scene sent for provisional background review. */
         ReviewPassageInput: {
@@ -852,6 +1219,13 @@ export interface components {
             title: string;
             /** Format: int32 */
             turnCount: number;
+            unread: boolean;
+        };
+        /** @description Payload of a `threadActivity` event on `GET /api/v1/pair-writer/events`. */
+        ThreadActivityEvent: {
+            documentId: string;
+            status: components["schemas"]["TurnStatus"];
+            threadId: string;
             unread: boolean;
         };
         /** @description Full execution audit entries for every turn in a thread. */
@@ -1302,6 +1676,221 @@ export interface operations {
             };
         };
     };
+    listDocumentDismissals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The document's identifier. */
+                documentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Persisted dismissals for the document. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DismissalList"];
+                };
+            };
+            /** @description The document identifier is invalid. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createDocumentDismissal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The document's identifier. */
+                documentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDocumentDismissalRequest"];
+            };
+        };
+        responses: {
+            /** @description A matching dismissal already exists; nothing changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Dismissal"];
+                };
+            };
+            /** @description Recorded the dismissal. */
+            201: {
+                headers: {
+                    /** @description The path of the dismissal. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Dismissal"];
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The document identifier is invalid. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteDocumentDismissal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The document's identifier. */
+                documentId: string;
+                /** @description The dismissal's identifier. */
+                dismissalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed the dismissal. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No dismissal has the identifier on this document. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listDocumentFindings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The document's identifier. */
+                documentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active findings for the document. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentFindings"];
+                };
+            };
+            /** @description The document identifier is invalid. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     replaceDocumentLanguage: {
         parameters: {
             query?: never;
@@ -1473,6 +2062,87 @@ export interface operations {
             };
         };
     };
+    createDocumentReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The document's identifier. */
+                documentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDocumentReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Server-Sent Events stream of `finding` events ending with `done` (`ReviewDoneEvent`) or `error` (`Problem`). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The document identifier is invalid. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     replaceDocumentTitle: {
         parameters: {
             query?: never;
@@ -1536,6 +2206,86 @@ export interface operations {
             };
             /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteFinding: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The finding's identifier. */
+                findingId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted the finding. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No finding has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getFindingAudit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The finding's identifier. */
+                findingId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The finding's full audit record. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditRecord"];
+                };
+            };
+            /** @description No finding has the identifier. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1939,6 +2689,104 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PairWriterStatus"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getPairWriterEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replacePairWriterPause: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplacePairWriterPauseRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated Pause and power policy state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairWriterPauseStatus"];
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description The service failed unexpectedly. */

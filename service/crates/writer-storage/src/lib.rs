@@ -17,10 +17,12 @@ use std::future::Future;
 use std::pin::Pin;
 
 use writer_domain::{
-    AgentStateDump, CreatedThread, Document, DocumentContent, Item, ItemId, ItemKind, Language,
-    Markdown, NewItem, NewThread, NewTurn, Page, PageQuery, Placement, Revision, SnapshotId,
-    TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit,
-    TurnCompletion, WorkspaceItem,
+    AgentSettings, AgentStateDump, AuditRecord, CreatedDismissal, CreatedThread, Dismissal,
+    DismissalId, Document, DocumentContent, DocumentFindings, Finding, FindingId, FindingsUpdate,
+    Item, ItemId, ItemKind, Language, Markdown, NewDismissal, NewItem, NewThread, NewTurn, Page,
+    PageQuery, Placement, ReviewedPassageHash, Revision, SnapshotId, TextSnapshot, Thread,
+    ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion,
+    WorkspaceItem,
 };
 
 pub use error::{Cause, InternalError, Operation, StoreError, Unreadable};
@@ -115,6 +117,24 @@ pub trait AgentStore: Send + Sync {
     fn mark_thread_read(&self, id: ThreadId, read: bool) -> StoreFuture<'_, Thread>;
     fn thread_audit(&self, id: ThreadId) -> StoreFuture<'_, Vec<TurnAudit>>;
     fn delete_thread(&self, id: ThreadId) -> StoreFuture<'_, ()>;
+
+    // Background findings, dismissals, reviewed-passage hashes, and settings
+    fn list_document_findings(&self, document_id: ItemId) -> StoreFuture<'_, DocumentFindings>;
+    fn replace_document_findings(&self, update: FindingsUpdate) -> StoreFuture<'_, Vec<Finding>>;
+    fn finding_audit(&self, id: FindingId) -> StoreFuture<'_, AuditRecord>;
+    fn delete_finding(&self, id: FindingId) -> StoreFuture<'_, ()>;
+    fn list_dismissals(&self, document_id: ItemId) -> StoreFuture<'_, Vec<Dismissal>>;
+    fn create_dismissal(&self, dismissal: NewDismissal) -> StoreFuture<'_, CreatedDismissal>;
+    fn delete_dismissal(&self, document_id: ItemId, id: DismissalId) -> StoreFuture<'_, ()>;
+    fn reviewed_hashes(&self, document_id: ItemId) -> StoreFuture<'_, Vec<ReviewedPassageHash>>;
+    fn record_reviewed_hashes(
+        &self,
+        document_id: ItemId,
+        hashes: Vec<ReviewedPassageHash>,
+        active_passage_hashes: Option<Vec<String>>,
+    ) -> StoreFuture<'_, ()>;
+    fn get_settings(&self) -> StoreFuture<'_, AgentSettings>;
+    fn replace_settings(&self, settings: AgentSettings) -> StoreFuture<'_, AgentSettings>;
 
     // Workspace lifecycle coordination and backend-agnostic copy/migration
     fn on_documents_deleted(

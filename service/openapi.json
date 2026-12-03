@@ -372,6 +372,282 @@
         }
       }
     },
+    "/api/v1/documents/{documentId}/dismissals": {
+      "get": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "List persisted dismissals for a document.",
+        "operationId": "listDocumentDismissals",
+        "parameters": [
+          {
+            "name": "documentId",
+            "in": "path",
+            "description": "The document's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Persisted dismissals for the document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DismissalList"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document identifier is invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Idempotently record a `(documentId, agent, exactQuote)` dismissal and clear\nany matching active finding.",
+        "operationId": "createDocumentDismissal",
+        "parameters": [
+          {
+            "name": "documentId",
+            "in": "path",
+            "description": "The document's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDocumentDismissalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "A matching dismissal already exists; nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dismissal"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Recorded the dismissal.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The path of the dismissal."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dismissal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document identifier is invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/documents/{documentId}/dismissals/{dismissalId}": {
+      "delete": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Remove a persisted dismissal.",
+        "operationId": "deleteDocumentDismissal",
+        "parameters": [
+          {
+            "name": "documentId",
+            "in": "path",
+            "description": "The document's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dismissalId",
+            "in": "path",
+            "description": "The dismissal's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed the dismissal."
+          },
+          "404": {
+            "description": "No dismissal has the identifier on this document.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/documents/{documentId}/findings": {
+      "get": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "List persisted active findings and optional chapter reader reaction for a\ndocument with zero model calls.",
+        "operationId": "listDocumentFindings",
+        "parameters": [
+          {
+            "name": "documentId",
+            "in": "path",
+            "description": "The document's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active findings for the document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentFindings"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document identifier is invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/documents/{documentId}/language": {
       "put": {
         "tags": [
@@ -586,6 +862,108 @@
         }
       }
     },
+    "/api/v1/documents/{documentId}/reviews": {
+      "post": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Run pause-triggered background review over changed passages and stream\nfindings as Server-Sent Events (`finding` -> `done` or `error`).",
+        "operationId": "createDocumentReview",
+        "parameters": [
+          {
+            "name": "documentId",
+            "in": "path",
+            "description": "The document's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDocumentReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Server-Sent Events stream of `finding` events ending with `done` (`ReviewDoneEvent`) or `error` (`Problem`).",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document identifier is invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/documents/{documentId}/title": {
       "put": {
         "tags": [
@@ -667,6 +1045,103 @@
           },
           "422": {
             "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/findings/{findingId}": {
+      "delete": {
+        "tags": [
+          "findings"
+        ],
+        "summary": "Delete a persisted finding and garbage-collect any snapshots referenced only\nby it.",
+        "operationId": "deleteFinding",
+        "parameters": [
+          {
+            "name": "findingId",
+            "in": "path",
+            "description": "The finding's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted the finding."
+          },
+          "404": {
+            "description": "No finding has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/findings/{findingId}/audit": {
+      "get": {
+        "tags": [
+          "findings"
+        ],
+        "summary": "Return the full audit record (prompt digest, outcome, timings, and token\ncounts) for one persisted finding.",
+        "operationId": "getFindingAudit",
+        "parameters": [
+          {
+            "name": "findingId",
+            "in": "path",
+            "description": "The finding's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The finding's full audit record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditRecord"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No finding has the identifier.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1151,6 +1626,118 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PairWriterStatus"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/pair-writer/events": {
+      "get": {
+        "tags": [
+          "pair-writer"
+        ],
+        "summary": "Workspace-wide SSE event stream for background findings updates, Pause\nchanges, OS power state transitions, and chat thread activity (ADR 0013).",
+        "operationId": "getPairWriterEvents",
+        "responses": {
+          "200": {
+            "description": "Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`).",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/pair-writer/pause": {
+      "put": {
+        "tags": [
+          "pair-writer"
+        ],
+        "summary": "Persist global background-review Pause state and session low-battery\n`resumeAnyway` override, immediately cancelling any in-flight review when\npaused (ADR 0011 / ADR 0013 / ADR 0014).",
+        "operationId": "replacePairWriterPause",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplacePairWriterPauseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated Pause and power policy state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairWriterPauseStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -2198,6 +2785,31 @@
           }
         }
       },
+      "BackgroundAgent": {
+        "type": "string",
+        "description": "Background agent identifier (ADR 0014).",
+        "enum": [
+          "weakProse",
+          "clarity",
+          "openQuestions",
+          "povAndTense",
+          "repetition",
+          "continuity",
+          "scenePurposeAndPacing",
+          "characterVoice",
+          "writerRules"
+        ]
+      },
+      "BlockKind": {
+        "type": "string",
+        "description": "Top-level block kind addressed by a passage anchor (ADR 0013).",
+        "enum": [
+          "paragraph",
+          "heading",
+          "codeBlock",
+          "other"
+        ]
+      },
       "ChatContextDocument": {
         "type": "object",
         "description": "Another document added to the turn with `+ Context`.",
@@ -2382,6 +2994,27 @@
           "diff"
         ]
       },
+      "CreateDocumentDismissalRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/documents/{documentId}/dismissals`.",
+        "required": [
+          "dismissalId",
+          "agent",
+          "quote"
+        ],
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/BackgroundAgent"
+          },
+          "dismissalId": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateDocumentRequest": {
         "type": "object",
         "description": "A document to create with a client-generated identifier.",
@@ -2421,6 +3054,45 @@
           "title": {
             "type": "string",
             "description": "1 to 200 characters with no surrounding whitespace or control\ncharacters."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateDocumentReviewRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/documents/{documentId}/reviews`.",
+        "required": [
+          "title",
+          "content"
+        ],
+        "properties": {
+          "activePassageHashes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Current set of passage content hashes in the document, used to prune\nstale findings and reviewed-passage hashes."
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BackgroundAgent"
+            },
+            "description": "Optional subset of pause-triggered agents to run (defaults to all five)."
+          },
+          "content": {
+            "type": "string",
+            "description": "Full live Markdown content of the document, unsaved edits included."
+          },
+          "passages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentReviewPassage"
+            },
+            "description": "Changed passages to inspect; when omitted or empty, all top-level blocks\nare derived from `content`."
+          },
+          "title": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -2566,6 +3238,53 @@
         },
         "additionalProperties": false
       },
+      "Dismissal": {
+        "type": "object",
+        "description": "Persisted dismissal suppressing one agent on one exact passage quote (ADR 0014).",
+        "required": [
+          "id",
+          "documentId",
+          "agent",
+          "quote",
+          "quoteSha256",
+          "dismissedAt"
+        ],
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/BackgroundAgent"
+          },
+          "dismissedAt": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "quoteSha256": {
+            "type": "string"
+          }
+        }
+      },
+      "DismissalList": {
+        "type": "object",
+        "description": "List of persisted dismissals for one document.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Dismissal"
+            }
+          }
+        }
+      },
       "Document": {
         "type": "object",
         "description": "A document's metadata and the revision of its content.",
@@ -2614,6 +3333,114 @@
           },
           "revision": {
             "type": "string"
+          }
+        }
+      },
+      "DocumentFindings": {
+        "type": "object",
+        "description": "Active persisted findings and optional chapter reader reaction for one document.",
+        "required": [
+          "items",
+          "readerReaction"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            }
+          },
+          "readerReaction": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReaderReaction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "DocumentReviewPassage": {
+        "type": "object",
+        "description": "One changed passage submitted for SSE pause-triggered review.",
+        "required": [
+          "passageId",
+          "index",
+          "text",
+          "contentHash"
+        ],
+        "properties": {
+          "blockKind": {
+            "$ref": "#/components/schemas/BlockKind"
+          },
+          "contentHash": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "passageId": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Finding": {
+        "type": "object",
+        "description": "One persisted advice-only background finding (ADR 0014).",
+        "required": [
+          "id",
+          "documentId",
+          "agent",
+          "agentLabel",
+          "category",
+          "confidence",
+          "note",
+          "passages",
+          "whatItRead",
+          "createdAt"
+        ],
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/BackgroundAgent"
+          },
+          "agentLabel": {
+            "type": "string"
+          },
+          "category": {
+            "$ref": "#/components/schemas/PersistedFindingCategory"
+          },
+          "confidence": {
+            "type": "number",
+            "format": "double"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "passages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingPassage"
+            }
+          },
+          "whatItRead": {
+            "$ref": "#/components/schemas/WhatItRead"
           }
         }
       },
@@ -2701,6 +3528,51 @@
           "rules"
         ]
       },
+      "FindingPassage": {
+        "type": "object",
+        "description": "Durable passage anchor persisted on a background finding (ADR 0013 / ADR 0014).",
+        "required": [
+          "documentId",
+          "contentHash",
+          "blockKind",
+          "quote",
+          "snapshotId"
+        ],
+        "properties": {
+          "blockKind": {
+            "$ref": "#/components/schemas/BlockKind"
+          },
+          "contentHash": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "snapshotId": {
+            "type": "string"
+          }
+        }
+      },
+      "FindingsUpdatedEvent": {
+        "type": "object",
+        "description": "Payload of a `findingsUpdated` event on `GET /api/v1/pair-writer/events`.",
+        "required": [
+          "documentId",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "documentId": {
+            "type": "string"
+          }
+        }
+      },
       "Folder": {
         "type": "object",
         "description": "A folder, which holds folders and documents.",
@@ -2750,6 +3622,90 @@
           "document"
         ]
       },
+      "LiveFindingAnchor": {
+        "type": "object",
+        "description": "Live-session UTF-16 passage anchor carried on SSE `finding` events (ADR 0013).",
+        "required": [
+          "documentId",
+          "passageId",
+          "blockKind",
+          "contentHash",
+          "startOffset",
+          "endOffset",
+          "quote",
+          "snapshotId"
+        ],
+        "properties": {
+          "blockKind": {
+            "$ref": "#/components/schemas/BlockKind"
+          },
+          "contentHash": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "endOffset": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "passageId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quote": {
+            "type": "string"
+          },
+          "snapshotId": {
+            "type": "string"
+          },
+          "startOffset": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ModeReadiness": {
+        "type": "object",
+        "description": "Per-mode readiness for conversation, pause review, and chapter-settled review.",
+        "required": [
+          "ready",
+          "model",
+          "issue",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issue": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PairWriterIssue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ready": {
+            "type": "boolean"
+          }
+        }
+      },
       "PairWriterIssue": {
         "type": "string",
         "description": "Why the pair writer is not ready to answer.",
@@ -2758,6 +3714,46 @@
           "runtimeUnreachable",
           "modelMissing"
         ]
+      },
+      "PairWriterModes": {
+        "type": "object",
+        "description": "Per-mode readiness map exposed on `GET /api/v1/pair-writer` (ADR 0013).",
+        "required": [
+          "conversation",
+          "pauseReview",
+          "review"
+        ],
+        "properties": {
+          "conversation": {
+            "$ref": "#/components/schemas/ModeReadiness"
+          },
+          "pauseReview": {
+            "$ref": "#/components/schemas/ModeReadiness"
+          },
+          "review": {
+            "$ref": "#/components/schemas/ModeReadiness"
+          }
+        }
+      },
+      "PairWriterPauseStatus": {
+        "type": "object",
+        "description": "Response returned by `PUT /api/v1/pair-writer/pause`.",
+        "required": [
+          "paused",
+          "resumeAnyway",
+          "power"
+        ],
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          },
+          "power": {
+            "$ref": "#/components/schemas/PowerPolicyStatus"
+          },
+          "resumeAnyway": {
+            "type": "boolean"
+          }
+        }
       },
       "PairWriterReviewResponse": {
         "type": "object",
@@ -2788,13 +3784,17 @@
       },
       "PairWriterStatus": {
         "type": "object",
-        "description": "Whether the pair writer can answer and, if not, what is missing.",
+        "description": "Whether the pair writer can answer and, if not, what is missing, plus\nper-mode status, global Pause state, and OS power/battery policy.",
         "required": [
           "ready",
           "provider",
           "model",
           "issue",
-          "detail"
+          "detail",
+          "modes",
+          "paused",
+          "resumeAnyway",
+          "power"
         ],
         "properties": {
           "detail": {
@@ -2822,6 +3822,18 @@
             ],
             "description": "Configured model name, or `null` when none is configured."
           },
+          "modes": {
+            "$ref": "#/components/schemas/PairWriterModes",
+            "description": "Per-mode model readiness for conversation, short-pause review, and chapter review."
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "Whether the writer has paused background work globally."
+          },
+          "power": {
+            "$ref": "#/components/schemas/PowerPolicyStatus",
+            "description": "Active OS power and battery policy."
+          },
           "provider": {
             "type": [
               "string",
@@ -2831,8 +3843,39 @@
           },
           "ready": {
             "type": "boolean"
+          },
+          "resumeAnyway": {
+            "type": "boolean",
+            "description": "Whether the writer has enabled the per-session `Resume anyway` override on low battery."
           }
         }
+      },
+      "PauseChangedEvent": {
+        "type": "object",
+        "description": "Payload of a `pauseChanged` event on `GET /api/v1/pair-writer/events`.",
+        "required": [
+          "paused",
+          "resumeAnyway"
+        ],
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          },
+          "resumeAnyway": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PersistedFindingCategory": {
+        "type": "string",
+        "description": "Finding category filter from ADR 0011 and ADR 0014.",
+        "enum": [
+          "prose",
+          "continuity",
+          "questions",
+          "chapter",
+          "rules"
+        ]
       },
       "PinnedFinding": {
         "type": "object",
@@ -2953,6 +3996,84 @@
           }
         },
         "additionalProperties": false
+      },
+      "PowerChangedEvent": {
+        "type": "object",
+        "description": "Payload of a `powerChanged` event on `GET /api/v1/pair-writer/events`.",
+        "required": [
+          "power"
+        ],
+        "properties": {
+          "power": {
+            "$ref": "#/components/schemas/PowerPolicyStatus"
+          }
+        }
+      },
+      "PowerPolicy": {
+        "type": "string",
+        "description": "Active background-review battery policy (ADR 0011 / ADR 0013).",
+        "enum": [
+          "ac",
+          "battery",
+          "lowBatteryAutoPaused"
+        ]
+      },
+      "PowerPolicyStatus": {
+        "type": "object",
+        "description": "OS power and battery policy exposed by `GET /api/v1/pair-writer`.",
+        "required": [
+          "source",
+          "batteryPercent",
+          "lowPowerMode",
+          "policy",
+          "pauseWindowMs",
+          "backgroundAllowed",
+          "chapterSettledDeferred",
+          "dutyCycleLimited"
+        ],
+        "properties": {
+          "backgroundAllowed": {
+            "type": "boolean"
+          },
+          "batteryPercent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Battery charge percentage (0-100), or `null` when unavailable.",
+            "minimum": 0
+          },
+          "chapterSettledDeferred": {
+            "type": "boolean"
+          },
+          "dutyCycleLimited": {
+            "type": "boolean"
+          },
+          "lowPowerMode": {
+            "type": "boolean"
+          },
+          "pauseWindowMs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Recommended short typing-pause window in milliseconds (2,600 on AC; 12,000 on battery).",
+            "minimum": 0
+          },
+          "policy": {
+            "$ref": "#/components/schemas/PowerPolicy"
+          },
+          "source": {
+            "$ref": "#/components/schemas/PowerSource"
+          }
+        }
+      },
+      "PowerSource": {
+        "type": "string",
+        "description": "Host OS power source reported by the service (ADR 0011 / ADR 0013).",
+        "enum": [
+          "ac",
+          "battery"
+        ]
       },
       "Problem": {
         "type": "object",
@@ -3105,6 +4226,50 @@
           "diff"
         ]
       },
+      "ReaderReaction": {
+        "type": "object",
+        "description": "Per-chapter Reader reaction card returned alongside findings (ADR 0014).",
+        "required": [
+          "documentId",
+          "contentHash",
+          "snapshotId",
+          "engagement",
+          "confusion",
+          "predictions",
+          "stale",
+          "whatItRead",
+          "createdAt"
+        ],
+        "properties": {
+          "confusion": {
+            "type": "string"
+          },
+          "contentHash": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "engagement": {
+            "type": "string"
+          },
+          "predictions": {
+            "type": "string"
+          },
+          "snapshotId": {
+            "type": "string"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "whatItRead": {
+            "$ref": "#/components/schemas/WhatItRead"
+          }
+        }
+      },
       "ReadingScope": {
         "type": "string",
         "description": "How much of the open document a turn reads.",
@@ -3143,6 +4308,24 @@
           "language": {
             "type": "string",
             "description": "A supported BCP 47 language tag (`en` or `es`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReplacePairWriterPauseRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/pair-writer/pause`.",
+        "required": [
+          "paused"
+        ],
+        "properties": {
+          "paused": {
+            "type": "boolean",
+            "description": "Whether background review work is globally paused (persisted)."
+          },
+          "resumeAnyway": {
+            "type": "boolean",
+            "description": "Per-session low-battery `Resume anyway` override (`false` when omitted)."
           }
         },
         "additionalProperties": false
@@ -3211,6 +4394,32 @@
           "repetition"
         ]
       },
+      "ReviewDoneEvent": {
+        "type": "object",
+        "description": "Payload of the terminal `done` SSE event emitted by `POST /api/v1/documents/{documentId}/reviews`.",
+        "required": [
+          "status",
+          "findingsCount"
+        ],
+        "properties": {
+          "findingsCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewDoneStatus"
+          }
+        }
+      },
+      "ReviewDoneStatus": {
+        "type": "string",
+        "description": "Terminal status of an SSE pause-review stream.",
+        "enum": [
+          "completed",
+          "preempted",
+          "paused"
+        ]
+      },
       "ReviewFinding": {
         "type": "object",
         "description": "One advice-only background review finding.",
@@ -3250,6 +4459,22 @@
           },
           "note": {
             "type": "string"
+          }
+        }
+      },
+      "ReviewFindingEvent": {
+        "type": "object",
+        "description": "Payload of a `finding` SSE event emitted by `POST /api/v1/documents/{documentId}/reviews`.",
+        "required": [
+          "finding",
+          "anchor"
+        ],
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/LiveFindingAnchor"
+          },
+          "finding": {
+            "$ref": "#/components/schemas/Finding"
           }
         }
       },
@@ -3397,6 +4622,30 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "unread": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ThreadActivityEvent": {
+        "type": "object",
+        "description": "Payload of a `threadActivity` event on `GET /api/v1/pair-writer/events`.",
+        "required": [
+          "threadId",
+          "documentId",
+          "unread",
+          "status"
+        ],
+        "properties": {
+          "documentId": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TurnStatus"
+          },
+          "threadId": {
+            "type": "string"
           },
           "unread": {
             "type": "boolean"
@@ -3869,7 +5118,11 @@
     },
     {
       "name": "pair-writer",
-      "description": "Pair-writer readiness and provisional review endpoint"
+      "description": "Pair-writer readiness, pause control, workspace events, and provisional review endpoint"
+    },
+    {
+      "name": "findings",
+      "description": "Background review finding audits and lifecycle"
     },
     {
       "name": "threads",

@@ -2,7 +2,7 @@
 title: "ADR 0010: Local models for pair writing"
 description: Measures local models served by Ollama on the reference laptop for conversation and background review with a committed evaluation harness, chooses the models Writer runs first, records where none is good enough, and decides how the service reaches Ollama
 author: Tim Park
-ms.date: 2026-12-02
+ms.date: 2026-12-03
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -15,14 +15,16 @@ keywords:
   - ollama
   - evaluation
   - pair writing
-estimated_reading_time: 24
+estimated_reading_time: 26
 ---
 
 ## Status
 
 Accepted on 2026-11-23; amended on 2026-11-26 with the conversation prompt
 sweep, on 2026-11-28 with the story-notes continuity chaining evaluation,
-and on 2026-12-02 with the five pause-triggered background agent evaluations.
+on 2026-12-02 with the five pause-triggered background agent evaluations,
+and on 2026-12-03 with the pause-agent prompt sweep and service-level
+verification.
 
 The initial measurements ran unattended overnight on the reference machine,
 and the maintainer then scored a blind sheet of the leading configurations,
@@ -47,14 +49,14 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding the
 
 * Run the pair writer on local models served by Ollama, with no cloud
   model: Gemma 4 31B in Ollama's MLX build (`gemma4:31b-mlx`) for
-  conversation and, provisionally, short-pause background agents, because it
-  starts replying in about 2 seconds, finishes individual pause checks in
-  4.9 to 8.6 seconds on fiction (4.2x faster and 3.1x lower energy than
-  `muse-glimmer:30b-mlx`), and keeps chat and pauses on one resident 18.3 GB
-  model; and Muse Glimmer 30B in its MLX build (`muse-glimmer:30b-mlx`) for
-  chapter-settled background review and continuity chaining, where its
-  coverage and 12/12 continuity recall outweigh its higher latency. The pair
-  peaks at about 36 GB, so it needs a 48 GB machine.
+  conversation and short-pause background agents, because it starts replying
+  in about 2 seconds, finishes all five short-pause checks in a single
+  combined pass in 6.8 s median on holdout (8.3 s on tune), and keeps chat
+  and pauses on one resident 18.3 GB model; and Muse Glimmer 30B in its MLX
+  build (`muse-glimmer:30b-mlx`) for chapter-settled background review and
+  continuity chaining, where its coverage and 12/12 continuity recall
+  outweigh its higher latency. The pair peaks at about 36 GB, so it needs a
+  48 GB machine.
 * Start conversation from
   [conversation-grounded.txt](../../evals/prompts/conversation-grounded.txt)
   (digest `c0a3c0b9f874`), chosen from a five-variant sweep across
@@ -96,36 +98,38 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding the
   artifacts with provenance, deterministic merging, incremental
   chapter-settled updates, and cross-document finding deduplication.
 * All five pause-triggered background agents (`Weak prose`, `Clarity`,
-  `Open questions`, `Point of view and tense`, and `Repetition`) are feasible
-  on local models with zero agents deferred, and `gemma4:31b-mlx` is
-  provisionally selected for [ADR 0011](./0011-background-agents-ux.md)'s
-  short-pause trigger primarily on latency, energy, and single-model
-  residency, pending [backlog 35](../backlog/0035-service-background-review.md)'s
-  prompt sweep and [backlog 65](../backlog/0065-multi-trial-eval-reliability.md)'s
-  multi-trial runs. Across 40 synthetic changed-paragraph-in-scene cases
-  (20 tuning, 20 unseen holdout, including coherent fiction and reusable
-  synthetic technical nonfiction controls, single trial each), all three
-  measured 27B to 31B MLX models achieved 100% valid JSON (40/40 each) and
-  0 false-alarm findings across 10 technical nonfiction cases;
-  `gemma4:31b-mlx` and `qwen3.8:27b-mlx` achieved 100% verbatim quote
-  anchoring, while `muse-glimmer:30b-mlx` achieved 100% on tune and 97% on
-  holdout. On fiction, `gemma4:31b-mlx` ran in 4.9 to 8.6 s and 0.088 to
-  0.154 Wh per agent (30.3 s and 0.550 Wh for all five sequentially), held
-  coherent fiction false alarms to 2 findings across 2 of 10 coherent cases,
-  matched `muse-glimmer:30b-mlx`'s overall judge score (4.9 tune, 4.8
-  holdout), and caught 35/40 planted issues (18/20 tune, 17/20 holdout;
-  19/20 inside the changed paragraph). `muse-glimmer:30b-mlx` achieved
-  higher raw recall (40/40 planted: 20/20 tune, 20/20 holdout) and tied
-  overall judge quality (4.9 tune, 4.8 holdout) but raised 9 coherent
-  fiction false-alarm findings across 3 of 10 coherent cases and took
-  127.0 s and 1.714 Wh across five sequential fiction passes (22.1 to 31.5 s
-  per agent), while `qwen3.8:27b-mlx` took 202.0 s across five sequential
-  fiction passes; neither fits short-pause latency targets. Because five
-  sequential `gemma4:31b-mlx` passes still total 30.3 s (exceeding
-  [ADR 0012](./0012-pair-writing-experience.md)'s 20 s full-pass AC target
-  even though first-agent SSE arrives in 4.9 to 8.6 s), backlog 35 should
-  sweep grouped versus separate passes, set per-agent budgets, and tune
-  restraint on `Open questions` and scene-wide coverage on `Clarity`.
+  `Open questions`, `Point of view and tense`, and `Repetition`) ship on
+  `gemma4:31b-mlx` (`WRITER_PAUSE_REVIEW_MODEL`) using the combined
+  single-pass prompt
+  [pause-combined-focused.txt](../../evals/prompts/pause-combined-focused.txt)
+  (digest `f0900ff22d82`, copied to
+  [service/prompts/pause-combined-focused.txt](../../service/prompts/pause-combined-focused.txt)),
+  chosen from backlog 35's prompt sweep across combined versus separate
+  passes, worked good and false-alarm examples, tighter finding caps and
+  restraint wording, and brief reasoning (`think: true` on Gemma 4 and
+  native `think: "low"` on `muse-glimmer:30b-mlx`), subject to multi-trial
+  confirmation in
+  [backlog 65](../backlog/0065-multi-trial-eval-reliability.md). Running all
+  five agents in one combined pass on `gemma4:31b-mlx` cut median full-pass
+  fiction review time from 30.3 s to 8.3 s on tune and 6.8 s on unseen
+  holdout (closing [ADR 0012](./0012-pair-writing-experience.md)'s 20 s AC
+  target with ~3x headroom), eliminated every coherent fiction false alarm
+  (0 on tune and 0 on holdout, plus 0 across all 10 technical nonfiction
+  controls), kept 100% valid JSON and 100% verbatim quote anchoring, and
+  raised judge scores to 5.0 on tune and 4.9 on holdout (matching 5.0 tune
+  and 4.9 holdout with 37/40 planted issues end to end through
+  `writer-server` via `ServiceRuntime`). The separate-pass finalist
+  (`weak-prose-examples` `04ce18866a2d`, `clarity-examples` `61816e9c52f6`,
+  `open-questions-examples` `7e4f23804a0c`, `pov-tense-examples`
+  `4bc73cee32bf`, and `repetition-focused` `d70002e24294`) reached 20/20
+  tune and 18/20 holdout planted recall, but took 37.3 s across five
+  sequential fiction passes (missing the 20 s AC target) and raised 1
+  coherent holdout false alarm. `muse-glimmer:30b-mlx` with native
+  `think: "low"` on the same combined pass still took 28.2 s median on
+  fiction and dropped to 16/20 tune recall, confirming `gemma4:31b-mlx` for
+  short pauses. `Open questions` holdout recall (2/4 on combined, 3/4 on
+  separate) stays an explicit watch item for backlog 65 and
+  [backlog 68](../backlog/0068-capability-regression-eval-suites.md).
 * On 32 GB machines, run Gemma 4 31B's MLX build alone for both modes
   (about 18 GB). Run Gemma 4 12B (`gemma4:12b-it-q4_K_M`, about 14 GB) on
   24 GB machines and Qwen 3.5 9B (`qwen3.5:9b-q4_K_M`, about 9 GB) on 16 GB
@@ -659,7 +663,7 @@ Findings from the continuity chain evaluation:
 ### Pause-triggered background agents (2026-12-02)
 
 [ADR 0011](./0011-background-agents-ux.md) ranks five pause-triggered
-background agents first for [backlog 35](../backlog/0035-service-background-review.md):
+background agents first for backlog 35:
 `Weak prose`, `Clarity`, `Open questions`, `Point of view and tense`, and
 `Repetition`. Before backlog 35 builds them and tunes their prompts, the
 `evals/` harness was extended with per-agent tasks, structured JSON schemas
@@ -797,7 +801,7 @@ budgets in backlog 35 to finish inside 20 s):
   tune and 97% on holdout (1 unanchored quote on `oq-cedar-kiln-coherent`).
 * `gemma4:31b-mlx` is provisionally selected for short-pause background
   review primarily for latency, energy, and single-model residency, subject
-  to confirmation in [backlog 35](../backlog/0035-service-background-review.md)'s
+  to confirmation in backlog 35's
   prompt sweep and [backlog 65](../backlog/0065-multi-trial-eval-reliability.md)'s
   multi-trial runs. On fiction, `gemma4:31b-mlx` ran 4.2x faster (30.3 s
   vs. 127.0 s) at 3.1x lower energy (0.550 Wh vs. 1.714 Wh) than
@@ -858,6 +862,115 @@ budgets in backlog 35 to finish inside 20 s):
   graduate these baseline checks into the regression suite and add subtler
   capability cases, while backlog 35 should watch for saturation when
   tuning prompts.
+
+### Pause-agent prompt sweep (2026-12-03)
+
+Starting from item 48's five baseline prompts on the frozen 40-case suite
+(20 tuning, 20 unseen holdout), backlog 35 swept variants strictly on the
+`tune` split across four dimensions:
+
+* Separate passes per agent versus a single combined five-agent pass
+  (`pause-combined`, `pause-combined-tight`, `pause-combined-focused`) to
+  test whether grouping closes the gap to
+  [ADR 0012](./0012-pair-writing-experience.md)'s 20 s full-pass AC target.
+* Worked examples of both a strong finding and a false alarm (including
+  resolved fiction for `Open questions` and intentional callbacks to earlier
+  dialogue for `Repetition`), plus an explicit instruction to inspect both
+  the changed paragraph and the surrounding scene.
+* Tighter finding caps and stronger restraint wording (cap 2 versus cap 3 on
+  separate passes; cap 3 total versus cap 5 / at most 2 per kind on combined
+  passes, paired with ADR 0011's service-side 3-per-scene and 6-per-chapter
+  density caps).
+* Brief reasoning before a pass: enabling `think: true` on `gemma4:31b-mlx`
+  (which offers only boolean `[false, true]` with no `"low"` level) produced
+  200 to 750+ thinking words per call and stalled beyond several minutes on
+  a single control case, making it unusable for short pauses. Testing
+  `muse-glimmer:30b-mlx` with its native `think: "low"` level on
+  `pause-combined-focused` achieved 0 false alarms and 100% anchoring on
+  `tune`, but dropped to 16/20 planted recall at 28.2 s median fiction time
+  (659 median output tokens), still missing the 20 s AC target even in a
+  single pass.
+
+Two finalists advanced from `tune` to a single unseen `holdout` run on
+`gemma4:31b-mlx`, scored by `judge-qwen3.8-flash-next`, alongside the
+end-to-end `ServiceRuntime` run through `writer-server`'s
+`POST /api/v1/documents/{documentId}/reviews` SSE endpoint. Summaries are
+committed in
+[2026-12-03-gemma4-31b-mlx-pause-agents-75d3.json](../../evals/results/2026-12-03-gemma4-31b-mlx-pause-agents-75d3.json)
+(`pause-combined-focused`, tune),
+[2026-12-03-gemma4-31b-mlx-pause-agents-3422.json](../../evals/results/2026-12-03-gemma4-31b-mlx-pause-agents-3422.json)
+(`pause-combined-focused`, holdout),
+[2026-12-03-gemma4-31b-mlx-pause-agents-ba88.json](../../evals/results/2026-12-03-gemma4-31b-mlx-pause-agents-ba88.json)
+(separate finalist, tune),
+[2026-12-03-gemma4-31b-mlx-pause-agents-5f4e.json](../../evals/results/2026-12-03-gemma4-31b-mlx-pause-agents-5f4e.json)
+(separate finalist, holdout), and
+[2026-12-03-service-gemma4-31b-mlx-pause-agents-b255.json](../../evals/results/2026-12-03-service-gemma4-31b-mlx-pause-agents-b255.json)
+(`service-gemma4-31b-mlx` end-to-end through `writer-server`, tune and
+holdout).
+
+Tuning split comparison on `gemma4:31b-mlx` (20 cases, 4 per agent):
+
+| Variant                     | Mode            | Prompt digest(s) | Valid | Anchored % | Planted | Coherent FA | Tech NF FA | Full-pass fiction med s | Med out tok | Judge |
+|-----------------------------|-----------------|------------------|-------|------------|---------|-------------|------------|-------------------------|-------------|-------|
+| Baseline (item 48)          | 5 separate      | 5 prompts        | 20/20 | 100        | 18/20   | 1           | 0          | 30.3 (sum of 5)         | 173 / call  | 4.9   |
+| Finalist separate focused   | 5 separate      | 5 prompts        | 20/20 | 100        | 20/20   | 0           | 0          | 37.3 (sum of 5)         | 186 / call  | 5.0   |
+| Finalist combined (chosen)  | 1 combined      | `f0900ff22d82`   | 20/20 | 100        | 19/20   | 0           | 0          | 8.3 (single pass)       | 217 total   | 5.0   |
+| Service end-to-end (`b255`) | `writer-server` | `f0900ff22d82`   | 20/20 | 100        | 19/20   | 0           | 0          | 8.0 (single pass)       | 329 total   | 5.0   |
+
+Unseen holdout split comparison on `gemma4:31b-mlx` (20 cases, 4 per agent):
+
+| Variant                     | Mode            | Prompt digest(s) | Valid | Anchored % | Planted | Coherent FA | Tech NF FA | Full-pass fiction med s | Med out tok | Judge |
+|-----------------------------|-----------------|------------------|-------|------------|---------|-------------|------------|-------------------------|-------------|-------|
+| Baseline (item 48)          | 5 separate      | 5 prompts        | 20/20 | 100        | 17/20   | 1           | 0          | 30.3 (sum of 5)         | 199 / call  | 4.8   |
+| Finalist separate focused   | 5 separate      | 5 prompts        | 20/20 | 100        | 18/20   | 1           | 0          | 39.0 (sum of 5)         | 209 / call  | 4.9   |
+| Finalist combined (chosen)  | 1 combined      | `f0900ff22d82`   | 20/20 | 100        | 17/20   | 0           | 0          | 6.8 (single pass)       | 200 total   | 4.9   |
+| Service end-to-end (`b255`) | `writer-server` | `f0900ff22d82`   | 20/20 | 100        | 18/20   | 0           | 0          | 8.2 (single pass)       | 344 total   | 4.9   |
+
+In the `b255` rows above, `Med out tok` (329 tune, 344 holdout) covers only
+cases that emitted at least one finding, because `ServiceRuntime.review_case`
+reads token counts from `GET /api/v1/findings/{findingId}/audit` and silent
+controls persist no finding audit record; direct runs include silent controls
+(`{"findings":[]}`) in their medians (217 tune, 200 holdout).
+
+Per-agent holdout breakdown for the chosen combined prompt
+(`pause-combined-focused`, `f0900ff22d82`) on `gemma4:31b-mlx` (direct
+`3422` and through `writer-server` `b255`):
+
+| Agent          | Direct planted | Direct FA (coh / tech) | Direct judge | Service planted | Service FA (coh / tech) | Service judge |
+|----------------|----------------|------------------------|--------------|-----------------|-------------------------|---------------|
+| weak-prose     | 4/4            | 0 / 0                  | 5.0          | 4/4             | 0 / 0                   | 5.0           |
+| clarity        | 3/4            | 0 / 0                  | 4.8          | 4/4             | 0 / 0                   | 4.8           |
+| open-questions | 2/4            | 0 / 0                  | 4.8          | 2/4             | 0 / 0                   | 4.9           |
+| pov-tense      | 4/4            | 0 / 0                  | 5.0          | 4/4             | 0 / 0                   | 5.0           |
+| repetition     | 4/4            | 0 / 0                  | 5.0          | 4/4             | 0 / 0                   | 5.0           |
+
+Decision from the sweep:
+
+* Confirm `gemma4:31b-mlx` as `WRITER_PAUSE_REVIEW_MODEL` and ship
+  [pause-combined-focused.txt](../../service/prompts/pause-combined-focused.txt)
+  (`f0900ff22d82`) for all five pause-triggered agents. Combining all five
+  agents into one schema-constrained pass cuts full-pass fiction latency
+  from 30.3 s to 6.8 s on holdout (8.3 s on tune), cuts energy by ~3.5x to
+  4x per pause, holds coherent fiction and technical nonfiction false alarms
+  at 0/20 across both splits, keeps 100% verbatim quote anchoring, and
+  improves judge quality to 5.0 on tune and 4.9 on holdout.
+* Through `writer-server`, ADR 0011's zero-cost structural quietness gate
+  short-circuited `pov-tense` on both technical nonfiction controls in 0.00
+  to 0.02 s with zero GPU calls while preserving 37/40 planted recall
+  (19/20 tune, 18/20 holdout), 0 false alarms, and 5.0 tune / 4.9 holdout
+  judge scores.
+* Keep `weak-prose-examples` (`04ce18866a2d`), `clarity-examples`
+  (`61816e9c52f6`), `open-questions-examples` (`7e4f23804a0c`),
+  `pov-tense-examples` (`4bc73cee32bf`), and `repetition-focused`
+  (`d70002e24294`) committed in `evals/prompts/` as the separate-pass
+  finalists alongside item 48's baselines for future model comparisons.
+* None of the five agents is deferred; `Open questions` holdout recall
+  (2/4 on the combined pass vs. 3/4 on the separate pass) remains the main
+  quality gap to re-measure under
+  [backlog 65](../backlog/0065-multi-trial-eval-reliability.md)'s
+  multi-trial runs and
+  [backlog 68](../backlog/0068-capability-regression-eval-suites.md)'s
+  harder capability cases.
 
 ### Two models together
 
@@ -1141,8 +1254,16 @@ Trade-offs and risks:
   `muse-glimmer:30b-mlx`, and `qwen3.8:27b-mlx`; confirmed all five are
   feasible with 0 false-alarm findings across 10 technical nonfiction cases
   and provisionally selected `gemma4:31b-mlx` for short-pause checks ahead
-  of [backlog 35](../backlog/0035-service-background-review.md) and
+  of backlog 35 and
   [backlog 65](../backlog/0065-multi-trial-eval-reliability.md).
+* Pause-agent prompt sweep (settled on 2026-12-03, item 35): swept combined
+  versus separate passes, worked good and false-alarm examples, finding caps
+  and restraint wording, and brief reasoning across `gemma4:31b-mlx` and
+  `muse-glimmer:30b-mlx`; confirmed `gemma4:31b-mlx` as
+  `WRITER_PAUSE_REVIEW_MODEL` with the single combined
+  `pause-combined-focused` (`f0900ff22d82`) prompt (6.8 s holdout / 8.3 s
+  tune median, 0 false alarms, 100% anchoring, 5.0 tune / 4.9 holdout judge,
+  verified end to end through `writer-server`).
 * [Backlog 63](../backlog/0063-remaining-background-agent-evals.md): measure
   the remaining ten Wave 1 background agents on local models, reusing the
   synthetic technical nonfiction controls added by item 48, and give each a

@@ -22,7 +22,7 @@ when I pause and follow them to the passages they concern.
 Backlog 62 built the `Findings` tab,
 passage underlines, the edit-versus-delete lifecycle, `Discuss in Chat` and
 `Answer in Chat` handoffs, `Pause`, and the collapsed badge against
-scripted findings. [Backlog 35](./0035-service-background-review.md)
+scripted findings. Backlog 35
 returns real findings anchored to passages, and
 backlog 34 keeps chat threads across
 sessions. [ADR 0011](../adrs/0011-background-agents-ux.md) picks the five
@@ -94,4 +94,4 @@ typing latency, which a review must never degrade.
 
 ## Prerequisites
 
-* [Review documents in the background in the service](./0035-service-background-review.md)
+None.
