@@ -23,7 +23,7 @@ if [ -n "${CARGO_TARGET_DIR:-}" ]; then
   mkdir -p "$CARGO_TARGET_DIR"
 fi
 
-if [ -f "$workspace/.git" ] && [ -d "$common_mount/worktrees" ]; then
+if [ -f "$workspace/.git" ]; then
   gitdir_line=$(sed -n 's/^gitdir:[[:space:]]*//p' "$workspace/.git" | head -n 1 | tr -d '\r')
   case "$gitdir_line" in
     ../*/.git/worktrees/*)
@@ -37,17 +37,28 @@ if [ -f "$workspace/.git" ] && [ -d "$common_mount/worktrees" ]; then
       esac
       expected_gitdir="$workspace/$gitdir_line"
       if [ ! -d "$expected_gitdir" ]; then
-        parent_dir="$workspaces_root/$parent_repo"
-        parent_git="$parent_dir/.git"
-        if [ ! -e "$parent_git" ] && [ ! -L "$parent_git" ]; then
-          if [ -w "$workspaces_root" ]; then
-            mkdir -p "$parent_dir"
-            ln -s "$common_mount" "$parent_git"
-          else
-            sudo mkdir -p "$parent_dir"
-            sudo ln -s "$common_mount" "$parent_git"
+        if [ ! -d "$common_mount/worktrees" ]; then
+          printf 'init-container: warning: worktree gitdir %s is missing and %s/worktrees was not mounted; git commands inside the container will fail\n' "$expected_gitdir" "$common_mount" >&2
+        else
+          parent_dir="$workspaces_root/$parent_repo"
+          parent_git="$parent_dir/.git"
+          if [ ! -e "$parent_git" ] && [ ! -L "$parent_git" ]; then
+            if [ -w "$workspaces_root" ]; then
+              mkdir -p "$parent_dir"
+              ln -s "$common_mount" "$parent_git"
+            else
+              sudo mkdir -p "$parent_dir"
+              sudo ln -s "$common_mount" "$parent_git"
+            fi
+          elif [ ! -d "$expected_gitdir" ]; then
+            printf 'init-container: warning: %s already exists but %s is missing; leaving existing path untouched\n' "$parent_git" "$expected_gitdir" >&2
           fi
         fi
+      fi
+      ;;
+    *)
+      if [ -n "$gitdir_line" ] && [ ! -d "$workspace/$gitdir_line" ] && [ ! -d "$gitdir_line" ]; then
+        printf 'init-container: warning: unsupported worktree gitdir in %s/.git: %s\n' "$workspace" "$gitdir_line" >&2
       fi
       ;;
   esac
@@ -57,7 +68,7 @@ fi
 # (for example root on macOS VirtioFS), which makes Git refuse commands until
 # the workspace path is marked safe.
 if command -v git >/dev/null 2>&1; then
-  if ! git config --global --get-all safe.directory 2>/dev/null | grep -Fxq -- "$workspace"; then
-    git config --global --add safe.directory "$workspace"
+  if ! git -C / config --global --get-all safe.directory 2>/dev/null | grep -Fxq -- "$workspace"; then
+    git -C / config --global --add safe.directory "$workspace"
   fi
 fi

@@ -170,8 +170,40 @@ class DevcontainerInitTest(unittest.TestCase):
 
         res = self.run_sh(sim_main / ".devcontainer/init-container.sh")
         self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stderr, "")
         self.assertFalse((sim_main / ".git").is_symlink())
         self.assertTrue((sim_main / ".git").is_dir())
+
+    def test_init_host_warns_when_linked_worktree_cannot_resolve_common_dir(self):
+        broken_wt = self.base / "writer-broken"
+        shutil.copytree(self.repo, broken_wt, ignore=shutil.ignore_patterns(".git"))
+        (broken_wt / ".git").write_text("gitdir: ../missing/.git/worktrees/broken\n", encoding="utf-8")
+
+        res = self.run_sh(broken_wt / ".devcontainer/init-host.sh")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("init-host: warning:", res.stderr)
+        git_common = broken_wt / ".local/devcontainer/git-common"
+        self.assertTrue(git_common.is_dir())
+        self.assertFalse(git_common.is_symlink())
+
+    def test_init_container_warns_when_common_mount_is_missing_for_worktree(self):
+        wt = self.base / "writer-feat-unmounted"
+        self.git(
+            ["-c", "worktree.useRelativePaths=true", "worktree", "add", "-b", "feat-unmounted", str(wt), "HEAD"],
+            cwd=self.repo,
+        )
+
+        workspaces = self.base / "workspaces-unmounted"
+        workspaces.mkdir()
+        sim_wt = workspaces / "writer-feat-unmounted"
+        shutil.copytree(wt, sim_wt)
+        empty_common = workspaces / ".writer-git-common/.git"
+        empty_common.mkdir(parents=True)
+
+        res = self.run_sh(sim_wt / ".devcontainer/init-container.sh")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("init-container: warning:", res.stderr)
+        self.assertFalse((workspaces / "writer/.git").exists())
 
 
 if __name__ == "__main__":

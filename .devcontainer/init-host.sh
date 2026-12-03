@@ -21,16 +21,23 @@ elif [ -d "$git_common_link" ]; then
 fi
 
 linked=false
-if [ -f "$root/.git" ] && command -v git >/dev/null 2>&1; then
-  raw_common=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null) || raw_common=""
-  if [ -n "$raw_common" ]; then
-    case "$raw_common" in
-      /*) candidate=$raw_common ;;
-      *) candidate="$root/$raw_common" ;;
-    esac
-    if abs_common=$(CDPATH='' cd -- "$candidate" 2>/dev/null && pwd -P) && [ -d "$abs_common" ]; then
-      ln -s "$abs_common" "$git_common_link"
-      linked=true
+if [ -f "$root/.git" ]; then
+  if ! command -v git >/dev/null 2>&1; then
+    printf 'init-host: warning: %s is a linked Git worktree, but git is not on PATH; falling back to empty placeholder\n' "$root/.git" >&2
+  else
+    raw_common=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null) || raw_common=""
+    if [ -n "$raw_common" ]; then
+      case "$raw_common" in
+        /*) candidate=$raw_common ;;
+        *) candidate="$root/$raw_common" ;;
+      esac
+      if abs_common=$(CDPATH='' cd -- "$candidate" 2>/dev/null && pwd -P) && [ -d "$abs_common" ]; then
+        ln -s "$abs_common" "$git_common_link"
+        linked=true
+      fi
+    fi
+    if [ "$linked" = false ]; then
+      printf 'init-host: warning: could not resolve common .git directory for linked worktree %s; falling back to empty placeholder\n' "$root" >&2
     fi
   fi
 fi

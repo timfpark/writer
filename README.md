@@ -182,7 +182,9 @@ main checkout or CI). Inside the container,
 that mount into the sibling relative path the worktree's `.git` file expects
 unless the client already mounted it natively (for example with
 `--mount-git-worktree-common-dir`), so `git`, `gh`, `tools/check_docs.py`,
-and `evals/` resolve Git metadata normally.
+and `evals/` resolve Git metadata normally. Do not run `git worktree prune`
+inside a worktree container, because other sibling worktree paths do not
+exist there and could be pruned as missing.
 
 To keep Linux container builds from overwriting macOS host artifacts on the
 bind mount, the container sets `CARGO_TARGET_DIR` inside the container

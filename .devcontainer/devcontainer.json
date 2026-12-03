@@ -56,8 +56,8 @@
   // node_modules directories with container-scoped volumes.
   "mounts": [
     "source=${localWorkspaceFolder}/.local/devcontainer/git-common,target=/workspaces/.writer-git-common/.git,type=bind",
-    "target=${containerWorkspaceFolder}/webapp/node_modules,type=volume",
-    "target=${containerWorkspaceFolder}/tools/node_modules,type=volume"
+    "source=writer-webapp-node-modules-${devcontainerId},target=${containerWorkspaceFolder}/webapp/node_modules,type=volume",
+    "source=writer-tools-node-modules-${devcontainerId},target=${containerWorkspaceFolder}/tools/node_modules,type=volume"
   ],
   "onCreateCommand": ["sh", "${containerWorkspaceFolder}/.devcontainer/init-container.sh"],
   // Reap zombie browser processes and give parallel Chromium workers 1 GiB of
