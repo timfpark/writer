@@ -96,7 +96,9 @@ deliver the workspace, followed by the pair-writing agent.
   merged into `origin/HEAD` (including squash and rebase merges).
 * [tools/implement-story](./tools/implement-story) drives a backlog story in a
   new sibling worktree through implementation, review, feedback assessment,
-  merging `origin/main`, and pushing the branch with GitHub Copilot CLI.
+  merging `origin/main`, and pushing the branch with GitHub Copilot CLI; pass
+  `--skip-implement` to reuse an existing branch or worktree and start at code
+  review.
 * [tools/start-server](./tools/start-server) runs the Rust `writer-server`
   backend in release mode (default `WRITER_PORT=8889`, overridable via
   `WRITER_PORT` or `--port`).
@@ -168,6 +170,30 @@ Dev Container CLI does not forward ports; use `devcontainer exec` to make
 requests inside the container instead. The container holds no credentials;
 supply any secret at run time rather than in the image, the repository, or
 build arguments.
+
+The container works in both a main repository checkout and sibling Git
+worktrees created by [tools/create-worktree](./tools/create-worktree) or
+[tools/implement-story](./tools/implement-story). Before container creation,
+[.devcontainer/init-host.sh](./.devcontainer/init-host.sh) prepares the host
+mountpoints and links a worktree's common `.git` directory into the ignored
+`.local/devcontainer/git-common` path (or creates an empty placeholder for a
+main checkout or CI). Inside the container,
+[.devcontainer/init-container.sh](./.devcontainer/init-container.sh) wires
+that mount into the sibling relative path the worktree's `.git` file expects
+unless the client already mounted it natively (for example with
+`--mount-git-worktree-common-dir`), so `git`, `gh`, `tools/check_docs.py`,
+and `evals/` resolve Git metadata normally. Do not run `git worktree prune`
+inside a worktree container, because other sibling worktree paths do not
+exist there and could be pruned as missing.
+
+To keep Linux container builds from overwriting macOS host artifacts on the
+bind mount, the container sets `CARGO_TARGET_DIR` inside the container
+filesystem (`/home/vscode/.cache/writer/cargo-target`) and mounts
+container-scoped Docker volumes over `webapp/node_modules/` and
+`tools/node_modules/`. Locally (when `CI` is unset), `tools/check` records a
+platform, architecture, and lockfile stamp in each `node_modules/.lock-stamp`
+and skips redundant `npm ci` runs when nothing changed; when `CI` is set,
+`tools/check` always runs a clean `npm ci`.
 
 #### GitHub CLI
 

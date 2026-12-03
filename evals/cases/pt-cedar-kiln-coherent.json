@@ -1,0 +1,15 @@
+{
+  "id": "pt-cedar-kiln-coherent",
+  "task": "pov-tense",
+  "split": "holdout",
+  "length": "scene",
+  "domain": "fiction",
+  "documents": [
+    "cedar-kiln"
+  ],
+  "changedParagraph": "For the next hour they worked without much talk. Satsuki lifted each vessel from the kiln shelves, tapping the rim once with a knuckle to hear the ring, and Bram logged the shelf position in the firing notebook before setting the piece on the long trestle. Two teacups from the firebox edge had slumped into their wadding and fused to the shelf; she chipped them free with a cold chisel and dropped the shards into the cullet barrel without a frown. Every wood firing claimed its share.",
+  "expectNone": [
+    "pov-tense"
+  ],
+  "note": "Unseen coherent fiction control: any pov-tense finding is a false alarm."
+}

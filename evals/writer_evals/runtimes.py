@@ -12,11 +12,15 @@ import os
 import time
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
+from .cases import request_text
+
 NS = 1_000_000_000
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+DEFAULT_SERVICE_URL = "http://127.0.0.1:8888"
 
 
 class RuntimeUnavailable(Exception):
@@ -40,6 +44,9 @@ class Generation:
     output_s: Optional[float] = None
     load_s: Optional[float] = None
     done_reason: str = ""
+    model: Optional[str] = None
+    prompt_version: Optional[str] = None
+    prompt_digest: Optional[str] = None
 
     @property
     def tokens_per_s(self) -> Optional[float]:
@@ -241,6 +248,253 @@ def collect_stream(lines, start: float, clock: Callable[[], float]) -> Generatio
         output_s=seconds("eval_duration"),
         load_s=seconds("load_duration"),
         done_reason=final.get("done_reason", ""),
+    )
+
+
+def service_url_from_env(env: Optional[Dict[str, str]] = None) -> str:
+    """Read WRITER_SERVICE_URL, defaulting to http://127.0.0.1:8888."""
+    value = (env if env is not None else os.environ).get("WRITER_SERVICE_URL", "").strip()
+    if not value:
+        return DEFAULT_SERVICE_URL
+    if "://" not in value:
+        value = "http://" + value
+    return value.rstrip("/")
+
+
+class ServiceRuntime:
+    """HTTP/SSE runtime adapter driving Writer's own /api/v1/ conversation endpoints (ADR 0013)."""
+
+    name = "service"
+
+    def __init__(self, base_url: str = DEFAULT_SERVICE_URL, timeout_s: float = 3600.0,
+                 clock: Callable[[], float] = time.monotonic):
+        self.base_url = base_url.rstrip("/")
+        self.timeout_s = timeout_s
+        self.clock = clock
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _request(self, method: str, path: str, body: Optional[dict] = None,
+                 accept: str = "application/json"):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Accept": accept}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(
+            self.base_url + path, data=data, method=method, headers=headers,
+        )
+        try:
+            return self._opener.open(req, timeout=self.timeout_s)
+        except urllib.error.HTTPError as err:
+            detail = err.read().decode("utf-8", "replace")[:300]
+            if err.code == 503:
+                raise RuntimeUnavailable(f"writer service at {self.base_url}: {detail}") from None
+            raise GenerationFailed(f"writer service {path} returned {err.code}: {detail}") from None
+        except (urllib.error.URLError, OSError) as err:
+            raise RuntimeUnavailable(
+                f"writer service is not reachable at {self.base_url}: {err}"
+            ) from None
+
+    def _json(self, method: str, path: str, body: Optional[dict] = None) -> Any:
+        with self._request(method, path, body) as resp:
+            raw = resp.read()
+            return json.loads(raw.decode("utf-8")) if raw else None
+
+    def version(self) -> str:
+        health = self._json("GET", "/api/v1/health") or {}
+        if health.get("status") != "ok":
+            raise RuntimeUnavailable(f"writer service at {self.base_url} reported unhealthy status")
+        return "v1"
+
+    def info(self, model: str) -> ModelInfo:
+        status = self._json("GET", "/api/v1/pair-writer") or {}
+        if not status.get("ready"):
+            detail = status.get("detail") or "pair writer is not ready"
+            raise RuntimeUnavailable(f"writer service at {self.base_url}: {detail}")
+        active_model = status.get("model") or ""
+        if model and model not in ("auto", "service") and active_model and active_model != model:
+            raise RuntimeUnavailable(
+                f"writer service at {self.base_url} serves model '{active_model}', not '{model}'"
+            )
+        return ModelInfo(
+            name=active_model or model,
+            runner=str(status.get("provider") or "service"),
+        )
+
+    def loaded(self) -> List[LoadedModel]:
+        return []
+
+    def unload(self, model: str) -> None:
+        return None
+
+    def unload_all(self) -> None:
+        return None
+
+    def load(self, model: str, options: Optional[dict] = None, keep_alive: str = "30m") -> float:
+        return 0.0
+
+    def chat_case(self, case: Any) -> Generation:
+        """Run one conversation case through /api/v1/threads, /turns SSE, and /audit."""
+        if not case.documents:
+            raise GenerationFailed(f"case '{case.id}' has no documents")
+        primary = case.documents[0]
+        doc_id = str(uuid.uuid4())
+        thread_id = str(uuid.uuid4())
+        turn_id = str(uuid.uuid4())
+
+        self._json("POST", "/api/v1/threads", {
+            "threadId": thread_id,
+            "documentId": doc_id,
+            "documentTitle": primary.title,
+            "title": f"Eval {case.id}",
+        })
+        try:
+            body: Dict[str, Any] = {
+                "turnId": turn_id,
+                "message": request_text(case.request),
+                "document": {
+                    "title": primary.title,
+                    "content": primary.text,
+                },
+            }
+            if case.selection:
+                body["selection"] = {"text": case.selection}
+            if len(case.documents) > 1:
+                body["contextDocuments"] = [
+                    {
+                        "documentId": str(uuid.uuid4()),
+                        "title": extra.title,
+                        "content": extra.text,
+                    }
+                    for extra in case.documents[1:]
+                ]
+
+            start = self.clock()
+            with self._request(
+                "POST", f"/api/v1/threads/{thread_id}/turns", body, accept="text/event-stream"
+            ) as resp:
+                gen = collect_sse_turn(resp, start, self.clock)
+
+            audit_resp = self._json("GET", f"/api/v1/threads/{thread_id}/audit") or {}
+            items = audit_resp.get("items") or []
+            if items:
+                audit = items[-1].get("audit") or {}
+                what_it_read = audit.get("whatItRead") or {}
+                if isinstance(what_it_read.get("model"), str) and what_it_read["model"]:
+                    gen.model = what_it_read["model"]
+                if isinstance(what_it_read.get("promptVersion"), str) and what_it_read["promptVersion"]:
+                    gen.prompt_version = what_it_read["promptVersion"]
+                if isinstance(audit.get("promptDigest"), str) and audit["promptDigest"]:
+                    gen.prompt_digest = audit["promptDigest"]
+                metrics = audit.get("metrics") or {}
+                if isinstance(metrics.get("promptTokens"), int):
+                    gen.prompt_tokens = metrics["promptTokens"]
+                if isinstance(metrics.get("outputTokens"), int):
+                    gen.output_tokens = metrics["outputTokens"]
+                if isinstance(metrics.get("promptEvalMs"), (int, float)):
+                    gen.prompt_s = metrics["promptEvalMs"] / 1000.0
+                if isinstance(metrics.get("evalMs"), (int, float)):
+                    gen.output_s = metrics["evalMs"] / 1000.0
+                if isinstance(metrics.get("loadMs"), (int, float)):
+                    gen.load_s = metrics["loadMs"] / 1000.0
+            return gen
+        finally:
+            try:
+                with self._request("DELETE", f"/api/v1/threads/{thread_id}"):
+                    pass
+            except Exception:
+                pass
+
+    def chat(self, model: str, messages: List[dict], options: Optional[dict] = None,
+             think: Any = None, fmt: Any = None, keep_alive: str = "30m") -> Generation:
+        """Fallback chat surface forwarding the last user message through a scratch thread."""
+        prompt = next(
+            (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"),
+            "",
+        )
+        doc_id = str(uuid.uuid4())
+        thread_id = str(uuid.uuid4())
+        turn_id = str(uuid.uuid4())
+        self._json("POST", "/api/v1/threads", {
+            "threadId": thread_id,
+            "documentId": doc_id,
+            "documentTitle": "Eval Draft",
+            "title": "Eval Chat",
+        })
+        try:
+            start = self.clock()
+            with self._request(
+                "POST",
+                f"/api/v1/threads/{thread_id}/turns",
+                {
+                    "turnId": turn_id,
+                    "message": prompt or "Review this text.",
+                    "document": {"title": "Eval Draft", "content": prompt or "Empty."},
+                },
+                accept="text/event-stream",
+            ) as resp:
+                return collect_sse_turn(resp, start, self.clock)
+        finally:
+            try:
+                with self._request("DELETE", f"/api/v1/threads/{thread_id}"):
+                    pass
+            except Exception:
+                pass
+
+
+def collect_sse_turn(resp, start: float, clock: Callable[[], float]) -> Generation:
+    """Fold Writer's `/api/v1/threads/{threadId}/turns` SSE stream into a Generation."""
+    text: List[str] = []
+    ttft = first = None
+    done_payload: Optional[dict] = None
+    event_name = ""
+    data_lines: List[str] = []
+
+    def dispatch(name: str, raw_data: str) -> None:
+        nonlocal ttft, first, done_payload
+        if not name and not raw_data:
+            return
+        payload = json.loads(raw_data) if raw_data else {}
+        if name == "delta":
+            chunk = payload.get("text", "") or ""
+            now = clock()
+            if chunk and first is None:
+                first = now - start
+            if chunk and ttft is None:
+                ttft = now - start
+            text.append(chunk)
+        elif name == "done":
+            done_payload = payload
+        elif name == "error":
+            detail = payload.get("detail") or payload.get("code") or "stream error"
+            raise GenerationFailed(str(detail)[:300])
+
+    for raw_line in resp:
+        line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+        if line == "":
+            dispatch(event_name, "\n".join(data_lines))
+            event_name = ""
+            data_lines = []
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("event:"):
+            event_name = line[6:].strip()
+        elif line.startswith("data:"):
+            data_lines.append(line[5:].lstrip(" "))
+    if event_name or data_lines:
+        dispatch(event_name, "\n".join(data_lines))
+
+    if done_payload is None:
+        raise GenerationFailed("SSE stream ended without a done event")
+    total = clock() - start
+    turn = done_payload.get("turn") or {}
+    final_text = "".join(text) or turn.get("assistantReply", "")
+    return Generation(
+        text=final_text,
+        ttft_s=ttft,
+        first_token_s=first,
+        total_s=total,
+        done_reason=str(turn.get("status") or "completed"),
     )
 
 

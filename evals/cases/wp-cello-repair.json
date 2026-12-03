@@ -1,0 +1,28 @@
+{
+  "id": "wp-cello-repair",
+  "task": "weak-prose",
+  "split": "holdout",
+  "length": "scene",
+  "documents": [
+    "wp-cello-repair"
+  ],
+  "changedParagraph": "As she threaded the steel setter into the narrow opening, Tessa was literally on pins and needles, her stomach tied in a million knots because she knew deep down in her heart that failure was simply not an option and one tiny slip would spell total and utter catastrophe.",
+  "expected": [
+    {
+      "id": "cliche-nerves",
+      "kind": "weak-prose",
+      "passages": [
+        "Tessa was literally on pins and needles, her stomach tied in a million knots"
+      ],
+      "note": "Dead clich\u00e9s telling nervousness."
+    },
+    {
+      "id": "stacked-adverbs",
+      "kind": "weak-prose",
+      "passages": [
+        "Very carefully and extremely cautiously, she slowly moved the really small wooden tool gently and delicately"
+      ],
+      "note": "Bloated stacked adverbs and vague filler."
+    }
+  ]
+}

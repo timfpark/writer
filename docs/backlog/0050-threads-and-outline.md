@@ -20,7 +20,10 @@ paid off so that I can shape the structure of my work without rereading it.
 
 [ADR 0011](../adrs/0011-background-agents-ux.md) defines the chapter-settled
 triggers and `Reference` tab surface (with full-width `Expand` for wide
-scene tables) for open threads and the reverse outline, and
+scene tables) for open threads and the reverse outline,
+[ADR 0014](../adrs/0014-agent-conversations.md) defines their `AgentStore`
+slices, overlays, and `PUT /api/v1/artifacts/{entryId}/thread-state`
+endpoint for `intentionallyOpen`, and
 [backlog 63](./0063-remaining-background-agent-evals.md) measures them. They are
 book-scoped living artifacts like story notes from
 [backlog 49](./0049-story-notes-continuity.md), and reuse their storage,
@@ -29,9 +32,13 @@ incremental updates, and corrections.
 ## Scope
 
 * Summarize each scene's goal and what changes in it, and maintain the
-  reverse outline across the workspace as documents change.
+  reverse outline across the workspace as documents change, persisting
+  per-chapter `reverseOutline` and `openThreads` `ArtifactSlice`s in
+  `AgentStore`.
 * Track setups and payoffs, such as an object introduced and never used, and
-  list open threads with their passages.
+  list open threads with their passages, adding
+  `PUT /api/v1/artifacts/{entryId}/thread-state` and `OpenThreadState`
+  conformance coverage so `intentionallyOpen` survives re-extraction.
 * Show the reverse outline and open threads in the Assistant pane's
   `Reference` tab (scoped to the active book subtree, with `Expand` to a
   full-width view in the center region), linked to their passages, keyboard

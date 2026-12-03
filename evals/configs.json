@@ -30,6 +30,41 @@
       "options": {
         "num_predict": 4000
       }
+    },
+    "weak-prose": {
+      "prompt": "weak-prose",
+      "think": "lowest",
+      "options": {
+        "num_predict": 4000
+      }
+    },
+    "clarity": {
+      "prompt": "clarity",
+      "think": "lowest",
+      "options": {
+        "num_predict": 4000
+      }
+    },
+    "open-questions": {
+      "prompt": "open-questions",
+      "think": "lowest",
+      "options": {
+        "num_predict": 4000
+      }
+    },
+    "pov-tense": {
+      "prompt": "pov-tense",
+      "think": "lowest",
+      "options": {
+        "num_predict": 4000
+      }
+    },
+    "repetition": {
+      "prompt": "repetition",
+      "think": "lowest",
+      "options": {
+        "num_predict": 4000
+      }
     }
   },
   "configs": [
@@ -229,6 +264,15 @@
       "hypothesis": "Finalist on Qwen 3.8 MLX: tight length and format limits cut thinking time and reply tokens nearly in half",
       "conversation": {
         "prompt": "conversation-concise"
+      }
+    },
+    {
+      "name": "service-gemma4-31b-mlx",
+      "runtime": "service",
+      "model": "gemma4:31b-mlx",
+      "hypothesis": "End-to-end conversation evaluation through writer-server's persisted threads, turns, snapshots, and audit API on ADR 0010's chosen model",
+      "conversation": {
+        "prompt": "conversation-grounded"
       }
     },
     {

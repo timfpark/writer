@@ -26,13 +26,13 @@ workspace API, behind a verified OpenAPI contract. Coding agents start with
 
 The folder is a Cargo workspace whose members live under [crates/](./crates/):
 
-| Crate                                      | Kind       | Responsibility                                                                                                                              |
-|--------------------------------------------|------------|---------------------------------------------------------------------------------------------------------------------------------------------|
-| [writer-server](./crates/writer-server/)   | Executable | Reads configuration, binds the loopback listener, serves the router, and stops gracefully                                                   |
-| [writer-api](./crates/writer-api/)         | Library    | Routes, handlers, transport types, problem details errors, SSE streams, and OpenAPI document                                                |
-| [writer-agent](./crates/writer-agent/)     | Library    | Pair-writer provider interface, 19,000-word reading assembly, prompt templates in [prompts/](./prompts/), and Ollama and scripted providers |
-| [writer-storage](./crates/writer-storage/) | Library    | The storage interface, its conformance suite, and the filesystem backend                                                                    |
-| [writer-domain](./crates/writer-domain/)   | Library    | Workspace types and rules: identifiers, titles, content, limits, and tree checks                                                            |
+| Crate                                      | Kind       | Responsibility                                                                                                                                                     |
+|--------------------------------------------|------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| [writer-server](./crates/writer-server/)   | Executable | Reads configuration, binds the loopback listener, serves the router, and stops gracefully                                                                          |
+| [writer-api](./crates/writer-api/)         | Library    | Routes, handlers, transport types, problem details errors, SSE streams, and OpenAPI document                                                                       |
+| [writer-agent](./crates/writer-agent/)     | Library    | `ModelProvider`, `AgentCoordinator`, 19,000-word reading assembly with 2,000-word reserve, 500-word revival diff, `PromptRegistry`, and Ollama/scripted providers  |
+| [writer-storage](./crates/writer-storage/) | Library    | `WorkspaceStore`, `AgentStore`, their conformance suites, and the filesystem backend (`workspace/` and `.writer/agent/`)                                           |
+| [writer-domain](./crates/writer-domain/)   | Library    | Workspace and conversation domain types, opaque cursors, limits, and tree checks                                                                                   |
 
 [openapi.json](./openapi.json) is the API contract of record. It is generated
 from `writer-api`, so never edit it by hand.
@@ -88,6 +88,7 @@ The service reads settings from its process environment and does not load
 | `WRITER_PAIR_WRITER`                      | `ollama`                         | Pair-writer provider: `ollama`, `scripted` (deterministic replies), or `none` (disabled).                                  |
 | `OLLAMA_HOST`                             | `http://127.0.0.1:11434`         | Local Ollama server URL when using `ollama`. Use `http://host.docker.internal:11434` from the dev container.               |
 | `WRITER_CONVERSATION_MODEL`               | `gemma4:31b-mlx`                 | Conversation model requested from Ollama, defaulting to [ADR 0010](../docs/adrs/0010-pair-writing-models.md)'s choice.     |
+| `WRITER_PROMPTS_DIR`                      | Unset (embedded)                 | Optional directory overriding compile-time embedded prompts in [prompts/](./prompts/); validated eagerly on startup.       |
 | `WRITER_SCRIPTED_MODE`                    | `ready`                          | Scripted provider mode: `ready`, `missing-model` (reports not ready and returns 503), or `fail-mid-stream`.                |
 | `WRITER_SCRIPTED_FIRST_TOKEN_MS`          | `2000`                           | Base delay in milliseconds before the first token on a first read.                                                         |
 | `WRITER_SCRIPTED_MS_PER_1000_WORDS`       | `3000`                           | Additional first-read delay in milliseconds per further 1,000 words beyond the first 1,000.                                |
@@ -156,18 +157,22 @@ missing.
    button in the Chat tab):
 
    ```bash
+   thread_id="b7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a"
+   curl -sS -X POST http://127.0.0.1:8888/api/v1/threads \
+     -H 'Content-Type: application/json' \
+     -d "{\"threadId\":\"$thread_id\",\"documentId\":\"c7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a\",\"documentTitle\":\"Harbor Scene\"}"
    passage='The keeper climbed the stairs twice before lighting the lamp. Cold rain rattled against the window pane while the harbor bells counted nine.'
    for prompt in \
      "Give me some ideas about how I can improve this text" \
      "How can I further develop this text?" \
      "What other ideas should I explore?"; do
      echo "=== $prompt ==="
-     curl -sS -N -X POST http://127.0.0.1:8888/api/v1/pair-writer/replies \
+     curl -sS -N -X POST "http://127.0.0.1:8888/api/v1/threads/$thread_id/turns" \
        -H 'Content-Type: application/json' \
-       -d "$(python3 -c 'import json, sys; print(json.dumps({
+       -d "$(python3 -c 'import json, sys, uuid; print(json.dumps({
+         "turnId": str(uuid.uuid4()),
          "message": sys.argv[1],
          "document": {
-           "documentId": "c7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a",
            "title": "Harbor Scene",
            "content": sys.argv[2]
          }
@@ -176,11 +181,12 @@ missing.
    done
    ```
 
-   Each response streams `delta` events containing advice-only notes quoting
-   the synthetic passage verbatim, followed by a `done` event carrying
-   `"model":"gemma4:31b-mlx"`,
-   `"promptVersion":"conversation-grounded@c0a3c0b9f874"`, the sources read,
-   and Ollama's timing and token `metrics`.
+   Each response streams `started` and `delta` events containing advice-only
+   notes quoting the synthetic passage verbatim, followed by a `done` event
+   carrying the persisted turn with `"model":"gemma4:31b-mlx"`,
+   `"promptVersion":"conversation-grounded@c0a3c0b9f874"`, and the sources
+   read; timing and token `metrics` are recorded in
+   `GET /api/v1/threads/{threadId}/audit`.
 
 ### Run with the scripted pair writer
 
@@ -204,6 +210,28 @@ a second on a follow-up, and 30 tokens a second). To exercise the setup notice
 or mid-stream failure states, set `WRITER_SCRIPTED_MODE=missing-model` or
 `WRITER_SCRIPTED_MODE=fail-mid-stream`.
 
+### Persisted conversation and snapshot resources
+
+Conversations, what each turn read, immutable content-addressed SHA-256 text
+snapshots, and execution audit records persist under `.writer/agent/` through
+[ADR 0014](../docs/adrs/0014-agent-conversations.md)'s endpoints:
+
+* `GET /api/v1/threads` (opaque keyset cursor pagination with `documentId`,
+  `cursor`, and `limit`) and `POST /api/v1/threads` (idempotent by `threadId`
+  and `findingId`)
+* `GET /api/v1/threads/{threadId}`, `PUT /api/v1/threads/{threadId}/read`,
+  `GET /api/v1/threads/{threadId}/audit`,
+  `GET /api/v1/threads/{threadId}/export` (`format=markdown|json`,
+  `includeSnapshots=true`), and `DELETE /api/v1/threads/{threadId}` (with
+  reference-counted snapshot garbage collection)
+* `GET /api/v1/threads/{threadId}/turns` (cursor-paginated),
+  `POST /api/v1/threads/{threadId}/turns` (SSE `started` -> `delta` ->
+  `done`/`error`, continuing to completion with `unread = true` if the client
+  disconnects), and `DELETE /api/v1/threads/{threadId}/stream` (explicit
+  `Stop` persisting partial text as `status: "stopped"`)
+* `GET /api/v1/snapshots/{snapshotId}` (verbatim text, surviving edits,
+  renames, moves, and document deletion)
+
 ## Data
 
 The service keeps your workspace in `workspace/` inside its data folder, as
@@ -212,10 +240,18 @@ backup tool can read:
 
 ```text
 <data>/workspace/
-  .writer/            Writer's own files; leave them in place
-    workspace.json    identifiers, exact titles, order, and names on disk
-  The lighthouse/     a folder
-    Chapter one.md    a document, holding exactly its Markdown
+  .writer/                      Writer's own files; leave them in place
+    workspace.json              identifiers, exact titles, order, and names on disk
+    agent/                      persisted conversations, snapshots, and audit records
+      format.json               agent storage format version
+      snapshots/
+        <2-hex>/<64-hex>.md     immutable content-addressed SHA-256 text snapshots
+        refs.json               rebuildable snapshot reference index
+      threads/
+        index.json              rebuildable thread summaries for cursor listing
+        <threadId>.json         thread metadata, turns, and audit records
+  The lighthouse/               a folder
+    Chapter one.md              a document, holding exactly its Markdown
   Notes.md
 ```
 

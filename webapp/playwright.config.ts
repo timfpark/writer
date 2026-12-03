@@ -1,11 +1,25 @@
 import { defineConfig, devices } from "@playwright/test";
-import { inCI } from "./e2e/environment.js";
+import { inCI, workers } from "./e2e/environment.js";
 import { servicePort, webappPort } from "./e2e/ports";
 
 const baseURL = `http://127.0.0.1:${webappPort}`;
 
 // Tests that measure ADR 0008's responsiveness targets.
 const timed = /responsiveness\.spec\.ts$/;
+// Tests that drive persisted chat threads / single-stream AgentCoordinator or
+// assert the workspace-wide Assistant toggle signal, so only one assistant or
+// findings test runs at a time while shell and writing specs run alongside
+// them on the remaining workers.
+const assistantTests = /assistant\.spec\.ts$/;
+const findingsTests = /findings\.spec\.ts$/;
+// Tests that drag and delete live tree rows; they run together after the
+// per-test-cleanup specs finish so no sibling worker removes a row mid-drag
+// or mid-focus, followed by a single workspace cleanup before persistence.
+const navigatorTests = /navigator\.spec\.ts$/;
+const workspaceCleanup = /cleanup\.setup\.ts$/;
+// Tests that restart the shared writer-server process in place, so they run
+// alone after the browser projects finish.
+const restart = /assistant-restart\.spec\.ts$/;
 
 // ADR 0007's iPad range runs from 744 px wide in portrait, where both panes
 // open over the writing region, to landscape, where the navigator docks.
@@ -14,12 +28,20 @@ const iPadPortrait = {
   viewport: { width: 744, height: 1133 },
 };
 
+const browserDevices = [
+  { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+  { name: "webkit", use: { ...devices["Desktop Safari"] } },
+  { name: "ipad-portrait", use: iPadPortrait },
+  { name: "ipad-landscape", use: { ...devices["iPad Pro 11 landscape"] } },
+] as const;
+
 export default defineConfig({
   testDir: "e2e",
   outputDir: "test-results",
   // Shared CI runners vary in speed from run to run, and the longest iPad
   // tests already take most of Playwright's 30 s default there.
   timeout: inCI ? 60_000 : 30_000,
+  workers,
   forbidOnly: true,
   fullyParallel: true,
   retries: 0,
@@ -32,12 +54,102 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   projects: [
-    ...[
-      { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-      { name: "webkit", use: { ...devices["Desktop Safari"] } },
-      { name: "ipad-portrait", use: iPadPortrait },
-      { name: "ipad-landscape", use: { ...devices["iPad Pro 11 landscape"] } },
-    ].map((project) => ({ ...project, testIgnore: timed })),
+    // Listed first so one worker immediately drives the serial assistant and
+    // findings chain while the remaining workers run the parallel workspace
+    // specs alongside it.
+    {
+      name: "assistant-chromium",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: assistantTests,
+      fullyParallel: false,
+    },
+    {
+      name: "findings-chromium",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: findingsTests,
+      fullyParallel: false,
+      dependencies: ["assistant-chromium"],
+    },
+    {
+      name: "assistant-webkit",
+      use: { ...devices["Desktop Safari"] },
+      testMatch: assistantTests,
+      fullyParallel: false,
+      dependencies: ["findings-chromium"],
+    },
+    {
+      name: "findings-webkit",
+      use: { ...devices["Desktop Safari"] },
+      testMatch: findingsTests,
+      fullyParallel: false,
+      dependencies: ["assistant-webkit"],
+    },
+    {
+      name: "assistant-ipad-portrait",
+      use: iPadPortrait,
+      testMatch: assistantTests,
+      fullyParallel: false,
+      dependencies: ["findings-webkit"],
+    },
+    {
+      name: "findings-ipad-portrait",
+      use: iPadPortrait,
+      testMatch: findingsTests,
+      fullyParallel: false,
+      dependencies: ["assistant-ipad-portrait"],
+    },
+    {
+      name: "assistant-ipad-landscape",
+      use: { ...devices["iPad Pro 11 landscape"] },
+      testMatch: assistantTests,
+      fullyParallel: false,
+      dependencies: ["findings-ipad-portrait"],
+    },
+    {
+      name: "findings-ipad-landscape",
+      use: { ...devices["iPad Pro 11 landscape"] },
+      testMatch: findingsTests,
+      fullyParallel: false,
+      dependencies: ["assistant-ipad-landscape"],
+    },
+    ...browserDevices.map((project) => ({
+      ...project,
+      testIgnore: [
+        timed,
+        assistantTests,
+        findingsTests,
+        navigatorTests,
+        workspaceCleanup,
+        restart,
+      ],
+    })),
+    ...browserDevices.map((project) => ({
+      name: `navigator-${project.name}`,
+      use: project.use,
+      testMatch: navigatorTests,
+      dependencies: [
+        "chromium",
+        "webkit",
+        "ipad-portrait",
+        "ipad-landscape",
+        "findings-ipad-landscape",
+      ],
+    })),
+    {
+      name: "cleanup",
+      testMatch: workspaceCleanup,
+      dependencies: browserDevices.map(
+        (project) => `navigator-${project.name}`,
+      ),
+    },
+    // Restarts the shared service process to verify durable disk persistence.
+    {
+      name: "persistence",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: restart,
+      fullyParallel: false,
+      dependencies: ["cleanup"],
+    },
     // Timing targets hold only on an otherwise idle machine, so these tests
     // run alone, after every other project has finished.
     {
@@ -45,7 +157,7 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"] },
       testMatch: timed,
       fullyParallel: false,
-      dependencies: ["chromium", "webkit", "ipad-portrait", "ipad-landscape"],
+      dependencies: ["persistence"],
     },
   ],
   webServer: [

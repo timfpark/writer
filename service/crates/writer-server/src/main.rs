@@ -12,8 +12,9 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use writer_agent::{
-    ChatProvider, DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, OllamaConfig, OllamaProvider,
-    ScriptedConfig, ScriptedMode, ScriptedProvider, UnconfiguredProvider, normalize_ollama_host,
+    AgentCoordinator, DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, ModelProvider, OllamaConfig,
+    OllamaProvider, PromptRegistry, ScriptedConfig, ScriptedMode, ScriptedProvider,
+    UnconfiguredProvider, normalize_ollama_host,
 };
 use writer_storage::FilesystemStore;
 
@@ -28,6 +29,8 @@ const PAIR_WRITER_VAR: &str = "WRITER_PAIR_WRITER";
 const OLLAMA_HOST_VAR: &str = "OLLAMA_HOST";
 /// Conversation model name for the Ollama provider.
 const CONVERSATION_MODEL_VAR: &str = "WRITER_CONVERSATION_MODEL";
+/// Optional directory overriding embedded product prompts at startup (ADR 0013).
+const PROMPTS_DIR_VAR: &str = "WRITER_PROMPTS_DIR";
 /// Configures the scripted provider's behavior (`ready`, `missing-model`, or `fail-mid-stream`).
 const SCRIPTED_MODE_VAR: &str = "WRITER_SCRIPTED_MODE";
 const SCRIPTED_FIRST_TOKEN_MS_VAR: &str = "WRITER_SCRIPTED_FIRST_TOKEN_MS";
@@ -153,17 +156,29 @@ fn conversation_model_from_env() -> Result<String, String> {
     }
 }
 
-fn agent_from_env() -> Result<(Arc<dyn ChatProvider>, String), String> {
+fn prompts_from_env() -> Result<PromptRegistry, String> {
+    match std::env::var(PROMPTS_DIR_VAR) {
+        Err(std::env::VarError::NotPresent) => Ok(PromptRegistry::embedded()),
+        Ok(value) if value.trim().is_empty() => Ok(PromptRegistry::embedded()),
+        Ok(value) => PromptRegistry::from_dir(Path::new(value.trim())),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(format!("{PROMPTS_DIR_VAR} must be a valid Unicode path"))
+        }
+    }
+}
+
+fn agent_from_env() -> Result<(Arc<AgentCoordinator>, String), String> {
+    let prompts = prompts_from_env()?;
     let invalid = || format!("{PAIR_WRITER_VAR} must be 'ollama', 'scripted', 'none', or unset");
-    let provider = match std::env::var(PAIR_WRITER_VAR) {
+    let provider_kind = match std::env::var(PAIR_WRITER_VAR) {
         Err(std::env::VarError::NotPresent) => "ollama".to_owned(),
         Ok(value) if value.is_empty() => "ollama".to_owned(),
         Ok(value) => value,
         Err(std::env::VarError::NotUnicode(_)) => return Err(invalid()),
     };
 
-    match provider.as_str() {
-        "none" => Ok((Arc::new(UnconfiguredProvider), "none".to_owned())),
+    let (provider, label): (Arc<dyn ModelProvider>, String) = match provider_kind.as_str() {
+        "none" => (Arc::new(UnconfiguredProvider), "none".to_owned()),
         "ollama" => {
             let host = ollama_host_from_env()?;
             let model = conversation_model_from_env()?;
@@ -173,10 +188,10 @@ fn agent_from_env() -> Result<(Arc<dyn ChatProvider>, String), String> {
                 ..OllamaConfig::default()
             };
             let provider = OllamaProvider::new(config)?;
-            Ok((
+            (
                 Arc::new(provider),
                 format!("ollama ({host}, model {model})"),
-            ))
+            )
         }
         "scripted" => {
             let defaults = ScriptedConfig::default();
@@ -205,13 +220,15 @@ fn agent_from_env() -> Result<(Arc<dyn ChatProvider>, String), String> {
                 model: defaults.model,
             };
 
-            Ok((
+            (
                 Arc::new(ScriptedProvider::new(config)),
                 "scripted".to_owned(),
-            ))
+            )
         }
-        _ => Err(invalid()),
-    }
+        _ => return Err(invalid()),
+    };
+
+    Ok((Arc::new(AgentCoordinator::new(provider, prompts)), label))
 }
 
 #[tokio::main]
@@ -266,7 +283,8 @@ async fn main() -> ExitCode {
     tracing::info!("listening on http://{address}");
 
     let (signalled_tx, signalled_rx) = oneshot::channel();
-    let router = writer_api::router_with_agent(Arc::new(store.clone()), agent);
+    let shared_store = Arc::new(store.clone());
+    let router = writer_api::router_with_agent(shared_store.clone(), shared_store, agent);
     let server = axum::serve(listener, router).with_graceful_shutdown(async move {
         shutdown.await;
         tracing::info!("shutting down");

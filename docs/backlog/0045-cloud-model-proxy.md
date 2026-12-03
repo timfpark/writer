@@ -19,15 +19,15 @@ local ones without the harness holding credentials.
 
 ## Context
 
-[ADR 0013](../adrs/0013-cloud-model-proxy.md), the cloud model proxy ADR,
+[ADR 0016](../adrs/0016-cloud-model-proxy.md), the cloud model proxy ADR,
 chooses LiteLLM Proxy on host loopback, its keyless Entra ID authentication
 to Foundry, its client-facing API, its planned `proxy/` subsystem, and how
 it records cost and enforces spending caps. The `evals/` harness from
 [ADR 0010](../adrs/0010-pair-writing-models.md) reaches models through runtime
 adapters, starting with Ollama.
-[Backlog 48](./0048-background-agent-evals.md) and
-[backlog 63](./0063-remaining-background-agent-evals.md) use a frontier model this
-story deploys as a ceiling for local results, and
+[Backlog 63](./0063-remaining-background-agent-evals.md) uses a frontier
+model this story deploys as a ceiling for local results (which item 48 ran
+without while this proxy was not yet built), and
 [backlog 43](./0043-cloud-model-evals.md) later measures the cloud models
 for price and quality.
 
@@ -35,7 +35,7 @@ for price and quality.
 
 * Create the `proxy/` top-level developer subsystem following
   [ADR 0001](../adrs/0001-monorepo-structure.md#adding-a-subsystem)'s
-  checklist and [ADR 0013](../adrs/0013-cloud-model-proxy.md):
+  checklist and [ADR 0016](../adrs/0016-cloud-model-proxy.md):
   `proxy/README.md`, `proxy/AGENTS.md`, `proxy/pyproject.toml`
   (`requires-python = ">=3.14,<3.15"`), `proxy/.python-version`,
   `proxy/uv.lock` pinned via the Microsoft PyPI proxy with a 7-day
@@ -60,7 +60,7 @@ for price and quality.
   `/mcp-rest/test/tools/list` are unreachable or rejected, and that
   client-aborted streams still write a ledger entry with cost.
 * Write the Bicep templates and non-interactive Azure CLI wrapper under
-  `proxy/infra/` as ADR 0013 specifies, create the Foundry resource with
+  `proxy/infra/` as ADR 0016 specifies, create the Foundry resource with
   `disableLocalAuth: true`, and deploy a first set of models: at least two
   inexpensive models and two frontier models, from at least two model
   providers in the Foundry catalog. Give reasons for each, and record each
@@ -71,7 +71,7 @@ for price and quality.
   two-provider requirement with verified OpenAI and DeepSeek deployments.
 * Map each deployment to an alias in `proxy/config.yaml` with explicit
   per-token pricing, and set per-run and per-period spending caps.
-* Add a proxy adapter to the `evals/` harness for ADR 0013's client-facing
+* Add a proxy adapter to the `evals/` harness for ADR 0016's client-facing
   API (sending `X-Writer-Run-Id` and `WRITER_PROXY_API_KEY` to
   `WRITER_PROXY_URL`), with streaming, time to the first token, and token
   counts, and record the proxy's reported price in each result summary. Add

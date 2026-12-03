@@ -1,0 +1,28 @@
+{
+  "id": "cl-dock-auction",
+  "task": "clarity",
+  "split": "holdout",
+  "length": "scene",
+  "documents": [
+    "cl-dock-auction"
+  ],
+  "changedParagraph": "Nora grabbed Freya's sleeve as she reached for her paddle, whispering that she had already promised her boss she would let her buy it first because she had paid for her last consignment out of her own pocket.",
+  "expected": [
+    {
+      "id": "ambiguous-sister-pronouns",
+      "kind": "clarity",
+      "passages": [
+        "Nora grabbed Freya's sleeve as she reached for her paddle, whispering that she had already promised her boss"
+      ],
+      "note": "Ambiguous she/her pronouns between Nora and Freya."
+    },
+    {
+      "id": "muddled-gangplank-blocking",
+      "kind": "clarity",
+      "passages": [
+        "Stepping backward up the narrow gangplank into the loading bay while facing the podium from behind the stacked engine crates on the upper balcony, Freya slid her bidding card across the clerk's desk that sat beneath the waterline below the open hull beside Nora's left elbow."
+      ],
+      "note": "Contradictory spatial blocking across gangplank, upper balcony, and beneath the waterline."
+    }
+  ]
+}

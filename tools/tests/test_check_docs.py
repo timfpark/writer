@@ -130,6 +130,12 @@ class CheckDocsTest(unittest.TestCase):
         self.write("a.md", FRONTMATTER + "# Title again\n")
         self.assertEqual(self.problems(), ["a.md:5: H1 heading duplicates the frontmatter title; start at H2"])
 
+    def test_fallback_walk_skips_ignored_directories(self):
+        self.write("README.md", FRONTMATTER + "## Start\n")
+        for skipped in ("coverage", ".idea", "__pycache__", "node_modules", "test-results"):
+            self.write(f"{skipped}/ignored.md", "# No frontmatter\n")
+        self.assertEqual(self.problems(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

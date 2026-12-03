@@ -2,7 +2,7 @@
 title: Recap the last session when Writer opens
 description: Show prepared recaps across all root folders at the workspace root, for any directory tree at any depth, and for each file when returning from an earlier session.
 author: Tim Park
-ms.date: 2026-11-27
+ms.date: 2026-11-30
 ms.topic: reference
 subsystems:
   - service
@@ -34,20 +34,34 @@ landed, and otherwise the recap uses what the service already knows, such as
 which documents were saved, together with the reverse outline and open
 threads from [backlog 50](./0050-threads-and-outline.md) when present. The
 pair writer from backlog 61 provides the
-agent the recap uses, and background review from
+agent the recap uses, background review from
 [backlog 35](./0035-service-background-review.md) provides the background
-work that prepares it. Turning the recap off for part or all of the
+work that prepares it, and
+[ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) specifies
+bottom-up recursive rollups during extended idle or clean shutdown (within
+`writer-server`'s shutdown drain budget, or deferred to the next idle window
+without delaying exit) pushed over `GET /api/v1/pair-writer/events` and
+backed by REST `GET`. Turning the recap off for part or all of the
 workspace comes with [backlog 54](./0054-agent-settings-tree.md).
 
 ## Scope
 
-* Record lightweight session-change metadata per file, directory tree at any
-  depth, and workspace, as ADR 0011 and the conversations ADR decide, without
-  storing more text than the workspace already holds.
-* Prepare file recaps in the background on idle, rolling up activity through
-  every ancestor directory to the workspace root without duplicate entries.
-  Reuse reverse outline and open threads when available; opening Writer
-  or navigating the tree never waits on a model call.
+* Record lightweight zero-prose `SessionChangeRecord` metadata and bottom-up
+  `PreparedRecap` records per file, directory tree at any depth, and
+  workspace in `AgentStore` as ADR 0011 and
+  [ADR 0014](../adrs/0014-agent-conversations.md) decide, exposed via
+  `GET /api/v1/workspace/recap`, `GET /api/v1/folders/{folderId}/recap`,
+  `GET /api/v1/documents/{documentId}/recap`, and
+  `PUT /api/v1/documents/{documentId}/recap-dismissal`, without storing more
+  text than the workspace already holds.
+* Prepare file recaps in the background on idle or clean shutdown (within
+  `writer-server`'s shutdown drain budget, without delaying exit), rolling up
+  activity bottom-up through every ancestor directory to the workspace root
+  without duplicate entries, and publish updates over
+  `GET /api/v1/pair-writer/events` backed by REST `GET`. Reuse reverse
+  outline and open threads when available (without requiring fiction
+  artifacts on technical documents); opening Writer or navigating the tree
+  never waits on a model call.
 * Show the workspace recap grouped across all root folders, including
   descendant activity and any files directly under the root. Show any
   selected directory's whole tree, including its direct files and nested

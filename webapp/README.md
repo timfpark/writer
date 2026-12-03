@@ -21,8 +21,8 @@ left, the writing region in the center, and an assistant on the right. Both
 side panes collapse, so the writing region can take the whole width. The
 navigator shows the workspace's folders and documents as a tree, the writing
 region edits the open document as formatted text that saves itself, and the
-assistant holds ADR 0012's in-memory `Chat` threads answered through the
-service's provisional pair-writer endpoints.
+assistant holds ADR 0011's `Findings` tab and ADR 0012 and ADR 0014's persisted
+`Chat` threads with `What it read` snapshots and on-demand thread export.
 Coding agents start with [AGENTS.md](./AGENTS.md); the architecture is
 recorded in [ADR 0003](../docs/adrs/0003-webapp-architecture.md), the API
 conventions in [ADR 0004](../docs/adrs/0004-api-conventions.md), the
@@ -163,12 +163,15 @@ writing region. While the assistant is collapsed, its header toggle shows the
 active findings count badge and pulses its single dot while a review runs or a
 reply streams, staying lit while a finished reply is unread.
 
-In the `Chat` tab, threads belong to the document open when they started, stay
-in browser memory (a reload clears them), and reopen when you return to their
-document. From a thread, the `Chats` back button steps up to a full-pane
-`Chats` list ordered by last activity under `This document` and `All chats`,
-with `New chat` at the top and inline-confirmed deletion in both the thread
-header and the list.
+In the `Chat` tab, threads belong to the document open when they started,
+persist in the service across reloads and restarts, and reopen when you return
+to their document. From a thread, the `Chats` back button steps up to a
+cursor-paginated full-pane `Chats` list ordered by last activity under `This
+document` and `All chats`, with `New chat` at the top, on-demand thread
+`Export` (Markdown or JSON with snapshots) in the thread header, and
+inline-confirmed permanent deletion in both the thread header and the list.
+Deleting a document keeps its threads marked under `All chats` with `View text
+then` until you delete them.
 Above the message box, the composer shows what the next turn reads (the open
 document whole up to 19,000 words, or around the selection or cursor past
 that), a selection chip mirroring the editor's selection (kept highlighted
@@ -327,16 +330,16 @@ WRITER_SERVICE_PORT=8889 npm run dev
 The `webapp` phase of [tools/check](../tools/check), run from the repository
 root after the `service` phase, runs these commands in this folder:
 
-| Command                | Checks                                                                            |
-|------------------------|-----------------------------------------------------------------------------------|
-| `npm ci`               | Installs exactly the locked dependencies                                          |
-| `npm run api:check`    | The generated client matches `service/openapi.json`                               |
-| `npm run format:check` | Prettier formatting, except Markdown and generated files                          |
-| `npm run lint`         | Oxlint with type-aware rules and warnings denied                                  |
-| `npm run typecheck`    | Regenerates CSS Module declarations, then runs `tsc` over everything              |
-| `npm run test`         | Vitest component and token contrast tests in jsdom, with no network access        |
-| `npm run build`        | A production build in `dist/`, with the fonts and their licenses                  |
-| `npm run budget`       | The built editor chunk and an open document's JavaScript within ADR 0008's budget |
+| Command                | Checks                                                                                       |
+|------------------------|----------------------------------------------------------------------------------------------|
+| `npm ci`               | Installs locked dependencies when `CI` is set or the platform and lockfile stamp changed     |
+| `npm run api:check`    | The generated client matches `service/openapi.json`                                          |
+| `npm run format:check` | Prettier formatting, except Markdown and generated files                                     |
+| `npm run lint`         | Oxlint with type-aware rules and warnings denied                                             |
+| `npm run typecheck`    | Regenerates CSS Module declarations, then runs `tsc` over everything                         |
+| `npm run test`         | Vitest component and token contrast tests in jsdom, with no network access                   |
+| `npm run build`        | A production build in `dist/`, with the fonts and their licenses                             |
+| `npm run budget`       | The built editor chunk and an open document's JavaScript within ADR 0008's budget            |
 
 After the service's contract changes, regenerate the client from this folder
 and commit it with the contract:

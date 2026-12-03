@@ -1,0 +1,31 @@
+{
+  "id": "rp-bookbindery",
+  "task": "repetition",
+  "split": "holdout",
+  "length": "scene",
+  "documents": [
+    "rp-bookbindery"
+  ],
+  "changedParagraph": "Miriam waxed the pale linen thread against a cake of beeswax under the pale afternoon light falling through the dormer. Along the pale paper edges of the first signature, her pale knuckles moved briskly as she pulled each loop snug against the cord.",
+  "expected": [
+    {
+      "id": "echo-pale",
+      "kind": "repetition",
+      "passages": [
+        "Miriam waxed the pale linen thread against a cake of beeswax under the pale afternoon light",
+        "Along the pale paper edges of the first signature, her pale knuckles moved briskly"
+      ],
+      "note": "Close echo of 'pale' four times in two sentences."
+    },
+    {
+      "id": "spectacles-tic",
+      "kind": "repetition",
+      "passages": [
+        "Miriam adjusted her brass spectacles and inspected the kettle-stitch notches",
+        "Miriam adjusted her brass spectacles and set her bone folder flat",
+        "She adjusted her brass spectacles once more while counting the eight damp sheets"
+      ],
+      "note": "Repeated gesture 'adjusted her brass spectacles' three times in close beats."
+    }
+  ]
+}

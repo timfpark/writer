@@ -52,7 +52,7 @@ synthetic cases and writes a summary of each run. People start with
   subsystem boundaries, artifact locations, and `tools/check`
 * [ADR 0010](../docs/adrs/0010-pair-writing-models.md): the local models
   Writer runs, how they were measured, and how the service reaches Ollama
-* [ADR 0013](../docs/adrs/0013-cloud-model-proxy.md): the host-loopback
+* [ADR 0016](../docs/adrs/0016-cloud-model-proxy.md): the host-loopback
   LiteLLM proxy for Azure AI Foundry, keyless Entra ID auth, spending caps,
   and keeping local Ollama direct
 
@@ -63,9 +63,9 @@ Run from `evals/`:
 ```bash
 python3 -m unittest discover --start-directory tests --top-level-directory .
 python3 -m writer_evals list
-python3 -m writer_evals run <config>... [--case <id>] [--task review] [--split tune]
+python3 -m writer_evals run <config>... [--case <id>] [--task review|pause-agents|<agent>] [--split tune]
 python3 -m writer_evals continuity <config>... [--case <id>] [--split tune]
-python3 -m writer_evals report
+python3 -m writer_evals report [--task <task>] [--split tune|holdout]
 ```
 
 From the repository root, `tools/check` runs the unit tests in its `evals`

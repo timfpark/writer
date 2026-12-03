@@ -1,5 +1,5 @@
 ---
-title: "ADR 0013: Local proxy for cloud models in Azure AI Foundry"
+title: "ADR 0016: Local proxy for cloud models in Azure AI Foundry"
 description: Chooses LiteLLM Proxy running on host loopback with keyless Microsoft Entra ID authentication, a local JSONL spend ledger with per-run and per-period caps, no-prose logging, Bicep and Azure CLI provisioning, and a planned proxy/ developer subsystem while keeping Ollama direct
 author: Tim Park
 ms.date: 2026-11-29
@@ -95,9 +95,9 @@ cloud fallback for writers waits on
 [ADR 0010](./0010-pair-writing-models.md) runs Writer's pair writer on local
 models served by Ollama at `OLLAMA_HOST`. Several planned stories now need
 cloud models hosted in Azure AI Foundry:
-[backlog 48](../backlog/0048-background-agent-evals.md) and
-[backlog 63](../backlog/0063-remaining-background-agent-evals.md) use a
-frontier cloud model as a ceiling for local background agents,
+[backlog 63](../backlog/0063-remaining-background-agent-evals.md) uses a
+frontier cloud model as a ceiling for local background agents (which item 48
+ran without while this proxy was not yet built),
 [backlog 43](../backlog/0043-cloud-model-evals.md) measures inexpensive and
 frontier cloud models beside local ones for quality, latency, and price, and
 [backlog 40](../backlog/0040-cloud-model-fallback-adr.md) may later let

@@ -18,26 +18,29 @@ understand where my effort went.
 
 ## Context
 
-The [change control ADR](./0027-change-control-adr.md) defines the progress
-measures, how Markdown markup is counted, and whether measures are stored per
-commit or computed from diffs. Because history follows items by identifier,
-measures stay attached to a document across rename and move.
-[Backlog 29](./0029-service-history.md) provides the commits the measures
-come from, and [backlog 30](./0030-history-view.md) the history view that
-links to them. [ADR 0004](../adrs/0004-api-conventions.md) keeps manuscript
-text out of logs and error details, which applies to the diffs behind every
-measure.
+[ADR 0015](../adrs/0015-change-control.md#progress-measures) defines the
+progress measures, stripped-Markdown UAX #29 word and character counting, and
+sparse versioned per-commit derived stats. Because history follows items by
+identifier, measures stay attached to a document across rename and move.
+[Backlog 29](./0029-service-history.md) computes and stores those sparse
+per-commit stats when commits are recorded, and
+[backlog 30](./0030-history-view.md) adds the history view that links to
+progress. [ADR 0004](../adrs/0004-api-conventions.md) keeps manuscript text
+out of logs and error details, which applies to progress queries and
+recomputation.
 
 ## Scope
 
-* Compute the ADR's measures between consecutive commits for every document
-  and folder, and add an endpoint that returns them over a range of commits
-  or days.
+* Add `GET /api/v1/progress` (`getProgress`) over backlog 29's stored sparse
+  per-commit stats, supporting `from`/`to` (`YYYY-MM-DD` local dates or UTC
+  RFC 3339 timestamps), `itemId`, `groupBy` (`day` or `commit`), and
+  `tzOffsetMin`, plus on-demand recomputation when stats are missing or
+  outdated.
 * Regenerate `service/openapi.json` and the webapp's API client.
 * Show progress over time for the workspace, a folder, and a document, with
   a keyboard-operable, accessible presentation.
-* Test the measures against a synthetic history with known counts, including
-  a renamed, moved, and deleted document.
+* Test range aggregation and folder rollups against a synthetic history with
+  known counts, including a renamed, moved, and deleted document.
 
 ## Acceptance criteria
 

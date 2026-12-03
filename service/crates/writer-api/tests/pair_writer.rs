@@ -18,14 +18,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
 use writer_agent::{
-    AgentFuture, ChatProvider, ChatTurnRequest, DEFAULT_CONVERSATION_MODEL, DEFAULT_SCRIPTED_MODEL,
-    OllamaConfig, OllamaProvider, PairWriterStatus, ReplyError, ReplyEvent, ReplyStream,
-    ReviewRequest, ReviewResponse, ScriptedConfig, ScriptedMode, ScriptedProvider,
+    AgentCoordinator, DEFAULT_CONVERSATION_MODEL, DEFAULT_SCRIPTED_MODEL, ModelProvider,
+    OllamaConfig, OllamaProvider, PromptRegistry, ScriptedConfig, ScriptedMode, ScriptedProvider,
     UnconfiguredProvider,
 };
 use writer_api::{
-    ChatReplyDelta, ChatReplyDone, PairWriterIssue, PairWriterReviewResponse,
-    PairWriterStatus as ApiStatus, Problem, ProblemCode, ReviewAgentKind,
+    ChatReplyDelta, PairWriterIssue, PairWriterReviewResponse, PairWriterStatus as ApiStatus,
+    Problem, ProblemCode, ReviewAgentKind, ThreadAudit, TurnDoneEvent,
 };
 use writer_storage::FilesystemStore;
 
@@ -64,15 +63,16 @@ fn assert_no_marker_in_logs() {
     );
 }
 
-async fn router_for(agent: Arc<dyn ChatProvider>) -> (TempDir, Router) {
+async fn router_for(provider: Arc<dyn ModelProvider>) -> (TempDir, Router) {
     capture_logs();
     let dir = tempfile::tempdir().unwrap();
-    let store = FilesystemStore::open(dir.path()).await.unwrap();
-    let router = writer_api::router_with_agent(Arc::new(store), agent);
+    let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let coordinator = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let router = writer_api::router_with_agent(store.clone(), store, coordinator);
     (dir, router)
 }
 
-fn fast_scripted(mode: ScriptedMode) -> Arc<dyn ChatProvider> {
+fn fast_scripted(mode: ScriptedMode) -> Arc<dyn ModelProvider> {
     Arc::new(ScriptedProvider::new(ScriptedConfig {
         first_token_delay: Duration::from_millis(1),
         per_1000_words_delay: Duration::ZERO,
@@ -115,11 +115,35 @@ fn parse_sse(body: &str) -> Vec<(String, String)> {
     events
 }
 
-fn sample_body() -> String {
+const DOC_ID: &str = "a0000000-0000-4000-8000-000000000001";
+const THREAD_ID: &str = "b0000000-0000-4000-8000-000000000001";
+const TURN_ID: &str = "c0000000-0000-4000-8000-000000000001";
+
+async fn create_sample_thread(router: &Router) {
+    let body = json!({
+        "threadId": THREAD_ID,
+        "documentId": DOC_ID,
+        "documentTitle": format!("Chapter 1 {MARKER}")
+    })
+    .to_string();
+    let res = router
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/threads")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+}
+
+fn sample_turn_body() -> String {
     json!({
+        "turnId": TURN_ID,
         "message": format!("Give me some ideas about how I can improve this text ({MARKER})"),
         "document": {
-            "documentId": "a0000000-0000-4000-8000-000000000001",
             "title": format!("Chapter 1 {MARKER}"),
             "content": format!("The keeper climbed the stairs twice before lighting the lamp near {MARKER}.\n\nCold rain rattled against the window pane.\n")
         },
@@ -132,13 +156,27 @@ fn sample_body() -> String {
                 "title": format!("Harbor Notes {MARKER}"),
                 "content": format!("The tide falls early in November {MARKER}.")
             }
-        ],
-        "history": [
-            { "role": "writer", "text": format!("Earlier note {MARKER}") },
-            { "role": "assistant", "text": format!("Earlier reply {MARKER}") }
         ]
     })
     .to_string()
+}
+
+#[tokio::test]
+async fn provisional_replies_endpoint_is_removed() {
+    let (_dir, router) = router_for(fast_scripted(ScriptedMode::Ready)).await;
+    let res = router
+        .oneshot(
+            Request::post("/api/v1/pair-writer/replies")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let problem: Problem =
+        serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(problem.code, ProblemCode::NotFound);
 }
 
 #[tokio::test]
@@ -161,11 +199,12 @@ async fn unconfigured_pair_writer_reports_not_ready_and_returns_503() {
     assert_eq!(status.issue, Some(PairWriterIssue::NotConfigured));
     assert!(status.detail.is_some());
 
+    create_sample_thread(&router).await;
     let reply_response = router
         .oneshot(
-            Request::post("/api/v1/pair-writer/replies")
+            Request::post(format!("/api/v1/threads/{THREAD_ID}/turns"))
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(sample_body()))
+                .body(Body::from(sample_turn_body()))
                 .unwrap(),
         )
         .await
@@ -186,11 +225,9 @@ async fn unconfigured_pair_writer_reports_not_ready_and_returns_503() {
 }
 
 #[tokio::test]
-async fn scripted_provider_streams_deltas_and_done_without_logging_prose() {
+async fn scripted_provider_reports_ready_and_missing_model() {
     let (_dir, router) = router_for(fast_scripted(ScriptedMode::Ready)).await;
-
     let status_res = router
-        .clone()
         .oneshot(
             Request::get("/api/v1/pair-writer")
                 .body(Body::empty())
@@ -206,66 +243,8 @@ async fn scripted_provider_streams_deltas_and_done_without_logging_prose() {
     assert_eq!(status.provider.as_deref(), Some("scripted"));
     assert_eq!(status.model.as_deref(), Some(DEFAULT_SCRIPTED_MODEL));
 
-    let response = router
-        .oneshot(
-            Request::post("/api/v1/pair-writer/replies")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(sample_body()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(
-        response.headers()[header::CONTENT_TYPE]
-            .to_str()
-            .unwrap()
-            .starts_with("text/event-stream")
-    );
-
-    let body = String::from_utf8(
-        to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap();
-    let events = parse_sse(&body);
-    let mut reply_text = String::new();
-    let mut done: Option<ChatReplyDone> = None;
-
-    for (name, data) in events {
-        match name.as_str() {
-            "delta" => {
-                let delta: ChatReplyDelta = serde_json::from_str(&data).unwrap();
-                reply_text.push_str(&delta.text);
-            }
-            "done" => {
-                done = Some(serde_json::from_str(&data).unwrap());
-            }
-            other => panic!("unexpected event {other}: {data}"),
-        }
-    }
-
-    assert!(
-        reply_text.contains(
-            "\"The keeper climbed the stairs twice before lighting the lamp near SYNTHETIC-PAIR-WRITER-MARKER-9b2d4e.\""
-        ),
-        "reply did not quote the selection verbatim: {reply_text}"
-    );
-    let done = done.expect("done event");
-    assert_eq!(done.model, DEFAULT_SCRIPTED_MODEL);
-    assert_eq!(done.prompt_version, None);
-    assert_eq!(done.sources.len(), 4);
-    assert_no_marker_in_logs();
-}
-
-#[tokio::test]
-async fn scripted_missing_model_reports_missing_model_and_rejects_turn_with_503() {
-    let (_dir, router) = router_for(fast_scripted(ScriptedMode::MissingModel)).await;
-
-    let status_res = router
-        .clone()
+    let (_dir2, missing_router) = router_for(fast_scripted(ScriptedMode::MissingModel)).await;
+    let missing_res = missing_router
         .oneshot(
             Request::get("/api/v1/pair-writer")
                 .body(Body::empty())
@@ -273,180 +252,16 @@ async fn scripted_missing_model_reports_missing_model_and_rejects_turn_with_503(
         )
         .await
         .unwrap();
-    let status: ApiStatus =
-        serde_json::from_slice(&to_bytes(status_res.into_body(), usize::MAX).await.unwrap())
+    let missing_status: ApiStatus =
+        serde_json::from_slice(&to_bytes(missing_res.into_body(), usize::MAX).await.unwrap())
             .unwrap();
-    assert!(!status.ready);
-    assert_eq!(status.issue, Some(PairWriterIssue::ModelMissing));
-    assert_eq!(status.model.as_deref(), Some(DEFAULT_SCRIPTED_MODEL));
-
-    let response = router
-        .oneshot(
-            Request::post("/api/v1/pair-writer/replies")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(sample_body()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
-    assert!(!text.contains(MARKER));
-    let problem: Problem = serde_json::from_str(&text).unwrap();
-    assert_eq!(problem.code, ProblemCode::Unavailable);
+    assert!(!missing_status.ready);
+    assert_eq!(missing_status.issue, Some(PairWriterIssue::ModelMissing));
+    assert_eq!(
+        missing_status.model.as_deref(),
+        Some(DEFAULT_SCRIPTED_MODEL)
+    );
     assert_no_marker_in_logs();
-}
-
-#[tokio::test]
-async fn scripted_fail_mid_stream_emits_delta_then_error_problem() {
-    let (_dir, router) = router_for(fast_scripted(ScriptedMode::FailMidStream)).await;
-
-    let response = router
-        .oneshot(
-            Request::post("/api/v1/pair-writer/replies")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(sample_body()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = String::from_utf8(
-        to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap();
-    let events = parse_sse(&body);
-    let mut deltas = 0usize;
-    let mut error_problem: Option<Problem> = None;
-
-    for (name, data) in events {
-        match name.as_str() {
-            "delta" => deltas += 1,
-            "error" => {
-                assert!(!data.contains(MARKER), "SSE error echoed marker: {data}");
-                error_problem = Some(serde_json::from_str(&data).unwrap());
-            }
-            "done" => panic!("unexpected done after mid-stream failure"),
-            other => panic!("unexpected event {other}"),
-        }
-    }
-
-    assert!(deltas >= 1);
-    let problem = error_problem.expect("error event");
-    assert_eq!(problem.code, ProblemCode::UpstreamFailed);
-    assert_eq!(problem.status, 502);
-    assert_no_marker_in_logs();
-}
-
-#[tokio::test]
-async fn invalid_reply_request_returns_422_without_echoing_marker() {
-    let (_dir, router) = router_for(fast_scripted(ScriptedMode::Ready)).await;
-    let invalid = json!({
-        "message": "   ",
-        "document": {
-            "documentId": "",
-            "title": format!("Title {MARKER}"),
-            "content": format!("Prose {MARKER}\0null")
-        }
-    })
-    .to_string();
-
-    let response = router
-        .oneshot(
-            Request::post("/api/v1/pair-writer/replies")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(invalid))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let text = String::from_utf8(
-        to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap();
-    assert!(!text.contains(MARKER), "422 echoed marker: {text}");
-    let problem: Problem = serde_json::from_str(&text).unwrap();
-    assert_eq!(problem.code, ProblemCode::ValidationFailed);
-    let pointers: Vec<&str> = problem.errors.iter().map(|e| e.pointer.as_str()).collect();
-    assert!(pointers.contains(&"/message"));
-    assert!(pointers.contains(&"/document/documentId"));
-    assert!(pointers.contains(&"/document/content"));
-    assert_no_marker_in_logs();
-}
-
-struct DisconnectProbeProvider {
-    cancelled: Arc<tokio::sync::Notify>,
-}
-
-impl ChatProvider for DisconnectProbeProvider {
-    fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
-        Box::pin(async {
-            PairWriterStatus {
-                ready: true,
-                provider: Some("probe".to_owned()),
-                model: Some("probe".to_owned()),
-                issue: None,
-                detail: None,
-            }
-        })
-    }
-
-    fn reply(&self, _request: ChatTurnRequest) -> AgentFuture<'_, Result<ReplyStream, ReplyError>> {
-        let cancelled = Arc::clone(&self.cancelled);
-        Box::pin(async move {
-            let (tx, rx) = tokio::sync::mpsc::channel(4);
-            tokio::spawn(async move {
-                let _ = tx.send(ReplyEvent::Delta("start ".to_owned())).await;
-                tx.closed().await;
-                cancelled.notify_one();
-            });
-            Ok(ReplyStream::from_receiver(rx))
-        })
-    }
-
-    fn review(
-        &self,
-        _request: ReviewRequest,
-    ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
-        Box::pin(async {
-            Ok(ReviewResponse {
-                items: vec![],
-                model: "probe".to_owned(),
-                prompt_version: None,
-            })
-        })
-    }
-}
-
-#[tokio::test]
-async fn dropping_sse_response_cancels_provider_generation() {
-    let cancelled = Arc::new(tokio::sync::Notify::new());
-    let (_dir, router) = router_for(Arc::new(DisconnectProbeProvider {
-        cancelled: Arc::clone(&cancelled),
-    }))
-    .await;
-    let response = router
-        .oneshot(
-            Request::post("/api/v1/pair-writer/replies")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(sample_body()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    drop(response);
-    tokio::time::timeout(Duration::from_secs(2), cancelled.notified())
-        .await
-        .expect("dropping the SSE response should notify the producer to stop");
 }
 
 #[derive(Clone)]
@@ -663,11 +478,13 @@ async fn ollama_provider_streams_metrics_and_prompt_version_without_logging_mark
     assert_eq!(status.provider.as_deref(), Some("ollama"));
     assert_eq!(status.model.as_deref(), Some(DEFAULT_CONVERSATION_MODEL));
 
+    create_sample_thread(&router).await;
     let response = router
+        .clone()
         .oneshot(
-            Request::post("/api/v1/pair-writer/replies")
+            Request::post(format!("/api/v1/threads/{THREAD_ID}/turns"))
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(sample_body()))
+                .body(Body::from(sample_turn_body()))
                 .unwrap(),
         )
         .await
@@ -682,9 +499,10 @@ async fn ollama_provider_streams_metrics_and_prompt_version_without_logging_mark
     .unwrap();
     let events = parse_sse(&body);
     let mut reply_text = String::new();
-    let mut done: Option<ChatReplyDone> = None;
+    let mut done: Option<TurnDoneEvent> = None;
     for (name, data) in events {
         match name.as_str() {
+            "started" => {}
             "delta" => {
                 let delta: ChatReplyDelta = serde_json::from_str(&data).unwrap();
                 reply_text.push_str(&delta.text);
@@ -695,12 +513,29 @@ async fn ollama_provider_streams_metrics_and_prompt_version_without_logging_mark
     }
     assert!(reply_text.contains(MARKER));
     let done = done.expect("done event");
-    assert_eq!(done.model, DEFAULT_CONVERSATION_MODEL);
+    assert_eq!(done.turn.what_it_read.model, DEFAULT_CONVERSATION_MODEL);
     assert_eq!(
-        done.prompt_version.as_deref(),
+        done.turn.what_it_read.prompt_version.as_deref(),
         Some("conversation-grounded@c0a3c0b9f874")
     );
-    let metrics = done.metrics.expect("Ollama metrics in done event");
+
+    let audit_res = router
+        .oneshot(
+            Request::get(format!("/api/v1/threads/{THREAD_ID}/audit"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(audit_res.status(), StatusCode::OK);
+    let audit: ThreadAudit =
+        serde_json::from_slice(&to_bytes(audit_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let metrics = audit.items[0]
+        .audit
+        .metrics
+        .as_ref()
+        .expect("Ollama metrics in audit record");
     assert!(metrics.first_token_ms.is_some());
     assert_eq!(metrics.total_ms, Some(2_100));
     assert_eq!(metrics.load_ms, Some(50));
@@ -721,12 +556,13 @@ async fn ollama_missing_model_and_failures_never_leak_marker() {
     })
     .unwrap();
     let (_dir, router) = router_for(Arc::new(provider)).await;
+    create_sample_thread(&router).await;
 
     let res = router
         .oneshot(
-            Request::post("/api/v1/pair-writer/replies")
+            Request::post(format!("/api/v1/threads/{THREAD_ID}/turns"))
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(sample_body()))
+                .body(Body::from(sample_turn_body()))
                 .unwrap(),
         )
         .await
@@ -751,12 +587,13 @@ async fn ollama_missing_model_and_failures_never_leak_marker() {
     })
     .unwrap();
     let (_dir, router) = router_for(Arc::new(provider)).await;
+    create_sample_thread(&router).await;
 
     let res = router
         .oneshot(
-            Request::post("/api/v1/pair-writer/replies")
+            Request::post(format!("/api/v1/threads/{THREAD_ID}/turns"))
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(sample_body()))
+                .body(Body::from(sample_turn_body()))
                 .unwrap(),
         )
         .await
@@ -791,12 +628,13 @@ async fn ollama_missing_model_and_failures_never_leak_marker() {
     })
     .unwrap();
     let (_dir, router) = router_for(Arc::new(provider)).await;
+    create_sample_thread(&router).await;
 
     let res = router
         .oneshot(
-            Request::post("/api/v1/pair-writer/replies")
+            Request::post(format!("/api/v1/threads/{THREAD_ID}/turns"))
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(sample_body()))
+                .body(Body::from(sample_turn_body()))
                 .unwrap(),
         )
         .await
@@ -966,28 +804,49 @@ async fn review_validates_and_handles_unavailable_without_leaking_marker() {
 }
 
 #[tokio::test]
-async fn reply_accepts_pinned_finding_and_records_it_in_what_it_read() {
+async fn thread_turn_accepts_pinned_finding_and_records_it_in_what_it_read() {
     let (_dir, router) = router_for(fast_scripted(ScriptedMode::Ready)).await;
-    let body = json!({
-        "message": "How might I tighten this?",
-        "document": {
-            "documentId": "a0000000-0000-4000-8000-000000000001",
-            "title": "Harbor Chapter",
-            "content": "The harbor felt very dark beneath the low pier.\n"
-        },
-        "finding": {
-            "agent": "Weak prose",
+    let create_body = json!({
+        "threadId": THREAD_ID,
+        "documentId": DOC_ID,
+        "documentTitle": "Harbor Chapter",
+        "findingId": "d0000000-0000-4000-8000-000000000001",
+        "pinnedFinding": {
+            "findingId": "d0000000-0000-4000-8000-000000000001",
+            "agent": "weakProse",
             "quote": "very dark",
             "note": "The intensifier softens the image."
+        }
+    })
+    .to_string();
+    let created = router
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/threads")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(create_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+
+    let turn_body = json!({
+        "turnId": TURN_ID,
+        "message": "How might I tighten this?",
+        "initiator": "findingHandoff",
+        "document": {
+            "title": "Harbor Chapter",
+            "content": "The harbor felt very dark beneath the low pier.\n"
         }
     })
     .to_string();
 
     let response = router
         .oneshot(
-            Request::post("/api/v1/pair-writer/replies")
+            Request::post(format!("/api/v1/threads/{THREAD_ID}/turns"))
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body))
+                .body(Body::from(turn_body))
                 .unwrap(),
         )
         .await
@@ -1002,7 +861,7 @@ async fn reply_accepts_pinned_finding_and_records_it_in_what_it_read() {
     .unwrap();
     let events = parse_sse(&raw);
     let mut reply_text = String::new();
-    let mut done: Option<ChatReplyDone> = None;
+    let mut done: Option<TurnDoneEvent> = None;
     for (name, data) in events {
         if name == "delta" {
             let delta: ChatReplyDelta = serde_json::from_str(&data).unwrap();
@@ -1014,14 +873,16 @@ async fn reply_accepts_pinned_finding_and_records_it_in_what_it_read() {
     assert!(reply_text.contains("\"very dark\""), "reply: {reply_text}");
     let done = done.expect("done event");
     assert!(
-        done.sources
+        done.turn
+            .what_it_read
+            .sources
             .iter()
-            .any(|s| s.kind == writer_api::ChatSourceKind::Finding)
+            .any(|s| s.kind == writer_api::ReadSourceKind::Finding)
     );
 }
 
 #[tokio::test]
-async fn dropping_sse_response_cancels_in_flight_ollama_request() {
+async fn stopping_thread_stream_cancels_in_flight_ollama_request() {
     let (host, chat_started, chat_disconnected) =
         start_fake_ollama(FakeOllamaMode::HoldUntilClosed).await;
     let provider = OllamaProvider::new(OllamaConfig {
@@ -1030,12 +891,14 @@ async fn dropping_sse_response_cancels_in_flight_ollama_request() {
     })
     .unwrap();
     let (_dir, router) = router_for(Arc::new(provider)).await;
+    create_sample_thread(&router).await;
 
     let response = router
+        .clone()
         .oneshot(
-            Request::post("/api/v1/pair-writer/replies")
+            Request::post(format!("/api/v1/threads/{THREAD_ID}/turns"))
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(sample_body()))
+                .body(Body::from(sample_turn_body()))
                 .unwrap(),
         )
         .await
@@ -1044,9 +907,19 @@ async fn dropping_sse_response_cancels_in_flight_ollama_request() {
     tokio::time::timeout(Duration::from_secs(2), chat_started.notified())
         .await
         .expect("fake Ollama should receive the chat request");
-    drop(response);
+
+    let stop_res = router
+        .oneshot(
+            Request::delete(format!("/api/v1/threads/{THREAD_ID}/stream"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stop_res.status(), StatusCode::NO_CONTENT);
     tokio::time::timeout(Duration::from_secs(2), chat_disconnected.notified())
         .await
-        .expect("dropping the SSE response should cancel the in-flight Ollama request");
+        .expect("DELETE /stream should cancel the in-flight Ollama request");
+    drop(response);
     assert_no_marker_in_logs();
 }

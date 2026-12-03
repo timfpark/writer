@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io;
 
-use writer_domain::{Conflict, DomainError, ItemId, Violation};
+use writer_domain::{Conflict, CursorError, DomainError, ItemId, Violation};
 
 /// One variant per outcome; `writer-api` maps each to an ADR 0004 problem
 /// code. Nothing here holds a path, a title, or content, so every variant is
@@ -10,11 +10,13 @@ use writer_domain::{Conflict, DomainError, ItemId, Violation};
 pub enum StoreError {
     /// No item of the requested kind has the identifier.
     NotFound,
-    /// A stale base revision, a missing parent or sibling, a cycle, or an
-    /// identifier of the other kind.
+    /// A stale base revision, a missing parent or sibling, a cycle, an active
+    /// stream, or an identifier of the other kind.
     Conflict(Conflict),
     /// A `writer-domain` rule is broken.
     Invalid(Violation),
+    /// A cursor or page limit parameter could not be parsed or did not match.
+    InvalidCursor(CursorError),
     /// Stored content cannot be served.
     Unreadable { id: ItemId, reason: Unreadable },
     /// An I/O or other failure of the backend.
@@ -22,15 +24,15 @@ pub enum StoreError {
 }
 
 impl StoreError {
-    pub(crate) fn internal(operation: Operation, id: Option<&ItemId>, cause: Cause) -> Self {
+    pub(crate) fn internal(operation: Operation, id: Option<&str>, cause: Cause) -> Self {
         Self::Internal(InternalError {
             operation,
-            id: id.cloned(),
+            id: id.map(str::to_owned),
             cause,
         })
     }
 
-    pub(crate) fn io(operation: Operation, id: Option<&ItemId>, error: &io::Error) -> Self {
+    pub(crate) fn io(operation: Operation, id: Option<&str>, error: &io::Error) -> Self {
         Self::internal(operation, id, Cause::Io(error.kind()))
     }
 }
@@ -45,12 +47,19 @@ impl From<DomainError> for StoreError {
     }
 }
 
+impl From<CursorError> for StoreError {
+    fn from(error: CursorError) -> Self {
+        Self::InvalidCursor(error)
+    }
+}
+
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound => f.write_str("not found"),
             Self::Conflict(conflict) => write!(f, "conflict: {conflict:?}"),
             Self::Invalid(violation) => write!(f, "invalid: {violation:?}"),
+            Self::InvalidCursor(error) => write!(f, "invalid cursor or limit: {error:?}"),
             Self::Unreadable { id, reason } => write!(f, "document {id} is unreadable: {reason}"),
             Self::Internal(error) => error.fmt(f),
         }
@@ -77,11 +86,12 @@ impl fmt::Display for Unreadable {
     }
 }
 
-/// The operation, item, and cause of an internal failure, for the log.
+/// The operation, opaque identifier, and cause of an internal failure, for the
+/// log.
 #[derive(Debug)]
 pub struct InternalError {
     pub operation: Operation,
-    pub id: Option<ItemId>,
+    pub id: Option<String>,
     pub cause: Cause,
 }
 
@@ -89,12 +99,13 @@ impl fmt::Display for InternalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?} failed", self.operation)?;
         if let Some(id) = &self.id {
-            write!(f, " for item {id}")?;
+            write!(f, " for id {id}")?;
         }
         match &self.cause {
             Cause::Io(kind) => write!(f, ": I/O error: {kind}"),
             Cause::Task => f.write_str(": the storage task stopped unexpectedly"),
             Cause::Unstable => f.write_str(": the file kept changing while it was read"),
+            Cause::Corrupt => f.write_str(": stored metadata could not be decoded"),
         }
     }
 }
@@ -110,6 +121,20 @@ pub enum Operation {
     ReplaceContent,
     ReplaceLanguage,
     Delete,
+    PutSnapshot,
+    GetSnapshot,
+    ListThreads,
+    CreateThread,
+    GetThread,
+    ListTurns,
+    BeginTurn,
+    FinishTurn,
+    MarkThreadRead,
+    ThreadAudit,
+    DeleteThread,
+    OnDocumentsDeleted,
+    ExportAgentState,
+    ImportAgentState,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,4 +145,6 @@ pub enum Cause {
     Task,
     /// Another program kept writing a file while it was being read.
     Unstable,
+    /// Stored metadata could not be parsed.
+    Corrupt,
 }

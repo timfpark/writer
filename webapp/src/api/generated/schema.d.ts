@@ -220,27 +220,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/pair-writer/replies": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Stream a pair-writer reply for one conversation turn.
-         * @description Streams `text/event-stream` with `delta` (`ChatReplyDelta`) events, ending
-         *     in either a `done` (`ChatReplyDone`) event or an `error` (`Problem`) event.
-         */
-        post: operations["createPairWriterReply"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/pair-writer/reviews": {
         parameters: {
             query?: never;
@@ -252,6 +231,170 @@ export interface paths {
         put?: never;
         /** Review changed paragraphs or scenes for provisional background findings. */
         post: operations["createPairWriterReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/snapshots/{snapshotId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read an immutable text snapshot verbatim by its 64-character SHA-256 digest. */
+        get: operations["getSnapshot"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List conversation threads ordered by most recent activity with opaque keyset
+         *     cursor pagination.
+         */
+        get: operations["listThreads"];
+        put?: never;
+        /** Create a conversation thread idempotently by `threadId` or `findingId`. */
+        post: operations["createThread"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{threadId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one conversation thread's metadata and pinned finding. */
+        get: operations["getThread"];
+        put?: never;
+        post?: never;
+        /**
+         * Permanently delete a conversation thread, cancelling any in-flight stream
+         *     and removing its turns, audit records, and unreferenced snapshots.
+         */
+        delete: operations["deleteThread"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{threadId}/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Return full audit records (including timings, tokens, and full prompt
+         *     digests) for every turn in a conversation thread.
+         */
+        get: operations["getThreadAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{threadId}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export a conversation thread on demand as Markdown or structured JSON
+         *     (optionally embedding referenced text snapshots).
+         */
+        get: operations["getThreadExport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{threadId}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Mark a conversation thread read (`unread = false`) or unread. */
+        put: operations["replaceThreadRead"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{threadId}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Stop an actively streaming turn in a thread, persisting any partial reply
+         *     with `status: "stopped"` and releasing the GPU permit.
+         */
+        delete: operations["deleteThreadStream"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{threadId}/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List turns in a conversation thread in `sequence ASC` order with opaque
+         *     keyset cursor pagination.
+         */
+        get: operations["listThreadTurns"];
+        put?: never;
+        /**
+         * Start and stream a persisted conversation turn in a thread.
+         * @description Streams `text/event-stream` with `started` (`TurnStartedEvent`), zero or
+         *     more `delta` (`ChatReplyDelta`), and a terminal `done` (`TurnDoneEvent`) or
+         *     `error` (`Problem`) event. Closing the SSE connection does not stop
+         *     generation; only `DELETE /api/v1/threads/{threadId}/stream` or deleting the
+         *     thread ends it early.
+         */
+        post: operations["createThreadTurn"];
         delete?: never;
         options?: never;
         head?: never;
@@ -279,49 +422,27 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description Terminal outcome recorded in an audit entry.
+         * @enum {string}
+         */
+        AuditOutcome: "completed" | "stopped" | "preempted" | "paused" | "failed";
+        /** @description Full execution audit record kept separate from `WhatItRead`. */
+        AuditRecord: {
+            completedAt: string | null;
+            errorCode: components["schemas"]["ProblemCode"] | null;
+            metrics: components["schemas"]["ChatReplyMetrics"] | null;
+            outcome: components["schemas"]["AuditOutcome"];
+            promptDigest: string | null;
+            startedAt: string;
+            whatItRead: components["schemas"]["WhatItRead"];
+        };
         /** @description Another document added to the turn with `+ Context`. */
         ChatContextDocument: {
             content: string;
             documentId: string;
             title: string;
         };
-        /**
-         * @description The open document as it stands when the writer sends, unsaved edits
-         *     included.
-         */
-        ChatDocumentInput: {
-            /**
-             * @description Current Markdown or prose text of the open document (or its window
-             *     around the selection or cursor when past the reading limit).
-             */
-            content: string;
-            /**
-             * Format: int32
-             * @description Approximate character offset of the caret in `content` when no
-             *     selection is active.
-             */
-            cursorOffset?: number;
-            documentId: string;
-            /** @description Scope used if the caller already windowed a document past the limit. */
-            scope?: components["schemas"]["ReadingScope"];
-            title: string;
-        };
-        /** @description A pinned finding handed off from the Findings tab to a Chat thread. */
-        ChatFindingInput: {
-            agent: string;
-            note: string;
-            quote: string;
-        };
-        /** @description One earlier message in the active thread. */
-        ChatHistoryMessage: {
-            role: components["schemas"]["ChatHistoryRole"];
-            text: string;
-        };
-        /**
-         * @description Who spoke an earlier turn in a thread.
-         * @enum {string}
-         */
-        ChatHistoryRole: "writer" | "assistant";
         /** @description One source recorded in a reply's `done` event for `What it read`. */
         ChatReadSource: {
             documentId: string | null;
@@ -335,21 +456,6 @@ export interface components {
         /** @description Payload of a `delta` SSE event carrying streamed reply text. */
         ChatReplyDelta: {
             text: string;
-        };
-        /**
-         * @description Payload of a `done` SSE event carrying the facts `What it read` shows and
-         *     runtime timing and token counts for audit and measurement.
-         */
-        ChatReplyDone: {
-            /** Format: int32 */
-            droppedHistoryTurns: number;
-            metrics: components["schemas"]["ChatReplyMetrics"] | null;
-            model: string;
-            /** @description Prompt name and digest when a prompt is used, or `null` otherwise. */
-            promptVersion: string | null;
-            sources: components["schemas"]["ChatReadSource"][];
-            /** Format: int32 */
-            totalWords: number;
         };
         /** @description Timing and token counts reported by the model runtime for one reply. */
         ChatReplyMetrics: {
@@ -397,7 +503,7 @@ export interface components {
          * @description The kind of source recorded in `What it read`.
          * @enum {string}
          */
-        ChatSourceKind: "document" | "selection" | "finding" | "contextDocument" | "history";
+        ChatSourceKind: "document" | "selection" | "finding" | "contextDocument" | "livingArtifact" | "history" | "diff";
         /** @description A document to create with a client-generated identifier. */
         CreateDocumentRequest: {
             /** @description The sibling to create it before, or `null` for the end. */
@@ -433,21 +539,6 @@ export interface components {
              */
             title: string;
         };
-        /** @description A stateless conversation turn sent to the pair writer. */
-        CreatePairWriterReplyRequest: {
-            /** @description Additional documents added with `+ Context`. */
-            contextDocuments?: components["schemas"]["ChatContextDocument"][];
-            /** @description The open document as it stands. */
-            document: components["schemas"]["ChatDocumentInput"];
-            /** @description Optional pinned finding when the thread was opened from the Findings tab. */
-            finding?: components["schemas"]["ChatFindingInput"];
-            /** @description Earlier messages in the current thread, oldest first. */
-            history?: components["schemas"]["ChatHistoryMessage"][];
-            /** @description The writer's question or prompt for this turn. */
-            message: string;
-            /** @description Optional active selection in the open document. */
-            selection?: components["schemas"]["ChatSelectionInput"];
-        };
         /** @description Request to review changed paragraphs or scenes of one document. */
         CreatePairWriterReviewRequest: {
             documentId: string;
@@ -459,6 +550,36 @@ export interface components {
             /** @description Changed paragraphs or scenes to review, in reading order. */
             passages: components["schemas"]["ReviewPassageInput"][];
             title: string;
+        };
+        /** @description Request body for `POST /api/v1/threads`. */
+        CreateThreadRequest: {
+            /** @description Stable UUID of the open document when this thread started. */
+            documentId: string;
+            /** @description Latest known title of `documentId`. */
+            documentTitle: string;
+            /** @description Optional finding UUID for idempotent `Answer in Chat` / `Discuss in Chat` handoffs. */
+            findingId?: string;
+            /** @description Optional self-contained finding copy pinned to this thread. */
+            pinnedFinding?: components["schemas"]["PinnedFindingInput"];
+            /** @description Client-generated lowercase hyphenated UUID. */
+            threadId: string;
+            /** @description Optional 1 to 200 character thread title; derived automatically if omitted. */
+            title?: string;
+        };
+        /** @description Request body for `POST /api/v1/threads/{threadId}/turns`. */
+        CreateThreadTurnRequest: {
+            /** @description Optional additional documents attached via `+ Context`. */
+            contextDocuments?: components["schemas"]["ChatContextDocument"][];
+            /** @description Open document as it stands right now, unsaved edits included. */
+            document: components["schemas"]["TurnDocumentInput"];
+            /** @description Who started the turn (`writer` by default, or `findingHandoff`). */
+            initiator?: components["schemas"]["TurnInitiator"];
+            /** @description The writer's prompt text (up to 64 KiB UTF-8). */
+            message: string;
+            /** @description Optional active editor selection. */
+            selection?: components["schemas"]["ChatSelectionInput"];
+            /** @description Client-generated lowercase hyphenated UUID for this turn. */
+            turnId: string;
         };
         /** @description A document's metadata and the revision of its content. */
         Document: {
@@ -547,6 +668,38 @@ export interface components {
             provider: string | null;
             ready: boolean;
         };
+        /** @description Self-contained finding copy pinned to a chat thread on handoff. */
+        PinnedFinding: {
+            agent: string;
+            findingId: string;
+            note: string;
+            passages: components["schemas"]["PinnedPassage"][];
+            quote: string;
+        };
+        /** @description Request input for pinning a finding when creating a chat thread. */
+        PinnedFindingInput: {
+            agent: string;
+            findingId: string;
+            note: string;
+            passages?: components["schemas"]["PinnedPassageInput"][];
+            quote: string;
+        };
+        /** @description One passage reference carried on a pinned finding. */
+        PinnedPassage: {
+            blockKind: string;
+            contentHash: string;
+            documentId: string;
+            quote: string;
+            snapshotId: string | null;
+        };
+        /** @description Request input for a passage carried on a pinned finding. */
+        PinnedPassageInput: {
+            blockKind?: string;
+            contentHash: string;
+            documentId: string;
+            quote: string;
+            snapshotId?: string;
+        };
         /** @description An RFC 9457 problem details object describing why a request failed. */
         Problem: {
             code: components["schemas"]["ProblemCode"];
@@ -575,6 +728,24 @@ export interface components {
             /** @description A JSON Pointer to the field, or `""` for the whole body. */
             pointer: string;
         };
+        /** @description One source recorded in a persisted turn's `WhatItRead` disclosure. */
+        ReadSource: {
+            artifactKind: string | null;
+            documentId: string | null;
+            kind: components["schemas"]["ReadSourceKind"];
+            label: string;
+            scope: components["schemas"]["ReadingScope"] | null;
+            /** @description Content-addressed SHA-256 snapshot digest for document sources, or `null`. */
+            snapshotId: string | null;
+            title: string | null;
+            /** Format: int32 */
+            wordCount: number;
+        };
+        /**
+         * @description The kind of source recorded in a persisted turn's `WhatItRead`.
+         * @enum {string}
+         */
+        ReadSourceKind: "document" | "selection" | "finding" | "contextDocument" | "livingArtifact" | "history" | "diff";
         /**
          * @description How much of the open document a turn reads.
          * @enum {string}
@@ -601,6 +772,11 @@ export interface components {
             beforeId: string | null;
             /** @description The folder to place the item in, or `null` for the top level. */
             parentId: string | null;
+        };
+        /** @description Request body for `PUT /api/v1/threads/{threadId}/read`. */
+        ReplaceThreadReadRequest: {
+            /** @description Set `true` to mark the thread read (`unread = false`), or `false` to mark unread. */
+            read: boolean;
         };
         /** @description A new title for a folder or document. */
         ReplaceTitleRequest: {
@@ -640,6 +816,161 @@ export interface components {
             passageId: string;
             /** @description Plain prose text of the changed paragraph or scene. */
             text: string;
+        };
+        /** @description An immutable UTF-8 text snapshot read by one or more turns or findings. */
+        TextSnapshot: {
+            /**
+             * Format: int32
+             * @description Exact UTF-8 byte length of `content`.
+             */
+            byteLength: number;
+            /** @description Exact UTF-8 Markdown text as the agent read it. */
+            content: string;
+            /** @description UTC RFC 3339 timestamp when this snapshot digest was first stored. */
+            createdAt: string;
+            /** @description Full 64-character lowercase hexadecimal SHA-256 digest of `content`. */
+            snapshotId: string;
+            /**
+             * Format: int32
+             * @description Word count computed with Writer's shared word counter.
+             */
+            wordCount: number;
+        };
+        /** @description A persisted conversation thread's metadata. */
+        Thread: {
+            createdAt: string;
+            documentDeleted: boolean;
+            documentId: string;
+            documentTitle: string;
+            findingId: string | null;
+            id: string;
+            lastActivityAt: string;
+            lastTurnDocumentSnapshotId: string | null;
+            lastTurnDraftSnapshotId: string | null;
+            pinnedFinding: components["schemas"]["PinnedFinding"] | null;
+            streaming: boolean;
+            title: string;
+            /** Format: int32 */
+            turnCount: number;
+            unread: boolean;
+        };
+        /** @description Full execution audit entries for every turn in a thread. */
+        ThreadAudit: {
+            items: components["schemas"]["TurnAudit"][];
+            threadId: string;
+        };
+        /** @description JSON envelope carrying an on-demand thread export (ADR 0014). */
+        ThreadExport: {
+            content: string;
+            format: components["schemas"]["ThreadExportFormat"];
+            mediaType: string;
+            suggestedFilename: string;
+        };
+        /**
+         * @description Export format for `GET /api/v1/threads/{threadId}/export`.
+         * @enum {string}
+         */
+        ThreadExportFormat: "markdown" | "json";
+        /** @description Cursor-paginated list of conversation threads. */
+        ThreadList: {
+            items: components["schemas"]["Thread"][];
+            /** @description Opaque keyset cursor for the next page, or `null` on the final page. */
+            nextCursor: string | null;
+        };
+        /**
+         * @description What triggered a turn or background run.
+         * @enum {string}
+         */
+        TriggerKind: "writerMessage" | "findingHandoff" | "typingPause" | "chapterSettled" | "artifactEdited" | "sessionIdle";
+        /** @description One persisted turn inside a chat thread. */
+        Turn: {
+            addedDocuments: components["schemas"]["TurnAddedDocument"][];
+            assistantReply: string;
+            completedAt: string | null;
+            continuedAgainstCurrentDraft: boolean;
+            createdAt: string;
+            draftSnapshotId: string;
+            errorCode: components["schemas"]["ProblemCode"] | null;
+            id: string;
+            initiator: components["schemas"]["TurnInitiator"];
+            selection: components["schemas"]["TurnSelection"] | null;
+            /** Format: int32 */
+            sequence: number;
+            status: components["schemas"]["TurnStatus"];
+            threadId: string;
+            userMessage: string;
+            whatItRead: components["schemas"]["WhatItRead"];
+        };
+        /** @description Document attached to a turn via `+ Context`. */
+        TurnAddedDocument: {
+            documentId: string;
+            snapshotId: string;
+            title: string;
+            /** Format: int32 */
+            wordCount: number;
+        };
+        /** @description One turn's full audit entry. */
+        TurnAudit: {
+            audit: components["schemas"]["AuditRecord"];
+            /** Format: int32 */
+            sequence: number;
+            turnId: string;
+        };
+        /** @description Open document state submitted with a persisted turn (unsaved edits included). */
+        TurnDocumentInput: {
+            content: string;
+            /** Format: int32 */
+            cursorOffset?: number;
+            scope?: components["schemas"]["ReadingScope"];
+            title: string;
+        };
+        /** @description Payload of a `done` SSE event on `POST /api/v1/threads/{threadId}/turns`. */
+        TurnDoneEvent: {
+            turn: components["schemas"]["Turn"];
+            unread: boolean;
+        };
+        /**
+         * @description Who started a conversation turn.
+         * @enum {string}
+         */
+        TurnInitiator: "writer" | "findingHandoff";
+        /** @description Cursor-paginated list of turns in `sequence ASC` order. */
+        TurnList: {
+            items: components["schemas"]["Turn"][];
+            /** @description Opaque keyset cursor for the next page, or `null` on the final page. */
+            nextCursor: string | null;
+        };
+        /** @description Exact selected passage focused on for a turn. */
+        TurnSelection: {
+            text: string;
+        };
+        /** @description Payload of a `started` SSE event on `POST /api/v1/threads/{threadId}/turns`. */
+        TurnStartedEvent: {
+            continuedAgainstCurrentDraft: boolean;
+            /** Format: int32 */
+            sequence: number;
+            sources: components["schemas"]["ReadSource"][];
+            turnId: string;
+        };
+        /**
+         * @description Lifecycle state of a persisted turn.
+         * @enum {string}
+         */
+        TurnStatus: "streaming" | "completed" | "stopped" | "failed";
+        /**
+         * @description Facts displayed in the collapsed `What it read` disclosure (never timings
+         *     or token counts).
+         */
+        WhatItRead: {
+            /** Format: int32 */
+            droppedHistoryTurns: number;
+            model: string;
+            promptVersion: string | null;
+            reason: string;
+            sources: components["schemas"]["ReadSource"][];
+            /** Format: int32 */
+            totalWords: number;
+            trigger: components["schemas"]["TriggerKind"];
         };
         /** @description The whole workspace tree. */
         Workspace: {
@@ -1621,84 +1952,6 @@ export interface operations {
             };
         };
     };
-    createPairWriterReply: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreatePairWriterReplyRequest"];
-            };
-        };
-        responses: {
-            /** @description Server-sent event stream (`text/event-stream`). Events: `delta` (`ChatReplyDelta`), ending with `done` (`ChatReplyDone`) or `error` (`Problem`). */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "text/event-stream": string;
-                };
-            };
-            /** @description The request body is not valid JSON. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The request body exceeds the size limit. */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The request body is not sent as application/json. */
-            415: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The service failed unexpectedly. */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The pair writer is not configured or not ready. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
     createPairWriterReview: {
         parameters: {
             query?: never;
@@ -1785,6 +2038,640 @@ export interface operations {
                 };
             };
             /** @description The pair-writer provider timed out before completing the review. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getSnapshot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 64-character lowercase SHA-256 snapshot digest. */
+                snapshotId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The immutable text snapshot. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TextSnapshot"];
+                };
+            };
+            /** @description No snapshot has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listThreads: {
+        parameters: {
+            query?: {
+                /** @description Optional document UUID filter for `This document`. */
+                documentId?: string;
+                /** @description Opaque cursor from a previous `nextCursor`. */
+                cursor?: string;
+                /** @description Page size from 1 to 100 (default 50). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of conversation threads. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadList"];
+                };
+            };
+            /** @description A query parameter is invalid or the cursor does not match. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createThread: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateThreadRequest"];
+            };
+        };
+        responses: {
+            /** @description A thread with this `threadId` or `findingId` already exists. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Thread"];
+                };
+            };
+            /** @description Created the conversation thread. */
+            201: {
+                headers: {
+                    /** @description The path of the new thread. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Thread"];
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getThread: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The thread's identifier. */
+                threadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The conversation thread. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Thread"];
+                };
+            };
+            /** @description No thread has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteThread: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The thread's identifier. */
+                threadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Permanently deleted the thread and any unreferenced snapshots. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No thread has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getThreadAudit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The thread's identifier. */
+                threadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Audit records for every turn in the thread. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadAudit"];
+                };
+            };
+            /** @description No thread has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getThreadExport: {
+        parameters: {
+            query?: {
+                /** @description Export format: `markdown` (default) or `json`. */
+                format?: components["schemas"]["ThreadExportFormat"];
+                /** @description When `true` with `format=json`, include referenced snapshot texts. */
+                includeSnapshots?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The thread's identifier. */
+                threadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The exported conversation envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadExport"];
+                };
+            };
+            /** @description A query parameter is invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No thread has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replaceThreadRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The thread's identifier. */
+                threadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceThreadReadRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated thread metadata. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Thread"];
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No thread has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteThreadStream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The thread's identifier. */
+                threadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stopped any active turn in this thread (idempotent). */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No thread has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listThreadTurns: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from a previous `nextCursor`. */
+                cursor?: string;
+                /** @description Page size from 1 to 100 (default 50). */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The thread's identifier. */
+                threadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of turns. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TurnList"];
+                };
+            };
+            /** @description A query parameter is invalid or the cursor does not match. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No thread has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createThreadTurn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The thread's identifier. */
+                threadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateThreadTurnRequest"];
+            };
+        };
+        responses: {
+            /** @description Server-sent event stream (`text/event-stream`). Events: `started` (`TurnStartedEvent`), `delta` (`ChatReplyDelta`), ending with `done` (`TurnDoneEvent`) or `error` (`Problem`). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No thread has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Another conversation turn is already streaming or the turnId already exists. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The model provider failed before the stream started. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The pair writer is not configured or its model is not installed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The model provider timed out before the stream started. */
             504: {
                 headers: {
                     [name: string]: unknown;

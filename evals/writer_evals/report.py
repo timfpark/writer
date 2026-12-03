@@ -7,6 +7,7 @@ import statistics
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
+from .cases import BASE_RUN_TASKS, PAUSE_AGENTS
 from .judge import CRITERIA
 
 
@@ -55,9 +56,12 @@ def summarize_run(result: Dict, split: Optional[str] = None,
     raw_items = [
         i for i in result.get("items", [])
         if (split is None or i.get("split") == split)
-        and (task is None or i.get("task") == task)
+        and (
+            (task is None and i.get("task") in BASE_RUN_TASKS)
+            or (task is not None and i.get("task") == task)
+        )
     ]
-    if (split is not None or task is not None) and not raw_items:
+    if not raw_items:
         return None
     items = [i for i in raw_items if "error" not in i]
     conv = [i for i in items if i["task"] == "conversation"]
@@ -217,6 +221,117 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> Li
     return sections
 
 
+def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
+                          task: Optional[str] = None) -> List[str]:
+    target_agents = [task] if task in PAUSE_AGENTS else list(PAUSE_AGENTS)
+    agent_rows: List[List[str]] = []
+    rollup_rows: List[List[str]] = []
+
+    for result in runs:
+        cfg_name = result["config"]["name"]
+        cfg_items = [
+            i for i in result.get("items", [])
+            if i.get("task") in target_agents
+            and (split is None or i.get("split") == split)
+        ]
+        if not cfg_items:
+            continue
+        present_agents = [a for a in target_agents if any(i.get("task") == a for i in cfg_items)]
+        per_agent_med_s: List[float] = []
+        per_agent_med_wh: List[float] = []
+
+        for agent in present_agents:
+            raw_items = [i for i in cfg_items if i.get("task") == agent]
+            items = [i for i in raw_items if "error" not in i]
+            scored = [i["scores"] for i in items if "scores" in i]
+            valid = [s for s in scored if s.get("valid")]
+            planted_tot = sum(len(s.get("planted", {})) for s in scored)
+            planted_hit = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
+            coherent_fa = sum(
+                sum((i["scores"].get("falseAlarms") or {}).values())
+                for i in items
+                if i.get("domain", "fiction") == "fiction" and i.get("scores", {}).get("valid")
+            )
+            tech_fa = sum(
+                sum((i["scores"].get("falseAlarms") or {}).values())
+                for i in items
+                if i.get("domain") == "technical-nonfiction" and i.get("scores", {}).get("valid")
+            )
+            anchors = sum(s.get("anchors", 0) for s in valid)
+            resolved = sum(s.get("anchorsResolved", 0) for s in valid)
+            med_s = _median(i.get("totalSeconds") for i in items)
+            mean_w = _mean((i.get("resources") or {}).get("meanWatts") for i in items)
+            med_wh = _median((i.get("resources") or {}).get("energyWh") for i in items)
+            if med_s is not None:
+                per_agent_med_s.append(med_s)
+            if med_wh is not None:
+                per_agent_med_wh.append(med_wh)
+            judge_scores = [
+                statistics.mean(i["judge"][c] for c in CRITERIA)
+                for i in items if "judge" in i
+            ]
+            prompts = sorted({_item_prompt(result, i) for i in raw_items})
+            agent_rows.append([
+                cfg_name, agent, ", ".join(prompts), str(len(items)),
+                f"{len(valid)}/{len(scored)}",
+                _fmt((resolved / anchors) * 100 if anchors else None, 0),
+                f"{planted_hit}/{planted_tot}",
+                str(coherent_fa), str(tech_fa),
+                _fmt(med_s, 1), _fmt(mean_w, 1), _fmt(med_wh, 4),
+                _fmt(_mean(judge_scores), 1),
+            ])
+
+        if len(present_agents) > 1:
+            items = [i for i in cfg_items if "error" not in i]
+            scored = [i["scores"] for i in items if "scores" in i]
+            valid = [s for s in scored if s.get("valid")]
+            planted_tot = sum(len(s.get("planted", {})) for s in scored)
+            planted_hit = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
+            coherent_fa = sum(
+                sum((i["scores"].get("falseAlarms") or {}).values())
+                for i in items
+                if i.get("domain", "fiction") == "fiction" and i.get("scores", {}).get("valid")
+            )
+            tech_fa = sum(
+                sum((i["scores"].get("falseAlarms") or {}).values())
+                for i in items
+                if i.get("domain") == "technical-nonfiction" and i.get("scores", {}).get("valid")
+            )
+            anchors = sum(s.get("anchors", 0) for s in valid)
+            resolved = sum(s.get("anchorsResolved", 0) for s in valid)
+            mean_w = _mean((i.get("resources") or {}).get("meanWatts") for i in items)
+            judge_scores = [
+                statistics.mean(i["judge"][c] for c in CRITERIA)
+                for i in items if "judge" in i
+            ]
+            rollup_rows.append([
+                cfg_name, str(len(present_agents)), str(len(items)),
+                f"{len(valid)}/{len(scored)}",
+                _fmt((resolved / anchors) * 100 if anchors else None, 0),
+                f"{planted_hit}/{planted_tot}",
+                str(coherent_fa), str(tech_fa),
+                _fmt(sum(per_agent_med_s) if per_agent_med_s else None, 1),
+                _fmt(mean_w, 1),
+                _fmt(sum(per_agent_med_wh) if per_agent_med_wh else None, 4),
+                _fmt(_mean(judge_scores), 1),
+            ])
+
+    sections: List[str] = []
+    if agent_rows:
+        sections.append(_table(
+            ["Config", "Agent", "Prompt", "Cases", "Valid", "Anchored %", "Planted",
+             "Coherent FA findings", "Tech NF FA findings", "Med s", "Mean W", "Med Wh", "Judge"],
+            agent_rows,
+        ))
+    if rollup_rows:
+        sections.append(_table(
+            ["Config", "Agents", "Cases", "Valid", "Anchored %", "Planted",
+             "Coherent FA findings", "Tech NF FA findings", "Pause s", "Mean W", "Pause Wh", "Judge"],
+            rollup_rows,
+        ))
+    return sections
+
+
 def report(paths: List[Path], split: Optional[str] = None,
            task: Optional[str] = None) -> str:
     runs, pairs, sustained, continuity = [], [], [], []
@@ -225,7 +340,7 @@ def report(paths: List[Path], split: Optional[str] = None,
         {"run": runs, "pair": pairs, "sustained": sustained,
          "continuity": continuity}.get(result.get("kind"), []).append(result)
     sections = []
-    if runs and task != "continuity":
+    if runs and (task is None or task in BASE_RUN_TASKS):
         summaries = [s for s in (summarize_run(r, split=split, task=task) for r in runs) if s is not None]
         if summaries:
             conv_only = all(not s["hasReview"] for s in summaries)
@@ -262,6 +377,8 @@ def report(paths: List[Path], split: Optional[str] = None,
                      "Tok/reply", "Scene s", "Chapter s", "Manuscript s", "Valid", "Anchored %",
                      "Planted", "False alarms", "Quotes grounded %", "Judge chat", "Judge review",
                      "Watts"], rows))
+    if runs and (task is None or task == "pause-agents" or task in PAUSE_AGENTS):
+        sections.extend(_pause_agent_sections(runs, split=split, task=task))
     if pairs and split is None and task is None:
         rows = []
         for result in pairs:

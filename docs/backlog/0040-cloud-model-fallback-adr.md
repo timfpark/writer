@@ -31,8 +31,8 @@ frontier cloud models on the same cases, with their price per task.
 A cloud fallback changes the promise
 [ADR 0012](../adrs/0012-pair-writing-experience.md) makes that text never
 leaves the writer's machine, and it adds credentials, cost per call, and a
-network dependency to the service the
-[agent ADR](./0010-agent-architecture-adr.md) builds.
+network dependency to the service
+[ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) defines.
 
 ## Scope
 
@@ -51,7 +51,7 @@ network dependency to the service the
 * Set targets for cloud cost and latency, and how the service stays within
   them.
 * Decide how the service reaches cloud models through the
-  [cloud model proxy ADR](../adrs/0013-cloud-model-proxy.md)'s local proxy, so the
+  [cloud model proxy ADR](../adrs/0016-cloud-model-proxy.md)'s local proxy, so the
   service never holds cloud credentials, and how it behaves when the proxy
   is not running. Confirm `tools/check` needs no credentials or network
   access to model providers.

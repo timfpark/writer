@@ -36,7 +36,7 @@ adds the `evals/` subsystem: the harness, synthetic cases, and committed run
 summaries that score models and prompts. Evaluations move there from the
 planned `service/evals/`, and the validation gate gains an `evals` phase.
 
-Amended on 2026-11-29 by [ADR 0013](./0013-cloud-model-proxy.md), which
+Amended on 2026-11-29 by [ADR 0016](./0016-cloud-model-proxy.md), which
 reserves a planned top-level developer subsystem, `proxy/`, for the local
 LiteLLM proxy to Azure AI Foundry, its `uv` lockfile, its budget and audit
 hook, and its Foundry provisioning templates. `proxy/` will be created with
@@ -49,7 +49,7 @@ and, like `evals/`, ships nothing to writers.
   `service/` (Rust Cargo workspace), `webapp/` (TypeScript and React),
   `evals/` (standard-library Python evaluation harness), and planned
   `proxy/` (`uv`-managed host-loopback cloud model proxy reserved by
-  [ADR 0013](./0013-cloud-model-proxy.md)), created with their first
+  [ADR 0016](./0016-cloud-model-proxy.md)), created with their first
   deliverable rather than as empty placeholders.
 * Couple clients to `service/` only through its HTTP API and committed OpenAPI
   contract under `service/`, with generated client code in
@@ -99,7 +99,7 @@ placeholder. No CLI, shared-library, or separate agent subsystem is planned.
 Internal service crates are part of the service, not separate subsystems.
 `evals/`, which [ADR 0010](./0010-pair-writing-models.md) added, and the
 planned `proxy/` developer subsystem that
-[ADR 0013](./0013-cloud-model-proxy.md) reserves, are developer subsystems:
+[ADR 0016](./0016-cloud-model-proxy.md) reserves, are developer subsystems:
 they ship nothing to writers and are not deployable, so they do not count
 toward the `apps/` and `packages/` triggers below.
 
@@ -148,7 +148,7 @@ writer/
     prompts/                   candidate and judge prompts
     results/                   committed run summaries
     .env.example
-  proxy/                       planned (ADR 0013, backlog 45)
+  proxy/                       planned (ADR 0016, backlog 45)
     AGENTS.md, README.md
     pyproject.toml, uv.lock, .python-version
     config.yaml, .env.example, start
@@ -327,7 +327,7 @@ agent framework or model provider is deferred to a later service ADR.
 | Secret scanning and push protection | Adopt                                                       | GitHub repository settings                           |
 | Code ownership rules                | Defer                                                       | `.github/CODEOWNERS`                                 |
 | Dependency review                   | Adopt                                                       | `.github/workflows/ci.yml`                           |
-| Python packages for tooling         | Reject (`tools/`, `evals/`); Adopt (`proxy/` per ADR 0013)  | `proxy/pyproject.toml`, `proxy/uv.lock` (planned)    |
+| Python packages for tooling         | Reject (`tools/`, `evals/`); Adopt (`proxy/` per ADR 0016)  | `proxy/pyproject.toml`, `proxy/uv.lock` (planned)    |
 
 #### Validation gate
 
@@ -412,7 +412,7 @@ npm packages install only through the
 `https://packagefeedproxy.microsoft.io/npm/` proxy, configured in an `.npmrc`
 beside each `package.json`. Repository tooling in `tools/` and the harness in
 `evals/` use only the Python standard library. The planned `proxy/` developer
-subsystem ([ADR 0013](./0013-cloud-model-proxy.md)) is the single exception
+subsystem ([ADR 0016](./0016-cloud-model-proxy.md)) is the single exception
 for third-party Python packages, installed on the host with
 `uv sync --locked` through
 `https://packagefeedproxy.microsoft.io/pypi/simple/` and pinned in

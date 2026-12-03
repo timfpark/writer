@@ -30,22 +30,32 @@ targets for latency, memory, battery, and typing, amends ADR 0011's trigger
 so a keystroke cancels a review only when it changes the text under review,
 stops review while a chat reply streams, and requires `What it read` facts,
 findings persisted with their quoted text, and dismissals keyed by agent
-and exact text. The [agent
-ADR](./0010-agent-architecture-adr.md) decides how findings anchor to
-passages, how reviews start, skip unchanged text, and stay within those
-targets, and how findings reach the webapp. The [conversations
-ADR](./0037-agent-conversations-adr.md) decides whether each review is stored
-as a conversation of its own and how it points to the version of the text it
-read. Backlog 60 and
+and exact text. [ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) defines the
+dual-layer passage anchors (`documentId`, `passageId`, `blockKind`,
+`contentHash`, UTF-16 offsets, and multi-document exact `quote`), Ollama
+`format` JSON Schema structured output, `AgentCoordinator`'s single GPU
+permit and chat preemption, SSE pause reviews plus
+`GET /api/v1/pair-writer/events`, `PowerMonitor` OS power-state reporting
+(`/usr/bin/pmset` / sysfs), structural quietness gates, and density caps.
+[ADR 0014](../adrs/0014-agent-conversations.md) keeps background findings,
+dismissals, and reviewed-passage hashes as first-class peer collections in
+`AgentStore` (rather than chat threads), sharing the same content-addressed
+SHA-256 `snapshots` store and `AuditRecord` schema, finalizing
+`POST /api/v1/documents/{documentId}/reviews` and the `findings` and
+`dismissals` resources. Backlog 60 and
 backlog 61 built the agent crate, its scripted
 provider, and `service/prompts/`,
 backlog 62 added scripted findings behind a
 provisional review endpoint, and
-[backlog 12](./0012-first-pair-writing-agent.md) aligns them with the agent
-ADR and adds the conversation cases in `evals/`, all of which this story
-extends. [Backlog 48](./0048-background-agent-evals.md) wrote
-cases and a first prompt for each agent this story ships and measured
-which are feasible, and
+backlog 12 aligned them with the agent
+ADR and added the conversation cases in `evals/`, all of which this story
+extends. Item 48
+([ADR 0010](../adrs/0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02))
+wrote cases and a first prompt for each agent this story ships, confirmed all
+five are feasible on local models with zero technical nonfiction false alarms,
+provisionally selected `gemma4:31b-mlx` for short-pause checks (split into
+`WRITER_PAUSE_REVIEW_MODEL` in ADR 0013 pending this story's prompt sweep and
+[backlog 65](./0065-multi-trial-eval-reliability.md)'s multi-trial runs), and
 [evals/README.md](../../evals/README.md#sweeping-prompt-variants) documents
 how to sweep prompt variants in the harness. [ADR 0004](../adrs/0004-api-conventions.md) sets the endpoint
 conventions. Living artifacts such as story notes, and chapter-level and
@@ -55,48 +65,65 @@ agent ADR, amend it in the same pull request.
 
 ## Scope
 
-* Tune a prompt for each agent this story ships, starting from backlog 48's
+* Tune a prompt for each agent this story ships, starting from item 48's
   first prompt and sweeping variants on its tuning cases as
   [evals/README.md](../../evals/README.md#sweeping-prompt-variants)
   documents, at least:
-  * Separate passes per agent instead of one combined pass
+  * Separate passes per agent instead of one combined pass (to test whether
+    grouping closes the gap to ADR 0012's 20 s full-pass AC target)
   * Worked examples of a good finding and a false alarm
   * Different caps on the number of findings, and wording that asks for
     fewer, stronger findings
   * Brief reasoning before a pass, on models that offer it
 * Run the finalists once on the holdout cases, score them with automatic
   metrics and the judge, measure each variant's time and tokens per review,
-  and amend [ADR 0010](../adrs/0010-pair-writing-models.md) with the chosen
-  prompts and any agent still not good enough.
+  confirm or revise ADR 0010's provisional `gemma4:31b-mlx` short-pause model
+  choice, and amend [ADR 0010](../adrs/0010-pair-writing-models.md) with the
+  chosen prompts and any agent still not good enough.
 * Add the chosen prompts to `service/prompts/`.
-* Run backlog 48's evaluation cases for each shipping agent against the
+* Run item 48's evaluation cases for each shipping agent against the
   review endpoint, as the agent ADR decides, and add cases for anything the
   endpoint adds. Include coherent documents that should produce no finding
   of a kind, so the cases catch false alarms as well as misses.
-* Add the review endpoint or stream the agent ADR decides, returning
-  advice-only findings with their agent, text, passage anchors and quoted
-  text, and the facts ADR 0012's `What it read` shows, plus timing and
-  tokens for the audit record, and regenerate `service/openapi.json` and
-  the webapp's client. Keep backlog 62's provisional review endpoint working until
-  backlog 36 moves the webapp onto the new one.
+* Add ADR 0013 and ADR 0014's SSE pause-review stream on
+  `POST /api/v1/documents/{documentId}/reviews` (serving `text/event-stream`
+  and ending preempted or paused streams with a `done` status event),
+  `GET /api/v1/pair-writer/events`, `PUT /api/v1/pair-writer/pause`,
+  `GET /api/v1/documents/{documentId}/findings`,
+  `GET`/`POST`/`DELETE` dismissals under
+  `/api/v1/documents/{documentId}/dismissals`,
+  `GET /api/v1/findings/{findingId}/audit`, and
+  `DELETE /api/v1/findings/{findingId}`, extending `OllamaProvider` with
+  schema-constrained `/api/chat` `format` JSON output and `AgentCoordinator`
+  with the single GPU permit, chat preemption (`tokio::sync::watch` /
+  `JoinHandle::abort`), and `PowerMonitor` (`/usr/bin/pmset` via Tokio's
+  `process` feature / sysfs), returning advice-only findings with their
+  agent, text, dual-layer passage anchors (`documentId`, `blockKind`, UTF-16
+  offsets, and exact quoted text), `WhatItRead` facts with `snapshotId`s,
+  and separate `AuditRecord` timing and tokens. Regenerate
+  `service/openapi.json` and the webapp's client, keeping backlog 62's
+  provisional JSON `POST /api/v1/pair-writer/reviews` endpoint working until
+  backlog 36 moves the webapp onto the new SSE stream and removes it.
 * Enforce [ADR 0011](../adrs/0011-background-agents-ux.md)'s triggers as
   ADR 0012 amends them, its zero-cost structural quietness gates, finding
   density caps, and battery policy, and ADR 0012's targets in the service
-  as the agent ADR decides: skip text already reviewed, cancel a review
-  only when its text changes, stop review while a chat reply streams and
-  resume it at the next pause after, and cap reviews per document and per
-  period.
+  as ADR 0013 decides: skip text whose `ReviewedPassageHash` is already
+  persisted, cancel a review only when its text changes, stop review while a
+  chat reply streams and resume it at the next pause after, and cap reviews
+  per document and per period.
 * Cancel in-flight reviews and stop sending text for review while the
-  writer has paused background work or low-battery auto-pause is active
+  writer has paused background work (`PUT /api/v1/pair-writer/pause`,
+  persisted in `AgentStore`) or low-battery auto-pause is active
   (unless resumed), as ADR 0011 specifies, and expose OS power policy state
-  to the webapp.
-* Add background review's model to the settings from
-  [backlog 57](./0057-model-settings.md) if it has landed.
-* Record each review and its findings as the conversations ADR decides,
-  pointing to the version of the text it read.
-* Persist active findings with their quoted text, and dismissals keyed by
-  agent and exact passage text, as the conversations ADR decides, so a
-  dismissed finding does not return for unchanged text.
+  to the webapp on `GET /api/v1/pair-writer`.
+* Add pause-review's model (`WRITER_PAUSE_REVIEW_MODEL`, provisionally
+  defaulting to `gemma4:31b-mlx` per ADR 0010 and ADR 0013) to the settings
+  from [backlog 57](./0057-model-settings.md) if it has landed.
+* Persist active findings (with `passages[]`, `snapshotId`, `whatItRead`,
+  and `AuditRecord`), dismissals keyed by `(documentId, agent, exactQuote)`,
+  and `ReviewedPassageHash` entries through `AgentStore` (extending
+  `agent_conformance_tests!`), pruning superseded review-only snapshots
+  immediately as ADR 0014 specifies.
 * Keep the scripted provider returning findings of each shipped agent, so
   tests run without a model.
 * Extend the `service/README.md` walkthrough to review a synthetic document.
@@ -123,5 +150,4 @@ agent ADR, amend it in the same pull request.
 
 ## Prerequisites
 
-* [Keep the pair writer's conversations in the service](./0012-first-pair-writing-agent.md)
-* [Measure the first background agents](./0048-background-agent-evals.md)
+None.

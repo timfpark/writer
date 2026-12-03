@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Dict, List
 
-from .cases import Case
+from .cases import PAUSE_AGENTS, Case
 from .prompts import JUDGE_SCHEMA, case_values
 from .runner import Config, Environment, context_for, resolve_think
 from .scoring import parse_findings
@@ -94,7 +94,11 @@ def rescore(env: Environment, paths: List[Path], cases: Dict[str, Case]) -> int:
                 count += _rescore_continuity_item(case, item, raw_data)
             else:
                 text = raw_data["text"]
-                item["scores"] = score_review(case, text) if case.task == "review" else score_conversation(case, text)
+                item["scores"] = (
+                    score_review(case, text)
+                    if case.task == "review" or case.task in PAUSE_AGENTS
+                    else score_conversation(case, text)
+                )
                 count += 1
         result.setdefault("cases", {})["scoredWith"] = env.cases_digest
         path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -102,9 +106,10 @@ def rescore(env: Environment, paths: List[Path], cases: Dict[str, Case]) -> int:
 
 
 def _render_output(case: Case, text: str) -> str:
-    if case.task != "review":
+    if case.task != "review" and case.task not in PAUSE_AGENTS:
         return text.strip()
-    findings, _ = parse_findings(text)
+    allowed = (case.task,) if case.task in PAUSE_AGENTS else None
+    findings, _ = parse_findings(text, allowed_kinds=allowed)
     if findings is None:
         return text.strip() or "(no findings)"
     if not findings:
@@ -139,7 +144,7 @@ def judge_results(env: Environment, judge: Config, paths: List[Path], cases: Dic
                 env.log(f"  {result['id']}/{case.id}: raw output missing, skipped")
                 continue
             text = json.loads(raw.read_text(encoding="utf-8"))["text"]
-            template = env.templates[f"judge-{case.task}"]
+            template = env.templates["judge-agent" if case.task in PAUSE_AGENTS else f"judge-{case.task}"]
             values = dict(case_values(case), output=_render_output(case, text))
             options = dict(judge.task("review")["options"])
             # The judge's tokenizer may count more tokens than the candidate's, so

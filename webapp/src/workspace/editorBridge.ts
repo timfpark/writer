@@ -4,6 +4,24 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 // workspace shell / assistant pane. Importing this module pulls in nothing
 // from src/editor/, preserving ADR 0008's editor chunk split.
 
+export function countWords(text: string): number {
+  let count = 0;
+  let inWord = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    const space =
+      code === 32 ||
+      (code >= 9 && code <= 13) ||
+      (code > 127 && /\s/.test(text[i] ?? ""));
+    if (space) inWord = false;
+    else if (!inWord) {
+      inWord = true;
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export interface EditorSelection {
   text: string;
   from: number;
@@ -98,6 +116,7 @@ export interface EditorHandle {
 export class EditorBridge {
   private handle: EditorHandle | null = null;
   private currentSummary: EditorSummary | null = null;
+  private readonly quoteCache = new Map<string, boolean>();
   private readonly listeners = new Set<() => void>();
   private readonly transactionListeners = new Set<
     (report: EditorTransactionReport) => void
@@ -135,6 +154,7 @@ export class EditorBridge {
 
   register(handle: EditorHandle, initial?: EditorSummary): () => void {
     this.handle = handle;
+    this.quoteCache.clear();
     if (initial) {
       this.currentSummary = initial;
       this.emit();
@@ -143,6 +163,7 @@ export class EditorBridge {
       if (this.handle !== handle) return;
       this.handle = null;
       this.currentSummary = null;
+      this.quoteCache.clear();
       this.emit();
     };
   }
@@ -162,12 +183,16 @@ export class EditorBridge {
     ) {
       return;
     }
+    if (prev?.version !== next.version) {
+      this.quoteCache.clear();
+    }
     this.currentSummary = next;
     this.emit();
   }
 
   reportTransaction(report: EditorTransactionReport): void {
     if (this.handle?.documentId !== report.documentId) return;
+    this.quoteCache.clear();
     for (const listener of this.transactionListeners) listener(report);
   }
 
@@ -185,7 +210,11 @@ export class EditorBridge {
 
   hasExactQuote(documentId: string, quote: string): boolean {
     if (this.handle?.documentId !== documentId) return false;
-    return this.handle.hasExactQuote(quote);
+    const cached = this.quoteCache.get(quote);
+    if (cached !== undefined) return cached;
+    const matched = this.handle.hasExactQuote(quote);
+    this.quoteCache.set(quote, matched);
+    return matched;
   }
 
   highlightQuote(documentId: string, quote: string): boolean {

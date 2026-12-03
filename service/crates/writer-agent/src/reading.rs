@@ -1,13 +1,19 @@
-//! Assembles one turn's reading within ADR 0012's 19,000-word limit.
+//! Assembles one turn's reading within ADR 0012's 19,000-word limit, reserving
+//! up to 2,000 words for living artifacts and recent thread history whenever
+//! the combined reading exceeds 19,000 words (ADR 0013).
 
 use crate::{
-    ChatTurnRequest, ContextDocument, FindingContext, HistoryMessage, ReadSource, ReadSourceKind,
-    ReadingScope,
+    ChatTurnRequest, ContextDocument, FindingContext, HistoryMessage, LivingArtifactInput,
+    ReadSource, ReadSourceKind, ReadingScope,
 };
 
 /// Maximum words read in a single turn, matching ADR 0010's measured context
 /// and ADR 0012's reading limit.
 pub const READING_LIMIT_WORDS: usize = 19_000;
+
+/// Up to 2,000 words reserved for living artifacts and recent thread history
+/// whenever the combined reading exceeds [`READING_LIMIT_WORDS`] (ADR 0013).
+pub const RESERVE_WORDS: usize = 2_000;
 
 /// The bounded reading produced from a [`ChatTurnRequest`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,8 +25,10 @@ pub struct AssembledReading {
     pub document_words: usize,
     pub selection: Option<String>,
     pub finding: Option<FindingContext>,
+    pub artifacts: Vec<LivingArtifactInput>,
     pub context_documents: Vec<ContextDocument>,
     pub history: Vec<HistoryMessage>,
+    pub revival_diff: Option<String>,
     pub dropped_history_turns: usize,
     pub sources: Vec<ReadSource>,
     pub total_words: usize,
@@ -28,7 +36,7 @@ pub struct AssembledReading {
 
 /// Counts whitespace-delimited words in `text`.
 pub fn count_words(text: &str) -> usize {
-    text.split_whitespace().count()
+    writer_domain::count_words(text)
 }
 
 /// Formats an integer with ASCII comma grouping (e.g. `19,000`).
@@ -160,10 +168,20 @@ fn nearest_occurrence_char_offset(
     })
 }
 
-/// Assembles a turn's reading within [`READING_LIMIT_WORDS`]: the open
-/// document (whole up to the limit, or windowed around selection/cursor),
-/// added context documents that fit, and the newest thread turns (dropping
-/// oldest turns first past the limit).
+/// Assembles a turn's reading within [`READING_LIMIT_WORDS`]:
+///
+/// 1. When the combined reading (open document, living artifacts, added
+///    context documents, thread history, and optional revival diff) exceeds
+///    19,000 words, reserves up to [`RESERVE_WORDS`] (2,000 words) for living
+///    artifacts and the newest thread turns (using only what they actually
+///    need) and windows the open document around the selection (nearest to the
+///    cursor) or cursor into the remaining words.
+/// 2. Places living artifacts, then added context documents that fit without
+///    starving reserved history, then newest thread turns (dropping oldest
+///    turns first past the limit).
+/// 3. Includes any revived-thread bounded diff only if it fits after recent
+///    thread history (per ADR 0014, the diff drops before recent history when
+///    the budget is tight).
 pub fn assemble_reading(request: &ChatTurnRequest) -> AssembledReading {
     let selection = request
         .selection
@@ -172,8 +190,63 @@ pub fn assemble_reading(request: &ChatTurnRequest) -> AssembledReading {
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
+    let candidate_diff = request
+        .revival_diff
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
     let raw_doc_words = count_words(&request.document.content);
-    let (document_text, document_scope) = if raw_doc_words > READING_LIMIT_WORDS {
+    let total_artifact_words: usize = request
+        .artifacts
+        .iter()
+        .map(|a| count_words(&a.content))
+        .sum();
+    let total_context_words: usize = request
+        .context_documents
+        .iter()
+        .map(|d| count_words(&d.content))
+        .sum();
+    let total_history_words: usize = request.history.iter().map(|m| count_words(&m.text)).sum();
+    let diff_words = candidate_diff.as_deref().map_or(0, count_words);
+
+    let combined_words = raw_doc_words
+        .saturating_add(total_artifact_words)
+        .saturating_add(total_context_words)
+        .saturating_add(total_history_words)
+        .saturating_add(diff_words);
+
+    // Compute how much of the 2,000-word reserve artifacts and newest history
+    // turns actually need whenever the combined reading exceeds 19,000 words.
+    let (doc_budget, reserved_history_words) = if combined_words > READING_LIMIT_WORDS {
+        let mut reserve_artifacts = 0usize;
+        for artifact in &request.artifacts {
+            let w = count_words(&artifact.content);
+            if reserve_artifacts.saturating_add(w) <= RESERVE_WORDS {
+                reserve_artifacts += w;
+            }
+        }
+        let history_reserve_cap = RESERVE_WORDS.saturating_sub(reserve_artifacts);
+        let mut reserve_history = 0usize;
+        for msg in request.history.iter().rev() {
+            let w = count_words(&msg.text);
+            if reserve_history.saturating_add(w) <= history_reserve_cap {
+                reserve_history += w;
+            } else {
+                break;
+            }
+        }
+        let reserve_needed = reserve_artifacts + reserve_history;
+        (
+            READING_LIMIT_WORDS.saturating_sub(reserve_needed),
+            reserve_history,
+        )
+    } else {
+        (READING_LIMIT_WORDS, 0)
+    };
+
+    let (document_text, document_scope) = if raw_doc_words > doc_budget {
         if let Some(ref sel) = selection {
             let focus_char = nearest_occurrence_char_offset(
                 &request.document.content,
@@ -183,21 +256,13 @@ pub fn assemble_reading(request: &ChatTurnRequest) -> AssembledReading {
             .or(request.document.cursor_offset)
             .unwrap_or(0);
             (
-                window_around_char_offset(
-                    &request.document.content,
-                    focus_char,
-                    READING_LIMIT_WORDS,
-                ),
+                window_around_char_offset(&request.document.content, focus_char, doc_budget),
                 ReadingScope::AroundSelection,
             )
         } else {
             let focus_char = request.document.cursor_offset.unwrap_or(0);
             (
-                window_around_char_offset(
-                    &request.document.content,
-                    focus_char,
-                    READING_LIMIT_WORDS,
-                ),
+                window_around_char_offset(&request.document.content, focus_char, doc_budget),
                 ReadingScope::AroundCursor,
             )
         }
@@ -209,16 +274,35 @@ pub fn assemble_reading(request: &ChatTurnRequest) -> AssembledReading {
     let document_words = count_words(&document_text);
     let mut used_words = document_words;
 
+    // 2. Living artifacts (keeping space for reserved history).
+    let mut artifacts = Vec::new();
+    for artifact in &request.artifacts {
+        let words = count_words(&artifact.content);
+        if used_words
+            .saturating_add(words)
+            .saturating_add(reserved_history_words)
+            <= READING_LIMIT_WORDS
+        {
+            used_words += words;
+            artifacts.push(artifact.clone());
+        }
+    }
+
+    // 3. Added context documents (never starving reserved history).
     let mut context_documents = Vec::new();
     for doc in &request.context_documents {
         let words = count_words(&doc.content);
-        if used_words.saturating_add(words) <= READING_LIMIT_WORDS {
+        if used_words
+            .saturating_add(words)
+            .saturating_add(reserved_history_words)
+            <= READING_LIMIT_WORDS
+        {
             used_words += words;
             context_documents.push(doc.clone());
         }
     }
 
-    // Keep the newest history turns within the remaining word budget,
+    // 4. Keep the newest history turns within the remaining word budget,
     // dropping the oldest turns first.
     let history_budget = READING_LIMIT_WORDS.saturating_sub(used_words);
     let mut kept_reversed = Vec::new();
@@ -236,12 +320,22 @@ pub fn assemble_reading(request: &ChatTurnRequest) -> AssembledReading {
     let dropped_history_turns = request.history.len().saturating_sub(kept_reversed.len());
     used_words += history_words;
 
+    // 5. Revived-thread bounded diff: drops before recent thread history if tight.
+    let (revival_diff, included_diff_words) = match candidate_diff {
+        Some(diff) if used_words.saturating_add(diff_words) <= READING_LIMIT_WORDS => {
+            used_words += diff_words;
+            (Some(diff), diff_words)
+        }
+        _ => (None, 0),
+    };
+
     let mut sources = Vec::new();
     sources.push(ReadSource {
         kind: ReadSourceKind::Document,
         document_id: Some(request.document.document_id.clone()),
         title: Some(request.document.title.clone()),
         scope: Some(document_scope),
+        artifact_kind: None,
         word_count: to_u32(document_words),
         label: format!(
             "{} · {} · {}",
@@ -258,6 +352,7 @@ pub fn assemble_reading(request: &ChatTurnRequest) -> AssembledReading {
             document_id: Some(request.document.document_id.clone()),
             title: Some(request.document.title.clone()),
             scope: None,
+            artifact_kind: None,
             word_count: to_u32(sel_words),
             label: format!("Selection · {}", format_words(sel_words)),
         });
@@ -271,12 +366,26 @@ pub fn assemble_reading(request: &ChatTurnRequest) -> AssembledReading {
             document_id: Some(request.document.document_id.clone()),
             title: Some(request.document.title.clone()),
             scope: None,
+            artifact_kind: None,
             word_count: to_u32(finding_words),
             label: format!(
                 "Finding ({}) · {}",
                 pinned.agent,
                 format_words(finding_words)
             ),
+        });
+    }
+
+    for artifact in &artifacts {
+        let words = count_words(&artifact.content);
+        sources.push(ReadSource {
+            kind: ReadSourceKind::LivingArtifact,
+            document_id: None,
+            title: Some(artifact.title.clone()),
+            scope: None,
+            artifact_kind: Some(artifact.kind.clone()),
+            word_count: to_u32(words),
+            label: format!("{} · {}", artifact.title, format_words(words)),
         });
     }
 
@@ -287,6 +396,7 @@ pub fn assemble_reading(request: &ChatTurnRequest) -> AssembledReading {
             document_id: Some(doc.document_id.clone()),
             title: Some(doc.title.clone()),
             scope: Some(ReadingScope::Whole),
+            artifact_kind: None,
             word_count: to_u32(words),
             label: format!("{} · added · {}", doc.title, format_words(words)),
         });
@@ -300,10 +410,26 @@ pub fn assemble_reading(request: &ChatTurnRequest) -> AssembledReading {
             document_id: None,
             title: None,
             scope: None,
+            artifact_kind: None,
             word_count: to_u32(history_words),
             label: format!(
                 "Thread history · {count} earlier {noun} · {}",
                 format_words(history_words)
+            ),
+        });
+    }
+
+    if revival_diff.is_some() {
+        sources.push(ReadSource {
+            kind: ReadSourceKind::Diff,
+            document_id: Some(request.document.document_id.clone()),
+            title: Some(request.document.title.clone()),
+            scope: None,
+            artifact_kind: None,
+            word_count: to_u32(included_diff_words),
+            label: format!(
+                "Draft changes since prior turn · {}",
+                format_words(included_diff_words)
             ),
         });
     }
@@ -316,8 +442,10 @@ pub fn assemble_reading(request: &ChatTurnRequest) -> AssembledReading {
         document_words,
         selection,
         finding,
+        artifacts,
         context_documents,
         history: kept_reversed,
+        revival_diff,
         dropped_history_turns,
         sources,
         total_words: used_words,
@@ -394,6 +522,7 @@ mod tests {
             },
             selection: Some("lantern swayed".to_owned()),
             finding: None,
+            artifacts: vec![],
             context_documents: vec![ContextDocument {
                 document_id: "doc-2".to_owned(),
                 title: "Notes".to_owned(),
@@ -403,6 +532,7 @@ mod tests {
                 role: HistoryRole::Writer,
                 text: "First question".to_owned(),
             }],
+            revival_diff: None,
         };
 
         let reading = assemble_reading(&req);
@@ -432,8 +562,10 @@ mod tests {
             },
             selection: None,
             finding: None,
+            artifacts: vec![],
             context_documents: vec![],
             history: vec![],
+            revival_diff: None,
         });
         assert_eq!(by_cursor.document_scope, ReadingScope::AroundCursor);
         assert_eq!(by_cursor.document_words, READING_LIMIT_WORDS);
@@ -450,8 +582,10 @@ mod tests {
             },
             selection: Some(target.to_owned()),
             finding: None,
+            artifacts: vec![],
             context_documents: vec![],
             history: vec![],
+            revival_diff: None,
         });
         assert_eq!(by_selection.document_scope, ReadingScope::AroundSelection);
         assert_eq!(by_selection.document_words, READING_LIMIT_WORDS);
@@ -459,8 +593,52 @@ mod tests {
     }
 
     #[test]
-    fn drops_oldest_history_first_past_the_limit() {
-        let doc_text = make_words("doc", 18_993);
+    fn reserves_up_to_2000_words_for_artifacts_and_history_past_19000_words() {
+        // 18,500-word draft + 300-word artifact + 800-word history = 19,600 > 19,000.
+        // Reserve uses exactly 1,100 words; document windows to 17,900 words.
+        let doc_text = make_words("doc", 18_500);
+        let req = ChatTurnRequest {
+            message: "Now what?".to_owned(),
+            document: DocumentInput {
+                document_id: "doc-1".to_owned(),
+                title: "Chapter".to_owned(),
+                content: doc_text,
+                scope: None,
+                cursor_offset: Some(0),
+            },
+            selection: None,
+            finding: None,
+            artifacts: vec![LivingArtifactInput {
+                kind: "storyNotes".to_owned(),
+                title: "Story notes".to_owned(),
+                content: make_words("note", 300),
+            }],
+            context_documents: vec![],
+            history: vec![
+                HistoryMessage {
+                    role: HistoryRole::Writer,
+                    text: make_words("q", 400),
+                },
+                HistoryMessage {
+                    role: HistoryRole::Assistant,
+                    text: make_words("a", 400),
+                },
+            ],
+            revival_diff: None,
+        };
+
+        let reading = assemble_reading(&req);
+        assert_eq!(reading.document_scope, ReadingScope::AroundCursor);
+        assert_eq!(reading.document_words, 17_900);
+        assert_eq!(reading.artifacts.len(), 1);
+        assert_eq!(reading.history.len(), 2);
+        assert_eq!(reading.dropped_history_turns, 0);
+        assert_eq!(reading.total_words, READING_LIMIT_WORDS);
+    }
+
+    #[test]
+    fn drops_oldest_history_first_beyond_2000_word_reserve() {
+        let doc_text = make_words("doc", 20_000);
         let req = ChatTurnRequest {
             message: "Now what?".to_owned(),
             document: DocumentInput {
@@ -472,28 +650,35 @@ mod tests {
             },
             selection: None,
             finding: None,
+            artifacts: vec![],
             context_documents: vec![],
             history: vec![
                 HistoryMessage {
                     role: HistoryRole::Writer,
-                    text: "oldest one two three four five six".to_owned(),
+                    text: make_words("oldest", 900),
                 },
                 HistoryMessage {
                     role: HistoryRole::Assistant,
-                    text: "middle seven eight nine ten eleven".to_owned(),
+                    text: make_words("middle", 900),
                 },
                 HistoryMessage {
                     role: HistoryRole::Writer,
-                    text: "newest alpha beta gamma".to_owned(),
+                    text: make_words("newest", 900),
                 },
             ],
+            revival_diff: Some(make_words("diff", 300)),
         };
 
         let reading = assemble_reading(&req);
-        assert_eq!(reading.history.len(), 1);
-        assert_eq!(reading.history[0].text, "newest alpha beta gamma");
-        assert_eq!(reading.dropped_history_turns, 2);
-        assert!(reading.total_words <= READING_LIMIT_WORDS);
+        // Reserve caps at 2,000 words: fits newest (900) + middle (900) = 1,800 words.
+        // Doc windows to 19,000 - 1,800 = 17,200 words. Total = 19,000; diff drops before history.
+        assert_eq!(reading.document_words, 17_200);
+        assert_eq!(reading.history.len(), 2);
+        assert!(reading.history[0].text.starts_with("middle0"));
+        assert!(reading.history[1].text.starts_with("newest0"));
+        assert_eq!(reading.dropped_history_turns, 1);
+        assert!(reading.revival_diff.is_none());
+        assert_eq!(reading.total_words, READING_LIMIT_WORDS);
     }
 
     #[test]
@@ -517,8 +702,10 @@ mod tests {
             },
             selection: Some(repeated.to_owned()),
             finding: None,
+            artifacts: vec![],
             context_documents: vec![],
             history: vec![],
+            revival_diff: None,
         });
         assert_eq!(reading.document_scope, ReadingScope::AroundSelection);
         assert!(reading.document_text.contains("latemarker"));

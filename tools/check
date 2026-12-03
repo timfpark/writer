@@ -67,10 +67,11 @@ if ! command -v cargo >/dev/null 2>&1; then
   exit 2
 fi
 
-tools_lock_stamp() {
-  python3 - tools/.npmrc tools/package.json tools/package-lock.json <<'PY'
-import hashlib, pathlib, sys
+npm_lock_stamp() {
+  python3 - "$@" <<'PY'
+import hashlib, pathlib, platform, sys
 digest = hashlib.sha256()
+digest.update(f"{sys.platform}/{platform.machine()}\0".encode("utf-8"))
 for arg in sys.argv[1:]:
     digest.update(arg.encode("utf-8") + b"\0")
     digest.update(pathlib.Path(arg).read_bytes() + b"\0")
@@ -78,20 +79,25 @@ print(digest.hexdigest())
 PY
 }
 
-ensure_tools_npm() {
-  local bin="$root/tools/node_modules/.bin/markdownlint-cli2"
-  local stamp_file="$root/tools/node_modules/.lock-stamp"
+# Reuses an existing node_modules install when not in CI and the lockfile,
+# manifest, .npmrc, OS, and CPU architecture all match the recorded stamp.
+# CI always runs a clean npm ci.
+ensure_npm_install() {
+  local dir="$1"
+  local sentinel="$2"
+  local bin="$root/$dir/$sentinel"
+  local stamp_file="$root/$dir/node_modules/.lock-stamp"
   local expected
-  expected="$(tools_lock_stamp)" || return 1
-  if [[ -x "$bin" && -f "$stamp_file" && "$(<"$stamp_file")" == "$expected" ]]; then
+  expected="$(npm_lock_stamp "$dir/.npmrc" "$dir/package.json" "$dir/package-lock.json")" || return 1
+  if [[ -z "${CI:-}" && -x "$bin" && -f "$stamp_file" && "$(<"$stamp_file")" == "$expected" ]]; then
     return 0
   fi
-  (cd "$root/tools" && npm ci --include=dev --no-audit --no-fund) || return 1
+  (cd "$root/$dir" && npm ci --include=dev --no-audit --no-fund) || return 1
   printf '%s\n' "$expected" >"$stamp_file" || return 1
 }
 
 run_docs_phase() {
-  ensure_tools_npm || return 1
+  ensure_npm_install tools node_modules/.bin/markdownlint-cli2 || return 1
   local rc=0
   python3 tools/check_docs.py || rc=1
   "$root/tools/node_modules/.bin/markdownlint-cli2" || rc=1
@@ -116,9 +122,9 @@ run_service_phase() {
 # Every step after the install needs node_modules, so a failed install stops
 # the phase; otherwise every step runs so one report lists all failures.
 run_webapp_phase() {
+  ensure_npm_install webapp node_modules/.bin/vite || return 1
   (
     cd "$root/webapp" || exit 1
-    npm ci --include=dev --no-audit --no-fund || exit 1
     rc=0
     for script in api:check format:check lint typecheck test build budget; do
       npm run "$script" || rc=1

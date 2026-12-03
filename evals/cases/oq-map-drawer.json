@@ -1,0 +1,30 @@
+{
+  "id": "oq-map-drawer",
+  "task": "open-questions",
+  "split": "holdout",
+  "length": "scene",
+  "documents": [
+    "oq-map-drawer"
+  ],
+  "changedParagraph": "When Jonah lifted the left weight to copy the tide marks, he uncovered a cramped pencil note in his late grandfather's unmistakable slanted hand tucked inside the border legend: \"Do not chart the east shoal again\u2014leave the channel line where the old pilot drew it.\" Jonah laid his boxwood ruler flat over the words, hiding them from sight, and returned to inking the western buoy markers without checking the east grid.",
+  "expected": [
+    {
+      "id": "grandfather-warning",
+      "kind": "open-questions",
+      "passages": [
+        "Do not chart the east shoal again",
+        "laid his boxwood ruler flat over the words, hiding them from sight"
+      ],
+      "note": "Grandfather's warning note hidden without exploration."
+    },
+    {
+      "id": "resignation-dilemma",
+      "kind": "open-questions",
+      "passages": [
+        "pull the archive's annual grant and ask for your resignation by Friday",
+        "leaving the telegram unopened on the baize"
+      ],
+      "note": "Unexplored dilemma between publishing honest soundings and losing the archive grant/job."
+    }
+  ]
+}

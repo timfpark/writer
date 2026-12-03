@@ -10,9 +10,9 @@ Vite 8: Writer's editing workspace. Today it shows the workspace shell, a
 header with the open document's editable title, save status, language picker,
 and a keyboard shortcut reference above a collapsible navigator holding the
 workspace tree, the writing region editing the open document with autosave,
-and a collapsible assistant holding ADR 0011 and ADR 0012's `Findings` and
-`Chat` tabs, passage underlines, `Pause`, and in-memory chat threads answered
-by the service's provisional pair-writer endpoints. Browser tests in `e2e/`
+and a collapsible assistant holding ADR 0011, ADR 0012, and ADR 0014's
+`Findings` and `Chat` tabs, passage underlines, `Pause`, and persisted chat
+threads answered through the service's conversation and snapshot endpoints. Browser tests in `e2e/`
 drive it against a running service with the scripted provider enabled.
 People start with [README.md](./README.md), which maps the source folders.
 
@@ -210,6 +210,20 @@ Consult these when changing architecture, dependencies, or conventions:
   chip and what the next turn reads, `Passage changed` findings, underlines
   that wait for the next pause, the single working or unread dot, `F8`
   navigation, `What it read` sources, and setup and failure states
+* [ADR 0013](../docs/adrs/0013-pair-writing-agent-architecture.md): dual-layer
+  UTF-16 and exact-quote passage anchors, pause-review SSE streaming and
+  `GET /api/v1/pair-writer/events` backed by REST snapshots, service-reported
+  OS power policy, and client pause-trigger ownership
+* [ADR 0014](../docs/adrs/0014-agent-conversations.md): persisted chat
+  threads and turns with cursor pagination, idempotent `findingId` handoffs,
+  immutable `GET /api/v1/snapshots/{snapshotId}` source views, `WhatItRead`
+  versus `AuditRecord` endpoints, persisted findings and dismissals, book-scoped
+  living-artifact overlays, writer rules, recursive recaps, and thread export
+* [ADR 0015](../docs/adrs/0015-change-control.md): explicit commits and
+  collapsed automatic snapshots, read-only history browsing, restore
+  confirmation with pre-restore flush and ADR 0005 conflict recovery,
+  filter-bound commit cursor pagination, and stripped-Markdown writing
+  progress views
 
 ## Commands
 
@@ -236,7 +250,10 @@ npm config get registry                  # expect the packagefeedproxy.microsoft
 ```
 
 Before reporting work complete, run `tools/check` from the repository root.
-Its `webapp` phase runs `npm ci --include=dev --no-audit --no-fund`, then
+Its `webapp` phase runs `npm ci --include=dev --no-audit --no-fund` whenever
+`CI` is set or `webapp/node_modules/` does not match the current OS, CPU
+architecture, `.npmrc`, `package.json`, and `package-lock.json`, then runs
 `npm run api:check`, `format:check`, `lint`, `typecheck`, `test`, `build`,
-and `budget`.
+and `budget`. Inside the development container, `webapp/node_modules/` is a
+container-scoped volume isolated from host binaries.
 Its `browser` phase then runs `npm run e2e:browsers` and `npm run e2e`.

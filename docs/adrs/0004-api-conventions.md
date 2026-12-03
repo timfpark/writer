@@ -2,7 +2,7 @@
 title: "ADR 0004: API versioning, naming, errors, and streaming conventions"
 description: Versions the HTTP API with a major-version path segment under /api/, names paths, fields, operations, and tags, returns RFC 9457 problem details for errors, frames SSE streams, and defers pagination and idempotency with their triggers
 author: Tim Park
-ms.date: 2026-11-20
+ms.date: 2026-12-03
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -33,6 +33,19 @@ refines the method rules below: a repeated create returns 200 with the
 existing item, a `PUT` that replaces manuscript text may return the owning
 resource instead of echoing the text, and a request field whose `null`
 carries meaning may be required and nullable.
+
+Amended on 2026-11-30 by [ADR 0014](./0014-agent-conversations.md#pagination-scheme-amending-adr-0004),
+which settles the deferred pagination decision for unbounded collections using
+opaque keyset cursors (`cursor` and `limit` query parameters with default 50
+and range 1 to 100, and a required nullable `nextCursor: string | null` on
+paginated collection responses), starting with `GET /api/v1/threads` and
+`GET /api/v1/threads/{threadId}/turns`.
+
+Amended on 2026-12-03 by [ADR 0015](./0015-change-control.md), which adds the
+`unreadableContent` problem code (HTTP `409`) for commits blocked by
+unreadable workspace files and applies ADR 0014's opaque cursor pagination
+(binding cursors to active `kind` and `itemId` query filters) to
+`GET /api/v1/commits`.
 
 ## Decision summary
 
@@ -72,7 +85,7 @@ without rewriting it. It leaves versioning and naming below `/api/` to this
 decision, and names the prefix, chosen before these conventions, as a risk.
 
 No route exists yet. Backlog 6, the service foundation, creates
-the health endpoint, and [backlog 12](../backlog/0012-first-pair-writing-agent.md)
+the health endpoint, and backlog 12
 adds the first endpoint with real request, response, and error bodies, possibly
 streamed. Whatever those two routes do becomes precedent, so the conventions
 come first.
@@ -465,15 +478,16 @@ data: {"type":"about:blank","title":"Bad Gateway","status":502,"detail":"The mod
 
 ### Deferred decisions
 
-* Pagination. Collection responses are already objects with an `items` field,
-  so paging fields can be added without a breaking change. Decide the scheme,
-  likely an opaque cursor, before the first collection operation whose size the
-  service does not bound ships; adding paging to a collection clients already
-  read in full is a breaking change. Bounded by
-  [ADR 0005](./0005-workspace-model.md#reading-the-workspace): the workspace
-  holds at most 10,000 items, so `getWorkspace` returns the whole tree
-  unpaginated. The scheme stays deferred, and version history's commit list
-  is the first expected collection without a bound.
+* Pagination. Settled on 2026-11-30 by
+  [ADR 0014](./0014-agent-conversations.md#pagination-scheme-amending-adr-0004)
+  for unbounded collections (`GET /api/v1/threads`,
+  `GET /api/v1/threads/{threadId}/turns`, and
+  [ADR 0015](./0015-change-control.md#opaque-cursor-pagination)'s
+  `GET /api/v1/commits`): optional `cursor` (opaque URL-safe base64 string)
+  and `limit` (1 to 100, default 50) query parameters, with a required
+  nullable `nextCursor: string | null` beside `items`. Bounded collections
+  such as [ADR 0005](./0005-workspace-model.md#reading-the-workspace)'s
+  `getWorkspace` (at most 10,000 items) remain unpaginated.
 * Idempotency. `GET`, `PUT`, and `DELETE` are idempotent by their HTTP
   semantics, and a stateless computation such as `createQuestions` is safe to
   repeat, at the cost of another model call. Settled for the workspace by
@@ -538,8 +552,12 @@ Trade-offs and risks:
 
 ## Follow-up decisions
 
-* Pagination scheme, when its trigger above occurs; the workspace tree is
-  bounded instead, as ADR 0005 records
+* Pagination scheme, settled by
+  [ADR 0014](./0014-agent-conversations.md#pagination-scheme-amending-adr-0004)
+  and reused for commits by
+  [ADR 0015](./0015-change-control.md#opaque-cursor-pagination) with opaque
+  cursors (`cursor`, `limit`, and `nextCursor: string | null`); the workspace
+  tree stays bounded and unpaginated as ADR 0005 records
 * Idempotency keys, when its trigger above occurs; workspace creation uses
   client-generated identifiers instead, as ADR 0005 records
 * Partial update semantics, with the first `PATCH` operation; the workspace

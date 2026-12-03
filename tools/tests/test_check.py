@@ -51,7 +51,9 @@ class CheckGateTest(unittest.TestCase):
         )
         (self.root / "service").mkdir()
         self.cargo_log = self.add_cargo_stub()
+        self.write("webapp/.npmrc", "registry=https://packagefeedproxy.microsoft.io/npm/\n")
         self.write("webapp/package.json", '{"engines": {"node": "26.13.1"}}\n')
+        self.write("webapp/package-lock.json", '{"name": "writer-webapp", "lockfileVersion": 3}\n')
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -99,6 +101,9 @@ cli.write_text(
     encoding="utf-8",
 )
 cli.chmod(cli.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+vite = bin_dir / "vite"
+vite.write_text("#!/usr/bin/env bash\\nexit 0\\n", encoding="utf-8")
+vite.chmod(vite.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 """,
         )
         return log
@@ -119,7 +124,9 @@ if sys.argv[1:2] == [{fail_subcommand!r}]:
         return log
 
     def run_check(self, *args, **extra_env):
-        env = dict(os.environ, PATH=str(self.bin), **extra_env)
+        env = dict(os.environ, PATH=str(self.bin))
+        env.pop("CI", None)
+        env.update(extra_env)
         return subprocess.run(
             [str(self.root / "tools/check"), *args],
             cwd=self.root,
@@ -185,11 +192,60 @@ if sys.argv[1:2] == [{fail_subcommand!r}]:
         res = self.run_check()
         self.assertEqual(res.returncode, 1)
         self.assertFalse((self.root / "tools/node_modules/.lock-stamp").exists())
+        self.assertFalse((self.root / "webapp/node_modules/.lock-stamp").exists())
         self.assertIn("FAILED phases: docs webapp\n", res.stderr)
         self.assertEqual(
             self.npm_calls(log, "webapp"),
             ["ci --include=dev --no-audit --no-fund", "run e2e:browsers", "run e2e"],
         )
+
+    def test_npm_ci_runs_in_webapp_when_needed_and_skips_when_stamp_matches(self):
+        self.add_node_stub()
+        log = self.add_npm_stub()
+
+        first = self.run_check()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        ci_calls = lambda: [c for c in self.npm_calls(log, "webapp") if c.startswith("ci ")]
+        self.assertEqual(ci_calls(), ["ci --include=dev --no-audit --no-fund"])
+
+        # Re-running with unchanged lockfile and platform skips npm ci.
+        second = self.run_check()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(len(ci_calls()), 1)
+
+        # Changing the lockfile invalidates the stamp and re-runs npm ci.
+        lock_path = self.root / "webapp/package-lock.json"
+        lock_path.write_text(lock_path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        third = self.run_check()
+        self.assertEqual(third.returncode, 0, third.stderr)
+        self.assertEqual(len(ci_calls()), 2)
+
+        # A stamp recorded on another OS/arch forces a fresh install.
+        (self.root / "webapp/node_modules/.lock-stamp").write_text("other-platform-stamp\n", encoding="utf-8")
+        fourth = self.run_check()
+        self.assertEqual(fourth.returncode, 0, fourth.stderr)
+        self.assertEqual(len(ci_calls()), 3)
+
+    def test_ci_always_runs_npm_ci_even_when_stamps_match(self):
+        self.add_node_stub()
+        log = self.add_npm_stub()
+
+        first = self.run_check()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(
+            [c for c in self.npm_calls(log, "tools") if c.startswith("ci ")],
+            ["ci --include=dev --no-audit --no-fund"],
+        )
+        self.assertEqual(
+            [c for c in self.npm_calls(log, "webapp") if c.startswith("ci ")],
+            ["ci --include=dev --no-audit --no-fund"],
+        )
+
+        # In CI, both tools/ and webapp/ run a clean npm ci despite matching stamps.
+        ci_run = self.run_check(CI="true")
+        self.assertEqual(ci_run.returncode, 0, ci_run.stderr)
+        self.assertEqual(len([c for c in self.npm_calls(log, "tools") if c.startswith("ci ")]), 2)
+        self.assertEqual(len([c for c in self.npm_calls(log, "webapp") if c.startswith("ci ")]), 2)
 
     def test_markdownlint_failure_fails_docs_phase_with_exit_1(self):
         self.add_node_stub()

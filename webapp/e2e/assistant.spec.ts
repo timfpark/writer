@@ -1,5 +1,5 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
-import { expect, expectAccessible, test } from "./fixtures";
+import { expect, expectAccessible, test, trackCreated } from "./fixtures";
 
 // ADR 0007's breakpoints, 60 and 75 rem, in CSS pixels at the 16 px root.
 function navigatorDocked(viewport: ViewportSize | null): boolean {
@@ -66,8 +66,6 @@ async function closeAssistant(
   await expect(assistantPane(page)).toBeHidden();
 }
 
-const createdDocuments = new WeakMap<Page, string[]>();
-
 async function createDocument(
   page: Page,
   title: string,
@@ -78,18 +76,9 @@ async function createDocument(
     data: { documentId, parentId: null, beforeId: null, title, markdown },
   });
   expect(created.status()).toBe(201);
-  const list = createdDocuments.get(page) ?? [];
-  list.push(documentId);
-  createdDocuments.set(page, list);
+  trackCreated(page, "document", documentId);
   return documentId;
 }
-
-test.afterEach(async ({ page }) => {
-  const ids = createdDocuments.get(page) ?? [];
-  for (const id of ids) {
-    await page.request.delete(`/api/v1/documents/${id}`).catch(() => {});
-  }
-});
 
 test("answers about an open document with quote links, What it read, and no-document state", async ({
   page,
@@ -185,6 +174,19 @@ test("answers about an open document with quote links, What it read, and no-docu
   }
   await page.keyboard.press("Escape");
   await expect(backButton).toBeHidden();
+  await expect(editor).toBeVisible();
+
+  // Reloading restores the document's last thread, transcript, quote link, and
+  // What it read snapshot verbatim from the service.
+  await page.reload();
+  await expect(editor).toBeVisible();
+  await openAssistant(page, viewport, hasTouch);
+  await expect(quoteButton).toBeVisible({ timeout: 10_000 });
+  await press(whatItRead, hasTouch);
+  await press(sourceButton, hasTouch);
+  await expect(backButton).toBeVisible();
+  await expect(page.locator("[data-readonly-source]")).toContainText(sentence1);
+  await page.keyboard.press("Escape");
   await expect(editor).toBeVisible();
 });
 
@@ -428,6 +430,20 @@ test("manages document threads, switching, inline delete, and deleted document h
   await expect(
     assistantPane(page).getByText(`${titleB} · Deleted document`),
   ).toBeVisible();
+
+  // Reloading keeps the deleted thread gone and Doc B's thread marked under All chats.
+  await page.reload();
+  await openAssistant(page, viewport, hasTouch);
+  await press(
+    assistantPane(page).getByRole("button", { name: /^Chats/ }),
+    hasTouch,
+  );
+  await expect(
+    assistantPane(page).getByText("Temporary thread to delete"),
+  ).toHaveCount(0);
+  await expect(
+    assistantPane(page).getByText(`${titleB} · Deleted document`),
+  ).toBeVisible();
 });
 
 test("stops a streaming reply and keeps streaming into its thread while collapsed or switched", async ({
@@ -557,7 +573,7 @@ test("revives a thread after editing with View text then and Continuing divider"
   if (!assistantDocked(viewport)) {
     await closeAssistant(page, viewport, hasTouch);
   }
-  await editor.click();
+  await press(editor, hasTouch);
   await page.keyboard.press("End");
   for (let i = 0; i < 6; i += 1) {
     await page.keyboard.press("Backspace");
@@ -692,12 +708,16 @@ test("shows setup notice until ready without reload, and retries a mid-stream fa
   ).toBeEnabled();
 
   // Simulate a mid-stream SSE failure once, keeping partial text and showing Retry.
-  await page.route("**/api/v1/pair-writer/replies", (route) => {
+  await page.route("**/api/v1/threads/*/turns", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
     const sse = [
       'event: delta\ndata: {"text":"1. Partial note before failure "}\n\n',
       'event: error\ndata: {"type":"about:blank","title":"Bad Gateway","status":502,"detail":"The pair writer stopped responding before the reply finished.","code":"upstreamFailed","errors":[]}\n\n',
     ].join("");
-    return route.fulfill({
+    await route.fulfill({
       status: 200,
       contentType: "text/event-stream",
       body: sse,
@@ -716,7 +736,7 @@ test("shows setup notice until ready without reload, and retries a mid-stream fa
   await expectAccessible(page);
 
   // Unroute so Retry hits the real scripted service and succeeds.
-  await page.unroute("**/api/v1/pair-writer/replies");
+  await page.unroute("**/api/v1/threads/*/turns");
   await press(retryButton, hasTouch);
   await expect(
     transcript(page).getByRole("button", {

@@ -2,7 +2,7 @@
 title: "ADR 0011: Background agents and their user experience"
 description: Picks the fifteen fiction-first background agents that ship in Wave 1, defers anachronisms and the five nonfiction agents, fixes each shipping agent's shape, scope, trigger, surface, interruption, ranking, living-artifact trust model, work sharing, quietness gates, pause control, and battery policy, and records what a throwaway prototype changed
 author: Tim Park
-ms.date: 2026-11-27
+ms.date: 2026-12-02
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -35,12 +35,14 @@ revisited if [backlog 59](../backlog/0059-battery-and-typing-check.md)'s
 unplugged battery and host-browser typing checks diverge materially from
 those estimates. Its continuity chain was validated in
 [ADR 0010](./0010-pair-writing-models.md#story-notes-and-continuity-chaining-2026-11-28)
-(item 56), and its remaining agent
-feasibility waits on
-[backlog 48](../backlog/0048-background-agent-evals.md) for the five
-pause-triggered agents and
-[backlog 63](../backlog/0063-remaining-background-agent-evals.md) for the
-rest. Per-folder and per-document agent settings follow in
+(item 56), its five pause-triggered agents (`Weak prose`, `Clarity`, `Open
+questions`, `Point of view and tense`, and `Repetition`) were validated in
+[ADR 0010](./0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02)
+(item 48, all five feasible with zero technical nonfiction false alarms and
+`gemma4:31b-mlx` provisionally chosen for short pauses), and feasibility of
+the remaining ten shipping agents waits on
+[backlog 63](../backlog/0063-remaining-background-agent-evals.md).
+Per-folder and per-document agent settings follow in
 [backlog 54](../backlog/0054-agent-settings-tree.md), and the deferred
 nonfiction agents follow in
 [backlog 58](../backlog/0058-nonfiction-agents.md).
@@ -221,7 +223,8 @@ Wave 1 leaves four seams ready for them:
 
 The 15 shipping agents are ranked by value to the writer, balancing daily
 usefulness, local-model reliability from ADR 0010, and structural
-dependencies so [backlog 48](../backlog/0048-background-agent-evals.md),
+dependencies so item 48
+([ADR 0010](./0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02)),
 [backlog 63](../backlog/0063-remaining-background-agent-evals.md), and the delivery stories build them in
 order.
 
@@ -393,10 +396,14 @@ violate ADR 0010's latency (75 to 92 seconds per manuscript pass) and power
    (`Weak prose`, `Clarity`, `Open questions`, `Point of view and tense`,
    `Repetition`, and `The writer's own rules`) inspect only the changed
    paragraphs and surrounding scene, skipping any block whose content hash
-   was already reviewed. Backlog 48 and
-   [backlog 35](../backlog/0035-service-background-review.md) measure
+   was already reviewed.
+   [ADR 0010](./0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02)
+   measured the first five individually at 4.9 to 8.6 s (30.3 s and 0.550 Wh
+   for five sequential passes on fiction) on `gemma4:31b-mlx`, and
+   [backlog 35](../backlog/0035-service-background-review.md) measures
    whether grouping compatible prose checks or running tightly scoped
-   sequential passes gives better quality per watt.
+   sequential passes gives better quality per watt and brings full
+   five-agent completion inside 20 s.
 2. Incremental per-chapter extraction on settle: when a chapter settles,
    extraction reads only that changed chapter (about 8 to 17 seconds on
    ADR 0010's chosen models) to emit incremental deltas for Story notes,
@@ -438,10 +445,13 @@ on a technical book, notes, or short fragments:
   workspace may contain technical writing, outlines, or notes, and defines
   returning an empty list (or empty artifact delta) as the correct outcome
   whenever the text does not fit the agent's purpose.
-  [Backlog 48](../backlog/0048-background-agent-evals.md) and
-  [backlog 63](../backlog/0063-remaining-background-agent-evals.md) score every
-  shipping agent on synthetic technical nonfiction specifically to catch
-  false alarms before delivery.
+  Item 48
+  ([ADR 0010](./0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02))
+  confirmed 0 false-alarm findings across 10 technical nonfiction cases for
+  the five pause-triggered agents, and
+  [backlog 63](../backlog/0063-remaining-background-agent-evals.md) scores
+  the remaining shipping agents on the same synthetic technical nonfiction
+  documents before delivery.
 
 In addition, living artifacts scope to the active top-level folder (book)
 subtree so entities extracted from a novel never bleed into a technical
@@ -543,8 +553,8 @@ prototype.
   Chat` and `Answer in Chat` handoffs, recursive Session recap at any
   depth, global Pause and low-battery override, extending
   `.local/prototype/` rather than building a new prototype.
-* [Pair-writing agent architecture ADR](../backlog/0010-agent-architecture-adr.md)
-  (backlog 10): support incremental per-chapter extraction, chained agent
+* [ADR 0013](./0013-pair-writing-agent-architecture.md) (settled):
+  supports incremental per-chapter extraction, chained agent
   execution (`Story notes` + `Timeline` feeding `Continuity check` and
   `Character voice`; `Reverse outline` feeding `Scene purpose and pacing`
   and `Session recap`), zero-cost structural quietness gates, cancellation
@@ -554,8 +564,8 @@ prototype.
   anchors that survive edits. Roll up prepared file recaps through every
   ancestor directory to the workspace root without rereading manuscripts
   or issuing blocking model calls during navigation.
-* [Agent conversations ADR](../backlog/0037-agent-conversations-adr.md)
-  (backlog 37): persist book-scoped living artifacts (`Story notes`,
+* [ADR 0014](./0014-agent-conversations.md) (settled): persist book-scoped
+  living artifacts (`Story notes`,
   `Timeline`, `Reverse outline`, `Open threads`, per-chapter `Reader
   reaction`, and `The writer's own rules`) alongside conversations, storing
   source passage citations, `Extracted` versus `Edited by you` provenance
@@ -607,10 +617,10 @@ prototype.
   baseline chain check) fails to hold false alarms low enough on local
   models: defer `Continuity check` behind cloud fallback or stronger local
   models.
-* [Backlog 48](../backlog/0048-background-agent-evals.md) or
-  [backlog 63](../backlog/0063-remaining-background-agent-evals.md) finds a shipping
-  agent unreliable or noisy on synthetic technical nonfiction: defer that
-  agent or tighten its structural gate before its delivery story builds it.
+* [Backlog 63](../backlog/0063-remaining-background-agent-evals.md) finds a
+  remaining shipping agent unreliable or noisy on synthetic technical
+  nonfiction: defer that agent or tighten its structural gate before its
+  delivery story builds it.
 * [Backlog 59](../backlog/0059-battery-and-typing-check.md) finds unplugged
   battery drain or host-browser typing latency materially worse than ADR
   0010's AC estimates: tighten the battery duty cycle, pause windows, or
