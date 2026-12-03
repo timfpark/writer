@@ -219,6 +219,11 @@ Consult these when changing architecture, dependencies, or conventions:
   immutable `GET /api/v1/snapshots/{snapshotId}` source views, `WhatItRead`
   versus `AuditRecord` endpoints, persisted findings and dismissals, book-scoped
   living-artifact overlays, writer rules, recursive recaps, and thread export
+* [ADR 0015](../docs/adrs/0015-change-control.md): explicit commits and
+  collapsed automatic snapshots, read-only history browsing, restore
+  confirmation with pre-restore flush and ADR 0005 conflict recovery,
+  filter-bound commit cursor pagination, and stripped-Markdown writing
+  progress views
 
 ## Commands
 

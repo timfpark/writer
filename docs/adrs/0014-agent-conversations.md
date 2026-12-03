@@ -39,8 +39,8 @@ with stored threads and findings, and amends
 [ADR 0006](./0006-storage-architecture.md) by adding `AgentStore`,
 `.writer/agent/` persistence in the filesystem backend, matching SQL tables in
 `writer-storage-sql` (planned), and agent-state inclusion in the copy command.
-It sets explicit boundaries for the
-[change control ADR](../backlog/0027-change-control-adr.md) without depending
+It sets explicit boundaries for
+[ADR 0015](./0015-change-control.md) (change control) without depending
 on it.
 
 ## Decision summary
@@ -62,7 +62,7 @@ on it.
   (for `What it read` and `View text then`) and the whole-draft snapshot
   (for revival detection and revived-thread diffs). Snapshots survive edits,
   renames, moves, and document deletion without waiting on
-  [change control](../backlog/0027-change-control-adr.md).
+  [ADR 0015](./0015-change-control.md) (change control).
 * Keep chat `threads` separate from background `findings`, `dismissals`,
   `reviewedHashes`, `artifacts`, `reactions`, `rules`, and `recaps` as
   first-class peer entities that share the same immutable `snapshots` store
@@ -103,8 +103,8 @@ on it.
   tables in the same database via forward-only SQLx migrations.
 * Include agent state in ADR 0006's copy command by default (with
   `--workspace-only` for manuscript-only export), and exclude all agent state
-  from [backlog 27](../backlog/0027-change-control-adr.md)'s workspace
-  commits so commits version only prose.
+  from [ADR 0015](./0015-change-control.md)'s workspace commits so commits
+  version only prose.
 * Settle [ADR 0004](./0004-api-conventions.md#deferred-decisions)'s deferred
   pagination scheme as opaque keyset cursor pagination (`cursor`, `limit`,
   `nextCursor: string | null`), starting with `GET /api/v1/threads` and
@@ -156,11 +156,11 @@ Four accepted records now define what the service must persist:
   `What it read` disclosures and `AuditRecord` metrics, and zero prose in
   logs.
 
-Meanwhile, the [change control ADR](../backlog/0027-change-control-adr.md)
-has not been decided yet. Conversations and findings therefore need a
-text-version reference that works immediately without commits, handles unsaved
-editor drafts that commits never capture, and stays compatible with whatever
-commit model backlog 27 chooses.
+Meanwhile, change control (now [ADR 0015](./0015-change-control.md))
+had not been decided when this record was written. Conversations and findings
+therefore need a text-version reference that works immediately without
+commits, handles unsaved editor drafts that commits never capture, and stays
+compatible with ADR 0015's commit model.
 
 ## Decision drivers
 
@@ -342,9 +342,8 @@ chapter reader reaction is stored as an immutable `TextSnapshot`:
 
 ### Reconciling with the change control ADR (backlog 27)
 
-Agent snapshots operate independently of change control. The
-[change control ADR](../backlog/0027-change-control-adr.md) must preserve
-three invariants:
+Agent snapshots operate independently of change control.
+[ADR 0015](./0015-change-control.md) preserves three invariants:
 
 1. Workspace commits never include agent state: commits capture only the
    writer's manuscript working state (`workspace.json` and `.md` files), never
@@ -960,7 +959,7 @@ for writers who want a clean manuscript-only export.
 bound. This record settles
 [ADR 0004](./0004-api-conventions.md#deferred-decisions)'s deferred
 pagination decision for all unbounded Writer collections (including
-[backlog 27](../backlog/0027-change-control-adr.md)'s future `commits` list):
+[ADR 0015](./0015-change-control.md)'s `commits` list):
 
 * Query parameters: optional `cursor` (opaque URL-safe base64 string without
   padding; omit for the first page) and optional `limit` (integer 1 to 100,
@@ -1163,7 +1162,7 @@ model and resources above:
   `threads/index.json` writes or disk usage become noticeable: add optional
   storage-usage visibility or thread-archival controls, or recommend the
   SQLite backend once [backlog 28](../backlog/0028-sqlite-backend.md) lands.
-* [Backlog 27](../backlog/0027-change-control-adr.md) introduces a shared
+* [ADR 0015](./0015-change-control.md) introduces a shared
   content-addressed object store: evaluate unifying `snapshots/` with commit
   blobs behind shared reference tracking without weakening permanent thread
   deletion.

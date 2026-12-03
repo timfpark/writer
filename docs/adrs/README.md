@@ -2,7 +2,7 @@
 title: Architecture Decision Records
 description: Index of architectural decisions for the Writer service and its clients
 author: Tim Park
-ms.date: 2026-12-02
+ms.date: 2026-12-03
 ms.topic: reference
 keywords:
   - adr
@@ -48,3 +48,4 @@ name it in a Governing decisions section, as
 | [0012](./0012-pair-writing-experience.md)         | Pair-writing experience                                          | `service`, `webapp`                        | Advice-only replies, chat threads that record what each reply read, a 19,000-word reading limit, changed-passage findings, and ADR 0010 targets.               | Accepted |
 | [0013](./0013-pair-writing-agent-architecture.md) | Pair-writing agent architecture                                  | `service`, `webapp`                        | Direct `reqwest` providers in `writer-agent` on Tokio, GPU preemption, 3-tier chaining, quietness gates, dual-layer anchors, SSE streams, `pmset`/sysfs power. | Accepted |
 | [0014](./0014-agent-conversations.md)             | Agent conversations, snapshots, living artifacts, and audit      | `service`, `webapp`                        | `AgentStore` trait and conformance suite, SHA-256 text snapshots, `.writer/agent/` atomic files and SQL tables, cursor pagination, bounded revival diffs, GC.  | Accepted |
+| [0015](./0015-change-control.md)                  | Change control, version history, and writing progress            | `service`, `webapp`                        | Shared content-addressed hash tree, explicit commits and permanent auto-snapshots, restore, opaque cursor pagination, and stripped-Markdown progress stats.    | Accepted |
