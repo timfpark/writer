@@ -1,0 +1,31 @@
+{
+  "id": "rp-train-car",
+  "task": "repetition",
+  "split": "tune",
+  "length": "scene",
+  "documents": [
+    "rp-train-car"
+  ],
+  "changedParagraph": "Ingrid walked slowly down the dim corridor beneath a single dim yellow sconce bolted to the walnut paneling. She caught her dim reflection in the frosted glass window while the dim fields rolled endlessly past outside the rattling panes.",
+  "expected": [
+    {
+      "id": "echo-dim",
+      "kind": "repetition",
+      "passages": [
+        "Ingrid walked slowly down the dim corridor beneath a single dim yellow sconce",
+        "She caught her dim reflection in the frosted glass window while the dim fields"
+      ],
+      "note": "Close echo of 'dim' four times in two sentences."
+    },
+    {
+      "id": "neck-rub-tic",
+      "kind": "repetition",
+      "passages": [
+        "He rubbed the back of his neck as the train leaned into a long curve",
+        "He rubbed the back of his neck and glanced down at his open silver pocket watch",
+        "He rubbed the back of his neck again before lifting his lantern"
+      ],
+      "note": "Repeated conductor gesture 'rubbed the back of his neck' three times in close beats."
+    }
+  ]
+}

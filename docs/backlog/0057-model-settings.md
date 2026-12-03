@@ -22,7 +22,8 @@ of Writer.
 smaller tiers for smaller machines, and expects new open-weight releases
 about every six months. [ADR 0013](../adrs/0013-pair-writing-agent-architecture.md)
 defines how `AgentCoordinator` configures a model per mode
-(`WRITER_CONVERSATION_MODEL`, `WRITER_REVIEW_MODEL`, and runtime switching
+(`WRITER_CONVERSATION_MODEL`, `WRITER_PAUSE_REVIEW_MODEL`,
+`WRITER_REVIEW_MODEL`, and runtime switching
 behind `Arc<RwLock<ModelSettings>>` initialized from persisted workspace
 settings), backlog 12 introduced
 `AgentCoordinator` and `ModelProvider` on

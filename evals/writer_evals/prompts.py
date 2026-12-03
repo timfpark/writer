@@ -8,9 +8,64 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List
 
-from .cases import Case, Document
+from .cases import PAUSE_AGENTS, Case, Document
 
 PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
+
+AGENT_META: Dict[str, Dict[str, str]] = {
+    "weak-prose": {
+        "name": "Weak prose",
+        "focus": "clichés, flat telling, bloated filler, and overwritten prose in fiction; must stay quiet on crisp fiction and technical nonfiction",
+    },
+    "clarity": {
+        "name": "Clarity",
+        "focus": "ambiguous pronouns, unclear dialogue attribution, muddled spatial blocking, and tangled syntax that obscure meaning; must stay quiet on clear fiction and clear technical nonfiction",
+    },
+    "open-questions": {
+        "name": "Open questions",
+        "focus": "creative questions opening unexplored directions, unspoken motives, or dropped setups in fiction; must stay quiet on resolved scenes and technical nonfiction",
+    },
+    "pov-tense": {
+        "name": "Point of view and tense",
+        "focus": "unintentional head-hopping, perspective breaks, and narrative verb-tense drift in fiction; must stay quiet on consistent fiction and technical nonfiction",
+    },
+    "repetition": {
+        "name": "Repetition",
+        "focus": "unintentional close echo words, repeated character tics or gestures, and monotonous repeated sentence openings in fiction; must stay quiet on varied fiction and intentional technical terminology in nonfiction",
+    },
+}
+
+
+def agent_schema(agent: str) -> dict:
+    """Structured JSON schema for a single background agent's findings."""
+    return {
+        "type": "object",
+        "properties": {
+            "findings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "enum": [agent]},
+                        "text": {"type": "string"},
+                        "passages": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "document": {"type": "string"},
+                                    "quote": {"type": "string"},
+                                },
+                                "required": ["document", "quote"],
+                            },
+                        },
+                    },
+                    "required": ["kind", "text", "passages"],
+                },
+            },
+        },
+        "required": ["findings"],
+    }
 
 REVIEW_SCHEMA = {
     "type": "object",
@@ -138,10 +193,11 @@ def load_template(path: Path) -> Template:
 
 def load_templates(folder: Path) -> Dict[str, Template]:
     templates = {p.stem: load_template(p) for p in sorted(folder.glob("*.txt"))}
-    for required in ("conversation", "review", "story-notes", "continuity",
-                     "judge-conversation", "judge-review"):
-        if required not in templates:
-            raise PromptError(f"{folder}: missing {required}.txt")
+    required = ("conversation", "review", "story-notes", "continuity",
+                "judge-conversation", "judge-review", "judge-agent", *PAUSE_AGENTS)
+    for name in required:
+        if name not in templates:
+            raise PromptError(f"{folder}: missing {name}.txt")
     return templates
 
 
@@ -204,8 +260,19 @@ def case_values(case: Case) -> Dict[str, str]:
     selection = ""
     if case.selection:
         selection = f"\nThe writer has selected this passage:\n<selection>\n{case.selection}\n</selection>\n"
+    changed = ""
+    if case.changed_paragraph:
+        changed = (
+            "\nThe writer just edited this paragraph:\n"
+            f"<changed_paragraph>\n{case.changed_paragraph}\n</changed_paragraph>\n"
+        )
+    meta = AGENT_META.get(case.task, {"name": case.task, "focus": ""})
     return {
         "documents": render_documents(case.documents),
         "selection": selection,
+        "changed_paragraph": changed,
         "request": request_text(case.request) if case.request else "",
+        "agent_name": meta["name"],
+        "agent_focus": meta["focus"],
+        "domain": case.domain.replace("-", " "),
     }

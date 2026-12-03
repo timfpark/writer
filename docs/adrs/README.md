@@ -2,7 +2,7 @@
 title: Architecture Decision Records
 description: Index of architectural decisions for the Writer service and its clients
 author: Tim Park
-ms.date: 2026-11-30
+ms.date: 2026-12-02
 ms.topic: reference
 keywords:
   - adr
@@ -43,7 +43,7 @@ name it in a Governing decisions section, as
 | [0007](./0007-webapp-interface.md)                | Webapp styling, typefaces, components, routing, and server state | `webapp`                                   | Typed CSS Modules, light and dark tokens, Newsreader and Inter, React Aria, TanStack Router and Query, IndexedDB.                                              | Accepted |
 | [0008](./0008-editor.md)                          | Editor, Markdown subset, round trip, and autosave timing         | `webapp`                                   | Tiptap 3 on ProseMirror, micromark bridge, raw source for other Markdown, byte-exact saves, 1 s and 5 s autosave, `Enter` line breaks, markers at the caret.   | Accepted |
 | [0009](./0009-browser-tests.md)                   | Browser end-to-end and accessibility tests                       | `webapp`, `repository`                     | Playwright and axe-core in `webapp/e2e/` on three engines and iPad WebKit, real service, `browser` gate phase.                                                 | Accepted |
-| [0010](./0010-pair-writing-models.md)             | Local models for pair writing                                    | `service`, `evals`, `repository`           | Gemma 4 31B MLX with `conversation-grounded` for chat, Muse Glimmer MLX for review and continuity chaining on Ollama, smaller tiers, committed `evals/`.       | Accepted |
+| [0010](./0010-pair-writing-models.md)             | Local models for pair writing                                    | `service`, `evals`, `repository`           | Gemma 4 31B MLX for chat and provisional pause review, Muse Glimmer MLX for chapter-settled continuity on Ollama, smaller tiers, committed `evals/`.           | Accepted |
 | [0011](./0011-background-agents-ux.md)            | Background agents and their user experience                      | `service`, `webapp`                        | Fifteen fiction-first agents, subtle underlines, 3-tab assistant with expandable reference, N-level recaps, quietness gates, pause, and battery policy.        | Accepted |
 | [0012](./0012-pair-writing-experience.md)         | Pair-writing experience                                          | `service`, `webapp`                        | Advice-only replies, chat threads that record what each reply read, a 19,000-word reading limit, changed-passage findings, and ADR 0010 targets.               | Accepted |
 | [0013](./0013-pair-writing-agent-architecture.md) | Pair-writing agent architecture                                  | `service`, `webapp`                        | Direct `reqwest` providers in `writer-agent` on Tokio, GPU preemption, 3-tier chaining, quietness gates, dual-layer anchors, SSE streams, `pmset`/sysfs power. | Accepted |

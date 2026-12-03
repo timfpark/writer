@@ -24,9 +24,9 @@ on little: the judge rewarded brevity and restraint, while the maintainer
 valued coverage. Item 46 removed offline blind sheets in favor of LLM
 judging during sweeps and deferred human feedback to in-app comparisons in
 [backlog 55](./0055-compare-models-in-use.md), which lands only after all
-fifteen background agents are measured and tuned in
-[backlog 48](./0048-background-agent-evals.md),
-[backlog 35](./0035-service-background-review.md),
+fifteen background agents are measured and tuned (after item 48's first five
+in [ADR 0010](../adrs/0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02))
+in [backlog 35](./0035-service-background-review.md),
 [backlog 63](./0063-remaining-background-agent-evals.md), and
 [backlog 49](./0049-story-notes-continuity.md) through
 [backlog 53](./0053-writer-rules.md).
