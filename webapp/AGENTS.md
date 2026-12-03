@@ -245,7 +245,10 @@ npm config get registry                  # expect the packagefeedproxy.microsoft
 ```
 
 Before reporting work complete, run `tools/check` from the repository root.
-Its `webapp` phase runs `npm ci --include=dev --no-audit --no-fund`, then
+Its `webapp` phase runs `npm ci --include=dev --no-audit --no-fund` whenever
+`CI` is set or `webapp/node_modules/` does not match the current OS, CPU
+architecture, `.npmrc`, `package.json`, and `package-lock.json`, then runs
 `npm run api:check`, `format:check`, `lint`, `typecheck`, `test`, `build`,
-and `budget`.
+and `budget`. Inside the development container, `webapp/node_modules/` is a
+container-scoped volume isolated from host binaries.
 Its `browser` phase then runs `npm run e2e:browsers` and `npm run e2e`.

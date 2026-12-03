@@ -231,4 +231,7 @@ Before reporting work complete, run `tools/check` from the repository root.
 Its `service` phase runs `cargo fmt --all --check`,
 `cargo clippy --workspace --all-targets --locked -- -D warnings`,
 `cargo build --workspace --all-targets --locked`, and
-`cargo test --workspace --locked` with `UPDATE_OPENAPI` unset.
+`cargo test --workspace --locked` with `UPDATE_OPENAPI` unset. Inside the
+development container, `CARGO_TARGET_DIR` points to
+`/home/vscode/.cache/writer/cargo-target` so Linux builds stay isolated from
+host artifacts in `service/target/`.
