@@ -49,7 +49,7 @@ must rerun cheaply and record the prices it used.
 * Run them on the harness's cases with the prompts the service ships, the
   conversation prompt from
   [ADR 0010](../adrs/0010-pair-writing-models.md#conversation-prompt) and
-  the review prompts from [backlog 35](./0035-service-background-review.md)
+  the review prompts from backlog 35
   and any later agent stories, beside the model ADR's chosen local models on
   the same prompts, and commit the result summaries. Retune a prompt for a
   cloud model only if the comparison reports both the shared and the tuned
@@ -86,5 +86,4 @@ must rerun cheaply and record the prices it used.
 
 ## Prerequisites
 
-* [Review documents in the background in the service](./0035-service-background-review.md)
 * [Run the cloud model proxy with a first set of Foundry models](./0045-cloud-model-proxy.md)

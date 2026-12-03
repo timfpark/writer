@@ -11,13 +11,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use writer_domain::{
-    AgentStateDump, AuditErrorCode, AuditOutcome, AuditRecord, Conflict, CreatedThread, FindingId,
-    ItemId, Markdown, NewThread, NewTurn, Page, PageQuery, PinnedFinding, PinnedPassage,
-    ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics, SnapshotId, TextSnapshot, Thread,
-    ThreadCursor, ThreadDump, ThreadId, ThreadListQuery, ThreadSummary, Title, TriggerKind, Turn,
-    TurnAddedDocument, TurnAudit, TurnCompletion, TurnCursor, TurnId, TurnInitiator, TurnSelection,
-    TurnStatus, TurnWithAudit, WhatItRead, count_words, resolve_page_limit, utc_rfc3339_now,
+    AgentSettings, AgentStateDump, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent,
+    BlockKind, Conflict, CreatedDismissal, CreatedThread, Dismissal, DismissalId, DocumentFindings,
+    DocumentFindingsDump, Finding, FindingCategory, FindingId, FindingPassage, FindingWithAudit,
+    FindingsUpdate, ItemId, Markdown, NewDismissal, NewThread, NewTurn, Page, PageQuery,
+    PinnedFinding, PinnedPassage, ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics,
+    ReviewedPassageHash, SnapshotId, TextSnapshot, Thread, ThreadCursor, ThreadDump, ThreadId,
+    ThreadListQuery, ThreadSummary, Title, TriggerKind, Turn, TurnAddedDocument, TurnAudit,
+    TurnCompletion, TurnCursor, TurnId, TurnInitiator, TurnSelection, TurnStatus, TurnWithAudit,
+    WhatItRead, count_words, resolve_page_limit, utc_rfc3339_now,
 };
 
 use super::disk::{self, Disk, ReadFailure, sync_dir};
@@ -25,15 +29,21 @@ use crate::{Cause, OpenError, Operation, StoreError, snapshot_id_of};
 
 const AGENT_FORMAT: u64 = 1;
 const FORMAT_FILE: &str = "format.json";
+const SETTINGS_FILE: &str = "settings.json";
 const SNAPSHOTS_DIR: &str = "snapshots";
 const REFS_FILE: &str = "refs.json";
 const THREADS_DIR: &str = "threads";
 const THREADS_INDEX_FILE: &str = "index.json";
+const FINDINGS_DIR: &str = "findings";
 
 pub(crate) struct AgentState {
     disk: Disk,
     /// In-memory mirror of `threads/index.json`, keyed by thread id.
     threads: BTreeMap<ThreadId, ThreadSummary>,
+    /// In-memory index from finding id to owning document id.
+    finding_docs: BTreeMap<FindingId, ItemId>,
+    /// In-memory mirror of `settings.json`.
+    settings: AgentSettings,
     /// In-memory mirror of `snapshots/refs.json`, keyed by snapshot id.
     refs: BTreeMap<SnapshotId, SnapshotRefEntry>,
     /// Last emitted timestamp so rapid writes stay strictly monotonic.
@@ -270,8 +280,126 @@ struct StoredAuditRecord {
     metrics: Option<StoredReplyMetrics>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredAgentSettings {
+    #[serde(default)]
+    paused: bool,
+    #[serde(default)]
+    conversation_model: Option<String>,
+    #[serde(default)]
+    pause_review_model: Option<String>,
+    #[serde(default)]
+    review_model: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredFindingPassage {
+    document_id: String,
+    content_hash: String,
+    block_kind: String,
+    quote: String,
+    snapshot_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredFinding {
+    id: String,
+    document_id: String,
+    agent: String,
+    category: String,
+    confidence: f64,
+    note: String,
+    passages: Vec<StoredFindingPassage>,
+    what_it_read: StoredWhatItRead,
+    audit: StoredAuditRecord,
+    created_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredDismissal {
+    id: String,
+    document_id: String,
+    agent: String,
+    quote: String,
+    quote_sha256: String,
+    dismissed_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredReviewedPassageHash {
+    document_id: String,
+    passage_content_hash: String,
+    agent: String,
+    prompt_version: String,
+    reviewed_at: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredDocumentFindingsFile {
+    #[serde(default)]
+    findings: Vec<StoredFinding>,
+    #[serde(default)]
+    dismissals: Vec<StoredDismissal>,
+    #[serde(default)]
+    reviewed_hashes: Vec<StoredReviewedPassageHash>,
+}
+
 fn thread_owner(id: &ThreadId) -> String {
     format!("thread:{id}")
+}
+
+fn finding_owner(id: &FindingId) -> String {
+    format!("finding:{id}")
+}
+
+fn quote_sha256_hex(quote: &str) -> String {
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(quote.as_bytes()) {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn settings_path(disk: &Disk) -> PathBuf {
+    disk.agent.join(SETTINGS_FILE)
+}
+
+fn findings_dir(disk: &Disk) -> PathBuf {
+    disk.agent.join(FINDINGS_DIR)
+}
+
+fn findings_file_path(disk: &Disk, document_id: &ItemId) -> PathBuf {
+    findings_dir(disk).join(format!("{}.json", document_id.as_str()))
+}
+
+fn collect_finding_snapshot_ids(finding: &StoredFinding) -> BTreeSet<SnapshotId> {
+    let mut ids = BTreeSet::new();
+    let mut push = |raw: &str| {
+        if let Ok(id) = SnapshotId::parse(raw) {
+            ids.insert(id);
+        }
+    };
+    for passage in &finding.passages {
+        push(&passage.snapshot_id);
+    }
+    for src in &finding.what_it_read.sources {
+        if let Some(ref s) = src.snapshot_id {
+            push(s);
+        }
+    }
+    for src in &finding.audit.what_it_read.sources {
+        if let Some(ref s) = src.snapshot_id {
+            push(s);
+        }
+    }
+    ids
 }
 
 fn snapshots_dir(disk: &Disk) -> PathBuf {
@@ -356,7 +484,12 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
         }
     };
 
-    for dir in [&disk.agent, &snapshots_dir(&disk), &threads_dir(&disk)] {
+    for dir in [
+        &disk.agent,
+        &snapshots_dir(&disk),
+        &threads_dir(&disk),
+        &findings_dir(&disk),
+    ] {
         fs::create_dir_all(dir).map_err(io_err(&disk.data))?;
     }
 
@@ -481,7 +614,58 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
         write_json_atomic(&disk, &index_path, &rebuilt).map_err(io_err(&index_path))?;
     }
 
-    // Verify snapshots/refs.json matches scanned thread references; if missing,
+    // Scan findings/*.json to rebuild finding_docs index and collect finding
+    // snapshot owners.
+    let mut finding_docs = BTreeMap::new();
+    for entry in fs::read_dir(findings_dir(&disk)).map_err(io_err(&disk.agent))? {
+        let entry = entry.map_err(io_err(&disk.agent))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let stem = name.trim_end_matches(".json");
+        let Ok(doc_id) = ItemId::parse(stem) else {
+            continue;
+        };
+        let path = entry.path();
+        let bytes = fs::read(&path).map_err(io_err(&path))?;
+        let stored: StoredDocumentFindingsFile = serde_json::from_slice(&bytes)
+            .map_err(|_| OpenError::InvalidIndex { path: path.clone() })?;
+        for finding in &stored.findings {
+            let fid = FindingId::parse(&finding.id)
+                .map_err(|_| OpenError::InvalidIndex { path: path.clone() })?;
+            let owner = finding_owner(&fid);
+            for snap_id in collect_finding_snapshot_ids(finding) {
+                expected_owners
+                    .entry(snap_id)
+                    .or_default()
+                    .insert(owner.clone());
+            }
+            if finding.created_at > last_ts {
+                last_ts = finding.created_at.clone();
+            }
+            finding_docs.insert(fid, doc_id.clone());
+        }
+    }
+
+    // Load settings.json (defaults if absent).
+    let settings_file = settings_path(&disk);
+    let settings = match fs::read(&settings_file) {
+        Ok(bytes) => {
+            let stored: StoredAgentSettings =
+                serde_json::from_slice(&bytes).map_err(|_| OpenError::InvalidIndex {
+                    path: settings_file.clone(),
+                })?;
+            stored.to_domain()
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => AgentSettings::default(),
+        Err(error) => return Err(io_err(&settings_file)(error)),
+    };
+
+    // Verify snapshots/refs.json matches scanned thread and finding references; if missing,
     // corrupt, or inconsistent, rebuild it and GC unreferenced snapshot files.
     let refs_file = refs_path(&disk);
     let existing_refs: Option<BTreeMap<SnapshotId, SnapshotRefEntry>> = fs::read(&refs_file)
@@ -497,21 +681,21 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
         });
 
     let refs_consistent = existing_refs.as_ref().is_some_and(|refs| {
-        // Every thread-owned reference expected from threads/*.json must match refs.json,
-        // and no ref may claim an owner that no longer exists in threads/*.json.
-        let mut actual_thread_owners: BTreeMap<SnapshotId, BTreeSet<String>> = BTreeMap::new();
+        // Every thread- and finding-owned reference expected from disk must match refs.json,
+        // and no ref may claim an owner that no longer exists on disk.
+        let mut actual_owners: BTreeMap<SnapshotId, BTreeSet<String>> = BTreeMap::new();
         for (snap_id, entry) in refs {
-            let thread_owners: BTreeSet<String> = entry
+            let tracked: BTreeSet<String> = entry
                 .owners
                 .iter()
-                .filter(|owner| owner.starts_with("thread:"))
+                .filter(|owner| owner.starts_with("thread:") || owner.starts_with("finding:"))
                 .cloned()
                 .collect();
-            if !thread_owners.is_empty() {
-                actual_thread_owners.insert(snap_id.clone(), thread_owners);
+            if !tracked.is_empty() {
+                actual_owners.insert(snap_id.clone(), tracked);
             }
         }
-        actual_thread_owners == expected_owners
+        actual_owners == expected_owners
             && refs
                 .keys()
                 .all(|snap_id| snapshot_path(&disk, snap_id).is_file())
@@ -598,6 +782,8 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
     Ok(AgentState {
         disk,
         threads,
+        finding_docs,
+        settings,
         refs,
         last_ts,
     })
@@ -1180,6 +1366,448 @@ impl AgentState {
         Ok(items)
     }
 
+    fn release_snapshot_owners(
+        &mut self,
+        owners: &[String],
+        op: Operation,
+        op_id: Option<&str>,
+    ) -> Result<(), StoreError> {
+        if owners.is_empty() {
+            return Ok(());
+        }
+        let mut to_delete = Vec::new();
+        let mut refs_changed = false;
+        for (snap_id, entry) in &mut self.refs {
+            let mut removed_any = false;
+            for owner in owners {
+                if entry.owners.remove(owner) {
+                    removed_any = true;
+                    refs_changed = true;
+                }
+            }
+            if removed_any && entry.owners.is_empty() {
+                to_delete.push(snap_id.clone());
+            }
+        }
+        for snap_id in &to_delete {
+            self.refs.remove(snap_id);
+            let snap_file = snapshot_path(&self.disk, snap_id);
+            let _ = fs::remove_file(&snap_file);
+        }
+        if refs_changed {
+            self.save_refs(op, op_id)?;
+        }
+        Ok(())
+    }
+
+    fn load_findings_file(
+        &self,
+        document_id: &ItemId,
+        op: Operation,
+    ) -> Result<StoredDocumentFindingsFile, StoreError> {
+        let path = findings_file_path(&self.disk, document_id);
+        match disk::read_stable(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| StoreError::internal(op, Some(document_id.as_str()), Cause::Corrupt)),
+            Err(ReadFailure::Missing) => Ok(StoredDocumentFindingsFile::default()),
+            Err(ReadFailure::Unstable) => Err(StoreError::internal(
+                op,
+                Some(document_id.as_str()),
+                Cause::Unstable,
+            )),
+            Err(ReadFailure::Io(error)) => {
+                Err(StoreError::io(op, Some(document_id.as_str()), &error))
+            }
+        }
+    }
+
+    fn save_findings_file(
+        &self,
+        document_id: &ItemId,
+        file: &StoredDocumentFindingsFile,
+        op: Operation,
+    ) -> Result<(), StoreError> {
+        let path = findings_file_path(&self.disk, document_id);
+        if file.findings.is_empty() && file.dismissals.is_empty() && file.reviewed_hashes.is_empty()
+        {
+            return self
+                .disk
+                .step("agent.findings_delete")
+                .and_then(|()| match fs::remove_file(&path) {
+                    Ok(()) => sync_dir(disk::parent(&path)),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error),
+                })
+                .map_err(|error| StoreError::io(op, Some(document_id.as_str()), &error));
+        }
+        self.disk
+            .step("agent.findings_write")
+            .and_then(|()| write_json_atomic(&self.disk, &path, file))
+            .map_err(|error| StoreError::io(op, Some(document_id.as_str()), &error))
+    }
+
+    pub fn list_document_findings(
+        &self,
+        document_id: &ItemId,
+    ) -> Result<DocumentFindings, StoreError> {
+        const OP: Operation = Operation::ListDocumentFindings;
+        let stored = self.load_findings_file(document_id, OP)?;
+        let mut items = Vec::with_capacity(stored.findings.len());
+        for raw in stored.findings {
+            let finding = raw.to_domain_finding().ok_or_else(|| {
+                StoreError::internal(OP, Some(document_id.as_str()), Cause::Corrupt)
+            })?;
+            items.push(finding);
+        }
+        Ok(DocumentFindings {
+            items,
+            reader_reaction: None,
+        })
+    }
+
+    pub fn replace_document_findings(
+        &mut self,
+        update: FindingsUpdate,
+    ) -> Result<Vec<Finding>, StoreError> {
+        const OP: Operation = Operation::ReplaceDocumentFindings;
+        let doc_id = update.document_id.clone();
+        let mut stored = self.load_findings_file(&doc_id, OP)?;
+
+        // Collect all snapshots referenced by incoming findings and persist inline snapshots first.
+        let mut provided: BTreeMap<SnapshotId, Markdown> = BTreeMap::new();
+        for md in update.snapshots {
+            let snap_id = snapshot_id_of(md.as_str().as_bytes());
+            provided.entry(snap_id).or_insert(md);
+        }
+
+        let mut required_snapshots = BTreeSet::new();
+        for entry in &update.findings {
+            for passage in &entry.finding.passages {
+                required_snapshots.insert(passage.snapshot_id.clone());
+            }
+            for src in &entry.finding.what_it_read.sources {
+                if let Some(ref s) = src.snapshot_id {
+                    required_snapshots.insert(s.clone());
+                }
+            }
+            for src in &entry.audit.what_it_read.sources {
+                if let Some(ref s) = src.snapshot_id {
+                    required_snapshots.insert(s.clone());
+                }
+            }
+        }
+
+        for snap_id in &required_snapshots {
+            if !provided.contains_key(snap_id) && !snapshot_path(&self.disk, snap_id).is_file() {
+                return Err(StoreError::NotFound);
+            }
+        }
+        for snap_id in &required_snapshots {
+            if let Some(md) = provided.get(snap_id) {
+                self.write_snapshot_file(snap_id, md.as_str().as_bytes(), OP)?;
+            }
+        }
+
+        // Prune reviewed_hashes if active_passage_hashes is provided.
+        let active_set: Option<BTreeSet<&str>> = update
+            .active_passage_hashes
+            .as_ref()
+            .map(|hashes| hashes.iter().map(String::as_str).collect());
+        if let Some(ref active) = active_set {
+            stored
+                .reviewed_hashes
+                .retain(|h| active.contains(h.passage_content_hash.as_str()));
+        }
+
+        let replaced_agents: BTreeSet<&str> = if update.replaced_agents.is_empty() {
+            BackgroundAgent::PAUSE_AGENTS
+                .iter()
+                .map(|a| a.as_str())
+                .collect()
+        } else {
+            update.replaced_agents.iter().map(|a| a.as_str()).collect()
+        };
+        let replaced_hashes: Option<BTreeSet<&str>> = update
+            .replaced_passage_hashes
+            .as_ref()
+            .map(|hashes| hashes.iter().map(String::as_str).collect());
+
+        let mut removed_finding_ids = Vec::new();
+        let mut kept = Vec::with_capacity(stored.findings.len());
+        for existing in stored.findings.drain(..) {
+            let primary_hash = existing
+                .passages
+                .first()
+                .map(|p| p.content_hash.as_str())
+                .unwrap_or_default();
+            let stale_passage = active_set
+                .as_ref()
+                .is_some_and(|active| !active.contains(primary_hash));
+            let agent_matches = replaced_agents.contains(existing.agent.as_str());
+            let passage_matches = replaced_hashes
+                .as_ref()
+                .is_none_or(|hashes| hashes.contains(primary_hash));
+
+            if stale_passage || (agent_matches && passage_matches) {
+                if let Ok(fid) = FindingId::parse(&existing.id) {
+                    removed_finding_ids.push(fid);
+                }
+            } else {
+                kept.push(existing);
+            }
+        }
+
+        // Build dismissed (agent, quote_sha256) set so dismissed passages stay suppressed.
+        let dismissed_keys: BTreeSet<(&str, &str)> = stored
+            .dismissals
+            .iter()
+            .map(|d| (d.agent.as_str(), d.quote_sha256.as_str()))
+            .collect();
+
+        let mut added_owners: Vec<(FindingId, BTreeSet<SnapshotId>)> = Vec::new();
+        for mut item in update.findings {
+            let dismissed = item.finding.passages.iter().any(|p| {
+                let qhash = quote_sha256_hex(&p.quote);
+                dismissed_keys.contains(&(item.finding.agent.as_str(), qhash.as_str()))
+            });
+            if dismissed {
+                continue;
+            }
+            if item.finding.created_at.is_empty() {
+                item.finding.created_at = self.next_timestamp();
+            }
+            let stored_finding = StoredFinding::from_domain(&item.finding, &item.audit);
+            let snap_ids = collect_finding_snapshot_ids(&stored_finding);
+            added_owners.push((item.finding.id.clone(), snap_ids));
+            kept.push(stored_finding);
+        }
+
+        // Claim snapshot ownership for newly added findings before releasing old ones
+        // so shared snapshots are never prematurely deleted.
+        for (fid, snap_ids) in &added_owners {
+            if !snap_ids.is_empty() {
+                self.add_snapshot_owners(
+                    &finding_owner(fid),
+                    snap_ids,
+                    snap_ids,
+                    OP,
+                    fid.as_str(),
+                )?;
+            }
+        }
+
+        stored.findings = kept;
+        self.save_findings_file(&doc_id, &stored, OP)?;
+
+        for fid in &removed_finding_ids {
+            self.finding_docs.remove(fid);
+        }
+        for (fid, _) in &added_owners {
+            self.finding_docs.insert(fid.clone(), doc_id.clone());
+        }
+
+        let removed_owners: Vec<String> = removed_finding_ids.iter().map(finding_owner).collect();
+        self.release_snapshot_owners(&removed_owners, OP, Some(doc_id.as_str()))?;
+
+        let mut result = Vec::with_capacity(stored.findings.len());
+        for raw in &stored.findings {
+            let finding = raw
+                .to_domain_finding()
+                .ok_or_else(|| StoreError::internal(OP, Some(doc_id.as_str()), Cause::Corrupt))?;
+            result.push(finding);
+        }
+        Ok(result)
+    }
+
+    pub fn finding_audit(&self, id: &FindingId) -> Result<AuditRecord, StoreError> {
+        const OP: Operation = Operation::FindingAudit;
+        let doc_id = self.finding_docs.get(id).ok_or(StoreError::NotFound)?;
+        let stored = self.load_findings_file(doc_id, OP)?;
+        let raw = stored
+            .findings
+            .iter()
+            .find(|f| f.id == id.as_str())
+            .ok_or(StoreError::NotFound)?;
+        raw.audit
+            .to_domain()
+            .ok_or_else(|| StoreError::internal(OP, Some(id.as_str()), Cause::Corrupt))
+    }
+
+    pub fn delete_finding(&mut self, id: &FindingId) -> Result<(), StoreError> {
+        const OP: Operation = Operation::DeleteFinding;
+        let doc_id = self
+            .finding_docs
+            .get(id)
+            .cloned()
+            .ok_or(StoreError::NotFound)?;
+        let mut stored = self.load_findings_file(&doc_id, OP)?;
+        let before = stored.findings.len();
+        stored.findings.retain(|f| f.id != id.as_str());
+        if stored.findings.len() == before {
+            return Err(StoreError::NotFound);
+        }
+        self.save_findings_file(&doc_id, &stored, OP)?;
+        self.finding_docs.remove(id);
+        self.release_snapshot_owners(&[finding_owner(id)], OP, Some(id.as_str()))?;
+        Ok(())
+    }
+
+    pub fn list_dismissals(&self, document_id: &ItemId) -> Result<Vec<Dismissal>, StoreError> {
+        const OP: Operation = Operation::ListDismissals;
+        let stored = self.load_findings_file(document_id, OP)?;
+        let mut items = Vec::with_capacity(stored.dismissals.len());
+        for raw in stored.dismissals {
+            let d = raw.to_domain().ok_or_else(|| {
+                StoreError::internal(OP, Some(document_id.as_str()), Cause::Corrupt)
+            })?;
+            items.push(d);
+        }
+        Ok(items)
+    }
+
+    pub fn create_dismissal(
+        &mut self,
+        input: NewDismissal,
+    ) -> Result<CreatedDismissal, StoreError> {
+        const OP: Operation = Operation::CreateDismissal;
+        let doc_id = input.document_id.clone();
+        let mut stored = self.load_findings_file(&doc_id, OP)?;
+
+        if let Some(existing) = stored.dismissals.iter().find(|d| {
+            d.id == input.id.as_str()
+                || (d.agent == input.agent.as_str() && d.quote_sha256 == input.quote_sha256)
+        }) {
+            let domain = existing
+                .to_domain()
+                .ok_or_else(|| StoreError::internal(OP, Some(doc_id.as_str()), Cause::Corrupt))?;
+            return Ok(CreatedDismissal::Existing(domain));
+        }
+
+        let now = self.next_timestamp();
+        let dismissal = Dismissal {
+            id: input.id,
+            document_id: doc_id.clone(),
+            agent: input.agent,
+            quote: input.quote,
+            quote_sha256: input.quote_sha256,
+            dismissed_at: now,
+        };
+        stored
+            .dismissals
+            .push(StoredDismissal::from_domain(&dismissal));
+
+        // Clear any active finding for this document + agent matching the dismissed quote.
+        let mut removed_ids = Vec::new();
+        stored.findings.retain(|f| {
+            let matches = f.agent == dismissal.agent.as_str()
+                && f.passages
+                    .iter()
+                    .any(|p| quote_sha256_hex(&p.quote) == dismissal.quote_sha256);
+            if matches {
+                if let Ok(fid) = FindingId::parse(&f.id) {
+                    removed_ids.push(fid);
+                }
+                false
+            } else {
+                true
+            }
+        });
+
+        self.save_findings_file(&doc_id, &stored, OP)?;
+        for fid in &removed_ids {
+            self.finding_docs.remove(fid);
+        }
+        let owners: Vec<String> = removed_ids.iter().map(finding_owner).collect();
+        self.release_snapshot_owners(&owners, OP, Some(doc_id.as_str()))?;
+        Ok(CreatedDismissal::New(dismissal))
+    }
+
+    pub fn delete_dismissal(
+        &mut self,
+        document_id: &ItemId,
+        id: &DismissalId,
+    ) -> Result<(), StoreError> {
+        const OP: Operation = Operation::DeleteDismissal;
+        let mut stored = self.load_findings_file(document_id, OP)?;
+        let before = stored.dismissals.len();
+        stored.dismissals.retain(|d| d.id != id.as_str());
+        if stored.dismissals.len() == before {
+            return Err(StoreError::NotFound);
+        }
+        self.save_findings_file(document_id, &stored, OP)?;
+        Ok(())
+    }
+
+    pub fn reviewed_hashes(
+        &self,
+        document_id: &ItemId,
+    ) -> Result<Vec<ReviewedPassageHash>, StoreError> {
+        const OP: Operation = Operation::ReviewedHashes;
+        let stored = self.load_findings_file(document_id, OP)?;
+        let mut items = Vec::with_capacity(stored.reviewed_hashes.len());
+        for raw in stored.reviewed_hashes {
+            let entry = raw.to_domain().ok_or_else(|| {
+                StoreError::internal(OP, Some(document_id.as_str()), Cause::Corrupt)
+            })?;
+            items.push(entry);
+        }
+        Ok(items)
+    }
+
+    pub fn record_reviewed_hashes(
+        &mut self,
+        document_id: &ItemId,
+        hashes: Vec<ReviewedPassageHash>,
+        active_passage_hashes: Option<Vec<String>>,
+    ) -> Result<(), StoreError> {
+        const OP: Operation = Operation::RecordReviewedHashes;
+        let mut stored = self.load_findings_file(document_id, OP)?;
+
+        if let Some(ref active) = active_passage_hashes {
+            let active_set: BTreeSet<&str> = active.iter().map(String::as_str).collect();
+            stored
+                .reviewed_hashes
+                .retain(|h| active_set.contains(h.passage_content_hash.as_str()));
+        }
+
+        for mut entry in hashes {
+            if entry.reviewed_at.is_empty() {
+                entry.reviewed_at = self.next_timestamp();
+            }
+            let raw = StoredReviewedPassageHash::from_domain(&entry);
+            if let Some(existing) = stored.reviewed_hashes.iter_mut().find(|h| {
+                h.passage_content_hash == raw.passage_content_hash
+                    && h.agent == raw.agent
+                    && h.prompt_version == raw.prompt_version
+            }) {
+                existing.reviewed_at = raw.reviewed_at;
+            } else {
+                stored.reviewed_hashes.push(raw);
+            }
+        }
+
+        self.save_findings_file(document_id, &stored, OP)?;
+        Ok(())
+    }
+
+    pub fn get_settings(&self) -> AgentSettings {
+        self.settings.clone()
+    }
+
+    pub fn replace_settings(
+        &mut self,
+        settings: AgentSettings,
+    ) -> Result<AgentSettings, StoreError> {
+        const OP: Operation = Operation::ReplaceSettings;
+        let stored = StoredAgentSettings::from_domain(&settings);
+        self.disk
+            .step("agent.settings_write")
+            .and_then(|()| write_json_atomic(&self.disk, &settings_path(&self.disk), &stored))
+            .map_err(|error| StoreError::io(OP, None, &error))?;
+        self.settings = settings.clone();
+        Ok(settings)
+    }
+
     pub fn delete_thread(&mut self, id: &ThreadId) -> Result<(), StoreError> {
         const OP: Operation = Operation::DeleteThread;
         if !self.threads.contains_key(id) {
@@ -1201,25 +1829,7 @@ impl AgentState {
 
         // Decrement snapshot references and immediately delete any snapshot
         // that belonged to this thread and now has zero remaining owners.
-        let owner = thread_owner(id);
-        let mut to_delete = Vec::new();
-        let mut refs_changed = false;
-        for (snap_id, entry) in &mut self.refs {
-            if entry.owners.remove(&owner) {
-                refs_changed = true;
-                if entry.owners.is_empty() {
-                    to_delete.push(snap_id.clone());
-                }
-            }
-        }
-        for snap_id in &to_delete {
-            self.refs.remove(snap_id);
-            let snap_file = snapshot_path(&self.disk, snap_id);
-            let _ = fs::remove_file(&snap_file);
-        }
-        if refs_changed {
-            self.save_refs(OP, Some(id.as_str()))?;
-        }
+        self.release_snapshot_owners(&[thread_owner(id)], OP, Some(id.as_str()))?;
         Ok(())
     }
 
@@ -1240,19 +1850,42 @@ impl AgentState {
             .map(|thread| thread.id.clone())
             .collect();
 
-        if affected.is_empty() {
-            return Ok(());
+        if !affected.is_empty() {
+            for thread_id in &affected {
+                let mut stored = self.load_thread_file(thread_id, OP)?;
+                stored.thread.document_deleted = true;
+                self.save_thread_file(thread_id, &stored, OP)?;
+                if let Some(summary) = self.threads.get_mut(thread_id) {
+                    summary.document_deleted = true;
+                }
+            }
+            self.save_threads_index(OP, None)?;
         }
 
-        for thread_id in &affected {
-            let mut stored = self.load_thread_file(thread_id, OP)?;
-            stored.thread.document_deleted = true;
-            self.save_thread_file(thread_id, &stored, OP)?;
-            if let Some(summary) = self.threads.get_mut(thread_id) {
-                summary.document_deleted = true;
+        // Clear document-owned findings, dismissals, and reviewed hashes, and
+        // GC snapshots referenced only by those findings.
+        let mut removed_owners = Vec::new();
+        for doc_id in document_ids {
+            let path = findings_file_path(&self.disk, doc_id);
+            if path.is_file() {
+                let stored = self.load_findings_file(doc_id, OP)?;
+                for f in &stored.findings {
+                    if let Ok(fid) = FindingId::parse(&f.id) {
+                        self.finding_docs.remove(&fid);
+                        removed_owners.push(finding_owner(&fid));
+                    }
+                }
+                self.disk
+                    .step("agent.findings_delete")
+                    .and_then(|()| match fs::remove_file(&path) {
+                        Ok(()) => sync_dir(disk::parent(&path)),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                        Err(error) => Err(error),
+                    })
+                    .map_err(|error| StoreError::io(OP, Some(doc_id.as_str()), &error))?;
             }
         }
-        self.save_threads_index(OP, None)?;
+        self.release_snapshot_owners(&removed_owners, OP, None)?;
         Ok(())
     }
 
@@ -1283,7 +1916,63 @@ impl AgentState {
             threads.push(ThreadDump { thread, turns });
         }
 
-        Ok(AgentStateDump { snapshots, threads })
+        let mut findings = Vec::new();
+        let mut doc_ids = Vec::new();
+        for entry in fs::read_dir(findings_dir(&self.disk))
+            .map_err(|error| StoreError::io(OP, None, &error))?
+        {
+            let entry = entry.map_err(|error| StoreError::io(OP, None, &error))?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if let Some(stem) = name.strip_suffix(".json")
+                && let Ok(doc_id) = ItemId::parse(stem)
+            {
+                doc_ids.push(doc_id);
+            }
+        }
+        doc_ids.sort();
+        for doc_id in doc_ids {
+            let stored = self.load_findings_file(&doc_id, OP)?;
+            let mut doc_findings = Vec::with_capacity(stored.findings.len());
+            for raw in stored.findings {
+                let finding = raw.to_domain_finding().ok_or_else(|| {
+                    StoreError::internal(OP, Some(doc_id.as_str()), Cause::Corrupt)
+                })?;
+                let audit = raw.audit.to_domain().ok_or_else(|| {
+                    StoreError::internal(OP, Some(doc_id.as_str()), Cause::Corrupt)
+                })?;
+                doc_findings.push(FindingWithAudit { finding, audit });
+            }
+            let mut dismissals = Vec::with_capacity(stored.dismissals.len());
+            for raw in stored.dismissals {
+                let d = raw.to_domain().ok_or_else(|| {
+                    StoreError::internal(OP, Some(doc_id.as_str()), Cause::Corrupt)
+                })?;
+                dismissals.push(d);
+            }
+            let mut reviewed_hashes = Vec::with_capacity(stored.reviewed_hashes.len());
+            for raw in stored.reviewed_hashes {
+                let h = raw.to_domain().ok_or_else(|| {
+                    StoreError::internal(OP, Some(doc_id.as_str()), Cause::Corrupt)
+                })?;
+                reviewed_hashes.push(h);
+            }
+            findings.push(DocumentFindingsDump {
+                document_id: doc_id,
+                findings: doc_findings,
+                dismissals,
+                reviewed_hashes,
+            });
+        }
+
+        Ok(AgentStateDump {
+            snapshots,
+            threads,
+            findings,
+            settings: self.settings.clone(),
+        })
     }
 
     pub fn import_agent_state(&mut self, dump: AgentStateDump) -> Result<(), StoreError> {
@@ -1355,6 +2044,43 @@ impl AgentState {
             self.threads.insert(thread_id, thread_dump.thread);
         }
 
+        for doc_dump in dump.findings {
+            let doc_id = doc_dump.document_id.clone();
+            let stored = StoredDocumentFindingsFile {
+                findings: doc_dump
+                    .findings
+                    .iter()
+                    .map(|f| StoredFinding::from_domain(&f.finding, &f.audit))
+                    .collect(),
+                dismissals: doc_dump
+                    .dismissals
+                    .iter()
+                    .map(StoredDismissal::from_domain)
+                    .collect(),
+                reviewed_hashes: doc_dump
+                    .reviewed_hashes
+                    .iter()
+                    .map(StoredReviewedPassageHash::from_domain)
+                    .collect(),
+            };
+            for f in &stored.findings {
+                if let Ok(fid) = FindingId::parse(&f.id) {
+                    let owner = finding_owner(&fid);
+                    for snap_id in collect_finding_snapshot_ids(f) {
+                        if let Some(entry) = self.refs.get_mut(&snap_id) {
+                            entry.owners.insert(owner.clone());
+                        }
+                    }
+                    self.finding_docs.insert(fid, doc_id.clone());
+                }
+                if f.created_at > self.last_ts {
+                    self.last_ts = f.created_at.clone();
+                }
+            }
+            self.save_findings_file(&doc_id, &stored, OP)?;
+        }
+
+        self.replace_settings(dump.settings)?;
         self.save_threads_index(OP, None)?;
         self.save_refs(OP, None)?;
         Ok(())
@@ -1827,6 +2553,123 @@ impl StoredAuditRecord {
             started_at: self.started_at.clone(),
             completed_at: self.completed_at.clone(),
             metrics: self.metrics.as_ref().map(StoredReplyMetrics::to_domain),
+        })
+    }
+}
+
+impl StoredAgentSettings {
+    fn from_domain(s: &AgentSettings) -> Self {
+        Self {
+            paused: s.paused,
+            conversation_model: s.conversation_model.clone(),
+            pause_review_model: s.pause_review_model.clone(),
+            review_model: s.review_model.clone(),
+        }
+    }
+
+    fn to_domain(&self) -> AgentSettings {
+        AgentSettings {
+            paused: self.paused,
+            conversation_model: self.conversation_model.clone(),
+            pause_review_model: self.pause_review_model.clone(),
+            review_model: self.review_model.clone(),
+        }
+    }
+}
+
+impl StoredFinding {
+    fn from_domain(f: &Finding, audit: &AuditRecord) -> Self {
+        Self {
+            id: f.id.as_str().to_owned(),
+            document_id: f.document_id.as_str().to_owned(),
+            agent: f.agent.as_str().to_owned(),
+            category: f.category.as_str().to_owned(),
+            confidence: f.confidence,
+            note: f.note.clone(),
+            passages: f
+                .passages
+                .iter()
+                .map(|p| StoredFindingPassage {
+                    document_id: p.document_id.as_str().to_owned(),
+                    content_hash: p.content_hash.clone(),
+                    block_kind: p.block_kind.as_str().to_owned(),
+                    quote: p.quote.clone(),
+                    snapshot_id: p.snapshot_id.as_str().to_owned(),
+                })
+                .collect(),
+            what_it_read: StoredWhatItRead::from_domain(&f.what_it_read),
+            audit: StoredAuditRecord::from_domain(audit),
+            created_at: f.created_at.clone(),
+        }
+    }
+
+    fn to_domain_finding(&self) -> Option<Finding> {
+        let mut passages = Vec::with_capacity(self.passages.len());
+        for p in &self.passages {
+            passages.push(FindingPassage {
+                document_id: ItemId::parse(&p.document_id).ok()?,
+                content_hash: p.content_hash.clone(),
+                block_kind: BlockKind::parse(&p.block_kind)?,
+                quote: p.quote.clone(),
+                snapshot_id: SnapshotId::parse(&p.snapshot_id).ok()?,
+            });
+        }
+        Some(Finding {
+            id: FindingId::parse(&self.id).ok()?,
+            document_id: ItemId::parse(&self.document_id).ok()?,
+            agent: BackgroundAgent::parse(&self.agent)?,
+            category: FindingCategory::parse(&self.category)?,
+            confidence: self.confidence,
+            note: self.note.clone(),
+            passages,
+            what_it_read: self.what_it_read.to_domain()?,
+            created_at: self.created_at.clone(),
+        })
+    }
+}
+
+impl StoredDismissal {
+    fn from_domain(d: &Dismissal) -> Self {
+        Self {
+            id: d.id.as_str().to_owned(),
+            document_id: d.document_id.as_str().to_owned(),
+            agent: d.agent.as_str().to_owned(),
+            quote: d.quote.clone(),
+            quote_sha256: d.quote_sha256.clone(),
+            dismissed_at: d.dismissed_at.clone(),
+        }
+    }
+
+    fn to_domain(&self) -> Option<Dismissal> {
+        Some(Dismissal {
+            id: DismissalId::parse(&self.id).ok()?,
+            document_id: ItemId::parse(&self.document_id).ok()?,
+            agent: BackgroundAgent::parse(&self.agent)?,
+            quote: self.quote.clone(),
+            quote_sha256: self.quote_sha256.clone(),
+            dismissed_at: self.dismissed_at.clone(),
+        })
+    }
+}
+
+impl StoredReviewedPassageHash {
+    fn from_domain(h: &ReviewedPassageHash) -> Self {
+        Self {
+            document_id: h.document_id.as_str().to_owned(),
+            passage_content_hash: h.passage_content_hash.clone(),
+            agent: h.agent.as_str().to_owned(),
+            prompt_version: h.prompt_version.clone(),
+            reviewed_at: h.reviewed_at.clone(),
+        }
+    }
+
+    fn to_domain(&self) -> Option<ReviewedPassageHash> {
+        Some(ReviewedPassageHash {
+            document_id: ItemId::parse(&self.document_id).ok()?,
+            passage_content_hash: self.passage_content_hash.clone(),
+            agent: BackgroundAgent::parse(&self.agent)?,
+            prompt_version: self.prompt_version.clone(),
+            reviewed_at: self.reviewed_at.clone(),
         })
     }
 }

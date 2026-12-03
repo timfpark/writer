@@ -135,6 +135,17 @@ pub enum Operation {
     OnDocumentsDeleted,
     ExportAgentState,
     ImportAgentState,
+    ListDocumentFindings,
+    ReplaceDocumentFindings,
+    FindingAudit,
+    DeleteFinding,
+    ListDismissals,
+    CreateDismissal,
+    DeleteDismissal,
+    ReviewedHashes,
+    RecordReviewedHashes,
+    GetSettings,
+    ReplaceSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

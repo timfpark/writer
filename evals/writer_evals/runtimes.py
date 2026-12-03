@@ -7,6 +7,7 @@ providers are planned adapters.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -404,6 +405,76 @@ class ServiceRuntime:
             except Exception:
                 pass
 
+    def review_case(self, case: Any) -> Generation:
+        """Run one pause-agent case through POST /api/v1/documents/{documentId}/reviews SSE and audit."""
+        if not case.documents:
+            raise GenerationFailed(f"case '{case.id}' has no documents")
+        primary = case.documents[0]
+        doc_id = str(uuid.uuid4())
+        slug_to_api = {
+            "weak-prose": "weakProse",
+            "clarity": "clarity",
+            "open-questions": "openQuestions",
+            "pov-tense": "povAndTense",
+            "repetition": "repetition",
+        }
+        api_to_slug = {v: k for k, v in slug_to_api.items()}
+        agent_api = slug_to_api.get(case.task)
+        body: Dict[str, Any] = {
+            "title": primary.title,
+            "content": primary.text,
+        }
+        if case.changed_paragraph:
+            p_hash = hashlib.sha256(case.changed_paragraph.encode("utf-8")).hexdigest()
+            body["passages"] = [{
+                "passageId": "eval-changed",
+                "index": 0,
+                "blockKind": "paragraph",
+                "text": case.changed_paragraph,
+                "contentHash": p_hash,
+            }]
+        if agent_api:
+            body["agents"] = [agent_api]
+
+        finding_ids: List[str] = []
+        try:
+            start = self.clock()
+            with self._request(
+                "POST", f"/api/v1/documents/{doc_id}/reviews", body, accept="text/event-stream"
+            ) as resp:
+                gen, finding_ids, wire_findings = collect_sse_review(
+                    resp, start, self.clock, primary.id, api_to_slug
+                )
+            gen.text = json.dumps({"findings": wire_findings})
+            if finding_ids:
+                audit = self._json("GET", f"/api/v1/findings/{finding_ids[0]}/audit") or {}
+                what_it_read = audit.get("whatItRead") or {}
+                if isinstance(what_it_read.get("model"), str) and what_it_read["model"]:
+                    gen.model = what_it_read["model"]
+                if isinstance(what_it_read.get("promptVersion"), str) and what_it_read["promptVersion"]:
+                    gen.prompt_version = what_it_read["promptVersion"]
+                if isinstance(audit.get("promptDigest"), str) and audit["promptDigest"]:
+                    gen.prompt_digest = audit["promptDigest"]
+                metrics = audit.get("metrics") or {}
+                if isinstance(metrics.get("promptTokens"), int):
+                    gen.prompt_tokens = metrics["promptTokens"]
+                if isinstance(metrics.get("outputTokens"), int):
+                    gen.output_tokens = metrics["outputTokens"]
+                if isinstance(metrics.get("promptEvalMs"), (int, float)):
+                    gen.prompt_s = metrics["promptEvalMs"] / 1000.0
+                if isinstance(metrics.get("evalMs"), (int, float)):
+                    gen.output_s = metrics["evalMs"] / 1000.0
+                if isinstance(metrics.get("loadMs"), (int, float)):
+                    gen.load_s = metrics["loadMs"] / 1000.0
+            return gen
+        finally:
+            for fid in finding_ids:
+                try:
+                    with self._request("DELETE", f"/api/v1/findings/{fid}"):
+                        pass
+                except Exception:
+                    pass
+
     def chat(self, model: str, messages: List[dict], options: Optional[dict] = None,
              think: Any = None, fmt: Any = None, keep_alive: str = "30m") -> Generation:
         """Fallback chat surface forwarding the last user message through a scratch thread."""
@@ -496,6 +567,83 @@ def collect_sse_turn(resp, start: float, clock: Callable[[], float]) -> Generati
         total_s=total,
         done_reason=str(turn.get("status") or "completed"),
     )
+
+
+def collect_sse_review(
+    resp,
+    start: float,
+    clock: Callable[[], float],
+    doc_slug: str,
+    api_to_slug: Dict[str, str],
+) -> Any:
+    """Fold Writer's `/api/v1/documents/{documentId}/reviews` SSE stream into a Generation."""
+    finding_ids: List[str] = []
+    wire_findings: List[dict] = []
+    ttft = first = None
+    done_payload: Optional[dict] = None
+    event_name = ""
+    data_lines: List[str] = []
+
+    def dispatch(name: str, raw_data: str) -> None:
+        nonlocal ttft, first, done_payload
+        if not name and not raw_data:
+            return
+        payload = json.loads(raw_data) if raw_data else {}
+        if name == "finding":
+            now = clock()
+            if first is None:
+                first = now - start
+            if ttft is None:
+                ttft = now - start
+            finding = payload.get("finding") or {}
+            anchor = payload.get("anchor") or {}
+            fid = finding.get("id")
+            if isinstance(fid, str) and fid:
+                finding_ids.append(fid)
+            agent_api = str(finding.get("agent") or "")
+            kind = api_to_slug.get(agent_api, agent_api)
+            note = str(finding.get("note") or "")
+            passages = []
+            for p in finding.get("passages") or []:
+                quote = p.get("quote")
+                if isinstance(quote, str) and quote:
+                    passages.append({"document": doc_slug, "quote": quote})
+            if not passages and isinstance(anchor.get("quote"), str) and anchor["quote"]:
+                passages.append({"document": doc_slug, "quote": anchor["quote"]})
+            wire_findings.append({"kind": kind, "text": note, "passages": passages})
+        elif name == "done":
+            done_payload = payload
+        elif name == "error":
+            detail = payload.get("detail") or payload.get("code") or "stream error"
+            raise GenerationFailed(str(detail)[:300])
+
+    for raw_line in resp:
+        line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+        if line == "":
+            dispatch(event_name, "\n".join(data_lines))
+            event_name = ""
+            data_lines = []
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("event:"):
+            event_name = line[6:].strip()
+        elif line.startswith("data:"):
+            data_lines.append(line[5:].lstrip(" "))
+    if event_name or data_lines:
+        dispatch(event_name, "\n".join(data_lines))
+
+    if done_payload is None:
+        raise GenerationFailed("SSE review stream ended without a done event")
+    total = clock() - start
+    gen = Generation(
+        text="",
+        ttft_s=ttft,
+        first_token_s=first,
+        total_s=total,
+        done_reason=str(done_payload.get("status") or "completed"),
+    )
+    return gen, finding_ids, wire_findings
 
 
 @dataclass

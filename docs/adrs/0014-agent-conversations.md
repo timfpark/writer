@@ -219,7 +219,7 @@ threads:
 
 ### Background reviews as chat threads vs. peer entities
 
-Backlog 37 and [backlog 35](../backlog/0035-service-background-review.md)
+Backlog 37 and backlog 35
 raised the option of storing each background review as a chat thread of its
 own so one table holds all agent activity:
 
@@ -1046,7 +1046,7 @@ also document `400`, `413`, `415`, and `422`.
     in backlog 34 once the webapp
     moves onto `threads`.
   * Backlog 62's `POST /api/v1/pair-writer/reviews` remains active through
-    [backlog 35](../backlog/0035-service-background-review.md) and is removed
+    backlog 35 and is removed
     in [backlog 36](../backlog/0036-background-findings-view.md) once the
     webapp moves onto `POST /api/v1/documents/{documentId}/reviews` and
     `GET /api/v1/pair-writer/events`.

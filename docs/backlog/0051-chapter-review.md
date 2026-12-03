@@ -32,7 +32,7 @@ noise, `Character voice` reads story notes from
 pacing` reads the reverse outline from
 [backlog 50](./0050-threads-and-outline.md).
 [Backlog 63](./0063-remaining-background-agent-evals.md) measures them,
-[backlog 35](./0035-service-background-review.md) and
+backlog 35 and
 [backlog 36](./0036-background-findings-view.md) provide the review
 plumbing and findings view, and
 [ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) chains these

@@ -2,7 +2,7 @@
 title: Backlog
 description: Prioritized index of planned work for the Writer service and clients
 author: Tim Park
-ms.date: 2026-12-02
+ms.date: 2026-12-03
 ms.topic: reference
 keywords:
   - backlog
@@ -36,20 +36,19 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 
 | #  | Work item                                                                                                         | Subsystems                       | Outcome                                                                                      | Prerequisite       |
 |----|-------------------------------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|--------------------|
-| 35 | [Review documents in the background in the service](./0035-service-background-review.md)                          | `service`, `webapp`, `evals`     | The service returns the first background agents' findings, with tuned prompts.               | 48                 |
-| 36 | [Show background findings in the webapp](./0036-background-findings-view.md)                                      | `service`, `webapp`              | Real findings replace scripted ones, restore when a document reopens, and stay dismissed.    | 35                 |
+| 36 | [Show background findings in the webapp](./0036-background-findings-view.md)                                      | `service`, `webapp`              | Real findings replace scripted ones, restore when a document reopens, and stay dismissed.    | None               |
 | 65 | [Run multi-trial evals and report pass@k and pass^k](./0065-multi-trial-eval-reliability.md)                      | `evals`                          | The harness runs k trials across seeds and reports pass@k, pass^k, and variance.             | None               |
 | 66 | [Calibrate per-dimension LLM judges against human spot-checks](./0066-calibrated-per-dimension-judge.md)          | `evals`                          | Judges grade one criterion per call with an unknown option and human calibration.            | None               |
 | 67 | [Add transcript inspection and reference-solution validation](./0067-eval-transcripts-and-reference-solutions.md) | `evals`                          | An inspect command renders local transcripts, and cases carry verified references.           | None               |
 | 69 | [Add balanced negative and boundary cases for conversation and review](./0069-balanced-negative-eval-cases.md)    | `evals`                          | Conversation and review cases test restraint, missing facts, and non-contradictions.         | None               |
+| 70 | [Add multi-turn and stateful service evals through ServiceRuntime](./0070-multi-turn-stateful-service-evals.md)   | `evals`, `service`               | Service evals test multi-turn threads, history budgets, handoffs, and edit state.            | None               |
 | 68 | [Separate capability and regression suites with baseline diffing](./0068-capability-regression-eval-suites.md)    | `evals`                          | Saturated tasks move to a regression suite with diffing, and harder cases add headroom.      | 65                 |
-| 70 | [Add multi-turn and stateful service evals through ServiceRuntime](./0070-multi-turn-stateful-service-evals.md)   | `evals`, `service`               | Service evals test multi-turn threads, history budgets, handoffs, and edit state.            | 35                 |
 | 63 | [Measure the remaining background agents](./0063-remaining-background-agent-evals.md)                             | `evals`                          | The other ten first-wave agents are measured on local models with a first prompt.            | None               |
-| 49 | [Keep story notes and check continuity](./0049-story-notes-continuity.md)                                         | `service`, `webapp`, `evals`     | Story notes and a timeline stay current, and contradictions are flagged against them.        | 35, 36, 63         |
+| 49 | [Keep story notes and check continuity](./0049-story-notes-continuity.md)                                         | `service`, `webapp`, `evals`     | Story notes and a timeline stay current, and contradictions are flagged against them.        | 36, 63             |
 | 50 | [Track open threads and keep a reverse outline](./0050-threads-and-outline.md)                                    | `service`, `webapp`, `evals`     | Writers see what each scene does and which setups have no payoff.                            | 49                 |
 | 51 | [Review finished chapters](./0051-chapter-review.md)                                                              | `service`, `webapp`, `evals`     | Settled chapters get pacing, voice, and first-reader reviews from story notes and outline.   | 49, 50             |
-| 53 | [Check the writer's own rules](./0053-writer-rules.md)                                                            | `service`, `webapp`, `evals`     | Writers set style rules, and background review flags text that breaks them.                  | 35, 36, 63         |
-| 52 | [Recap the last session when Writer opens](./0052-session-recap.md)                                               | `service`, `webapp`, `evals`     | Returning writers get workspace, folder, and document recaps with a suggested next step.     | 35, 63             |
+| 53 | [Check the writer's own rules](./0053-writer-rules.md)                                                            | `service`, `webapp`, `evals`     | Writers set style rules, and background review flags text that breaks them.                  | 36, 63             |
+| 52 | [Recap the last session when Writer opens](./0052-session-recap.md)                                               | `service`, `webapp`, `evals`     | Returning writers get workspace, folder, and document recaps with a suggested next step.     | 63                 |
 | 54 | [Turn background agents on and off across the workspace tree](./0054-agent-settings-tree.md)                      | `service`, `webapp`              | Writers turn agents on or off for folders and documents, inherited down the tree.            | 49, 50, 51, 52, 53 |
 | 59 | [Measure battery drain and host typing during review](./0059-battery-and-typing-check.md)                         | `evals`, `webapp`                | ADR 0010 records unplugged battery drain and host-browser typing during review.              | None               |
 | 57 | [Choose the model for each mode in settings](./0057-model-settings.md)                                            | `service`, `webapp`              | Writers switch the model behind each mode at run time from the models Ollama has pulled.     | None               |
@@ -57,7 +56,7 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 | 55 | [Compare models while writing](./0055-compare-models-in-use.md)                                                   | `service`, `webapp`, `evals`     | Writers trial new models side by side on their own work and adopt the better one.            | 36, 57             |
 | 44 | [Record the cloud model proxy ADR](./0044-cloud-model-proxy-adr.md)                                               | `repository`, `evals`, `service` | An accepted ADR picks a local proxy to Azure AI Foundry with keyless auth and spending caps. | None               |
 | 45 | [Run the cloud model proxy with a first set of Foundry models](./0045-cloud-model-proxy.md)                       | `repository`, `evals`            | The proxy runs with cheap and frontier Foundry models, and the harness calls it.             | 44                 |
-| 43 | [Measure cloud models for pair writing](./0043-cloud-model-evals.md)                                              | `evals`                          | Cheap and frontier cloud models are measured beside local ones for quality and price.        | 35, 45             |
+| 43 | [Measure cloud models for pair writing](./0043-cloud-model-evals.md)                                              | `evals`                          | Cheap and frontier cloud models are measured beside local ones for quality and price.        | 45                 |
 | 40 | [Record the cloud model fallback ADR](./0040-cloud-model-fallback-adr.md)                                         | `service`, `webapp`              | An accepted ADR decides whether and where a cloud model backs up the local one.              | 36, 43             |
 | 27 | [Record the change control ADR](./0027-change-control-adr.md)                                                     | `service`, `webapp`              | An accepted ADR fixes the commit model, commit timing, restore, and progress measures.       | None               |
 | 28 | [Build the SQLite backend and copy command](./0028-sqlite-backend.md)                                             | `service`                        | The workspace persists in SQLite and copies between backends intact.                         | None               |
@@ -183,12 +182,22 @@ and [ADR 0011](../adrs/0011-background-agents-ux.md) to confirm all five are
 feasible with zero technical nonfiction false alarms and select
 `gemma4:31b-mlx` for short-pause checks.
 
-Background review comes next so real background agents reach Writer as
-quickly as possible. Item 64 isolates Git and build artifacts in worktree
-development containers so independent stories can run in parallel without
-clobbering host toolchains. Item 35 tunes those five agents' prompts and
-adds background review to the service, and item 36 puts real findings in
-place of item 62's scripted ones.
+Item 35 then swept pause-agent prompts across `gemma4:31b-mlx` and
+`muse-glimmer:30b-mlx`, amended
+[ADR 0010](../adrs/0010-pair-writing-models.md#pause-agent-prompt-sweep-2026-12-03)
+to confirm `gemma4:31b-mlx` with the single combined
+`pause-combined-focused` pass (`6.8` s holdout / `8.3` s tune median, 0
+false alarms, 100% verbatim anchoring), added ADR 0013 and ADR 0014's SSE
+pause-review stream (`POST /api/v1/documents/{documentId}/reviews`),
+persisted findings, dismissals, reviewed-passage hashes, audit records,
+global Pause, OS power-state reporting (`/usr/bin/pmset` / sysfs),
+structural quietness gates, density caps, edit-aware cancellation, chat
+preemption, and `GET /api/v1/pair-writer/events`, and extended
+`ServiceRuntime` in `evals/` to score all five agents against the live
+service.
+
+Item 36 comes next to put those real findings in place of item 62's
+scripted ones in the webapp.
 
 Alongside and immediately following the first five agents, items 65 through
 70 strengthen the `evals/` harness before scaling up to the remaining ten

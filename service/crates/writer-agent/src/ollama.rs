@@ -4,17 +4,23 @@
 //! at `OLLAMA_HOST`, never routing through HTTP proxies and never logging
 //! request, document, or reply prose.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, mpsc};
 
-use crate::coordinator::{ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent};
+use crate::coordinator::{
+    ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent, ModelStructuredRequest,
+    StructuredCompletion,
+};
+use crate::power::RawPowerReading;
 use crate::prompt::PromptMessage;
 use crate::review::{ReviewRequest, ReviewResponse, scripted_review};
 use crate::{
-    AgentFuture, PairWriterIssue, PairWriterStatus, ReplyError, ReplyErrorKind, ReplyMetrics,
+    AgentFuture, ModeReadiness, PairWriterIssue, PairWriterModes, PairWriterStatus, ReplyError,
+    ReplyErrorKind, ReplyMetrics,
 };
 
 /// Default Ollama base URL on the writer's machine, per ADR 0010.
@@ -22,6 +28,12 @@ pub const DEFAULT_OLLAMA_HOST: &str = "http://127.0.0.1:11434";
 
 /// Default conversation model chosen by ADR 0010.
 pub const DEFAULT_CONVERSATION_MODEL: &str = "gemma4:31b-mlx";
+
+/// Default Tier 1 short-pause background-review model (ADR 0010 / ADR 0013).
+pub const DEFAULT_PAUSE_REVIEW_MODEL: &str = "gemma4:31b-mlx";
+
+/// Default Tier 2/3 chapter-settled review and continuity model (ADR 0010 / ADR 0013).
+pub const DEFAULT_REVIEW_MODEL: &str = "muse-glimmer:30b-mlx";
 
 const DEFAULT_OLLAMA_PORT: u16 = 11434;
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -102,6 +114,10 @@ pub struct OllamaConfig {
     pub host: String,
     /// Conversation model name (default: `gemma4:31b-mlx`).
     pub model: String,
+    /// Short-pause background-review model name (`None` falls back to `model`).
+    pub pause_review_model: Option<String>,
+    /// Chapter-settled background-review model name (`None` falls back to `model`).
+    pub review_model: Option<String>,
     /// Timeout for establishing a TCP connection to Ollama.
     pub connect_timeout: Duration,
     /// Timeout for `/api/tags` readiness checks and `/api/show` metadata lookups.
@@ -121,6 +137,8 @@ impl Default for OllamaConfig {
         Self {
             host: DEFAULT_OLLAMA_HOST.to_owned(),
             model: DEFAULT_CONVERSATION_MODEL.to_owned(),
+            pause_review_model: None,
+            review_model: None,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             readiness_timeout: DEFAULT_READINESS_TIMEOUT,
             first_chunk_timeout: DEFAULT_FIRST_CHUNK_TIMEOUT,
@@ -131,18 +149,35 @@ impl Default for OllamaConfig {
     }
 }
 
+impl OllamaConfig {
+    pub fn effective_pause_review_model(&self) -> &str {
+        self.pause_review_model
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.model)
+    }
+
+    pub fn effective_review_model(&self) -> &str {
+        self.review_model
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.model)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CachedThink {
     digest: String,
     value: Option<serde_json::Value>,
 }
 
-/// Streams grounded conversation replies from a local Ollama server.
+/// Streams grounded conversation replies and structured JSON reviews from a
+/// local Ollama server.
 #[derive(Debug, Clone)]
 pub struct OllamaProvider {
     config: OllamaConfig,
     client: reqwest::Client,
-    think_cache: Arc<RwLock<Option<CachedThink>>>,
+    think_cache: Arc<RwLock<HashMap<String, CachedThink>>>,
 }
 
 impl OllamaProvider {
@@ -154,6 +189,14 @@ impl OllamaProvider {
         if model.is_empty() {
             return Err("conversation model must not be empty".to_owned());
         }
+        let pause_review_model = config
+            .pause_review_model
+            .map(|m| m.trim().to_owned())
+            .filter(|m| !m.is_empty());
+        let review_model = config
+            .review_model
+            .map(|m| m.trim().to_owned())
+            .filter(|m| !m.is_empty());
         let client = reqwest::Client::builder()
             .no_proxy()
             .connect_timeout(config.connect_timeout)
@@ -164,10 +207,12 @@ impl OllamaProvider {
             config: OllamaConfig {
                 host,
                 model,
+                pause_review_model,
+                review_model,
                 ..config
             },
             client,
-            think_cache: Arc::new(RwLock::new(None)),
+            think_cache: Arc::new(RwLock::new(HashMap::new())),
         })
     }
 
@@ -215,13 +260,13 @@ impl OllamaProvider {
         Ok(tags.models)
     }
 
-    async fn check_tags(&self) -> TagsCheck {
+    async fn check_tags_for(&self, model: &str) -> TagsCheck {
         let Ok(models) = self.fetch_tags().await else {
             return TagsCheck::Unreachable;
         };
         if let Some(found) = models
             .iter()
-            .find(|entry| model_matches(&entry.name, &self.config.model))
+            .find(|entry| model_matches(&entry.name, model))
         {
             TagsCheck::Installed {
                 digest: found.digest.clone(),
@@ -231,10 +276,14 @@ impl OllamaProvider {
         }
     }
 
-    async fn resolve_think(&self, digest: &str) -> Option<serde_json::Value> {
+    async fn check_tags(&self) -> TagsCheck {
+        self.check_tags_for(&self.config.model).await
+    }
+
+    async fn resolve_think_for(&self, model: &str, digest: &str) -> Option<serde_json::Value> {
         {
             let guard = self.think_cache.read().await;
-            if let Some(cached) = guard.as_ref()
+            if let Some(cached) = guard.get(model)
                 && cached.digest == digest
             {
                 return cached.value.clone();
@@ -243,7 +292,7 @@ impl OllamaProvider {
 
         let url = format!("{}/api/show", self.config.host);
         let body = OllamaShowRequest {
-            model: self.config.model.clone(),
+            model: model.to_owned(),
         };
         let resolved = match tokio::time::timeout(
             self.config.readiness_timeout,
@@ -266,11 +315,51 @@ impl OllamaProvider {
         };
 
         let mut guard = self.think_cache.write().await;
-        *guard = Some(CachedThink {
-            digest: digest.to_owned(),
-            value: resolved.clone(),
-        });
+        guard.insert(
+            model.to_owned(),
+            CachedThink {
+                digest: digest.to_owned(),
+                value: resolved.clone(),
+            },
+        );
         resolved
+    }
+
+    async fn resolve_think(&self, digest: &str) -> Option<serde_json::Value> {
+        self.resolve_think_for(&self.config.model, digest).await
+    }
+
+    fn mode_readiness(&self, model: &str, tags: Option<&[OllamaTagEntry]>) -> ModeReadiness {
+        match tags {
+            None => ModeReadiness {
+                ready: false,
+                model: Some(model.to_owned()),
+                issue: Some(PairWriterIssue::RuntimeUnreachable),
+                detail: Some(format!(
+                    "Ollama is not reachable at {}. Start Ollama or check OLLAMA_HOST.",
+                    self.config.host
+                )),
+            },
+            Some(models) => {
+                if models.iter().any(|entry| model_matches(&entry.name, model)) {
+                    ModeReadiness {
+                        ready: true,
+                        model: Some(model.to_owned()),
+                        issue: None,
+                        detail: None,
+                    }
+                } else {
+                    ModeReadiness {
+                        ready: false,
+                        model: Some(model.to_owned()),
+                        issue: Some(PairWriterIssue::ModelMissing),
+                        detail: Some(format!(
+                            "Model '{model}' is not installed in Ollama. Run: ollama pull {model}"
+                        )),
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -283,34 +372,25 @@ enum TagsCheck {
 impl ModelProvider for OllamaProvider {
     fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
         Box::pin(async move {
-            match self.check_tags().await {
-                TagsCheck::Installed { .. } => PairWriterStatus {
-                    ready: true,
-                    provider: Some("ollama".to_owned()),
-                    model: Some(self.config.model.clone()),
-                    issue: None,
-                    detail: None,
+            let tags = self.fetch_tags().await.ok();
+            let conversation = self.mode_readiness(&self.config.model, tags.as_deref());
+            let pause_review =
+                self.mode_readiness(self.config.effective_pause_review_model(), tags.as_deref());
+            let review = self.mode_readiness(self.config.effective_review_model(), tags.as_deref());
+            PairWriterStatus {
+                ready: conversation.ready,
+                provider: Some("ollama".to_owned()),
+                model: conversation.model.clone(),
+                issue: conversation.issue,
+                detail: conversation.detail.clone(),
+                modes: PairWriterModes {
+                    conversation,
+                    pause_review,
+                    review,
                 },
-                TagsCheck::ModelMissing => PairWriterStatus {
-                    ready: false,
-                    provider: Some("ollama".to_owned()),
-                    model: Some(self.config.model.clone()),
-                    issue: Some(PairWriterIssue::ModelMissing),
-                    detail: Some(format!(
-                        "Model '{}' is not installed in Ollama. Run: ollama pull {}",
-                        self.config.model, self.config.model
-                    )),
-                },
-                TagsCheck::Unreachable => PairWriterStatus {
-                    ready: false,
-                    provider: Some("ollama".to_owned()),
-                    model: Some(self.config.model.clone()),
-                    issue: Some(PairWriterIssue::RuntimeUnreachable),
-                    detail: Some(format!(
-                        "Ollama is not reachable at {}. Start Ollama or check OLLAMA_HOST.",
-                        self.config.host
-                    )),
-                },
+                paused: false,
+                resume_anyway: false,
+                power: RawPowerReading::default().evaluate_policy(false, false, false),
             }
         })
     }
@@ -368,6 +448,216 @@ impl ModelProvider for OllamaProvider {
         })
     }
 
+    fn complete_structured(
+        &self,
+        request: ModelStructuredRequest,
+    ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>> {
+        Box::pin(async move {
+            let model = request
+                .model
+                .unwrap_or_else(|| self.config.effective_pause_review_model().to_owned());
+            let digest = match self.check_tags_for(&model).await {
+                TagsCheck::Installed { digest } => digest,
+                TagsCheck::ModelMissing => {
+                    return Err(ReplyError {
+                        kind: ReplyErrorKind::Unavailable,
+                        detail: format!(
+                            "Model '{model}' is not installed in Ollama. Run: ollama pull {model}"
+                        ),
+                    });
+                }
+                TagsCheck::Unreachable => {
+                    return Err(ReplyError {
+                        kind: ReplyErrorKind::Unavailable,
+                        detail: format!(
+                            "Ollama is not reachable at {}. Start Ollama or check OLLAMA_HOST.",
+                            self.config.host
+                        ),
+                    });
+                }
+            };
+
+            let think = match request.think_override {
+                Some(v) => Some(v),
+                None => self.resolve_think_for(&model, &digest).await,
+            };
+
+            let chat_url = format!("{}/api/chat", self.config.host);
+            let body = OllamaChatRequest {
+                model: model.clone(),
+                messages: request
+                    .messages
+                    .into_iter()
+                    .map(|msg| OllamaChatMessage {
+                        role: msg.role.to_owned(),
+                        content: msg.content,
+                    })
+                    .collect(),
+                stream: true,
+                think,
+                format: Some(request.schema),
+                keep_alive: self.config.keep_alive.clone(),
+                options: OllamaChatOptions {
+                    num_ctx: request.num_ctx,
+                    num_predict: request.num_predict,
+                },
+            };
+
+            let started = Instant::now();
+            let mut response = match tokio::time::timeout(
+                self.config.first_chunk_timeout,
+                self.client.post(&chat_url).json(&body).send(),
+            )
+            .await
+            {
+                Ok(Ok(response)) => response,
+                Ok(Err(error)) => {
+                    tracing::warn!(
+                        connect = error.is_connect(),
+                        timeout = error.is_timeout(),
+                        "ollama structured /api/chat request failed"
+                    );
+                    let (kind, detail) = if error.is_timeout() {
+                        (
+                            ReplyErrorKind::UpstreamTimeout,
+                            "Ollama timed out before starting the review.".to_owned(),
+                        )
+                    } else {
+                        (
+                            ReplyErrorKind::UpstreamFailed,
+                            "Ollama failed to answer the review request.".to_owned(),
+                        )
+                    };
+                    return Err(ReplyError { kind, detail });
+                }
+                Err(_) => {
+                    tracing::warn!("ollama structured /api/chat timed out waiting for headers");
+                    return Err(ReplyError {
+                        kind: ReplyErrorKind::UpstreamTimeout,
+                        detail: "Ollama timed out before starting the review.".to_owned(),
+                    });
+                }
+            };
+
+            let status = response.status();
+            if !status.is_success() {
+                tracing::warn!(
+                    status = status.as_u16(),
+                    "ollama structured /api/chat returned error status"
+                );
+                let (kind, detail) = if status == reqwest::StatusCode::NOT_FOUND {
+                    (
+                        ReplyErrorKind::Unavailable,
+                        format!(
+                            "Model '{model}' is not installed in Ollama. Run: ollama pull {model}"
+                        ),
+                    )
+                } else {
+                    (
+                        ReplyErrorKind::UpstreamFailed,
+                        "Ollama returned an error while running the review.".to_owned(),
+                    )
+                };
+                return Err(ReplyError { kind, detail });
+            }
+
+            let mut buffer: Vec<u8> = Vec::new();
+            let mut content = String::new();
+            let mut seen_any_chunk = false;
+            let mut first_token_ms: Option<u64> = None;
+
+            loop {
+                let timeout = if seen_any_chunk {
+                    self.config.idle_timeout
+                } else {
+                    self.config.first_chunk_timeout
+                };
+                let chunk = match tokio::time::timeout(timeout, response.chunk()).await {
+                    Ok(Ok(Some(bytes))) => bytes,
+                    Ok(Ok(None)) => break,
+                    Ok(Err(error)) => {
+                        tracing::warn!(
+                            timeout = error.is_timeout(),
+                            "ollama structured /api/chat stream read failed"
+                        );
+                        let (kind, detail) = if error.is_timeout() {
+                            (
+                                ReplyErrorKind::UpstreamTimeout,
+                                "Ollama stopped responding before finishing the review.".to_owned(),
+                            )
+                        } else {
+                            (
+                                ReplyErrorKind::UpstreamFailed,
+                                "The connection to Ollama failed before the review finished."
+                                    .to_owned(),
+                            )
+                        };
+                        return Err(ReplyError { kind, detail });
+                    }
+                    Err(_) => {
+                        tracing::warn!("ollama structured /api/chat timed out waiting for chunk");
+                        return Err(ReplyError {
+                            kind: ReplyErrorKind::UpstreamTimeout,
+                            detail: "Ollama stopped responding before finishing the review."
+                                .to_owned(),
+                        });
+                    }
+                };
+
+                seen_any_chunk = true;
+                buffer.extend_from_slice(&chunk);
+                if buffer.len() > MAX_LINE_BYTES && !buffer.contains(&b'\n') {
+                    tracing::warn!("ollama structured /api/chat emitted oversized line");
+                    return Err(ReplyError {
+                        kind: ReplyErrorKind::UpstreamFailed,
+                        detail: "Ollama returned a malformed streaming response.".to_owned(),
+                    });
+                }
+
+                while let Some(newline_pos) = buffer.iter().position(|&byte| byte == b'\n') {
+                    let line: Vec<u8> = buffer.drain(..=newline_pos).collect();
+                    let line = trim_ascii_line(&line);
+                    if line.is_empty() {
+                        continue;
+                    }
+                    if let Some(metrics) = parse_structured_ndjson_line(
+                        line,
+                        started,
+                        &mut first_token_ms,
+                        &mut content,
+                    )? {
+                        return Ok(StructuredCompletion {
+                            content,
+                            model,
+                            metrics: Some(metrics),
+                        });
+                    }
+                }
+            }
+
+            let trailing = trim_ascii_line(&buffer);
+            if !trailing.is_empty()
+                && let Some(metrics) = parse_structured_ndjson_line(
+                    trailing,
+                    started,
+                    &mut first_token_ms,
+                    &mut content,
+                )?
+            {
+                return Ok(StructuredCompletion {
+                    content,
+                    model,
+                    metrics: Some(metrics),
+                });
+            }
+
+            Err(ReplyError {
+                kind: ReplyErrorKind::UpstreamFailed,
+                detail: "Ollama ended the stream before finishing the review.".to_owned(),
+            })
+        })
+    }
+
     fn review(
         &self,
         request: ReviewRequest,
@@ -419,6 +709,7 @@ async fn stream_ollama_reply(
             .collect(),
         stream: true,
         think,
+        format: None,
         keep_alive: provider.config.keep_alive.clone(),
         options: OllamaChatOptions {
             num_ctx,
@@ -763,8 +1054,53 @@ struct OllamaChatRequest {
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     think: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<serde_json::Value>,
     keep_alive: String,
     options: OllamaChatOptions,
+}
+
+fn parse_structured_ndjson_line(
+    line: &[u8],
+    started: Instant,
+    first_token_ms: &mut Option<u64>,
+    content: &mut String,
+) -> Result<Option<ReplyMetrics>, ReplyError> {
+    let chunk: OllamaChatChunk = serde_json::from_slice(line).map_err(|_| {
+        tracing::warn!("ollama structured /api/chat emitted invalid JSON");
+        ReplyError {
+            kind: ReplyErrorKind::UpstreamFailed,
+            detail: "Ollama returned a malformed streaming response.".to_owned(),
+        }
+    })?;
+    if chunk.error.is_some() {
+        tracing::warn!("ollama structured /api/chat returned an in-stream error");
+        return Err(ReplyError {
+            kind: ReplyErrorKind::UpstreamFailed,
+            detail: "Ollama failed while running the review.".to_owned(),
+        });
+    }
+    if let Some(message) = chunk.message
+        && !message.content.is_empty()
+    {
+        if first_token_ms.is_none() {
+            *first_token_ms = Some(elapsed_ms(started));
+        }
+        content.push_str(&message.content);
+    }
+    if chunk.done {
+        let wall_total_ms = elapsed_ms(started);
+        return Ok(Some(ReplyMetrics {
+            first_token_ms: *first_token_ms,
+            total_ms: Some(chunk.total_duration.map_or(wall_total_ms, ns_to_ms)),
+            load_ms: chunk.load_duration.map(ns_to_ms),
+            prompt_eval_ms: chunk.prompt_eval_duration.map(ns_to_ms),
+            eval_ms: chunk.eval_duration.map(ns_to_ms),
+            prompt_tokens: chunk.prompt_eval_count,
+            output_tokens: chunk.eval_count,
+        }));
+    }
+    Ok(None)
 }
 
 #[derive(Debug, Serialize)]

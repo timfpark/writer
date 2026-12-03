@@ -39,6 +39,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--split", choices=cases_mod.SPLITS)
     run.add_argument("--prompt", action="append", dest="prompts",
                      help="override a task prompt (NAME when running one task, or TASK=NAME)")
+    run.add_argument("--think", choices=("lowest", "highest", "true", "false"), default=None,
+                     help="override the think level for all tasks in this run")
 
     cont = sub.add_parser("continuity", help="compare whole-manuscript review with story-notes continuity chaining")
     cont.add_argument("config", nargs="+")
@@ -87,6 +89,14 @@ def _parse_prompt_overrides(specs: Optional[List[str]], chosen: List[cases_mod.C
     for spec in specs or []:
         if "=" in spec:
             task_name, prompt_name = spec.split("=", 1)
+            if task_name == "pause-agents":
+                if prompt_name not in templates:
+                    raise ConfigError(
+                        f"unknown prompt {prompt_name!r}; available: {', '.join(sorted(templates))}"
+                    )
+                for agent_task in cases_mod.PAUSE_AGENTS:
+                    overrides[agent_task] = prompt_name
+                continue
             if task_name not in cases_mod.TASKS:
                 raise ConfigError(f"unknown task {task_name!r} in --prompt {spec!r}")
         else:
@@ -172,8 +182,9 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
                 err("writer_evals: no cases match")
                 return 2
             overrides = _parse_prompt_overrides(args.prompts, chosen, args.task, templates)
+            think_override = {"true": True, "false": False}.get(args.think, args.think)
             for name in args.config:
-                cfg = config(name).with_prompts(overrides)
+                cfg = config(name).with_prompts(overrides, think_override=think_override)
                 out(f"wrote {run_config(make_env(cfg.runtime), cfg, chosen)}")
         elif args.command == "continuity":
             chosen = cases_mod.select(all_cases, args.case_ids, "continuity", args.split)

@@ -35,7 +35,7 @@ which documents were saved, together with the reverse outline and open
 threads from [backlog 50](./0050-threads-and-outline.md) when present. The
 pair writer from backlog 61 provides the
 agent the recap uses, background review from
-[backlog 35](./0035-service-background-review.md) provides the background
+backlog 35 provides the background
 work that prepares it, and
 [ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) specifies
 bottom-up recursive rollups during extended idle or clean shutdown (within
@@ -96,5 +96,4 @@ workspace comes with [backlog 54](./0054-agent-settings-tree.md).
 
 ## Prerequisites
 
-* [Review documents in the background in the service](./0035-service-background-review.md)
 * [Measure the remaining background agents](./0063-remaining-background-agent-evals.md)

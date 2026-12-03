@@ -12,11 +12,12 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use writer_agent::{
-    AgentCoordinator, DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, ModelProvider, OllamaConfig,
-    OllamaProvider, PromptRegistry, ScriptedConfig, ScriptedMode, ScriptedProvider,
-    UnconfiguredProvider, normalize_ollama_host,
+    AgentCoordinator, DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, DEFAULT_PAUSE_REVIEW_MODEL,
+    DEFAULT_REVIEW_MODEL, FixedPowerMonitor, ModelProvider, OllamaConfig, OllamaProvider,
+    OsPowerMonitor, PowerMonitor, PromptRegistry, RawPowerReading, ScriptedConfig, ScriptedMode,
+    ScriptedProvider, UnconfiguredProvider, normalize_ollama_host,
 };
-use writer_storage::FilesystemStore;
+use writer_storage::{AgentStore, FilesystemStore};
 
 /// Overrides the loopback port the service listens on.
 const PORT_VAR: &str = "WRITER_PORT";
@@ -29,10 +30,16 @@ const PAIR_WRITER_VAR: &str = "WRITER_PAIR_WRITER";
 const OLLAMA_HOST_VAR: &str = "OLLAMA_HOST";
 /// Conversation model name for the Ollama provider.
 const CONVERSATION_MODEL_VAR: &str = "WRITER_CONVERSATION_MODEL";
+/// Short-pause background-review model name for the Ollama provider (ADR 0013).
+const PAUSE_REVIEW_MODEL_VAR: &str = "WRITER_PAUSE_REVIEW_MODEL";
+/// Chapter-settled background-review model name for the Ollama provider (ADR 0013).
+const REVIEW_MODEL_VAR: &str = "WRITER_REVIEW_MODEL";
 /// Optional directory overriding embedded product prompts at startup (ADR 0013).
 const PROMPTS_DIR_VAR: &str = "WRITER_PROMPTS_DIR";
 /// Configures the scripted provider's behavior (`ready`, `missing-model`, or `fail-mid-stream`).
 const SCRIPTED_MODE_VAR: &str = "WRITER_SCRIPTED_MODE";
+/// Configures simulated OS power state when `WRITER_PAIR_WRITER=scripted`.
+const SCRIPTED_POWER_VAR: &str = "WRITER_SCRIPTED_POWER";
 const SCRIPTED_FIRST_TOKEN_MS_VAR: &str = "WRITER_SCRIPTED_FIRST_TOKEN_MS";
 const SCRIPTED_MS_PER_1000_WORDS_VAR: &str = "WRITER_SCRIPTED_MS_PER_1000_WORDS";
 const SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS_VAR: &str = "WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS";
@@ -146,13 +153,23 @@ fn ollama_host_from_env() -> Result<String, String> {
     }
 }
 
-fn conversation_model_from_env() -> Result<String, String> {
-    let invalid = || format!("{CONVERSATION_MODEL_VAR} must be a non-empty model name");
-    match std::env::var(CONVERSATION_MODEL_VAR) {
-        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_CONVERSATION_MODEL.to_owned()),
-        Ok(value) if value.is_empty() => Ok(DEFAULT_CONVERSATION_MODEL.to_owned()),
+fn model_from_env(var: &str, default: &str) -> Result<String, String> {
+    let invalid = || format!("{var} must be a non-empty model name");
+    match std::env::var(var) {
+        Err(std::env::VarError::NotPresent) => Ok(default.to_owned()),
+        Ok(value) if value.is_empty() => Ok(default.to_owned()),
         Ok(value) if !value.trim().is_empty() => Ok(value.trim().to_owned()),
         _ => Err(invalid()),
+    }
+}
+
+fn scripted_power_from_env() -> Result<RawPowerReading, String> {
+    match std::env::var(SCRIPTED_POWER_VAR) {
+        Err(std::env::VarError::NotPresent) => Ok(RawPowerReading::default()),
+        Ok(value) => RawPowerReading::parse_override(&value),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!(
+            "{SCRIPTED_POWER_VAR} must be 'ac', 'battery', 'battery:<0-100>', 'low-battery', or 'low-power'"
+        )),
     }
 }
 
@@ -177,58 +194,75 @@ fn agent_from_env() -> Result<(Arc<AgentCoordinator>, String), String> {
         Err(std::env::VarError::NotUnicode(_)) => return Err(invalid()),
     };
 
-    let (provider, label): (Arc<dyn ModelProvider>, String) = match provider_kind.as_str() {
-        "none" => (Arc::new(UnconfiguredProvider), "none".to_owned()),
-        "ollama" => {
-            let host = ollama_host_from_env()?;
-            let model = conversation_model_from_env()?;
-            let config = OllamaConfig {
-                host: host.clone(),
-                model: model.clone(),
-                ..OllamaConfig::default()
-            };
-            let provider = OllamaProvider::new(config)?;
-            (
-                Arc::new(provider),
-                format!("ollama ({host}, model {model})"),
-            )
-        }
-        "scripted" => {
-            let defaults = ScriptedConfig::default();
-            let config = ScriptedConfig {
-                first_token_delay: Duration::from_millis(optional_u64_env(
-                    SCRIPTED_FIRST_TOKEN_MS_VAR,
-                    u64::try_from(defaults.first_token_delay.as_millis()).unwrap_or(2_000),
-                )?),
-                per_1000_words_delay: Duration::from_millis(optional_u64_env(
-                    SCRIPTED_MS_PER_1000_WORDS_VAR,
-                    u64::try_from(defaults.per_1000_words_delay.as_millis()).unwrap_or(3_000),
-                )?),
-                followup_first_token_delay: Duration::from_millis(optional_u64_env(
-                    SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS_VAR,
-                    u64::try_from(defaults.followup_first_token_delay.as_millis()).unwrap_or(450),
-                )?),
-                tokens_per_second: optional_u32_env(
-                    SCRIPTED_TOKENS_PER_SEC_VAR,
-                    defaults.tokens_per_second,
-                )?,
-                review_delay: Duration::from_millis(optional_u64_env(
-                    SCRIPTED_REVIEW_MS_VAR,
-                    u64::try_from(defaults.review_delay.as_millis()).unwrap_or(1_200),
-                )?),
-                mode: scripted_mode_from_env()?,
-                model: defaults.model,
-            };
+    let (provider, power, label): (Arc<dyn ModelProvider>, Arc<dyn PowerMonitor>, String) =
+        match provider_kind.as_str() {
+            "none" => (
+                Arc::new(UnconfiguredProvider),
+                Arc::new(FixedPowerMonitor::ac()),
+                "none".to_owned(),
+            ),
+            "ollama" => {
+                let host = ollama_host_from_env()?;
+                let model = model_from_env(CONVERSATION_MODEL_VAR, DEFAULT_CONVERSATION_MODEL)?;
+                let pause_model =
+                    model_from_env(PAUSE_REVIEW_MODEL_VAR, DEFAULT_PAUSE_REVIEW_MODEL)?;
+                let review_model = model_from_env(REVIEW_MODEL_VAR, DEFAULT_REVIEW_MODEL)?;
+                let config = OllamaConfig {
+                    host: host.clone(),
+                    model: model.clone(),
+                    pause_review_model: Some(pause_model.clone()),
+                    review_model: Some(review_model),
+                    ..OllamaConfig::default()
+                };
+                let provider = OllamaProvider::new(config)?;
+                (
+                    Arc::new(provider),
+                    Arc::new(OsPowerMonitor::new()),
+                    format!("ollama ({host}, chat {model}, pause {pause_model})"),
+                )
+            }
+            "scripted" => {
+                let defaults = ScriptedConfig::default();
+                let config = ScriptedConfig {
+                    first_token_delay: Duration::from_millis(optional_u64_env(
+                        SCRIPTED_FIRST_TOKEN_MS_VAR,
+                        u64::try_from(defaults.first_token_delay.as_millis()).unwrap_or(2_000),
+                    )?),
+                    per_1000_words_delay: Duration::from_millis(optional_u64_env(
+                        SCRIPTED_MS_PER_1000_WORDS_VAR,
+                        u64::try_from(defaults.per_1000_words_delay.as_millis()).unwrap_or(3_000),
+                    )?),
+                    followup_first_token_delay: Duration::from_millis(optional_u64_env(
+                        SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS_VAR,
+                        u64::try_from(defaults.followup_first_token_delay.as_millis())
+                            .unwrap_or(450),
+                    )?),
+                    tokens_per_second: optional_u32_env(
+                        SCRIPTED_TOKENS_PER_SEC_VAR,
+                        defaults.tokens_per_second,
+                    )?,
+                    review_delay: Duration::from_millis(optional_u64_env(
+                        SCRIPTED_REVIEW_MS_VAR,
+                        u64::try_from(defaults.review_delay.as_millis()).unwrap_or(1_200),
+                    )?),
+                    mode: scripted_mode_from_env()?,
+                    model: defaults.model,
+                };
+                let power_reading = scripted_power_from_env()?;
 
-            (
-                Arc::new(ScriptedProvider::new(config)),
-                "scripted".to_owned(),
-            )
-        }
-        _ => return Err(invalid()),
-    };
+                (
+                    Arc::new(ScriptedProvider::new(config)),
+                    Arc::new(FixedPowerMonitor::new(power_reading)),
+                    "scripted".to_owned(),
+                )
+            }
+            _ => return Err(invalid()),
+        };
 
-    Ok((Arc::new(AgentCoordinator::new(provider, prompts)), label))
+    Ok((
+        Arc::new(AgentCoordinator::new_with_power(provider, prompts, power)),
+        label,
+    ))
 }
 
 #[tokio::main]
@@ -269,6 +303,10 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    match store.get_settings().await {
+        Ok(settings) => agent.initialize_pause(settings.paused),
+        Err(error) => tracing::warn!(%error, "could not load persisted agent settings"),
+    }
     tracing::info!("data folder: {}", data_dir.display());
     tracing::info!("pair writer: {agent_label}");
 

@@ -30,7 +30,8 @@ start with [README.md](./README.md).
 * Add a crate under `crates/` only with the behavior that needs it, named as
   its folder, inheriting `[workspace.package]` and `[lints] workspace = true`.
 * Product pair-writer prompt templates live in [prompts/](./prompts/)
-  (currently [conversation-grounded.txt](./prompts/conversation-grounded.txt)),
+  ([conversation-grounded.txt](./prompts/conversation-grounded.txt) and
+  [pause-combined-focused.txt](./prompts/pause-combined-focused.txt)),
   kept separate from coding-agent files (`AGENTS.md` and `.github/`).
   Evaluation cases live in the top-level [evals/](../evals/) subsystem, not in
   `service/`.
@@ -52,22 +53,29 @@ start with [README.md](./README.md).
   transport types to lower-crate types before calling them. Raise a body limit
   per route with `routes!(...).layer(DefaultBodyLimit::max(...))`, as the
   operations that carry document content do.
-* Persisted conversation and snapshot routes follow ADR 0014 under
-  `/api/v1/threads` (`listThreads`, `createThread`, `getThread`,
-  `listThreadTurns`, `createThreadTurn`, `deleteThreadStream`,
-  `replaceThreadRead`, `getThreadAudit`, `getThreadExport`, `deleteThread`)
-  and `/api/v1/snapshots/{snapshotId}` (`getSnapshot`). Pair-writer
-  readiness (`getPairWriter`) and the provisional review route
-  (`createPairWriterReview` on `POST /api/v1/pair-writer/reviews` until
-  backlog 36 removes it) live under `/api/v1/pair-writer`. By default
-  (`WRITER_PAIR_WRITER=ollama` or unset), `writer-server` uses
-  `OllamaProvider` against `OLLAMA_HOST` (default `http://127.0.0.1:11434`,
-  or `http://host.docker.internal:11434` inside the development container) and
-  `WRITER_CONVERSATION_MODEL` (default `gemma4:31b-mlx`), with embedded
+* Persisted conversation, background review, and snapshot routes follow ADR
+  0013 and ADR 0014 under `/api/v1/threads` (`listThreads`, `createThread`,
+  `getThread`, `listThreadTurns`, `createThreadTurn`, `deleteThreadStream`,
+  `replaceThreadRead`, `getThreadAudit`, `getThreadExport`, `deleteThread`),
+  `/api/v1/documents/{documentId}` (`createDocumentReview`,
+  `listDocumentFindings`, `listDocumentDismissals`, `createDocumentDismissal`,
+  `deleteDocumentDismissal`), `/api/v1/findings/{findingId}`
+  (`getFindingAudit`, `deleteFinding`), and `/api/v1/snapshots/{snapshotId}`
+  (`getSnapshot`). Pair-writer readiness (`getPairWriter`), global Pause
+  (`replacePairWriterPause`), workspace events (`getPairWriterEvents`), and
+  the provisional review route (`createPairWriterReview` on
+  `POST /api/v1/pair-writer/reviews` until backlog 36 removes it) live under
+  `/api/v1/pair-writer`. By default (`WRITER_PAIR_WRITER=ollama` or unset),
+  `writer-server` uses `OllamaProvider` against `OLLAMA_HOST` (default
+  `http://127.0.0.1:11434`, or `http://host.docker.internal:11434` inside the
+  development container), `WRITER_CONVERSATION_MODEL` (default
+  `gemma4:31b-mlx`), `WRITER_PAUSE_REVIEW_MODEL` (default `gemma4:31b-mlx`),
+  and `WRITER_REVIEW_MODEL` (default `muse-glimmer:30b-mlx`), with embedded
   prompts optionally overridden by `WRITER_PROMPTS_DIR`. Set
   `WRITER_PAIR_WRITER=scripted` (with optional `WRITER_SCRIPTED_*` settings in
-  [.env.example](./.env.example)) for deterministic replies in tests and
-  demonstrations, or `WRITER_PAIR_WRITER=none` for `UnconfiguredProvider`.
+  [.env.example](./.env.example)) for deterministic replies and reviews in
+  tests and demonstrations, or `WRITER_PAIR_WRITER=none` for
+  `UnconfiguredProvider`.
 * For persisted turns (`POST /api/v1/threads/{threadId}/turns`), closing the
   SSE stream does not stop generation; the turn finishes with `unread = true`,
   and only `DELETE /api/v1/threads/{threadId}/stream` (`Stop`) or

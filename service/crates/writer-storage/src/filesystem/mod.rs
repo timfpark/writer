@@ -22,10 +22,12 @@ use std::sync::Arc;
 
 use tokio::sync::{RwLock, Semaphore};
 use writer_domain::{
-    AgentStateDump, CreatedThread, Document, DocumentContent, Item, ItemId, ItemKind, Language,
-    Markdown, NewItem, NewThread, NewTurn, Page, PageQuery, Placement, Revision, SnapshotId,
-    TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit,
-    TurnCompletion, WorkspaceItem,
+    AgentSettings, AgentStateDump, AuditRecord, CreatedDismissal, CreatedThread, Dismissal,
+    DismissalId, Document, DocumentContent, DocumentFindings, Finding, FindingId, FindingsUpdate,
+    Item, ItemId, ItemKind, Language, Markdown, NewDismissal, NewItem, NewThread, NewTurn, Page,
+    PageQuery, Placement, ReviewedPassageHash, Revision, SnapshotId, TextSnapshot, Thread,
+    ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion,
+    WorkspaceItem,
 };
 
 use self::agent::{AgentState, open_agent};
@@ -507,6 +509,127 @@ impl AgentStore for FilesystemStore {
             let id_str = id.as_str().to_owned();
             self.agent_exclusive(Operation::DeleteThread, Some(&id_str), move |agent| {
                 agent.delete_thread(&id)
+            })
+            .await
+        })
+    }
+
+    fn list_document_findings(&self, document_id: ItemId) -> StoreFuture<'_, DocumentFindings> {
+        Box::pin(async move {
+            let id_str = document_id.as_str().to_owned();
+            self.agent_shared(
+                Operation::ListDocumentFindings,
+                Some(&id_str),
+                move |agent| agent.list_document_findings(&document_id),
+            )
+            .await
+        })
+    }
+
+    fn replace_document_findings(&self, update: FindingsUpdate) -> StoreFuture<'_, Vec<Finding>> {
+        Box::pin(async move {
+            let id_str = update.document_id.as_str().to_owned();
+            self.agent_exclusive(
+                Operation::ReplaceDocumentFindings,
+                Some(&id_str),
+                move |agent| agent.replace_document_findings(update),
+            )
+            .await
+        })
+    }
+
+    fn finding_audit(&self, id: FindingId) -> StoreFuture<'_, AuditRecord> {
+        Box::pin(async move {
+            let id_str = id.as_str().to_owned();
+            self.agent_shared(Operation::FindingAudit, Some(&id_str), move |agent| {
+                agent.finding_audit(&id)
+            })
+            .await
+        })
+    }
+
+    fn delete_finding(&self, id: FindingId) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            let id_str = id.as_str().to_owned();
+            self.agent_exclusive(Operation::DeleteFinding, Some(&id_str), move |agent| {
+                agent.delete_finding(&id)
+            })
+            .await
+        })
+    }
+
+    fn list_dismissals(&self, document_id: ItemId) -> StoreFuture<'_, Vec<Dismissal>> {
+        Box::pin(async move {
+            let id_str = document_id.as_str().to_owned();
+            self.agent_shared(Operation::ListDismissals, Some(&id_str), move |agent| {
+                agent.list_dismissals(&document_id)
+            })
+            .await
+        })
+    }
+
+    fn create_dismissal(&self, dismissal: NewDismissal) -> StoreFuture<'_, CreatedDismissal> {
+        Box::pin(async move {
+            let id_str = dismissal.document_id.as_str().to_owned();
+            self.agent_exclusive(Operation::CreateDismissal, Some(&id_str), move |agent| {
+                agent.create_dismissal(dismissal)
+            })
+            .await
+        })
+    }
+
+    fn delete_dismissal(&self, document_id: ItemId, id: DismissalId) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            let id_str = id.as_str().to_owned();
+            self.agent_exclusive(Operation::DeleteDismissal, Some(&id_str), move |agent| {
+                agent.delete_dismissal(&document_id, &id)
+            })
+            .await
+        })
+    }
+
+    fn reviewed_hashes(&self, document_id: ItemId) -> StoreFuture<'_, Vec<ReviewedPassageHash>> {
+        Box::pin(async move {
+            let id_str = document_id.as_str().to_owned();
+            self.agent_shared(Operation::ReviewedHashes, Some(&id_str), move |agent| {
+                agent.reviewed_hashes(&document_id)
+            })
+            .await
+        })
+    }
+
+    fn record_reviewed_hashes(
+        &self,
+        document_id: ItemId,
+        hashes: Vec<ReviewedPassageHash>,
+        active_passage_hashes: Option<Vec<String>>,
+    ) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            let id_str = document_id.as_str().to_owned();
+            self.agent_exclusive(
+                Operation::RecordReviewedHashes,
+                Some(&id_str),
+                move |agent| {
+                    agent.record_reviewed_hashes(&document_id, hashes, active_passage_hashes)
+                },
+            )
+            .await
+        })
+    }
+
+    fn get_settings(&self) -> StoreFuture<'_, AgentSettings> {
+        Box::pin(async move {
+            self.agent_shared(Operation::GetSettings, None, |agent| {
+                Ok(agent.get_settings())
+            })
+            .await
+        })
+    }
+
+    fn replace_settings(&self, settings: AgentSettings) -> StoreFuture<'_, AgentSettings> {
+        Box::pin(async move {
+            self.agent_exclusive(Operation::ReplaceSettings, None, move |agent| {
+                agent.replace_settings(settings)
             })
             .await
         })

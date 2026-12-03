@@ -401,6 +401,39 @@ function parseTurnDone(value: unknown): TurnDoneEvent | undefined {
   return { turn, unread: value["unread"] };
 }
 
+function unavailableStatus(detail: string): PairWriterStatus {
+  const mode = {
+    ready: false,
+    model: null,
+    issue: "runtimeUnreachable" as const,
+    detail,
+  };
+  return {
+    ready: false,
+    provider: null,
+    model: null,
+    issue: "runtimeUnreachable",
+    detail,
+    modes: {
+      conversation: mode,
+      pauseReview: mode,
+      review: mode,
+    },
+    paused: false,
+    resumeAnyway: false,
+    power: {
+      source: "ac",
+      batteryPercent: null,
+      lowPowerMode: false,
+      policy: "ac",
+      pauseWindowMs: 2600,
+      backgroundAllowed: true,
+      chapterSettledDeferred: false,
+      dutyCycleLimited: false,
+    },
+  };
+}
+
 // Calls the service's persisted thread/snapshot and readiness endpoints through
 // openapi-fetch (`parseAs: "stream"` for SSE), using same-origin `/api/` paths.
 export const serviceAssistant: Assistant = {
@@ -410,22 +443,13 @@ export const serviceAssistant: Assistant = {
         ...(signal ? { signal } : {}),
       });
       if (result.data) return result.data;
-      return {
-        ready: false,
-        provider: null,
-        model: null,
-        issue: "runtimeUnreachable",
-        detail: "Could not check whether the pair writer is ready.",
-      };
+      return unavailableStatus(
+        "Could not check whether the pair writer is ready.",
+      );
     } catch {
-      return {
-        ready: false,
-        provider: null,
-        model: null,
-        issue: "runtimeUnreachable",
-        detail:
-          "Could not reach the Writer service to check pair-writer readiness.",
-      };
+      return unavailableStatus(
+        "Could not reach the Writer service to check pair-writer readiness.",
+      );
     }
   },
 

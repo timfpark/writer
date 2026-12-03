@@ -6,7 +6,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from .cases import PAUSE_AGENTS, Case, Document
 
@@ -66,6 +66,41 @@ def agent_schema(agent: str) -> dict:
         },
         "required": ["findings"],
     }
+
+
+PAUSE_COMBINED_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": list(PAUSE_AGENTS)},
+                    "text": {"type": "string"},
+                    "passages": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "document": {"type": "string"},
+                                "quote": {"type": "string"},
+                            },
+                            "required": ["document", "quote"],
+                        },
+                    },
+                },
+                "required": ["kind", "text", "passages"],
+            },
+        },
+    },
+    "required": ["findings"],
+}
+
+
+def is_combined_pause_prompt(name: Optional[str]) -> bool:
+    """Whether a prompt template checks all five pause-triggered agents in one pass."""
+    return bool(name) and name.startswith("pause-combined")
 
 REVIEW_SCHEMA = {
     "type": "object",

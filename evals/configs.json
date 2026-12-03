@@ -270,9 +270,24 @@
       "name": "service-gemma4-31b-mlx",
       "runtime": "service",
       "model": "gemma4:31b-mlx",
-      "hypothesis": "End-to-end conversation evaluation through writer-server's persisted threads, turns, snapshots, and audit API on ADR 0010's chosen model",
+      "hypothesis": "End-to-end conversation and pause-review evaluation through writer-server's persisted threads, SSE review, snapshots, and audit API on ADR 0010's chosen model",
       "conversation": {
         "prompt": "conversation-grounded"
+      },
+      "weak-prose": {
+        "prompt": "pause-combined-focused"
+      },
+      "clarity": {
+        "prompt": "pause-combined-focused"
+      },
+      "open-questions": {
+        "prompt": "pause-combined-focused"
+      },
+      "pov-tense": {
+        "prompt": "pause-combined-focused"
+      },
+      "repetition": {
+        "prompt": "pause-combined-focused"
       }
     },
     {

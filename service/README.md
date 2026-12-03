@@ -88,8 +88,11 @@ The service reads settings from its process environment and does not load
 | `WRITER_PAIR_WRITER`                      | `ollama`                         | Pair-writer provider: `ollama`, `scripted` (deterministic replies), or `none` (disabled).                                  |
 | `OLLAMA_HOST`                             | `http://127.0.0.1:11434`         | Local Ollama server URL when using `ollama`. Use `http://host.docker.internal:11434` from the dev container.               |
 | `WRITER_CONVERSATION_MODEL`               | `gemma4:31b-mlx`                 | Conversation model requested from Ollama, defaulting to [ADR 0010](../docs/adrs/0010-pair-writing-models.md)'s choice.     |
+| `WRITER_PAUSE_REVIEW_MODEL`               | `gemma4:31b-mlx`                 | Tier 1 short-pause background-review model requested from Ollama (ADR 0010 / ADR 0013).                                    |
+| `WRITER_REVIEW_MODEL`                     | `muse-glimmer:30b-mlx`           | Tier 2/3 chapter-settled background-review model requested from Ollama (ADR 0010 / ADR 0013).                              |
 | `WRITER_PROMPTS_DIR`                      | Unset (embedded)                 | Optional directory overriding compile-time embedded prompts in [prompts/](./prompts/); validated eagerly on startup.       |
 | `WRITER_SCRIPTED_MODE`                    | `ready`                          | Scripted provider mode: `ready`, `missing-model` (reports not ready and returns 503), or `fail-mid-stream`.                |
+| `WRITER_SCRIPTED_POWER`                   | `ac`                             | Simulated OS power state in scripted mode: `ac`, `battery`, `battery:<0-100>`, `low-battery`, or `low-power`.              |
 | `WRITER_SCRIPTED_FIRST_TOKEN_MS`          | `2000`                           | Base delay in milliseconds before the first token on a first read.                                                         |
 | `WRITER_SCRIPTED_MS_PER_1000_WORDS`       | `3000`                           | Additional first-read delay in milliseconds per further 1,000 words beyond the first 1,000.                                |
 | `WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS` | `450`                            | Delay in milliseconds before the first token on a follow-up turn.                                                          |
@@ -188,6 +191,69 @@ missing.
    read; timing and token `metrics` are recorded in
    `GET /api/v1/threads/{threadId}/audit`.
 
+6. Run a pause-triggered background review over a synthetic document (at least
+   150 words so it clears ADR 0011's short-fragment quietness floor) written
+   with two short scenes containing an issue for each of the five shipped
+   pause agents (`Weak prose`, `Clarity`, `Repetition`, `Open questions`, and
+   `Point of view and tense`), then inspect the persisted findings and verify
+   every anchor resolves verbatim inside the document:
+
+   ```bash
+   doc_id="d7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a"
+   python3 - "$doc_id" <<'PY'
+   import hashlib, json, sys, urllib.request
+
+   doc_id = sys.argv[1]
+   scene_one = [
+       "Mara climbed the damp slate stairs of the watchtower as her blood ran cold and an icy chill gripped her trembling spine while pure terror washed over her whole body in the dim stairwell.",
+       "Outside on the rain-slick timber pier, Martin handed Devon his oilskin notebook before he climbed down the iron ladder to check his harness while he waited by the mooring post.",
+       "She lifted the brass key from the hook. She tested the iron bolt twice. She pushed the wooden shutter wide. She stepped onto the narrow stone sill above the harbor swell.",
+   ]
+   scene_two = [
+       "Behind a loose oak floorboard near the chart table, Mara spotted an unsigned ferry pass stamped for Calder Point—the abandoned quarry landing closed since her brother vanished—and hid it quickly inside her coat before Jonah stepped back into the watchtower and asked whether she was finally going to tell him what happened in Oporto.",
+       "Across the room by the stove, Jonah silently regretted lying to his sister last winter about the ferry ledger while Mara trimmed the brass wick and watched the gray harbor fog roll across the channel.",
+   ]
+   document = "\n\n".join(scene_one + scene_two) + "\n"
+
+   def review_batch(passages, offset, agents):
+       body = {
+           "title": "Harbor Watch",
+           "content": document,
+           "passages": [
+               {
+                   "passageId": f"p-{offset + i}",
+                   "index": offset + i,
+                   "blockKind": "paragraph",
+                   "text": text,
+                   "contentHash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+               }
+               for i, text in enumerate(passages)
+           ],
+           "agents": agents,
+       }
+       req = urllib.request.Request(
+           f"http://127.0.0.1:8888/api/v1/documents/{doc_id}/reviews",
+           data=json.dumps(body).encode("utf-8"),
+           headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+           method="POST",
+       )
+       with urllib.request.urlopen(req) as resp:
+           print(resp.read().decode("utf-8").strip())
+
+   review_batch(scene_one, 0, ["weakProse", "clarity", "repetition"])
+   review_batch(scene_two, 3, ["openQuestions", "povAndTense"])
+   PY
+   curl -sS "http://127.0.0.1:8888/api/v1/documents/$doc_id/findings"
+   ```
+
+   Expect streamed `finding` events covering all five agents followed by
+   `done` with `"status":"completed"`, every anchor's `quote` matching a
+   verbatim span of the document at its UTF-16 `startOffset` and `endOffset`,
+   and persisted findings readable from
+   `GET /api/v1/documents/{documentId}/findings` with full timing and token
+   audit metadata at `GET /api/v1/findings/{findingId}/audit`. Reviewing the
+   same unchanged passages again completes with zero model calls.
+
 ### Run with the scripted pair writer
 
 To try ADR 0012's Chat tab without Ollama or a local model, select the
@@ -242,14 +308,17 @@ backup tool can read:
 <data>/workspace/
   .writer/                      Writer's own files; leave them in place
     workspace.json              identifiers, exact titles, order, and names on disk
-    agent/                      persisted conversations, snapshots, and audit records
+    agent/                      persisted conversations, findings, snapshots, and audit records
       format.json               agent storage format version
+      settings.json             persisted global Pause and model choices
       snapshots/
         <2-hex>/<64-hex>.md     immutable content-addressed SHA-256 text snapshots
         refs.json               rebuildable snapshot reference index
       threads/
         index.json              rebuildable thread summaries for cursor listing
         <threadId>.json         thread metadata, turns, and audit records
+      findings/
+        <documentId>.json       active findings, dismissals, and reviewed passage hashes
   The lighthouse/               a folder
     Chapter one.md              a document, holding exactly its Markdown
   Notes.md

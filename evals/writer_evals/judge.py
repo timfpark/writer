@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, List
 
 from .cases import PAUSE_AGENTS, Case
-from .prompts import JUDGE_SCHEMA, case_values
+from .prompts import JUDGE_SCHEMA, case_values, is_combined_pause_prompt
 from .runner import Config, Environment, context_for, resolve_think
 from .scoring import parse_findings
 
@@ -94,8 +94,9 @@ def rescore(env: Environment, paths: List[Path], cases: Dict[str, Case]) -> int:
                 count += _rescore_continuity_item(case, item, raw_data)
             else:
                 text = raw_data["text"]
+                combined = is_combined_pause_prompt(item.get("prompt"))
                 item["scores"] = (
-                    score_review(case, text)
+                    score_review(case, text, combined=combined)
                     if case.task == "review" or case.task in PAUSE_AGENTS
                     else score_conversation(case, text)
                 )
@@ -105,13 +106,17 @@ def rescore(env: Environment, paths: List[Path], cases: Dict[str, Case]) -> int:
     return count
 
 
-def _render_output(case: Case, text: str) -> str:
+def _render_output(case: Case, text: str, combined: bool = False) -> str:
     if case.task != "review" and case.task not in PAUSE_AGENTS:
         return text.strip()
-    allowed = (case.task,) if case.task in PAUSE_AGENTS else None
+    allowed = PAUSE_AGENTS if (combined and case.task in PAUSE_AGENTS) else (
+        (case.task,) if case.task in PAUSE_AGENTS else None
+    )
     findings, _ = parse_findings(text, allowed_kinds=allowed)
     if findings is None:
         return text.strip() or "(no findings)"
+    if combined and case.task in PAUSE_AGENTS:
+        findings = [f for f in findings if f["kind"] == case.task]
     if not findings:
         return "(no findings)"
     lines = []
@@ -145,7 +150,8 @@ def judge_results(env: Environment, judge: Config, paths: List[Path], cases: Dic
                 continue
             text = json.loads(raw.read_text(encoding="utf-8"))["text"]
             template = env.templates["judge-agent" if case.task in PAUSE_AGENTS else f"judge-{case.task}"]
-            values = dict(case_values(case), output=_render_output(case, text))
+            combined = is_combined_pause_prompt(item.get("prompt"))
+            values = dict(case_values(case), output=_render_output(case, text, combined=combined))
             options = dict(judge.task("review")["options"])
             # The judge's tokenizer may count more tokens than the candidate's, so
             # leave generous room for the documents, the output, and the verdict.

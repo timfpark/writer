@@ -636,13 +636,13 @@ Grounded in
    `Point of view and tense`, `Repetition`, and `The writer's own rules`
    inspect only changed passages and their surrounding scene, skipping
    unchanged hashes and returning schema-constrained JSON findings.
-   [ADR 0010](./0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02)
-   measured per-agent pause passes at 4.9 to 8.6 s each (30.3 s for five
-   separate passes on fiction) on `gemma4:31b-mlx`, and
-   [backlog 35](../backlog/0035-service-background-review.md) measures
-   whether these agents run as grouped passes or separate passes under the
-   single GPU permit, and sets per-agent latency budgets so full five-agent
-   completion fits within ADR 0012's 20 s AC target.
+   [ADR 0010](./0010-pair-writing-models.md#pause-agent-prompt-sweep-2026-12-03)
+   measured the first five individually at 4.9 to 8.6 s (30.3 s for five
+   separate passes on fiction) on `gemma4:31b-mlx`, and backlog 35 swept
+   grouped versus separate passes and chose the combined
+   `pause-combined-focused` pass (`6.8` s holdout / `8.3` s tune median for all
+   five agents) so full five-agent completion fits well inside ADR 0012's 20 s
+   AC target.
 2. Tier 2 (Chapter-settled per-chapter extraction): when a chapter settles,
    `Story notes`, `Timeline`, `Reverse outline`, `Open threads`, and `Reader
    reaction` read only that changed chapter (10 to 16 s per incremental
@@ -752,7 +752,7 @@ what this architecture produces and consumes:
   for the first five,
   [backlog 63](../backlog/0063-remaining-background-agent-evals.md) for the
   rest) and
-  delivery story ([backlog 35](../backlog/0035-service-background-review.md),
+  delivery story (backlog 35,
   [backlog 49](../backlog/0049-story-notes-continuity.md) through
   [backlog 53](../backlog/0053-writer-rules.md)) tune and verify it on holdout
   cases.
@@ -788,7 +788,7 @@ what this architecture produces and consumes:
 | 19,000-word reading assembly     | `assemble_reading` in `writer-agent` with 2,000-word reserve for artifacts + history whenever reading exceeds 19,000 words | Proven in backlog 60/61; over-limit history reserve added by this ADR for backlog 12                                                                   |
 | Reply starts <= 3 s / follow-ups | Byte-identical `[system]` + `<document>` prefix, `keep_alive: "30m"`, discrete `num_ctx` tiers, chat preemption            | 1.19 to 2.35 s first scene read; 0.52 to 0.73 s follow-ups; 2.27 s (2-model) and 2.66 s (1-model) after preemption                                     |
 | Reply streams >= 10 tok/s        | Single GPU permit + immediate background review cancellation (`watch` + `JoinHandle::abort`) when a chat turn starts       | 31.2 tok/s (2-model) and 33.9 tok/s (1-model) after preemption vs. 14.6 / 22.7 tok/s concurrent                                                        |
-| Findings appear <= 20 s on AC    | Scoped changed-passage pause review over SSE so first findings stream early; holds underlines until next pause             | Partially met: first-agent SSE in 4.9 to 8.6 s on `gemma4:31b-mlx`; 5 separate passes total 30.3 s (ADR 0010); backlog 35 must group or budget         |
+| Findings appear <= 20 s on AC    | Scoped changed-passage pause review over SSE using the single combined `pause-combined-focused` pass; holds underlines     | Met: `pause-combined-focused` finishes all 5 agents in 6.8 s holdout / 8.3 s tune median on `gemma4:31b-mlx` (ADR 0010)                                |
 | Memory within ADR 0010 tiers     | 19,000-word turn cap, quantized `num_ctx`, single GPU permit preventing concurrent multi-model spikes                      | 36 GB (2-model MLX), 18 GB (1-model MLX), 14 GB, 9 GB tiers (ADR 0010)                                                                                 |
 | Battery <= ~10% duty cycle       | Service `PowerMonitor` (`/usr/bin/pmset` / sysfs), 12 s battery pause, deferred chapter settle, 10% GPU cap, 20% pause     | 17.6 ms macOS `/usr/bin/pmset` read; unplugged validation tracked in [backlog 59](../backlog/0059-battery-and-typing-check.md)                         |
 | Typing within ADR 0008 targets   | O(changed blocks) `passageId` updates, held underlines while typing, `useSyncExternalStore` outside editor                 | `responsiveness.spec.ts` passing on 1 MiB manuscript with underlines active and review in flight                                                       |

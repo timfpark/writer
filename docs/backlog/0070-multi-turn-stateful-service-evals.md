@@ -22,7 +22,7 @@ the conditions writers actually experience.
 [ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) and backlog 12
 introduced a `ServiceRuntime` HTTP/SSE adapter so [evals/](../../evals/)
 calls the real service rather than Ollama directly, and
-[backlog 35](./0035-service-background-review.md) adds pause-triggered
+backlog 35 adds pause-triggered
 background review, quietness gates, density caps, and dismissals.
 
 All seventeen existing conversation cases in
@@ -85,4 +85,4 @@ cached prefixes never leak across trials.
 
 ## Prerequisites
 
-* [Review documents in the background in the service](./0035-service-background-review.md)
+None.

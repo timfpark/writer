@@ -168,6 +168,23 @@ class FakeService(BaseHTTPRequestHandler):
                 "issue": None if self.ready else "modelMissing",
                 "detail": None if self.ready else "Model not installed",
             })
+        elif self.path.startswith("/api/v1/findings/") and self.path.endswith("/audit"):
+            self._send_json({
+                "whatItRead": {
+                    "model": self.model,
+                    "promptVersion": "pause-combined-focused@abcd12345678",
+                },
+                "promptDigest": "abcd12345678" + "0" * 52,
+                "metrics": {
+                    "firstTokenMs": 900,
+                    "totalMs": 2400,
+                    "loadMs": 0,
+                    "promptEvalMs": 600,
+                    "evalMs": 1500,
+                    "promptTokens": 350,
+                    "outputTokens": 75,
+                },
+            })
         elif self.path.endswith("/audit"):
             self._send_json({
                 "threadId": "t1",
@@ -201,7 +218,7 @@ class FakeService(BaseHTTPRequestHandler):
         self.server.requests.append(("POST", self.path, body))
         if self.path == "/api/v1/threads":
             self._send_json({"id": body["threadId"]}, 201)
-        elif self.path.endswith("/turns"):
+        elif self.path.endswith("/turns") or self.path.endswith("/reviews"):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -315,6 +332,37 @@ class ServiceRuntimeTest(unittest.TestCase):
             self.assertEqual(item["model"], "gemma4:31b-mlx")
             self.assertIsNone(item["numCtx"])
             self.assertIsNone(item["think"])
+
+    def test_review_case_streams_findings_reads_audit_and_deletes_findings(self):
+        FakeService.sse_events = [
+            ("finding", {
+                "finding": {
+                    "id": "99999999-9999-4999-8999-999999999999",
+                    "agent": "weakProse",
+                    "note": "Tighten the cliché.",
+                    "passages": [{"quote": "Her blood ran cold beneath the iron lamp."}],
+                },
+                "anchor": {"quote": "Her blood ran cold beneath the iron lamp."},
+            }),
+            ("done", {"status": "completed", "findingsCount": 1}),
+        ]
+        case = Case(
+            id="wp-test", task="weak-prose", split="tune", length="scene",
+            documents=[Document("wp-doc", "Harbor", "Her blood ran cold beneath the iron lamp.")],
+            changed_paragraph="Her blood ran cold beneath the iron lamp.",
+        )
+        gen = self.runtime.review_case(case)
+        parsed = json.loads(gen.text)
+        self.assertEqual(len(parsed["findings"]), 1)
+        self.assertEqual(parsed["findings"][0]["kind"], "weak-prose")
+        self.assertEqual(parsed["findings"][0]["passages"][0]["document"], "wp-doc")
+        self.assertEqual(gen.prompt_version, "pause-combined-focused@abcd12345678")
+        self.assertEqual(gen.prompt_tokens, 350)
+        self.assertEqual(gen.output_tokens, 75)
+        methods_paths = [(m, p) for m, p, _ in self.server.requests]
+        self.assertTrue(any(m == "POST" and p.endswith("/reviews") for m, p in methods_paths))
+        self.assertTrue(any(m == "GET" and p == "/api/v1/findings/99999999-9999-4999-8999-999999999999/audit" for m, p in methods_paths))
+        self.assertTrue(any(m == "DELETE" and p == "/api/v1/findings/99999999-9999-4999-8999-999999999999" for m, p in methods_paths))
 
     def test_sse_error_event_raises_generation_failed_and_cleans_up(self):
         FakeService.sse_events = [

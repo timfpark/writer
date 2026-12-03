@@ -409,18 +409,46 @@ struct CapturingProvider {
 impl ModelProvider for CapturingProvider {
     fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
         Box::pin(async {
+            let mode = writer_agent::ModeReadiness {
+                ready: true,
+                model: Some("capture-model".to_owned()),
+                issue: None,
+                detail: None,
+            };
             PairWriterStatus {
                 ready: true,
                 provider: Some("capture".to_owned()),
                 model: Some("capture-model".to_owned()),
                 issue: None,
                 detail: None,
+                modes: writer_agent::PairWriterModes {
+                    conversation: mode.clone(),
+                    pause_review: mode.clone(),
+                    review: mode,
+                },
+                paused: false,
+                resume_anyway: false,
+                power: writer_agent::RawPowerReading::default()
+                    .evaluate_policy(false, false, false),
             }
         })
     }
 
     fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
         Box::pin(async { Ok(vec!["capture-model".to_owned()]) })
+    }
+
+    fn complete_structured(
+        &self,
+        _request: writer_agent::ModelStructuredRequest,
+    ) -> AgentFuture<'_, Result<writer_agent::StructuredCompletion, ReplyError>> {
+        Box::pin(async {
+            Ok(writer_agent::StructuredCompletion {
+                content: "{\"findings\":[]}".to_owned(),
+                model: "capture-model".to_owned(),
+                metrics: None,
+            })
+        })
     }
 
     fn stream_chat(
@@ -630,18 +658,46 @@ struct GatedProvider {
 impl ModelProvider for GatedProvider {
     fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
         Box::pin(async {
+            let mode = writer_agent::ModeReadiness {
+                ready: true,
+                model: Some("gated-model".to_owned()),
+                issue: None,
+                detail: None,
+            };
             PairWriterStatus {
                 ready: true,
                 provider: Some("gated".to_owned()),
                 model: Some("gated-model".to_owned()),
                 issue: None,
                 detail: None,
+                modes: writer_agent::PairWriterModes {
+                    conversation: mode.clone(),
+                    pause_review: mode.clone(),
+                    review: mode,
+                },
+                paused: false,
+                resume_anyway: false,
+                power: writer_agent::RawPowerReading::default()
+                    .evaluate_policy(false, false, false),
             }
         })
     }
 
     fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
         Box::pin(async { Ok(vec!["gated-model".to_owned()]) })
+    }
+
+    fn complete_structured(
+        &self,
+        _request: writer_agent::ModelStructuredRequest,
+    ) -> AgentFuture<'_, Result<writer_agent::StructuredCompletion, ReplyError>> {
+        Box::pin(async {
+            Ok(writer_agent::StructuredCompletion {
+                content: "{\"findings\":[]}".to_owned(),
+                model: "gated-model".to_owned(),
+                metrics: None,
+            })
+        })
     }
 
     fn stream_chat(

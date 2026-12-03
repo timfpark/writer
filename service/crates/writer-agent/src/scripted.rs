@@ -8,10 +8,17 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::coordinator::{ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent};
+use crate::coordinator::{
+    ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent, ModelStructuredRequest,
+    StructuredCompletion,
+};
+use crate::power::RawPowerReading;
 use crate::reading::{AssembledReading, strip_markdown_inline};
 use crate::review::{ReviewRequest, ReviewResponse, scripted_review};
-use crate::{AgentFuture, PairWriterIssue, PairWriterStatus, ReplyError, ReplyErrorKind};
+use crate::{
+    AgentFuture, ModeReadiness, PairWriterIssue, PairWriterModes, PairWriterStatus, ReplyError,
+    ReplyErrorKind,
+};
 
 /// Default model name reported in `What it read` by the scripted provider.
 pub const DEFAULT_SCRIPTED_MODEL: &str = "scripted-pair-writer";
@@ -123,23 +130,53 @@ impl ModelProvider for ScriptedProvider {
         let config = self.config.clone();
         Box::pin(async move {
             match config.mode {
-                ScriptedMode::MissingModel => PairWriterStatus {
-                    ready: false,
-                    provider: Some("scripted".to_owned()),
-                    model: Some(config.model),
-                    issue: Some(PairWriterIssue::ModelMissing),
-                    detail: Some(
-                        "The configured pair-writer model is not installed. See service/README.md to configure the pair writer."
-                            .to_owned(),
-                    ),
-                },
-                ScriptedMode::Ready | ScriptedMode::FailMidStream => PairWriterStatus {
-                    ready: true,
-                    provider: Some("scripted".to_owned()),
-                    model: Some(config.model),
-                    issue: None,
-                    detail: None,
-                },
+                ScriptedMode::MissingModel => {
+                    let detail = "The configured pair-writer model is not installed. See service/README.md to configure the pair writer.".to_owned();
+                    let mode = ModeReadiness {
+                        ready: false,
+                        model: Some(config.model.clone()),
+                        issue: Some(PairWriterIssue::ModelMissing),
+                        detail: Some(detail.clone()),
+                    };
+                    PairWriterStatus {
+                        ready: false,
+                        provider: Some("scripted".to_owned()),
+                        model: Some(config.model),
+                        issue: Some(PairWriterIssue::ModelMissing),
+                        detail: Some(detail),
+                        modes: PairWriterModes {
+                            conversation: mode.clone(),
+                            pause_review: mode.clone(),
+                            review: mode,
+                        },
+                        paused: false,
+                        resume_anyway: false,
+                        power: RawPowerReading::default().evaluate_policy(false, false, false),
+                    }
+                }
+                ScriptedMode::Ready | ScriptedMode::FailMidStream => {
+                    let mode = ModeReadiness {
+                        ready: true,
+                        model: Some(config.model.clone()),
+                        issue: None,
+                        detail: None,
+                    };
+                    PairWriterStatus {
+                        ready: true,
+                        provider: Some("scripted".to_owned()),
+                        model: Some(config.model),
+                        issue: None,
+                        detail: None,
+                        modes: PairWriterModes {
+                            conversation: mode.clone(),
+                            pause_review: mode.clone(),
+                            review: mode,
+                        },
+                        paused: false,
+                        resume_anyway: false,
+                        power: RawPowerReading::default().evaluate_policy(false, false, false),
+                    }
+                }
             }
         })
     }
@@ -243,6 +280,36 @@ impl ModelProvider for ScriptedProvider {
         })
     }
 
+    fn complete_structured(
+        &self,
+        _request: ModelStructuredRequest,
+    ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>> {
+        let config = self.config.clone();
+        Box::pin(async move {
+            if config.mode == ScriptedMode::MissingModel {
+                return Err(ReplyError {
+                    kind: ReplyErrorKind::Unavailable,
+                    detail: "The configured pair-writer model is not installed.".to_owned(),
+                });
+            }
+            if !config.review_delay.is_zero() {
+                tokio::time::sleep(config.review_delay).await;
+            }
+            if config.mode == ScriptedMode::FailMidStream {
+                return Err(ReplyError {
+                    kind: ReplyErrorKind::UpstreamFailed,
+                    detail: "The pair writer stopped responding before the review finished."
+                        .to_owned(),
+                });
+            }
+            Ok(StructuredCompletion {
+                content: "{\"findings\":[]}".to_owned(),
+                model: config.model,
+                metrics: None,
+            })
+        })
+    }
+
     fn review(
         &self,
         request: ReviewRequest,
@@ -282,6 +349,10 @@ impl ModelProvider for ScriptedProvider {
 
     fn uses_prompt_template(&self) -> bool {
         false
+    }
+
+    fn scripted_review_delay(&self) -> Option<Duration> {
+        Some(self.config.review_delay)
     }
 }
 
