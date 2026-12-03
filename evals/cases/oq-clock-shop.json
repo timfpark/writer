@@ -1,0 +1,28 @@
+{
+  "id": "oq-clock-shop",
+  "task": "open-questions",
+  "split": "tune",
+  "length": "scene",
+  "documents": [
+    "oq-clock-shop"
+  ],
+  "changedParagraph": "When Aya walked across to borrow the brass shears, Farid slid a locked mahogany music box wrapped in dark oilcloth beneath the floorboards under his workbench and pulled the rag bin over the seam. He kept his eyes on the clock gears and said nothing about the box, even when Aya paused beside the bench to watch the dust settle.",
+  "expected": [
+    {
+      "id": "hidden-music-box",
+      "kind": "open-questions",
+      "passages": [
+        "Farid slid a locked mahogany music box wrapped in dark oilcloth beneath the floorboards"
+      ],
+      "note": "Hidden locked music box introduced with tension and never explained."
+    },
+    {
+      "id": "oporto-rift",
+      "kind": "open-questions",
+      "passages": [
+        "are we ever going to talk about what happened in Oporto, or are we pretending that summer never happened"
+      ],
+      "note": "Unresolved past rift in Oporto deflected by Farid."
+    }
+  ]
+}

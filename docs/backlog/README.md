@@ -36,7 +36,6 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 
 | #  | Work item                                                                                                         | Subsystems                       | Outcome                                                                                      | Prerequisite       |
 |----|-------------------------------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|--------------------|
-| 48 | [Measure the first background agents](./0048-background-agent-evals.md)                                           | `evals`                          | The five pause-triggered agents are measured on local models with a first prompt.            | None               |
 | 35 | [Review documents in the background in the service](./0035-service-background-review.md)                          | `service`, `webapp`, `evals`     | The service returns the first background agents' findings, with tuned prompts.               | 48                 |
 | 36 | [Show background findings in the webapp](./0036-background-findings-view.md)                                      | `service`, `webapp`              | Real findings replace scripted ones, restore when a document reopens, and stay dismissed.    | 35                 |
 | 65 | [Run multi-trial evals and report pass@k and pass^k](./0065-multi-trial-eval-reliability.md)                      | `evals`                          | The harness runs k trials across seeds and reports pass@k, pass^k, and variance.             | None               |
@@ -45,7 +44,7 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 | 69 | [Add balanced negative and boundary cases for conversation and review](./0069-balanced-negative-eval-cases.md)    | `evals`                          | Conversation and review cases test restraint, missing facts, and non-contradictions.         | None               |
 | 68 | [Separate capability and regression suites with baseline diffing](./0068-capability-regression-eval-suites.md)    | `evals`                          | Saturated tasks move to a regression suite with diffing, and harder cases add headroom.      | 65                 |
 | 70 | [Add multi-turn and stateful service evals through ServiceRuntime](./0070-multi-turn-stateful-service-evals.md)   | `evals`, `service`               | Service evals test multi-turn threads, history budgets, handoffs, and edit state.            | 35                 |
-| 63 | [Measure the remaining background agents](./0063-remaining-background-agent-evals.md)                             | `evals`                          | The other ten first-wave agents are measured on local models with a first prompt.            | 48                 |
+| 63 | [Measure the remaining background agents](./0063-remaining-background-agent-evals.md)                             | `evals`                          | The other ten first-wave agents are measured on local models with a first prompt.            | None               |
 | 49 | [Keep story notes and check continuity](./0049-story-notes-continuity.md)                                         | `service`, `webapp`, `evals`     | Story notes and a timeline stay current, and contradictions are flagged against them.        | 35, 36, 63         |
 | 50 | [Track open threads and keep a reverse outline](./0050-threads-and-outline.md)                                    | `service`, `webapp`, `evals`     | Writers see what each scene does and which setups have no payoff.                            | 49                 |
 | 51 | [Review finished chapters](./0051-chapter-review.md)                                                              | `service`, `webapp`, `evals`     | Settled chapters get pacing, voice, and first-reader reviews from story notes and outline.   | 49, 50             |
@@ -173,12 +172,23 @@ development container, isolated container `CARGO_TARGET_DIR` and
 lockfile stamps to `tools/check` so local runs avoid redundant `npm ci`
 installs while CI stays clean.
 
+Item 48 extended `evals/` with per-agent tasks, verbatim `changedParagraph`
+scene payloads, reusable synthetic technical nonfiction controls, and an
+agent-aware judge, measured all five pause-triggered background agents
+(`Weak prose`, `Clarity`, `Open questions`, `Point of view and tense`, and
+`Repetition`) across `gemma4:31b-mlx`, `muse-glimmer:30b-mlx`, and
+`qwen3.8:27b-mlx`, and amended
+[ADR 0010](../adrs/0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02)
+and [ADR 0011](../adrs/0011-background-agents-ux.md) to confirm all five are
+feasible with zero technical nonfiction false alarms and select
+`gemma4:31b-mlx` for short-pause checks.
+
 Background review comes next so real background agents reach Writer as
-quickly as possible. Item 48 measures the five pause-triggered agents
-that ship first, each with a first prompt, without waiting on the agents that
-ship later. Item 35 tunes those five agents' prompts and adds background
-review to the service, and item 36 puts real findings in place of item 62's
-scripted ones.
+quickly as possible. Item 64 isolates Git and build artifacts in worktree
+development containers so independent stories can run in parallel without
+clobbering host toolchains. Item 35 tunes those five agents' prompts and
+adds background review to the service, and item 36 puts real findings in
+place of item 62's scripted ones.
 
 Alongside and immediately following the first five agents, items 65 through
 70 strengthen the `evals/` harness before scaling up to the remaining ten

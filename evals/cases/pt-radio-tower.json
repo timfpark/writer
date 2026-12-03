@@ -1,0 +1,28 @@
+{
+  "id": "pt-radio-tower",
+  "task": "pov-tense",
+  "split": "holdout",
+  "length": "scene",
+  "documents": [
+    "pt-radio-tower"
+  ],
+  "changedParagraph": "She clipped her safety lanyard to the upper crossarm, pried the frozen aluminum latch open with her flat screwdriver, and swapped the corroded relay board out of the weatherproof junction box.",
+  "expected": [
+    {
+      "id": "samira-tense-drift",
+      "kind": "pov-tense",
+      "passages": [
+        "She clipped her safety lanyard to the upper crossarm, pried the frozen aluminum latch open"
+      ],
+      "note": "Unintentional slip from present tense into past tense."
+    },
+    {
+      "id": "ken-van-head-hop",
+      "kind": "pov-tense",
+      "passages": [
+        "Ken nervously checks his watch and bitterly regrets lying to the district dispatcher"
+      ],
+      "note": "Head-hop from Samira on the tower into Ken's private regret inside the closed van below."
+    }
+  ]
+}

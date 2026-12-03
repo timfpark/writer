@@ -2,7 +2,7 @@
 title: "ADR 0013: Pair-writing agent architecture"
 description: Keeps the pair-writing agent inside the Rust service in writer-agent using direct async reqwest providers on Tokio without a third-party framework, defines multi-stage agent chaining, quietness gates, passage anchors, SSE findings and event streams, OS power-state reporting, compile-time embedded prompts with an override, and service-level evaluation through evals/
 author: Tim Park
-ms.date: 2026-11-29
+ms.date: 2026-12-02
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -23,7 +23,10 @@ estimated_reading_time: 18
 
 ## Status
 
-Accepted on 2026-11-29.
+Accepted on 2026-11-29; amended on 2026-12-02 after
+[ADR 0010](./0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02)'s
+pause-agent evaluation to separate Tier 1 short-pause review configuration
+from Tier 2 chapter-settled review and record Tier 1 latency status.
 
 This record settles the agent follow-up left open in
 [ADR 0002](./0002-service-architecture.md#follow-up-decisions) ("Agent
@@ -92,7 +95,8 @@ Persistence schemas and conversation resources are settled in
   reopening a document reattaches strictly by exact quote without applying
   agent text.
 * Configure per-mode models from the environment (`WRITER_PAIR_WRITER`,
-  `OLLAMA_HOST`, `WRITER_CONVERSATION_MODEL`, `WRITER_REVIEW_MODEL`) with
+  `OLLAMA_HOST`, `WRITER_CONVERSATION_MODEL`, `WRITER_PAUSE_REVIEW_MODEL`,
+  `WRITER_REVIEW_MODEL`) with
   runtime switching in [backlog 57](../backlog/0057-model-settings.md), report
   per-mode readiness and OS power state (`/usr/bin/pmset` on macOS via Tokio's
   `process` feature, `/sys/class/power_supply/` on Linux, zero `unsafe` code)
@@ -392,16 +396,22 @@ honoring every rule of [ADR 0002](./0002-service-architecture.md#crate-layout):
     by Ollama's rules and restricted to credential-free `http://`.
   * `WRITER_CONVERSATION_MODEL`: initial conversation model, defaulting to
     `gemma4:31b-mlx` (ADR 0010).
-  * `WRITER_REVIEW_MODEL`: initial background-review model, defaulting to
-    `muse-glimmer:30b-mlx` (ADR 0010; writers on 32 GB or smaller machines set
-    both to one smaller tier model).
+  * `WRITER_PAUSE_REVIEW_MODEL`: initial Tier 1 short-pause background-review
+    model, provisionally defaulting to `gemma4:31b-mlx` (ADR 0010; keeps chat
+    and short pauses on one resident model while backlog 35's prompt sweep and
+    backlog 65's multi-trial runs confirm or revise the choice).
+  * `WRITER_REVIEW_MODEL`: initial Tier 2/3 chapter-settled background-review
+    and continuity model, defaulting to `muse-glimmer:30b-mlx` (ADR 0010;
+    writers on 32 GB or smaller machines set all modes to one smaller tier
+    model).
   * `WRITER_PROMPTS_DIR`: optional path overriding embedded prompts during
     local development; validated eagerly at startup and rejected if invalid.
   * `WRITER_SCRIPTED_*`: deterministic mode, pacing, and simulated power-state
     overrides when `WRITER_PAIR_WRITER=scripted`.
 * Runtime model switching ([backlog 57](../backlog/0057-model-settings.md)):
   `AgentCoordinator` holds the active per-mode model map (`conversation`,
-  `review`) behind an `Arc<RwLock<ModelSettings>>` initialized from persisted
+  `pauseReview`, `review`) behind an `Arc<RwLock<ModelSettings>>` initialized
+  from persisted
   workspace settings falling back to the environment variables above. Updating
   a mode validates that Ollama has pulled the model via `/api/tags`, persists
   the choice, clears any cached `/api/show` thinking metadata for that mode,
@@ -603,7 +613,7 @@ We weighed two transport shapes under [ADR 0004](./0004-api-conventions.md):
    findings, artifacts, and power state.
 
 Option 1 won because pause reviews may run multiple agents sequentially (as
-backlog 48 and 35 measure) and streaming each agent's findings as it completes
+item 48 measured and backlog 35 tunes) and streaming each agent's findings as it completes
 lets fast checks appear before slower ones without waiting on the slowest pass,
 while a single long-lived `GET /api/v1/pair-writer/events` SSE stream pushes
 chapter-settled findings, living-artifact refreshes, session-recap readiness,
@@ -626,11 +636,13 @@ Grounded in
    `Point of view and tense`, `Repetition`, and `The writer's own rules`
    inspect only changed passages and their surrounding scene, skipping
    unchanged hashes and returning schema-constrained JSON findings.
-   [Backlog 48](../backlog/0048-background-agent-evals.md) and
-   [backlog 35](../backlog/0035-service-background-review.md) measure whether
-   these agents run as one combined pass or separate passes under the single
-   GPU permit, and set per-agent latency budgets so findings stay within ADR
-   0012's 20 s AC target.
+   [ADR 0010](./0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02)
+   measured per-agent pause passes at 4.9 to 8.6 s each (30.3 s for five
+   separate passes on fiction) on `gemma4:31b-mlx`, and
+   [backlog 35](../backlog/0035-service-background-review.md) measures
+   whether these agents run as grouped passes or separate passes under the
+   single GPU permit, and sets per-agent latency budgets so full five-agent
+   completion fits within ADR 0012's 20 s AC target.
 2. Tier 2 (Chapter-settled per-chapter extraction): when a chapter settles,
    `Story notes`, `Timeline`, `Reverse outline`, `Open threads`, and `Reader
    reaction` read only that changed chapter (10 to 16 s per incremental
@@ -736,8 +748,10 @@ what this architecture produces and consumes:
 * Promotion path: `conversation-grounded.txt` (`c0a3c0b9f874`, already shipped)
   is the first committed prompt. Each background agent's prompt enters
   `service/prompts/` only after its evaluation story
-  ([backlog 48](../backlog/0048-background-agent-evals.md),
-  [backlog 63](../backlog/0063-remaining-background-agent-evals.md)) and
+  ([ADR 0010](./0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02)
+  for the first five,
+  [backlog 63](../backlog/0063-remaining-background-agent-evals.md) for the
+  rest) and
   delivery story ([backlog 35](../backlog/0035-service-background-review.md),
   [backlog 49](../backlog/0049-story-notes-continuity.md) through
   [backlog 53](../backlog/0053-writer-rules.md)) tune and verify it on holdout
@@ -774,7 +788,7 @@ what this architecture produces and consumes:
 | 19,000-word reading assembly     | `assemble_reading` in `writer-agent` with 2,000-word reserve for artifacts + history whenever reading exceeds 19,000 words | Proven in backlog 60/61; over-limit history reserve added by this ADR for backlog 12                                                                   |
 | Reply starts <= 3 s / follow-ups | Byte-identical `[system]` + `<document>` prefix, `keep_alive: "30m"`, discrete `num_ctx` tiers, chat preemption            | 1.19 to 2.35 s first scene read; 0.52 to 0.73 s follow-ups; 2.27 s (2-model) and 2.66 s (1-model) after preemption                                     |
 | Reply streams >= 10 tok/s        | Single GPU permit + immediate background review cancellation (`watch` + `JoinHandle::abort`) when a chat turn starts       | 31.2 tok/s (2-model) and 33.9 tok/s (1-model) after preemption vs. 14.6 / 22.7 tok/s concurrent                                                        |
-| Findings appear <= 20 s on AC    | Scoped changed-passage pause review over SSE so first findings stream early; holds underlines until next pause             | Unproven for multi-agent Tier 1: ADR 0010 measured 3 to 17 s for one pass (+50 to 90 ms framing); backlog 48/35 measure combined vs. per-agent passes  |
+| Findings appear <= 20 s on AC    | Scoped changed-passage pause review over SSE so first findings stream early; holds underlines until next pause             | Partially met: first-agent SSE in 4.9 to 8.6 s on `gemma4:31b-mlx`; 5 separate passes total 30.3 s (ADR 0010); backlog 35 must group or budget         |
 | Memory within ADR 0010 tiers     | 19,000-word turn cap, quantized `num_ctx`, single GPU permit preventing concurrent multi-model spikes                      | 36 GB (2-model MLX), 18 GB (1-model MLX), 14 GB, 9 GB tiers (ADR 0010)                                                                                 |
 | Battery <= ~10% duty cycle       | Service `PowerMonitor` (`/usr/bin/pmset` / sysfs), 12 s battery pause, deferred chapter settle, 10% GPU cap, 20% pause     | 17.6 ms macOS `/usr/bin/pmset` read; unplugged validation tracked in [backlog 59](../backlog/0059-battery-and-typing-check.md)                         |
 | Typing within ADR 0008 targets   | O(changed blocks) `passageId` updates, held underlines while typing, `useSyncExternalStore` outside editor                 | `responsiveness.spec.ts` passing on 1 MiB manuscript with underlines active and review in flight                                                       |

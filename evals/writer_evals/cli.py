@@ -35,7 +35,7 @@ def _parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run configurations over cases")
     run.add_argument("config", nargs="+")
     run.add_argument("--case", action="append", dest="case_ids")
-    run.add_argument("--task", choices=cases_mod.RUN_TASKS)
+    run.add_argument("--task", choices=cases_mod.RUN_TASKS + ("pause-agents",))
     run.add_argument("--split", choices=cases_mod.SPLITS)
     run.add_argument("--prompt", action="append", dest="prompts",
                      help="override a task prompt (NAME when running one task, or TASK=NAME)")
@@ -76,7 +76,7 @@ def _parser() -> argparse.ArgumentParser:
     rep = sub.add_parser("report", help="summarize result files as Markdown tables")
     rep.add_argument("results", nargs="*", type=Path)
     rep.add_argument("--split", choices=cases_mod.SPLITS)
-    rep.add_argument("--task", choices=cases_mod.TASKS)
+    rep.add_argument("--task", choices=cases_mod.TASKS + ("pause-agents",))
     return p
 
 
@@ -90,7 +90,8 @@ def _parse_prompt_overrides(specs: Optional[List[str]], chosen: List[cases_mod.C
             if task_name not in cases_mod.TASKS:
                 raise ConfigError(f"unknown task {task_name!r} in --prompt {spec!r}")
         else:
-            task_name = explicit_task or (tasks[0] if len(tasks) == 1 else "")
+            single_task = explicit_task if explicit_task and explicit_task != "pause-agents" else ""
+            task_name = single_task or (tasks[0] if len(tasks) == 1 else "")
             if not task_name:
                 raise ConfigError(
                     f"--prompt {spec!r} is ambiguous across tasks {', '.join(tasks)}; "
@@ -166,7 +167,7 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
         if args.command == "run":
             chosen = cases_mod.select(all_cases, args.case_ids, args.task, args.split)
             if not args.case_ids and not args.task:
-                chosen = [c for c in chosen if c.task in cases_mod.RUN_TASKS]
+                chosen = [c for c in chosen if c.task in cases_mod.BASE_RUN_TASKS]
             if not chosen:
                 err("writer_evals: no cases match")
                 return 2

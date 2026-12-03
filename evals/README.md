@@ -50,11 +50,13 @@ python3 -m writer_evals list
 python3 -m writer_evals run qwen3.8-27b-q4 gemma4-26b-a4b-q4
 python3 -m writer_evals run muse-glimmer-30b-q8 --task review --split tune
 python3 -m writer_evals run gemma4-31b-mlx --task conversation --split tune --prompt conversation-grounded
+python3 -m writer_evals run gemma4-31b-mlx muse-glimmer-30b-mlx --task pause-agents
 python3 -m writer_evals continuity gemma4-31b-mlx muse-glimmer-30b-mlx
 python3 -m writer_evals pair gemma4-26b-a4b-q4 muse-glimmer-30b-q8 --review-case review-saltworks
 python3 -m writer_evals sustained muse-glimmer-30b-q4 --case review-saltworks --minutes 30
 python3 -m writer_evals judge judge-qwen3.8-flash-next results/2026-11-22-*.json
 python3 -m writer_evals report --split holdout
+python3 -m writer_evals report --task pause-agents --split holdout
 ```
 
 | Command      | What it does                                                                                                                     |
@@ -75,10 +77,13 @@ available, naming what is missing.
 ## Cases
 
 Each case in [cases/](./cases/) is a JSON file naming its task
-(`conversation`, `review`, or `continuity`), its `split`, its length
-(`scene`, `chapter`, or `manuscript`), and the documents it reads from
-[cases/documents/](./cases/documents/). Documents are synthetic Markdown, as
-Writer stores it, and are test data rather than documentation.
+(`conversation`, `review`, `continuity`, or one of the five pause-triggered
+background agents `weak-prose`, `clarity`, `open-questions`, `pov-tense`,
+`repetition`), its `split`, its length (`paragraph`, `scene`, `chapter`, or
+`manuscript`), optional `domain` (`fiction` or `technical-nonfiction`), and
+the documents it reads from [cases/documents/](./cases/documents/).
+Documents are synthetic Markdown, as Writer stores it, and are test data
+rather than documentation.
 
 * A conversation case names either one of the three example requests
   (`improve`, `develop`, `explore`) or a custom question string, and
@@ -87,6 +92,14 @@ Writer stores it, and are test data rather than documentation.
   each with a kind (`suggestion`, `question`, or `disconnect`) and the exact
   passages involved, and lists under `expectNone` the kinds that would be
   false alarms in a coherent document.
+* A pause-agent case (`weak-prose`, `clarity`, `open-questions`, `pov-tense`,
+  or `repetition`) names a verbatim `changedParagraph` inside its scene so
+  each run measures the short-pause payload's time and energy. Planted cases
+  list two issues under `expected`; coherent fiction controls (`grafting` on
+  tune, `cedar-kiln` on holdout) and reusable synthetic technical nonfiction
+  controls (`tech-storage-engine` on tune, `tech-sync-protocol` on holdout)
+  list the agent under `expectNone` to score false alarms separately by
+  domain.
 * A continuity case spans several chapters, tags each planted disconnect
   with its `category` (`name`, `age`, `appearance`, `place`, `object`, or
   `timing`) and `scope` (`within-chapter` or `cross-chapter`), lists

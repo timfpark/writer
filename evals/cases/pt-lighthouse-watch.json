@@ -1,0 +1,28 @@
+{
+  "id": "pt-lighthouse-watch",
+  "task": "pov-tense",
+  "split": "tune",
+  "length": "scene",
+  "documents": [
+    "pt-lighthouse-watch"
+  ],
+  "changedParagraph": "Tomas turned back to trim the vaporizer wick before the oil pressure dropped. Behind him, Vera secretly wondered whether she had made a terrible mistake taking the winter post, remembering the bitter argument with her sister in Belfast that she had never mentioned to Tomas and resolved never to tell him.",
+  "expected": [
+    {
+      "id": "vera-head-hop",
+      "kind": "pov-tense",
+      "passages": [
+        "Behind him, Vera secretly wondered whether she had made a terrible mistake taking the winter post"
+      ],
+      "note": "Head-hop from Tomas's tight third-person limited POV into Vera's private thoughts."
+    },
+    {
+      "id": "past-to-present-drift",
+      "kind": "pov-tense",
+      "passages": [
+        "He climbs the iron stairs two at a time, checks the oil reservoir valve on the upper landing"
+      ],
+      "note": "Unintentional slip from past tense into present tense in narration."
+    }
+  ]
+}

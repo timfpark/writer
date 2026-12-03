@@ -1,0 +1,29 @@
+{
+  "id": "oq-ferry-pier",
+  "task": "open-questions",
+  "split": "tune",
+  "length": "scene",
+  "documents": [
+    "oq-ferry-pier"
+  ],
+  "changedParagraph": "When she lifted the rubber stamp tray to wipe the counter, she found an unsigned ferry pass stamped for Calder Point\u2014the abandoned quarry landing on the closed northern spur\u2014slid under the brass grille, identical to the one left there on Tuesday morning. She stared at the fresh purple ink for a moment, then tucked the card into her coat pocket without showing anyone.",
+  "expected": [
+    {
+      "id": "unsigned-ferry-pass",
+      "kind": "open-questions",
+      "passages": [
+        "an unsigned ferry pass stamped for Calder Point",
+        "tucked the card into her coat pocket without showing anyone"
+      ],
+      "note": "Mysterious repeated ferry pass for an abandoned landing tucked away without explanation."
+    },
+    {
+      "id": "brother-transfer-secret",
+      "kind": "open-questions",
+      "passages": [
+        "Have you told your brother yet that you signed the mainland transfer papers"
+      ],
+      "note": "Unspoken reason Maren is hiding her transfer from her brother."
+    }
+  ]
+}

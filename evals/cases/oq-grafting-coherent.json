@@ -1,0 +1,15 @@
+{
+  "id": "oq-grafting-coherent",
+  "task": "open-questions",
+  "split": "tune",
+  "length": "scene",
+  "domain": "fiction",
+  "documents": [
+    "grafting"
+  ],
+  "changedParagraph": "She made the matching cut in the rootstock, fitted the two together until the thin green lines beneath the bark met, and bound them tight with a strip of rubber. Li opened the tin and she painted the join with wax, thick, so that no air would reach the wound. The whole of it took less than two minutes. It had taken her most of a summer, the year she was fourteen, to learn to do it at all.",
+  "expectNone": [
+    "open-questions"
+  ],
+  "note": "Coherent fiction control: any open-questions finding is a false alarm."
+}

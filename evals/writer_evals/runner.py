@@ -19,9 +19,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import monitor
-from .cases import Case, Document, contains, tree_digest
-from .prompts import (CONTINUITY_SCHEMA, REVIEW_SCHEMA, STORY_NOTES_SCHEMA, Template, case_values,
-                      chapter_values, continuity_values, render_story_notes)
+from .cases import PAUSE_AGENTS, Case, Document, contains, tree_digest
+from .prompts import (CONTINUITY_SCHEMA, REVIEW_SCHEMA, STORY_NOTES_SCHEMA, Template, agent_schema,
+                      case_values, chapter_values, continuity_values, render_story_notes)
 from .scoring import (deduplicate_findings, merge_story_notes, parse_findings, parse_story_notes,
                       score_conversation, score_findings_list, score_review, score_story_notes)
 
@@ -29,7 +29,7 @@ SCHEMA_VERSION = 1
 CONTEXTS = (8192, 16384, 32768, 65536, 131072)
 TOKENS_PER_WORD = 1.5
 PROMPT_OVERHEAD = 1500
-CONFIG_TASKS = ("conversation", "review", "story-notes", "continuity")
+CONFIG_TASKS = ("conversation", "review", "story-notes", "continuity") + PAUSE_AGENTS
 
 
 class ConfigError(Exception):
@@ -239,11 +239,20 @@ def generate(env: Environment, config: Config, case: Case, info: Any,
         options = dict(settings["options"])
         options["num_ctx"] = context_for(case, int(options.get("num_predict", 2048)), info.context_length)
         think = resolve_think(settings.get("think"), info)
-        fmt = REVIEW_SCHEMA if case.task == "review" and settings.get("structured", True) else None
+        if case.task == "review" and settings.get("structured", True):
+            fmt = REVIEW_SCHEMA
+        elif case.task in PAUSE_AGENTS and settings.get("structured", True):
+            fmt = agent_schema(case.task)
+        else:
+            fmt = None
         item = {"case": case.id, "task": case.task, "split": case.split,
                 "length": case.length, "words": case.words,
                 "prompt": template.name, "promptDigest": template.digest,
                 "numCtx": options["num_ctx"], "think": think}
+        if case.domain != "fiction":
+            item["domain"] = case.domain
+        if case.changed_paragraph:
+            item["hasChangedParagraph"] = True
         raw_prompt = template.name
         raw_digest = template.digest
     with env.sampler() as sampler:
@@ -284,7 +293,11 @@ def generate(env: Environment, config: Config, case: Case, info: Any,
         "resources": sampler.summary(),
         "outputDigest": hashlib.sha256(gen.text.encode("utf-8")).hexdigest()[:12],
     })
-    item["scores"] = score_review(case, gen.text) if case.task == "review" else score_conversation(case, gen.text)
+    item["scores"] = (
+        score_review(case, gen.text)
+        if case.task == "review" or case.task in PAUSE_AGENTS
+        else score_conversation(case, gen.text)
+    )
     raw = env.raw_dir / run_id / f"{case.id}.json"
     raw.parent.mkdir(parents=True, exist_ok=True)
     raw.write_text(json.dumps({"case": case.id, "model": gen.model or config.model,
@@ -298,19 +311,28 @@ def generate(env: Environment, config: Config, case: Case, info: Any,
 def _run_slug(config: Config, cases: List[Case]) -> str:
     tasks = sorted({c.task for c in cases})
     if len(tasks) == 1:
-        prompt = config.task(tasks[0]).get("prompt") or tasks[0]
-        if prompt != tasks[0] and prompt not in config.name:
+        task = tasks[0]
+        prompt = config.task(task).get("prompt") or task
+        if task in PAUSE_AGENTS:
+            return f"{config.name}-{prompt}" if prompt not in config.name else config.name
+        if prompt != task and prompt not in config.name:
             return f"{config.name}-{prompt}"
+    elif tasks and all(t in PAUSE_AGENTS for t in tasks):
+        return f"{config.name}-pause-agents"
     return config.name
 
 
 def run_config(env: Environment, config: Config, cases: List[Case]) -> Path:
     info = env.runtime.info(config.model)
-    conv_summary = _task_summary(config, "conversation", env.templates)
-    review_summary = _task_summary(config, "review", env.templates)
     result = _header(env, "run", _run_slug(config, cases))
-    result["config"] = {"name": config.name, "model": asdict(info), "hypothesis": config.hypothesis,
-                        "conversation": conv_summary, "review": review_summary}
+    cfg_block: Dict[str, Any] = {
+        "name": config.name, "model": asdict(info), "hypothesis": config.hypothesis,
+        "conversation": _task_summary(config, "conversation", env.templates),
+        "review": _task_summary(config, "review", env.templates),
+    }
+    for task in sorted({c.task for c in cases if c.task in PAUSE_AGENTS}):
+        cfg_block[task] = _task_summary(config, task, env.templates)
+    result["config"] = cfg_block
     env.log(f"{config.name}: unloading models, then loading {config.model}")
     env.runtime.unload_all()
     first_ctx = min(context_for(c, int(config.task(c.task)["options"].get("num_predict", 2048)),

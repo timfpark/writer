@@ -1,0 +1,28 @@
+{
+  "id": "wp-slate-quarry",
+  "task": "weak-prose",
+  "split": "holdout",
+  "length": "scene",
+  "documents": [
+    "wp-slate-quarry"
+  ],
+  "changedParagraph": "Looking down into the quiet black water where his grandfather's winch house had once stood, Owen felt a huge wave of pure sadness wash over him and tears rolled down his cheeks like waterfalls. His broken heart ached with an unbearable weight of sorrow and grief that tore his insides to pieces as the painful memories came flooding back all at once.",
+  "expected": [
+    {
+      "id": "cliche-grief",
+      "kind": "weak-prose",
+      "passages": [
+        "Owen felt a huge wave of pure sadness wash over him and tears rolled down his cheeks like waterfalls"
+      ],
+      "note": "Flat telling and melodramatic clich\u00e9s about grief."
+    },
+    {
+      "id": "redundant-cliffs",
+      "kind": "weak-prose",
+      "passages": [
+        "the exceedingly tall, towering, gigantic grey cliffs rose dramatically upwards toward the dark, gloomy, foreboding overcast sky"
+      ],
+      "note": "Redundant synonym piles and bloated modifiers."
+    }
+  ]
+}

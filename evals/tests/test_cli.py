@@ -15,6 +15,19 @@ def scripted(model, messages):
     user = messages[1]["content"]
     if "judging" in system:
         return json.dumps({"usefulness": 4, "grounding": 5, "restraint": 3, "rationale": "Fine."})
+    if "Weak prose background agent" in system:
+        if "tech-storage-engine" in user or "grafting" in user:
+            return json.dumps({"findings": []})
+        return json.dumps({"findings": [{"kind": "weak-prose", "text": "Cut the melodramatic cliché.", "passages": [
+            {"document": "wp-canal-lock", "quote": "Henrik's blood ran cold and fear gripped his heart like an icy vice"}]}]})
+    if "Clarity background agent" in system:
+        if "tech-storage-engine" in user:
+            return json.dumps({"findings": [{"kind": "clarity", "text": "False alarm on WAL.", "passages": [
+                {"document": "tech-storage-engine", "quote": "Every write enters the engine through a staging directory"}]}]})
+        if "grafting" in user:
+            return json.dumps({"findings": []})
+        return json.dumps({"findings": [{"kind": "clarity", "text": "Clarify pronouns.", "passages": [
+            {"document": "cl-bridge-survey", "quote": "Martin handed Devon his notebook before he climbed down to check his harness"}]}]})
     if "living Story Notes" in system:
         if "bellfoundry-ch1" in user:
             return json.dumps({"entries": [
@@ -181,6 +194,44 @@ class CliTest(unittest.TestCase):
         self.assertIn("Rebuild s", self.lines[-1])
         self.assertEqual(self.cli("report", "--split", "holdout", str(path)), 0)
         self.assertIn("| fake-a | whole ", self.lines[-1])
+
+    def test_pause_agents_run_judge_rescore_and_report_separate_false_alarms(self):
+        rc = self.cli(
+            "run", "fake-a",
+            "--case", "wp-canal-lock",
+            "--case", "wp-grafting-coherent",
+            "--case", "wp-tech-storage-engine",
+            "--case", "cl-bridge-survey",
+            "--case", "cl-grafting-coherent",
+            "--case", "cl-tech-storage-engine",
+        )
+        self.assertEqual(rc, 0)
+        [path] = self.results.glob("*.json")
+        self.assertIn("pause-agents", path.name)
+        result = json.loads(path.read_text())
+        self.assertNotIn("melodramatic", path.read_text())
+        wp_tech = next(i for i in result["items"] if i["case"] == "wp-tech-storage-engine")
+        self.assertEqual(wp_tech["domain"], "technical-nonfiction")
+        self.assertTrue(wp_tech["hasChangedParagraph"])
+        self.assertEqual(wp_tech["scores"]["falseAlarms"], {"weak-prose": 0})
+        cl_tech = next(i for i in result["items"] if i["case"] == "cl-tech-storage-engine")
+        self.assertEqual(cl_tech["scores"]["falseAlarms"], {"clarity": 1})
+
+        self.assertEqual(self.cli("judge", "judge", str(path)), 0)
+        self.assertIn("judged 6 outputs", self.lines[-1])
+        self.assertEqual(self.cli("rescore", str(path)), 0)
+        self.assertIn("rescored 6 outputs", self.lines[-1])
+        self.assertEqual(self.cli("report", "--task", "pause-agents", "--split", "tune", str(path)), 0)
+        table = self.lines[-1]
+        self.assertIn("Tech NF FA findings", table)
+        self.assertIn("Coherent FA findings", table)
+        self.assertIn("| fake-a | weak-prose ", table)
+        self.assertIn("| fake-a | clarity ", table)
+        self.assertIn("Pause s", table)
+        # Ensure judge-agent rendered domain and agent metadata.
+        judge_calls = [c for c in self.runtime.calls if "judging" in c["messages"][0]["content"]]
+        self.assertTrue(any("Weak prose" in c["messages"][0]["content"] for c in judge_calls))
+        self.assertTrue(any("technical nonfiction" in c["messages"][0]["content"] for c in judge_calls))
 
 
 class ThinkTest(unittest.TestCase):

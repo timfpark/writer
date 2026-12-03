@@ -10,7 +10,7 @@ import json
 import re
 from typing import Dict, List, Optional, Tuple
 
-from .cases import KINDS, NOTE_CATEGORIES, Case, Document
+from .cases import ALL_KINDS, KINDS, NOTE_CATEGORIES, PAUSE_AGENTS, Case, Document
 
 # Every quoted span, short ones included, so pairs of quote marks stay aligned.
 QUOTE_SPAN = re.compile(r'"([^"]*)"')
@@ -127,12 +127,14 @@ def _decode_json_object(text: str) -> Tuple[Optional[dict], str]:
     return data, note
 
 
-def parse_findings(text: str) -> Tuple[Optional[List[dict]], str]:
+def parse_findings(text: str,
+                   allowed_kinds: Optional[Tuple[str, ...]] = None) -> Tuple[Optional[List[dict]], str]:
     """Parse a review reply. Returns (findings, note); findings is None when invalid.
 
     A valid reply may carry stray text, such as a leaked end-of-turn token,
     after its JSON; the note records that it was ignored.
     """
+    valid_kinds = ALL_KINDS if allowed_kinds is None else allowed_kinds
     data, note = _decode_json_object(text)
     if data is None:
         return None, note
@@ -143,7 +145,7 @@ def parse_findings(text: str) -> Tuple[Optional[List[dict]], str]:
         if not isinstance(item, dict):
             return None, "a finding is not an object"
         kind, text, passages = item.get("kind"), item.get("text"), item.get("passages")
-        if kind not in KINDS or not isinstance(text, str) or not isinstance(passages, list):
+        if kind not in valid_kinds or not isinstance(text, str) or not isinstance(passages, list):
             return None, "a finding lacks a valid kind, text, or passages"
         clean = []
         for passage in passages:
@@ -350,7 +352,8 @@ def deduplicate_findings(findings: List[dict]) -> List[dict]:
 
 
 def score_findings_list(case: Case, findings: List[dict], stray_text: bool = False,
-                        expected_subset: Optional[List] = None) -> Dict[str, object]:
+                        expected_subset: Optional[List] = None,
+                        allowed_kinds: Optional[Tuple[str, ...]] = None) -> Dict[str, object]:
     """Score a parsed list of findings against a case's expected issues and expectNone kinds."""
     docs = {d.id: d.text for d in case.documents}
     all_text = "\n".join(docs.values())
@@ -365,7 +368,8 @@ def score_findings_list(case: Case, findings: List[dict], stray_text: bool = Fal
             resolved += hit
             ok = ok and hit
         resolved_findings.append(ok)
-    by_kind = {k: sum(1 for f in findings if f["kind"] == k) for k in KINDS}
+    kinds = allowed_kinds or ((case.task,) if case.task in PAUSE_AGENTS else KINDS)
+    by_kind = {k: sum(1 for f in findings if f["kind"] == k) for k in kinds}
     targets = case.expected if expected_subset is None else expected_subset
     matched = {}
     for expected in targets:
@@ -375,7 +379,7 @@ def score_findings_list(case: Case, findings: List[dict], stray_text: bool = Fal
             and (expected.kind != "disconnect" or _covers_all(f, expected.passages))
             for f in findings
         )
-    false_alarms = {k: by_kind[k] for k in case.expect_none}
+    false_alarms = {k: by_kind.get(k, sum(1 for f in findings if f["kind"] == k)) for k in case.expect_none}
     result: Dict[str, object] = {
         "valid": True,
         "strayText": stray_text,
@@ -409,11 +413,12 @@ def score_findings_list(case: Case, findings: List[dict], stray_text: bool = Fal
 
 
 def score_review(case: Case, text: str) -> Dict[str, object]:
-    findings, note = parse_findings(text)
+    allowed = (case.task,) if case.task in PAUSE_AGENTS else KINDS
+    findings, note = parse_findings(text, allowed_kinds=allowed)
     if findings is None:
         return {"valid": False, "error": note, "findings": 0,
                 "planted": {e.id: False for e in case.expected}}
-    return score_findings_list(case, findings, stray_text=bool(note))
+    return score_findings_list(case, findings, stray_text=bool(note), allowed_kinds=allowed)
 
 
 def _covers_all(finding: dict, passages: List[str]) -> bool:

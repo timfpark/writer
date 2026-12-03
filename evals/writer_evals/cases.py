@@ -9,9 +9,14 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 KINDS = ("suggestion", "question", "disconnect")
-TASKS = ("conversation", "review", "continuity")
-RUN_TASKS = ("conversation", "review")
+PAUSE_AGENTS = ("weak-prose", "clarity", "open-questions", "pov-tense", "repetition")
+ALL_KINDS = KINDS + PAUSE_AGENTS
+TASKS = ("conversation", "review", "continuity") + PAUSE_AGENTS
+BASE_RUN_TASKS = ("conversation", "review")
+RUN_TASKS = BASE_RUN_TASKS + PAUSE_AGENTS
 SPLITS = ("tune", "holdout")
+DOMAINS = ("fiction", "technical-nonfiction")
+LENGTHS = ("paragraph", "scene", "chapter", "manuscript")
 NOTE_CATEGORIES = ("character", "place", "object", "timeline")
 CONTRADICTION_CATEGORIES = ("name", "age", "appearance", "place", "object", "timing")
 CONTRADICTION_SCOPES = ("within-chapter", "cross-chapter")
@@ -71,8 +76,10 @@ class Case:
     split: str
     length: str
     documents: List[Document]
+    domain: str = "fiction"
     request: str = ""
     selection: str = ""
+    changed_paragraph: str = ""
     expected: List[Expected] = field(default_factory=list)
     expect_none: List[str] = field(default_factory=list)
     expected_notes: List[ExpectedNote] = field(default_factory=list)
@@ -142,9 +149,17 @@ def load_cases(cases_dir: Path) -> List[Case]:
         if selection:
             _require(contains(documents, selection), path,
                      "'selection' must appear verbatim in a document")
+        changed_paragraph = data.get("changedParagraph", "")
+        if changed_paragraph:
+            _require(contains(documents, changed_paragraph), path,
+                     "'changedParagraph' must appear verbatim in a document")
+        domain = data.get("domain", "fiction")
+        _require(domain in DOMAINS, path, f"'domain' must be one of {', '.join(DOMAINS)}")
+        valid_kinds = (task,) if task in PAUSE_AGENTS else KINDS
         expected = []
         for item in data.get("expected", []):
-            _require(item.get("kind") in KINDS, path, f"expected kind must be one of {', '.join(KINDS)}")
+            _require(item.get("kind") in valid_kinds, path,
+                     f"expected kind must be one of {', '.join(valid_kinds)}")
             passages = item.get("passages") or []
             _require(bool(passages), path, f"expected '{item.get('id')}' needs passages")
             for passage in passages:
@@ -162,7 +177,7 @@ def load_cases(cases_dir: Path) -> List[Case]:
                                      passages=passages, note=item.get("note", ""),
                                      category=category, scope=scope))
         expect_none = data.get("expectNone", [])
-        _require(all(k in KINDS for k in expect_none), path, "'expectNone' lists unknown kinds")
+        _require(all(k in valid_kinds for k in expect_none), path, "'expectNone' lists unknown kinds")
         doc_by_id = {d.id: d for d in documents}
         expected_notes = []
         seen_notes = set()
@@ -203,10 +218,11 @@ def load_cases(cases_dir: Path) -> List[Case]:
         elif task == "continuity":
             incremental_chapter = documents[min(2, len(documents) - 1)].id
         length = data.get("length", "")
-        _require(length in ("scene", "chapter", "manuscript"), path,
-                 "'length' must be scene, chapter, or manuscript")
+        _require(length in LENGTHS, path,
+                 f"'length' must be one of {', '.join(LENGTHS)}")
         cases.append(Case(id=cid, task=task, split=split, length=length, documents=documents,
-                          request=request, selection=selection, expected=expected,
+                          domain=domain, request=request, selection=selection,
+                          changed_paragraph=changed_paragraph, expected=expected,
                           expect_none=list(expect_none), expected_notes=expected_notes,
                           incremental_chapter=incremental_chapter, note=data.get("note", "")))
     _require(bool(cases), cases_dir, "no cases found")
@@ -224,7 +240,14 @@ def tree_digest(folder: Path) -> str:
 
 def select(cases: List[Case], ids: Optional[List[str]] = None, task: Optional[str] = None,
            split: Optional[str] = None) -> List[Case]:
-    chosen = [c for c in cases if (not ids or c.id in ids) and (not task or c.task == task)
+    def task_match(c: Case) -> bool:
+        if not task:
+            return True
+        if task == "pause-agents":
+            return c.task in PAUSE_AGENTS
+        return c.task == task
+
+    chosen = [c for c in cases if (not ids or c.id in ids) and task_match(c)
               and (not split or c.split == split)]
     if ids:
         unknown = sorted(set(ids) - {c.id for c in cases})

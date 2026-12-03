@@ -30,6 +30,41 @@
       "options": {
         "num_predict": 4000
       }
+    },
+    "weak-prose": {
+      "prompt": "weak-prose",
+      "think": "lowest",
+      "options": {
+        "num_predict": 4000
+      }
+    },
+    "clarity": {
+      "prompt": "clarity",
+      "think": "lowest",
+      "options": {
+        "num_predict": 4000
+      }
+    },
+    "open-questions": {
+      "prompt": "open-questions",
+      "think": "lowest",
+      "options": {
+        "num_predict": 4000
+      }
+    },
+    "pov-tense": {
+      "prompt": "pov-tense",
+      "think": "lowest",
+      "options": {
+        "num_predict": 4000
+      }
+    },
+    "repetition": {
+      "prompt": "repetition",
+      "think": "lowest",
+      "options": {
+        "num_predict": 4000
+      }
     }
   },
   "configs": [
