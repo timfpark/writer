@@ -55,8 +55,7 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 | 57 | [Choose the model for each mode in settings](./0057-model-settings.md)                                            | `service`, `webapp`              | Writers switch the model behind each mode at run time from the models Ollama has pulled.     | None               |
 | 58 | [Check technical nonfiction](./0058-nonfiction-agents.md)                                                         | `service`, `webapp`, `evals`     | Technical books get terminology, concept order, code, and cross-reference checks.            | 54                 |
 | 55 | [Compare models while writing](./0055-compare-models-in-use.md)                                                   | `service`, `webapp`, `evals`     | Writers trial new models side by side on their own work and adopt the better one.            | 36, 57             |
-| 44 | [Record the cloud model proxy ADR](./0044-cloud-model-proxy-adr.md)                                               | `repository`, `evals`, `service` | An accepted ADR picks a local proxy to Azure AI Foundry with keyless auth and spending caps. | None               |
-| 45 | [Run the cloud model proxy with a first set of Foundry models](./0045-cloud-model-proxy.md)                       | `repository`, `evals`            | The proxy runs with cheap and frontier Foundry models, and the harness calls it.             | 44                 |
+| 45 | [Run the cloud model proxy with a first set of Foundry models](./0045-cloud-model-proxy.md)                       | `repository`, `evals`            | The proxy runs with cheap and frontier Foundry models, and the harness calls it.             | None               |
 | 43 | [Measure cloud models for pair writing](./0043-cloud-model-evals.md)                                              | `evals`                          | Cheap and frontier cloud models are measured beside local ones for quality and price.        | 35, 45             |
 | 40 | [Record the cloud model fallback ADR](./0040-cloud-model-fallback-adr.md)                                         | `service`, `webapp`              | An accepted ADR decides whether and where a cloud model backs up the local one.              | 36, 43             |
 | 28 | [Build the SQLite backend and copy command](./0028-sqlite-backend.md)                                             | `service`                        | The workspace persists in SQLite and copies between backends intact.                         | None               |
@@ -216,9 +215,11 @@ nonfiction agents a technical book needs, and item 55 trials candidate models
 side by side in real use.
 
 Cloud models follow only after writers have used the local pair writer. They
-are hosted in Azure AI Foundry and reached only through a local proxy that
-holds the credentials and caps spending: item 44 chooses it, and item 45 runs
-it with a first set of models (which items 48 and 63 can also use as a
+are hosted in Azure AI Foundry and reached only through a host-loopback
+proxy that holds the credentials and caps spending.
+[ADR 0016](../adrs/0016-cloud-model-proxy.md) (item 44) chooses LiteLLM
+Proxy in a planned `proxy/` subsystem while keeping local Ollama direct;
+item 45 runs it with a first set of models (which item 63 can also use as a
 ceiling if the proxy is already running). Item 43 measures inexpensive and
 frontier cloud models on the prompts the service ships, and item 40 decides,
 from those measurements and the gaps writers felt, whether a cloud model

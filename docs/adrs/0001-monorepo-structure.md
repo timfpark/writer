@@ -36,12 +36,21 @@ adds the `evals/` subsystem: the harness, synthetic cases, and committed run
 summaries that score models and prompts. Evaluations move there from the
 planned `service/evals/`, and the validation gate gains an `evals` phase.
 
+Amended on 2026-11-29 by [ADR 0016](./0016-cloud-model-proxy.md), which
+reserves a planned top-level developer subsystem, `proxy/`, for the local
+LiteLLM proxy to Azure AI Foundry, its `uv` lockfile, its budget and audit
+hook, and its Foundry provisioning templates. `proxy/` will be created with
+its first deliverable in [backlog 45](../backlog/0045-cloud-model-proxy.md)
+and, like `evals/`, ships nothing to writers.
+
 ## Decision summary
 
 * Organize the monorepo around self-contained top-level subsystem folders,
-  `service/` (Rust Cargo workspace), `webapp/` (TypeScript and React), and
-  `evals/` (standard-library Python evaluation harness), created with their
-  first deliverable rather than as empty placeholders.
+  `service/` (Rust Cargo workspace), `webapp/` (TypeScript and React),
+  `evals/` (standard-library Python evaluation harness), and planned
+  `proxy/` (`uv`-managed host-loopback cloud model proxy reserved by
+  [ADR 0016](./0016-cloud-model-proxy.md)), created with their first
+  deliverable rather than as empty placeholders.
 * Couple clients to `service/` only through its HTTP API and committed OpenAPI
   contract under `service/`, with generated client code in
   `webapp/src/api/generated/` verified for freshness.
@@ -88,9 +97,11 @@ in `docs/` and repository-wide tooling in `tools/`.
 A subsystem folder is created with its first deliverable, never as an empty
 placeholder. No CLI, shared-library, or separate agent subsystem is planned.
 Internal service crates are part of the service, not separate subsystems.
-`evals/`, which [ADR 0010](./0010-pair-writing-models.md) added, is a
-developer subsystem: it ships nothing to writers and is not deployable, so it
-does not count toward the `apps/` and `packages/` triggers below.
+`evals/`, which [ADR 0010](./0010-pair-writing-models.md) added, and the
+planned `proxy/` developer subsystem that
+[ADR 0016](./0016-cloud-model-proxy.md) reserves, are developer subsystems:
+they ship nothing to writers and are not deployable, so they do not count
+toward the `apps/` and `packages/` triggers below.
 
 The tree below shows the target repository layout. Paths that do not exist yet
 arrive with the backlog story that first needs them; check the filesystem and
@@ -137,6 +148,12 @@ writer/
     prompts/                   candidate and judge prompts
     results/                   committed run summaries
     .env.example
+  proxy/                       planned (ADR 0016, backlog 45)
+    AGENTS.md, README.md
+    pyproject.toml, uv.lock, .python-version
+    config.yaml, .env.example, start
+    writer_proxy/              stdlib budget/audit core and thin LiteLLM hook
+    infra/                     Foundry Bicep templates and deploy wrapper
 ```
 
 Change to an `apps/` and `packages/` layout when either trigger occurs:
@@ -165,17 +182,20 @@ top-level subsystem layout.
 
 ### Subsystem boundaries
 
-| Subsystem | Responsibility                                                                                             | Stack                   | May depend on                                                            |
-|-----------|------------------------------------------------------------------------------------------------------------|-------------------------|--------------------------------------------------------------------------|
-| `service` | Text storage, business rules, the HTTP API, and the pair-writing agent (prompts, model calls, evaluations) | Rust, Cargo             | Its own crates and external services                                     |
-| `webapp`  | The first client: editing, presenting pair-writer suggestions, and calling the service                     | TypeScript, React, npm  | The service only through its HTTP API contract                           |
-| `evals`   | Scores models and prompts against synthetic cases and commits run summaries; ships nothing to writers      | Python standard library | Model runtimes such as Ollama, and the service only through its HTTP API |
+| Subsystem          | Responsibility                                                                                             | Stack                   | May depend on                                                                                                 |
+|--------------------|------------------------------------------------------------------------------------------------------------|-------------------------|---------------------------------------------------------------------------------------------------------------|
+| `service`          | Text storage, business rules, the HTTP API, and the pair-writing agent (prompts, model calls, evaluations) | Rust, Cargo             | Its own crates, local Ollama, the planned `proxy/` over loopback HTTP, and external services                  |
+| `webapp`           | The first client: editing, presenting pair-writer suggestions, and calling the service                     | TypeScript, React, npm  | The service only through its HTTP API contract                                                                |
+| `evals`            | Scores models and prompts against synthetic cases and commits run summaries; ships nothing to writers      | Python standard library | Local Ollama, the planned `proxy/` over loopback HTTP, and the service only through its HTTP API              |
+| `proxy` (planned)  | Host-loopback LiteLLM proxy to Azure AI Foundry with keyless Entra ID auth and spend caps; ships nothing   | Python (`uv`, LiteLLM)  | Azure AI Foundry (keyless Entra ID); never imports `service/`, `webapp/`, or `evals/` source                  |
 
 Dependencies point from clients to the service. The service never imports
 client code, and clients never import service source, read its storage, or
-call model providers directly. `evals/` calls model runtimes directly to
-compare them, and reaches the service's pair writer only through its HTTP
-API; it never imports service or webapp source.
+call model providers directly. `evals/` and `service/` call local Ollama
+directly, reach cloud models only through the planned `proxy/` over loopback
+HTTP (never calling Azure AI Foundry directly), and `evals/` reaches the
+service's pair writer only through its HTTP API; neither imports across
+subsystem source trees.
 
 The checked-in OpenAPI document under `service/` is the API contract of
 record. A later service ADR decides whether it is written by hand or emitted
@@ -286,28 +306,28 @@ agent framework or model provider is deferred to a later service ADR.
 
 ### Development and automation baseline
 
-| Area                                | Decision | Location                                             |
-|-------------------------------------|----------|------------------------------------------------------|
-| Validation gate, docs phase         | Adopt    | `tools/check`, `tools/check_docs.py`                 |
-| Markdown style lint                 | Adopt    | `.markdownlint-cli2.jsonc`, `tools/check` docs phase |
-| Development container               | Adopt    | `.devcontainer/`                                     |
-| GitHub Actions CI                   | Adopt    | `.github/workflows/ci.yml`                           |
-| Selective checks                    | Reject   | Not applicable                                       |
-| Reusable workflows                  | Reject   | Not applicable                                       |
-| Runtime and toolchain pinning       | Adopt    | Each subsystem; tool versions in `.devcontainer/`    |
-| Committed lockfiles                 | Adopt    | Each subsystem folder and `tools/`                   |
-| Approved package registries         | Adopt    | `tools/.npmrc`, `webapp/.npmrc`, container settings  |
-| Dependabot                          | Adopt    | `.github/dependabot.yml`                             |
-| Ignored files                       | Adopt    | `.gitignore`                                         |
-| Editor conventions                  | Adopt    | `.editorconfig`                                      |
-| Code formatters and linters         | Adopt    | Each subsystem's `tools/check` phase                 |
-| Sanitized environment examples      | Adopt    | `<subsystem>/.env.example`                           |
-| Contributor setup instructions      | Adopt    | Root `README.md`, subsystem READMEs                  |
-| Pull request template               | Adopt    | `.github/pull_request_template.md`                   |
-| Secret scanning and push protection | Adopt    | GitHub repository settings                           |
-| Code ownership rules                | Defer    | `.github/CODEOWNERS`                                 |
-| Dependency review                   | Adopt    | `.github/workflows/ci.yml`                           |
-| Python packages for tooling         | Reject   | Not applicable                                       |
+| Area                                | Decision                                                    | Location                                             |
+|-------------------------------------|-------------------------------------------------------------|------------------------------------------------------|
+| Validation gate, docs phase         | Adopt                                                       | `tools/check`, `tools/check_docs.py`                 |
+| Markdown style lint                 | Adopt                                                       | `.markdownlint-cli2.jsonc`, `tools/check` docs phase |
+| Development container               | Adopt                                                       | `.devcontainer/`                                     |
+| GitHub Actions CI                   | Adopt                                                       | `.github/workflows/ci.yml`                           |
+| Selective checks                    | Reject                                                      | Not applicable                                       |
+| Reusable workflows                  | Reject                                                      | Not applicable                                       |
+| Runtime and toolchain pinning       | Adopt                                                       | Each subsystem; tool versions in `.devcontainer/`    |
+| Committed lockfiles                 | Adopt                                                       | Each subsystem folder and `tools/`                   |
+| Approved package registries         | Adopt                                                       | `tools/.npmrc`, `webapp/.npmrc`, container settings  |
+| Dependabot                          | Adopt                                                       | `.github/dependabot.yml`                             |
+| Ignored files                       | Adopt                                                       | `.gitignore`                                         |
+| Editor conventions                  | Adopt                                                       | `.editorconfig`                                      |
+| Code formatters and linters         | Adopt                                                       | Each subsystem's `tools/check` phase                 |
+| Sanitized environment examples      | Adopt                                                       | `<subsystem>/.env.example`                           |
+| Contributor setup instructions      | Adopt                                                       | Root `README.md`, subsystem READMEs                  |
+| Pull request template               | Adopt                                                       | `.github/pull_request_template.md`                   |
+| Secret scanning and push protection | Adopt                                                       | GitHub repository settings                           |
+| Code ownership rules                | Defer                                                       | `.github/CODEOWNERS`                                 |
+| Dependency review                   | Adopt                                                       | `.github/workflows/ci.yml`                           |
+| Python packages for tooling         | Reject (`tools/`, `evals/`); Adopt (`proxy/` per ADR 0016)  | `proxy/pyproject.toml`, `proxy/uv.lock` (planned)    |
 
 #### Validation gate
 
@@ -390,13 +410,16 @@ The development container pins tool versions that match.
 
 npm packages install only through the
 `https://packagefeedproxy.microsoft.io/npm/` proxy, configured in an `.npmrc`
-beside each `package.json`. Repository tooling that needs npm packages keeps
-its manifest in `tools/`, never at the root. Python tooling uses only the
-standard library. If a tool later needs a Python package, install it with `uv`
-through the `https://packagefeedproxy.microsoft.io/pypi/simple/` proxy and pin
-it in a lockfile. The service foundation confirmed that the organization
-requires no registry proxy for Cargo, so Cargo downloads crates from crates.io
-directly.
+beside each `package.json`. Repository tooling in `tools/` and the harness in
+`evals/` use only the Python standard library. The planned `proxy/` developer
+subsystem ([ADR 0016](./0016-cloud-model-proxy.md)) is the single exception
+for third-party Python packages, installed on the host with
+`uv sync --locked` through
+`https://packagefeedproxy.microsoft.io/pypi/simple/` and pinned in
+`proxy/uv.lock` with a release-age cooldown; `tools/check` tests `proxy/`'s
+standard-library core offline without installing `proxy/.venv/`. The service
+foundation confirmed that the organization requires no registry proxy for
+Cargo, so Cargo downloads crates from crates.io directly.
 
 Dependabot updates GitHub Actions and the development container first, and each
 subsystem adds its ecosystem when its manifest lands. npm entries use the proxy
