@@ -40,7 +40,7 @@ Item 56
 ([ADR 0010](../adrs/0010-pair-writing-models.md#story-notes-and-continuity-chaining-2026-11-28))
 tested the story notes and continuity chain and added scoring for living
 artifacts against expected
-content, and backlog 48 adds synthetic technical nonfiction for scoring
+content, and item 48 added synthetic technical nonfiction for scoring
 false alarms. This story builds on both. It runs beside backlog 35 and
 backlog 36, off the path to the first agents.
 
@@ -58,7 +58,7 @@ experience current at the time.
 * For `Story notes` and `Continuity check`, start from backlog 56's cases,
   scoring, and prompts rather than writing new ones.
 * Since every agent runs on every document at first, run each agent on
-  backlog 48's synthetic technical nonfiction, and score its false alarms
+  item 48's synthetic technical nonfiction, and score its false alarms
   there.
 * Write a first prompt for each agent, and for agents that use another's
   output, chain them in the harness as backlog 56 does.

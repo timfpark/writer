@@ -223,8 +223,8 @@ class CliTest(unittest.TestCase):
         self.assertIn("rescored 6 outputs", self.lines[-1])
         self.assertEqual(self.cli("report", "--task", "pause-agents", "--split", "tune", str(path)), 0)
         table = self.lines[-1]
-        self.assertIn("Tech NF FA", table)
-        self.assertIn("Coherent FA", table)
+        self.assertIn("Tech NF FA findings", table)
+        self.assertIn("Coherent FA findings", table)
         self.assertIn("| fake-a | weak-prose ", table)
         self.assertIn("| fake-a | clarity ", table)
         self.assertIn("Pause s", table)

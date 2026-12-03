@@ -52,8 +52,10 @@ ADR and added the conversation cases in `evals/`, all of which this story
 extends. Item 48
 ([ADR 0010](../adrs/0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02))
 wrote cases and a first prompt for each agent this story ships, confirmed all
-five are feasible on `gemma4:31b-mlx` with zero technical nonfiction false
-alarms, and
+five are feasible on local models with zero technical nonfiction false alarms,
+provisionally selected `gemma4:31b-mlx` for short-pause checks (split into
+`WRITER_PAUSE_REVIEW_MODEL` in ADR 0013 pending this story's prompt sweep and
+[backlog 65](./0065-multi-trial-eval-reliability.md)'s multi-trial runs), and
 [evals/README.md](../../evals/README.md#sweeping-prompt-variants) documents
 how to sweep prompt variants in the harness. [ADR 0004](../adrs/0004-api-conventions.md) sets the endpoint
 conventions. Living artifacts such as story notes, and chapter-level and
@@ -63,21 +65,23 @@ agent ADR, amend it in the same pull request.
 
 ## Scope
 
-* Tune a prompt for each agent this story ships, starting from backlog 48's
+* Tune a prompt for each agent this story ships, starting from item 48's
   first prompt and sweeping variants on its tuning cases as
   [evals/README.md](../../evals/README.md#sweeping-prompt-variants)
   documents, at least:
-  * Separate passes per agent instead of one combined pass
+  * Separate passes per agent instead of one combined pass (to test whether
+    grouping closes the gap to ADR 0012's 20 s full-pass AC target)
   * Worked examples of a good finding and a false alarm
   * Different caps on the number of findings, and wording that asks for
     fewer, stronger findings
   * Brief reasoning before a pass, on models that offer it
 * Run the finalists once on the holdout cases, score them with automatic
   metrics and the judge, measure each variant's time and tokens per review,
-  and amend [ADR 0010](../adrs/0010-pair-writing-models.md) with the chosen
-  prompts and any agent still not good enough.
+  confirm or revise ADR 0010's provisional `gemma4:31b-mlx` short-pause model
+  choice, and amend [ADR 0010](../adrs/0010-pair-writing-models.md) with the
+  chosen prompts and any agent still not good enough.
 * Add the chosen prompts to `service/prompts/`.
-* Run backlog 48's evaluation cases for each shipping agent against the
+* Run item 48's evaluation cases for each shipping agent against the
   review endpoint, as the agent ADR decides, and add cases for anything the
   endpoint adds. Include coherent documents that should produce no finding
   of a kind, so the cases catch false alarms as well as misses.
@@ -112,8 +116,9 @@ agent ADR, amend it in the same pull request.
   persisted in `AgentStore`) or low-battery auto-pause is active
   (unless resumed), as ADR 0011 specifies, and expose OS power policy state
   to the webapp on `GET /api/v1/pair-writer`.
-* Add background review's model to the settings from
-  [backlog 57](./0057-model-settings.md) if it has landed.
+* Add pause-review's model (`WRITER_PAUSE_REVIEW_MODEL`, provisionally
+  defaulting to `gemma4:31b-mlx` per ADR 0010 and ADR 0013) to the settings
+  from [backlog 57](./0057-model-settings.md) if it has landed.
 * Persist active findings (with `passages[]`, `snapshotId`, `whatItRead`,
   and `AuditRecord`), dismissals keyed by `(documentId, agent, exactQuote)`,
   and `ReviewedPassageHash` entries through `AgentStore` (extending

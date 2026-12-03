@@ -320,13 +320,13 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
     if agent_rows:
         sections.append(_table(
             ["Config", "Agent", "Prompt", "Cases", "Valid", "Anchored %", "Planted",
-             "Coherent FA", "Tech NF FA", "Med s", "Mean W", "Med Wh", "Judge"],
+             "Coherent FA findings", "Tech NF FA findings", "Med s", "Mean W", "Med Wh", "Judge"],
             agent_rows,
         ))
     if rollup_rows:
         sections.append(_table(
             ["Config", "Agents", "Cases", "Valid", "Anchored %", "Planted",
-             "Coherent FA", "Tech NF FA", "Pause s", "Mean W", "Pause Wh", "Judge"],
+             "Coherent FA findings", "Tech NF FA findings", "Pause s", "Mean W", "Pause Wh", "Judge"],
             rollup_rows,
         ))
     return sections

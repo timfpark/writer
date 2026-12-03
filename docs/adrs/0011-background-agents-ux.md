@@ -38,9 +38,9 @@ those estimates. Its continuity chain was validated in
 (item 56), its five pause-triggered agents (`Weak prose`, `Clarity`, `Open
 questions`, `Point of view and tense`, and `Repetition`) were validated in
 [ADR 0010](./0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02)
-(item 48, all five feasible on `gemma4:31b-mlx` with zero technical
-nonfiction false alarms), and feasibility of the remaining ten shipping
-agents waits on
+(item 48, all five feasible with zero technical nonfiction false alarms and
+`gemma4:31b-mlx` provisionally chosen for short pauses), and feasibility of
+the remaining ten shipping agents waits on
 [backlog 63](../backlog/0063-remaining-background-agent-evals.md).
 Per-folder and per-document agent settings follow in
 [backlog 54](../backlog/0054-agent-settings-tree.md), and the deferred
@@ -398,11 +398,12 @@ violate ADR 0010's latency (75 to 92 seconds per manuscript pass) and power
    paragraphs and surrounding scene, skipping any block whose content hash
    was already reviewed.
    [ADR 0010](./0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02)
-   measured the first five individually at 5.3 to 8.3 s (34.4 s and 0.513 Wh
-   total on fiction) on `gemma4:31b-mlx`, and
+   measured the first five individually at 4.9 to 8.6 s (30.3 s and 0.550 Wh
+   for five sequential passes on fiction) on `gemma4:31b-mlx`, and
    [backlog 35](../backlog/0035-service-background-review.md) measures
    whether grouping compatible prose checks or running tightly scoped
-   sequential passes gives better quality per watt.
+   sequential passes gives better quality per watt and brings full
+   five-agent completion inside 20 s.
 2. Incremental per-chapter extraction on settle: when a chapter settles,
    extraction reads only that changed chapter (about 8 to 17 seconds on
    ADR 0010's chosen models) to emit incremental deltas for Story notes,
@@ -446,8 +447,8 @@ on a technical book, notes, or short fragments:
   whenever the text does not fit the agent's purpose.
   Item 48
   ([ADR 0010](./0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02))
-  confirmed 0/10 technical nonfiction false alarms across the five
-  pause-triggered agents, and
+  confirmed 0 false-alarm findings across 10 technical nonfiction cases for
+  the five pause-triggered agents, and
   [backlog 63](../backlog/0063-remaining-background-agent-evals.md) scores
   the remaining shipping agents on the same synthetic technical nonfiction
   documents before delivery.
