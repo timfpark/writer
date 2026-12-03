@@ -36,7 +36,6 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 
 | #  | Work item                                                                                                         | Subsystems                       | Outcome                                                                                      | Prerequisite       |
 |----|-------------------------------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|--------------------|
-| 64 | [Isolate worktree dev container Git and builds](./0064-worktree-devcontainer-isolation.md)                        | `repository`                     | Git works in worktree containers and container artifacts stay isolated from host mounts.     | None               |
 | 48 | [Measure the first background agents](./0048-background-agent-evals.md)                                           | `evals`                          | The five pause-triggered agents are measured on local models with a first prompt.            | None               |
 | 35 | [Review documents in the background in the service](./0035-service-background-review.md)                          | `service`, `webapp`, `evals`     | The service returns the first background agents' findings, with tuned prompts.               | 48                 |
 | 36 | [Show background findings in the webapp](./0036-background-findings-view.md)                                      | `service`, `webapp`              | Real findings replace scripted ones, restore when a document reopens, and stay dismissed.    | 35                 |
@@ -168,12 +167,14 @@ webapp's `Chat` tab onto ADR 0014's persisted `threads`, `stream`, `read`,
 `export`, and `snapshots` resources, added SHA-256 revival detection and
 on-demand thread export, removed backlog 60's provisional
 `POST /api/v1/pair-writer/replies` endpoint, and verified survival across
-reloads and service restarts.
+reloads and service restarts. Item 64 wired linked Git worktrees into the
+development container, isolated container `CARGO_TARGET_DIR` and
+`node_modules/` volumes from host bind mounts, and added platform-aware
+lockfile stamps to `tools/check` so local runs avoid redundant `npm ci`
+installs while CI stays clean.
 
 Background review comes next so real background agents reach Writer as
-quickly as possible. Item 64 isolates Git and build artifacts in worktree
-development containers so independent stories can run in parallel without
-clobbering host toolchains. Item 48 measures the five pause-triggered agents
+quickly as possible. Item 48 measures the five pause-triggered agents
 that ship first, each with a first prompt, without waiting on the agents that
 ship later. Item 35 tunes those five agents' prompts and adds background
 review to the service, and item 36 puts real findings in place of item 62's

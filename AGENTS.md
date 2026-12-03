@@ -44,7 +44,14 @@ Writer is a local-first writing workspace and AI pair writer (see
   browser test traces.
 * Treat [.devcontainer/](./.devcontainer/) as the canonical source of pinned
   toolchain versions and global registry proxies, and keep local scratch or
-  manuscripts inside ignored `.local/`.
+  manuscripts inside ignored `.local/`. The development container wires linked
+  worktree `.git` metadata through
+  [.devcontainer/init-host.sh](./.devcontainer/init-host.sh) and
+  [.devcontainer/init-container.sh](./.devcontainer/init-container.sh), sets
+  `CARGO_TARGET_DIR` inside the container filesystem, and mounts
+  container-scoped volumes over `webapp/node_modules/` and
+  `tools/node_modules/` so Linux container runs stay isolated from host
+  artifacts.
 
 ## Safety and repository invariants
 

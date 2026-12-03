@@ -330,16 +330,16 @@ WRITER_SERVICE_PORT=8889 npm run dev
 The `webapp` phase of [tools/check](../tools/check), run from the repository
 root after the `service` phase, runs these commands in this folder:
 
-| Command                | Checks                                                                            |
-|------------------------|-----------------------------------------------------------------------------------|
-| `npm ci`               | Installs exactly the locked dependencies                                          |
-| `npm run api:check`    | The generated client matches `service/openapi.json`                               |
-| `npm run format:check` | Prettier formatting, except Markdown and generated files                          |
-| `npm run lint`         | Oxlint with type-aware rules and warnings denied                                  |
-| `npm run typecheck`    | Regenerates CSS Module declarations, then runs `tsc` over everything              |
-| `npm run test`         | Vitest component and token contrast tests in jsdom, with no network access        |
-| `npm run build`        | A production build in `dist/`, with the fonts and their licenses                  |
-| `npm run budget`       | The built editor chunk and an open document's JavaScript within ADR 0008's budget |
+| Command                | Checks                                                                                       |
+|------------------------|----------------------------------------------------------------------------------------------|
+| `npm ci`               | Installs locked dependencies when `CI` is set or the platform and lockfile stamp changed     |
+| `npm run api:check`    | The generated client matches `service/openapi.json`                                          |
+| `npm run format:check` | Prettier formatting, except Markdown and generated files                                     |
+| `npm run lint`         | Oxlint with type-aware rules and warnings denied                                             |
+| `npm run typecheck`    | Regenerates CSS Module declarations, then runs `tsc` over everything                         |
+| `npm run test`         | Vitest component and token contrast tests in jsdom, with no network access                   |
+| `npm run build`        | A production build in `dist/`, with the fonts and their licenses                             |
+| `npm run budget`       | The built editor chunk and an open document's JavaScript within ADR 0008's budget            |
 
 After the service's contract changes, regenerate the client from this folder
 and commit it with the contract:

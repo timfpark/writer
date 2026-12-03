@@ -42,6 +42,24 @@
   },
   "containerUser": "vscode",
   "remoteUser": "vscode",
+  // Keep Rust build output inside the container filesystem so Linux builds do
+  // not overwrite host macOS artifacts in service/target/.
+  "containerEnv": {
+    "CARGO_TARGET_DIR": "/home/vscode/.cache/writer/cargo-target"
+  },
+  // Prepare host mountpoints and, for linked Git worktrees, point
+  // .local/devcontainer/git-common at the parent checkout's .git directory
+  // before Docker evaluates mounts.
+  "initializeCommand": ["sh", "${localWorkspaceFolder}/.devcontainer/init-host.sh"],
+  // Mount the worktree common .git directory (or an empty placeholder for main
+  // checkouts and CI) at a non-colliding sibling depth, and shadow host
+  // node_modules directories with container-scoped volumes.
+  "mounts": [
+    "source=${localWorkspaceFolder}/.local/devcontainer/git-common,target=/workspaces/.writer-git-common/.git,type=bind",
+    "target=${containerWorkspaceFolder}/webapp/node_modules,type=volume",
+    "target=${containerWorkspaceFolder}/tools/node_modules,type=volume"
+  ],
+  "onCreateCommand": ["sh", "${containerWorkspaceFolder}/.devcontainer/init-container.sh"],
   // Reap zombie browser processes and give parallel Chromium workers 1 GiB of
   // shared memory instead of Docker's 64 MiB default.
   "runArgs": ["--init", "--shm-size=1g"],
