@@ -54,13 +54,11 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 | 57 | [Choose the model for each mode in settings](./0057-model-settings.md)                                            | `service`, `webapp`              | Writers switch the model behind each mode at run time from the models Ollama has pulled.     | None               |
 | 58 | [Check technical nonfiction](./0058-nonfiction-agents.md)                                                         | `service`, `webapp`, `evals`     | Technical books get terminology, concept order, code, and cross-reference checks.            | 54                 |
 | 55 | [Compare models while writing](./0055-compare-models-in-use.md)                                                   | `service`, `webapp`, `evals`     | Writers trial new models side by side on their own work and adopt the better one.            | 36, 57             |
-| 44 | [Record the cloud model proxy ADR](./0044-cloud-model-proxy-adr.md)                                               | `repository`, `evals`, `service` | An accepted ADR picks a local proxy to Azure AI Foundry with keyless auth and spending caps. | None               |
-| 45 | [Run the cloud model proxy with a first set of Foundry models](./0045-cloud-model-proxy.md)                       | `repository`, `evals`            | The proxy runs with cheap and frontier Foundry models, and the harness calls it.             | 44                 |
+| 45 | [Run the cloud model proxy with a first set of Foundry models](./0045-cloud-model-proxy.md)                       | `repository`, `evals`            | The proxy runs with cheap and frontier Foundry models, and the harness calls it.             | None               |
 | 43 | [Measure cloud models for pair writing](./0043-cloud-model-evals.md)                                              | `evals`                          | Cheap and frontier cloud models are measured beside local ones for quality and price.        | 45                 |
 | 40 | [Record the cloud model fallback ADR](./0040-cloud-model-fallback-adr.md)                                         | `service`, `webapp`              | An accepted ADR decides whether and where a cloud model backs up the local one.              | 36, 43             |
-| 27 | [Record the change control ADR](./0027-change-control-adr.md)                                                     | `service`, `webapp`              | An accepted ADR fixes the commit model, commit timing, restore, and progress measures.       | None               |
 | 28 | [Build the SQLite backend and copy command](./0028-sqlite-backend.md)                                             | `service`                        | The workspace persists in SQLite and copies between backends intact.                         | None               |
-| 29 | [Record and restore commits in the service](./0029-service-history.md)                                            | `service`                        | The contract records commits, reads earlier versions, and restores them.                     | 27                 |
+| 29 | [Record and restore commits in the service](./0029-service-history.md)                                            | `service`                        | The contract records commits, reads earlier versions, and restores them.                     | 28                 |
 | 30 | [Browse, compare, and restore history in the webapp](./0030-history-view.md)                                      | `webapp`                         | Writers commit, browse history, compare versions, and roll back.                             | 29                 |
 | 31 | [Show writing progress over time](./0031-writing-progress.md)                                                     | `service`, `webapp`              | Writers see words added and removed per document and folder over time.                       | 29, 30             |
 | 42 | [Measure the pair writer in Spanish](./0042-spanish-pair-writing-evals.md)                                        | `evals`, `service`               | Spanish cases measure the local models, and the model ADR names Spanish models.              | None               |
@@ -226,9 +224,11 @@ nonfiction agents a technical book needs, and item 55 trials candidate models
 side by side in real use.
 
 Cloud models follow only after writers have used the local pair writer. They
-are hosted in Azure AI Foundry and reached only through a local proxy that
-holds the credentials and caps spending: item 44 chooses it, and item 45 runs
-it with a first set of models (which items 48 and 63 can also use as a
+are hosted in Azure AI Foundry and reached only through a host-loopback
+proxy that holds the credentials and caps spending.
+[ADR 0016](../adrs/0016-cloud-model-proxy.md) (item 44) chooses LiteLLM
+Proxy in a planned `proxy/` subsystem while keeping local Ollama direct;
+item 45 runs it with a first set of models (which item 63 can also use as a
 ceiling if the proxy is already running). Item 43 measures inexpensive and
 frontier cloud models on the prompts the service ships, and item 40 decides,
 from those measurements and the gaps writers felt, whether a cloud model
@@ -236,14 +236,12 @@ should stand in where local models fall short, and how writers consent before
 their text leaves the machine.
 
 Change control, the later release the
-[README](../../README.md#product-direction) promises, follows. Item 27
-decides the history model that [ADR 0005](../adrs/0005-workspace-model.md#attaching-version-history-later)
-and [ADR 0006](../adrs/0006-storage-architecture.md#committed-revisions-later)
-leave room for, including whether every backend shares one history format.
-Item 28 builds the SQLite backend that ADR 0006 plans; if item 27 chooses one
-format, item 28 precedes item 29. The service records and restores commits
-(29), the webapp browses, compares, and restores them (30), and progress
-views measure what changed over time (31).
+[README](../../README.md#product-direction) promises, follows.
+[ADR 0015](../adrs/0015-change-control.md) (item 27) fixes one shared history
+format across every backend, so item 28 builds the SQLite backend and
+working-state copy command first, before item 29 adds history and history
+migration across both backends. The webapp browses, compares, and restores
+commits (30), and progress views measure what changed over time (31).
 
 Writing in Spanish follows. Item 41 stored each document's language in the
 workspace, added a picker, and marked the writing surface so spellcheck and

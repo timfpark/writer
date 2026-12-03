@@ -174,7 +174,7 @@ under `#![forbid(unsafe_code)]`.
 * Keep local deployment, development container maintenance, and `tools/check`
   simple, fast, deterministic, and completely offline.
 * Preserve a clean boundary to add cloud fallback through
-  [backlog 44](../backlog/0044-cloud-model-proxy-adr.md)'s local proxy later
+  [ADR 0016](./0016-cloud-model-proxy.md)'s local proxy later
   if [backlog 40](../backlog/0040-cloud-model-fallback-adr.md) approves it.
 
 ## Where the agent runs and capability comparison
@@ -339,7 +339,7 @@ We weighed four options inside Rust:
 `/api/show`, and `/api/chat` endpoints over plain local `http://` with
 `.no_proxy()`. To stay open to [backlog 40](../backlog/0040-cloud-model-fallback-adr.md)'s
 potential cloud fallback through
-[backlog 44](../backlog/0044-cloud-model-proxy-adr.md)'s local Azure AI Foundry
+[ADR 0016](./0016-cloud-model-proxy.md)'s local Azure AI Foundry
 proxy, `ModelProvider` carries no Ollama wire types; adding a cloud proxy later
 requires only a second `OpenAiCompatibleProvider` implementation of
 `ModelProvider` (enabling `reqwest`'s `rustls` feature only if HTTPS is ever

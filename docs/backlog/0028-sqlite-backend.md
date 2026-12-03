@@ -23,10 +23,11 @@ migrations per dialect embedded with `sqlx::migrate!`, runtime-checked
 queries, WAL mode with `synchronous = FULL`, and a committed schema snapshot.
 Its [moving between backends](../adrs/0006-storage-architecture.md#moving-between-backends)
 section defines the copy command and the bulk import operation, and its
-configuration section plans `WRITER_STORAGE`. The
-[change control ADR](./0027-change-control-adr.md) may require this backend
-before history if it chooses one history format for every backend. If
-building reveals a flaw in ADR 0006, amend it in the same pull request.
+configuration section plans `WRITER_STORAGE`.
+[ADR 0015](../adrs/0015-change-control.md#delivery-order-with-the-sqlite-backend)
+chooses one content-addressed history format for every backend, so this
+backend precedes [backlog 29](./0029-service-history.md). If building reveals
+a flaw in ADR 0006, amend it in the same pull request.
 
 ## Scope
 
