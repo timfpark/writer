@@ -1,5 +1,5 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
-import { expect, expectAccessible, test } from "./fixtures";
+import { expect, expectAccessible, test, trackCreated } from "./fixtures";
 
 function assistantDocked(viewport: ViewportSize | null): boolean {
   return (viewport?.width ?? 0) >= 1200;
@@ -61,8 +61,6 @@ async function openFindingsTab(
   await expect(tab).toHaveAttribute("aria-selected", "true");
 }
 
-const createdDocuments = new WeakMap<Page, string[]>();
-
 async function createDocument(
   page: Page,
   title: string,
@@ -73,18 +71,9 @@ async function createDocument(
     data: { documentId, parentId: null, beforeId: null, title, markdown },
   });
   expect(created.status()).toBe(201);
-  const list = createdDocuments.get(page) ?? [];
-  list.push(documentId);
-  createdDocuments.set(page, list);
+  trackCreated(page, "document", documentId);
   return documentId;
 }
-
-test.afterEach(async ({ page }) => {
-  const ids = createdDocuments.get(page) ?? [];
-  for (const id of ids) {
-    await page.request.delete(`/api/v1/documents/${id}`).catch(() => {});
-  }
-});
 
 test("starts no review during continuous typing, shows capped findings on pause, filters, What it read, collapsed badge, and Dismiss", async ({
   page,
@@ -571,7 +560,11 @@ test("stops reviews while paused and while a Chat reply streams, keeping Chat av
   // Now hold a Chat reply in flight, edit the document, and confirm ZERO review
   // requests leave while the Chat reply streams!
   const chatResolvers: Array<() => void> = [];
-  await page.route("**/api/v1/pair-writer/replies", async (route) => {
+  await page.route("**/api/v1/threads/*/turns", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
     const response = await route.fetch();
     await new Promise<void>((resolve) => {
       chatResolvers.push(resolve);

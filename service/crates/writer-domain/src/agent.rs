@@ -1,0 +1,758 @@
+//! Pure domain types, identifiers, cursor codecs, and timestamp helpers for
+//! ADR 0014 agent conversations, content-addressed snapshots, and audit
+//! records. Free of I/O and external dependencies.
+
+use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::values::is_lowercase_uuid;
+use crate::{InvalidId, ItemId, MAX_TITLE_CHARS, Markdown, Title};
+
+/// Maximum UTF-8 bytes in a writer's chat message (64 KiB, per ADR 0014).
+pub const MAX_MESSAGE_BYTES: usize = 65_536;
+
+/// Default page size for cursor-paginated collections (ADR 0004 / ADR 0014).
+pub const DEFAULT_PAGE_LIMIT: u32 = 50;
+
+/// Maximum page size for cursor-paginated collections (ADR 0004 / ADR 0014).
+pub const MAX_PAGE_LIMIT: u32 = 100;
+
+/// Counts whitespace-delimited words in `text`.
+pub fn count_words(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
+/// Formats a UTC timestamp from seconds and nanoseconds since the Unix epoch
+/// as RFC 3339 with fixed 6-digit microsecond precision so lexicographical
+/// ordering matches chronological ordering.
+pub fn format_utc_rfc3339(secs: u64, nanos: u32) -> String {
+    let days = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let hour = sod / 3_600;
+    let minute = (sod % 3_600) / 60;
+    let second = sod % 60;
+    let micros = (nanos / 1_000) % 1_000_000;
+
+    // Howard Hinnant's civil-from-days algorithm (Gregorian proleptic calendar).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{micros:06}Z")
+}
+
+/// Current wall-clock UTC timestamp in RFC 3339 format with microsecond precision.
+pub fn utc_rfc3339_now() -> String {
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format_utc_rfc3339(duration.as_secs(), duration.subsec_nanos())
+}
+
+/// Derives a valid 1..=200 character thread title from arbitrary text without
+/// calling a model. Falls back to `"New chat"` when the input has no visible
+/// characters.
+pub fn derive_thread_title(raw: &str) -> Title {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || ch == '\u{2028}' || ch == '\u{2029}' {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated: String = collapsed.chars().take(MAX_TITLE_CHARS).collect();
+    let trimmed = truncated.trim();
+    if trimmed.is_empty() {
+        Title::parse("New chat").expect("fallback title is valid")
+    } else {
+        Title::parse(trimmed).unwrap_or_else(|_| Title::parse("New chat").expect("valid"))
+    }
+}
+
+macro_rules! uuid_newtype {
+    ($name:ident, $doc:expr) => {
+        #[doc = $doc]
+        #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(String);
+
+        impl $name {
+            pub fn parse(value: &str) -> Result<Self, InvalidId> {
+                if is_lowercase_uuid(value) {
+                    Ok(Self(value.to_owned()))
+                } else {
+                    Err(InvalidId)
+                }
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+uuid_newtype!(
+    ThreadId,
+    "A conversation thread's identifier: a lowercase hyphenated UUID."
+);
+uuid_newtype!(
+    TurnId,
+    "A conversation turn's identifier: a lowercase hyphenated UUID."
+);
+uuid_newtype!(
+    FindingId,
+    "A background finding's identifier: a lowercase hyphenated UUID."
+);
+
+/// A content-addressed text snapshot identifier: 64 lowercase hexadecimal
+/// characters representing the full SHA-256 digest of the snapshot's UTF-8
+/// bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SnapshotId(String);
+
+impl SnapshotId {
+    pub fn parse(value: &str) -> Result<Self, InvalidId> {
+        let bytes = value.as_bytes();
+        let valid = bytes.len() == 64
+            && bytes
+                .iter()
+                .all(|&byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        if valid {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(InvalidId)
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Two-character hex prefix used for filesystem fan-out directories.
+    pub fn shard(&self) -> &str {
+        &self.0[..2]
+    }
+}
+
+impl fmt::Display for SnapshotId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// An immutable UTF-8 text snapshot keyed by its full SHA-256 digest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextSnapshot {
+    pub snapshot_id: SnapshotId,
+    pub content: Markdown,
+    pub word_count: u32,
+    pub byte_length: u32,
+    pub created_at: String,
+}
+
+/// How much of a document was read for a turn or finding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadingScope {
+    Whole,
+    AroundSelection,
+    AroundCursor,
+}
+
+/// The kind of source recorded in `WhatItRead`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadSourceKind {
+    Document,
+    Selection,
+    Finding,
+    ContextDocument,
+    LivingArtifact,
+    History,
+    Diff,
+}
+
+/// One source entry shown inside the collapsed `What it read` disclosure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadSource {
+    pub kind: ReadSourceKind,
+    pub document_id: Option<ItemId>,
+    pub title: Option<String>,
+    pub scope: Option<ReadingScope>,
+    pub snapshot_id: Option<SnapshotId>,
+    pub artifact_kind: Option<String>,
+    pub word_count: u32,
+    pub label: String,
+}
+
+/// What triggered an agent turn or background run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerKind {
+    WriterMessage,
+    FindingHandoff,
+    TypingPause,
+    ChapterSettled,
+    ArtifactEdited,
+    SessionIdle,
+}
+
+/// Structured disclosure facts shown in `What it read` (excludes timings and
+/// token counts, which stay on [`AuditRecord`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WhatItRead {
+    pub sources: Vec<ReadSource>,
+    pub reason: String,
+    pub trigger: TriggerKind,
+    pub model: String,
+    pub prompt_version: Option<String>,
+    pub total_words: u32,
+    pub dropped_history_turns: u32,
+}
+
+/// Terminal outcome recorded in an [`AuditRecord`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditOutcome {
+    Completed,
+    Stopped,
+    Preempted,
+    Paused,
+    Failed,
+}
+
+/// Problem code values recorded on failed turns and audit records, matching
+/// ADR 0004's `ProblemCode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditErrorCode {
+    MalformedRequest,
+    NotFound,
+    MethodNotAllowed,
+    Conflict,
+    PayloadTooLarge,
+    UnsupportedMediaType,
+    ValidationFailed,
+    InternalError,
+    UpstreamFailed,
+    Unavailable,
+    UpstreamTimeout,
+}
+
+/// Model runtime timing and token metrics kept strictly on [`AuditRecord`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplyMetrics {
+    pub first_token_ms: Option<u64>,
+    pub total_ms: Option<u64>,
+    pub load_ms: Option<u64>,
+    pub prompt_eval_ms: Option<u64>,
+    pub eval_ms: Option<u64>,
+    pub prompt_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+/// Complete audit record for one turn or background run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditRecord {
+    pub what_it_read: WhatItRead,
+    pub prompt_digest: Option<String>,
+    pub outcome: AuditOutcome,
+    pub error_code: Option<AuditErrorCode>,
+    pub started_at: String,
+    pub completed_at: Option<String>,
+    pub metrics: Option<ReplyMetrics>,
+}
+
+/// One passage reference carried on a pinned finding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedPassage {
+    pub document_id: ItemId,
+    pub content_hash: String,
+    pub block_kind: String,
+    pub quote: String,
+    pub snapshot_id: Option<SnapshotId>,
+}
+
+/// Self-contained finding copy pinned to a chat thread on handoff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedFinding {
+    pub finding_id: FindingId,
+    pub agent: String,
+    pub quote: String,
+    pub note: String,
+    pub passages: Vec<PinnedPassage>,
+}
+
+/// A persisted chat thread's metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Thread {
+    pub id: ThreadId,
+    pub document_id: ItemId,
+    pub document_title: Title,
+    pub document_deleted: bool,
+    pub finding_id: Option<FindingId>,
+    pub pinned_finding: Option<PinnedFinding>,
+    pub title: Title,
+    pub unread: bool,
+    pub streaming: bool,
+    pub last_turn_document_snapshot_id: Option<SnapshotId>,
+    pub last_turn_draft_snapshot_id: Option<SnapshotId>,
+    pub turn_count: u32,
+    pub created_at: String,
+    pub last_activity_at: String,
+}
+
+/// Summary row returned by `list_threads`.
+pub type ThreadSummary = Thread;
+
+/// Who started a conversation turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnInitiator {
+    Writer,
+    FindingHandoff,
+}
+
+/// Lifecycle state of a persisted turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnStatus {
+    Streaming,
+    Completed,
+    Stopped,
+    Failed,
+}
+
+/// Exact selected text focused on for a turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnSelection {
+    pub text: String,
+}
+
+/// Additional document attached to a turn via `+ Context`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnAddedDocument {
+    pub document_id: ItemId,
+    pub title: Title,
+    pub snapshot_id: SnapshotId,
+    pub word_count: u32,
+}
+
+/// One persisted turn inside a chat thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Turn {
+    pub id: TurnId,
+    pub thread_id: ThreadId,
+    pub sequence: u32,
+    pub initiator: TurnInitiator,
+    pub user_message: String,
+    pub assistant_reply: String,
+    pub status: TurnStatus,
+    pub error_code: Option<AuditErrorCode>,
+    pub draft_snapshot_id: SnapshotId,
+    pub continued_against_current_draft: bool,
+    pub selection: Option<TurnSelection>,
+    pub added_documents: Vec<TurnAddedDocument>,
+    pub what_it_read: WhatItRead,
+    pub created_at: String,
+    pub completed_at: Option<String>,
+}
+
+/// One turn's audit entry returned by `thread_audit`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnAudit {
+    pub turn_id: TurnId,
+    pub sequence: u32,
+    pub audit: AuditRecord,
+}
+
+/// Input to create a thread idempotently by `id` or `finding_id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewThread {
+    pub id: ThreadId,
+    pub document_id: ItemId,
+    pub document_title: Title,
+    pub finding_id: Option<FindingId>,
+    pub pinned_finding: Option<PinnedFinding>,
+    pub title: Title,
+}
+
+/// Whether `create_thread` created a new thread (`201`) or returned an
+/// existing one (`200`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CreatedThread {
+    New(Thread),
+    Existing(Thread),
+}
+
+impl CreatedThread {
+    pub fn thread(&self) -> &Thread {
+        match self {
+            Self::New(thread) | Self::Existing(thread) => thread,
+        }
+    }
+
+    pub fn into_thread(self) -> Thread {
+        match self {
+            Self::New(thread) | Self::Existing(thread) => thread,
+        }
+    }
+
+    pub fn is_new(&self) -> bool {
+        matches!(self, Self::New(_))
+    }
+}
+
+/// Input to start a new streaming turn in a thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewTurn {
+    pub id: TurnId,
+    pub thread_id: ThreadId,
+    pub initiator: TurnInitiator,
+    pub user_message: String,
+    pub document_title: Option<Title>,
+    pub document_snapshot_id: SnapshotId,
+    pub draft_snapshot_id: SnapshotId,
+    pub continued_against_current_draft: bool,
+    pub selection: Option<TurnSelection>,
+    pub added_documents: Vec<TurnAddedDocument>,
+    pub what_it_read: WhatItRead,
+    pub prompt_digest: Option<String>,
+    /// Optional snapshot contents to persist and claim atomically in the same
+    /// locked operation as starting the turn.
+    pub snapshots: Vec<Markdown>,
+}
+
+/// Terminal update finalizing a streaming turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnCompletion {
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
+    pub assistant_reply: String,
+    pub status: TurnStatus,
+    pub error_code: Option<AuditErrorCode>,
+    pub what_it_read: WhatItRead,
+    pub prompt_digest: Option<String>,
+    pub metrics: Option<ReplyMetrics>,
+    pub document_snapshot_id: SnapshotId,
+    pub draft_snapshot_id: SnapshotId,
+}
+
+/// One turn together with its full audit record, used in state dumps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnWithAudit {
+    pub turn: Turn,
+    pub audit: AuditRecord,
+}
+
+/// One thread together with all of its turns and audits, used in state dumps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadDump {
+    pub thread: Thread,
+    pub turns: Vec<TurnWithAudit>,
+}
+
+/// Backend-agnostic export of persisted agent state for copy/migration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentStateDump {
+    pub snapshots: Vec<TextSnapshot>,
+    pub threads: Vec<ThreadDump>,
+}
+
+/// Pagination parameters for cursor-paginated queries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageQuery {
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// Query parameters for listing threads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThreadListQuery {
+    pub document_id: Option<ItemId>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// One page of results with an optional opaque cursor for the next page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub next_cursor: Option<String>,
+}
+
+/// Why a pagination parameter (`cursor` or `limit`) is invalid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorError {
+    InvalidLimit,
+    InvalidCursor,
+}
+
+/// Resolves and validates `limit` into `[1, 100]`, defaulting to `50`.
+pub fn resolve_page_limit(limit: Option<u32>) -> Result<usize, CursorError> {
+    match limit {
+        None => Ok(DEFAULT_PAGE_LIMIT as usize),
+        Some(value) if (1..=MAX_PAGE_LIMIT).contains(&value) => Ok(value as usize),
+        Some(_) => Err(CursorError::InvalidLimit),
+    }
+}
+
+/// Keyset cursor for `list_threads`, ordered by `(last_activity_at DESC, id DESC)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadCursor {
+    pub document_id: Option<ItemId>,
+    pub last_activity_at: String,
+    pub thread_id: ThreadId,
+}
+
+impl ThreadCursor {
+    pub fn encode(&self) -> String {
+        let doc = self
+            .document_id
+            .as_ref()
+            .map(ItemId::as_str)
+            .unwrap_or_default();
+        let raw = format!("t1\0{doc}\0{}\0{}", self.last_activity_at, self.thread_id);
+        base64url_encode(raw.as_bytes())
+    }
+
+    pub fn decode(
+        encoded: &str,
+        expected_document_id: Option<&ItemId>,
+    ) -> Result<Self, CursorError> {
+        let bytes = base64url_decode(encoded).ok_or(CursorError::InvalidCursor)?;
+        let text = String::from_utf8(bytes).map_err(|_| CursorError::InvalidCursor)?;
+        let parts: Vec<&str> = text.split('\0').collect();
+        if parts.len() != 4 || parts[0] != "t1" {
+            return Err(CursorError::InvalidCursor);
+        }
+        let document_id = if parts[1].is_empty() {
+            None
+        } else {
+            Some(ItemId::parse(parts[1]).map_err(|_| CursorError::InvalidCursor)?)
+        };
+        if document_id.as_ref() != expected_document_id {
+            return Err(CursorError::InvalidCursor);
+        }
+        let last_activity_at = parts[2];
+        if last_activity_at.is_empty() {
+            return Err(CursorError::InvalidCursor);
+        }
+        let thread_id = ThreadId::parse(parts[3]).map_err(|_| CursorError::InvalidCursor)?;
+        Ok(Self {
+            document_id,
+            last_activity_at: last_activity_at.to_owned(),
+            thread_id,
+        })
+    }
+}
+
+/// Keyset cursor for `list_turns`, ordered by `(sequence ASC)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnCursor {
+    pub thread_id: ThreadId,
+    pub sequence: u32,
+}
+
+impl TurnCursor {
+    pub fn encode(&self) -> String {
+        let raw = format!("u1\0{}\0{}", self.thread_id, self.sequence);
+        base64url_encode(raw.as_bytes())
+    }
+
+    pub fn decode(encoded: &str, expected_thread_id: &ThreadId) -> Result<Self, CursorError> {
+        let bytes = base64url_decode(encoded).ok_or(CursorError::InvalidCursor)?;
+        let text = String::from_utf8(bytes).map_err(|_| CursorError::InvalidCursor)?;
+        let parts: Vec<&str> = text.split('\0').collect();
+        if parts.len() != 3 || parts[0] != "u1" {
+            return Err(CursorError::InvalidCursor);
+        }
+        let thread_id = ThreadId::parse(parts[1]).map_err(|_| CursorError::InvalidCursor)?;
+        if &thread_id != expected_thread_id {
+            return Err(CursorError::InvalidCursor);
+        }
+        let sequence = parts[2]
+            .parse::<u32>()
+            .map_err(|_| CursorError::InvalidCursor)?;
+        Ok(Self {
+            thread_id,
+            sequence,
+        })
+    }
+}
+
+const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn base64url_encode(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64_TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(B64_TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(B64_TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(B64_TABLE[(triple & 0x3f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn base64url_val(byte: u8) -> Option<u32> {
+    match byte {
+        b'A'..=b'Z' => Some(u32::from(byte - b'A')),
+        b'a'..=b'z' => Some(u32::from(byte - b'a') + 26),
+        b'0'..=b'9' => Some(u32::from(byte - b'0') + 52),
+        b'-' => Some(62),
+        b'_' => Some(63),
+        _ => None,
+    }
+}
+
+fn base64url_decode(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    if bytes.is_empty() || bytes.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
+    for chunk in bytes.chunks(4) {
+        let v0 = base64url_val(chunk[0])?;
+        let v1 = base64url_val(chunk[1])?;
+        out.push(((v0 << 2) | (v1 >> 4)) as u8);
+        if chunk.len() >= 3 {
+            let v2 = base64url_val(chunk[2])?;
+            out.push((((v1 & 0x0f) << 4) | (v2 >> 2)) as u8);
+            if chunk.len() == 4 {
+                let v3 = base64url_val(chunk[3])?;
+                out.push((((v2 & 0x03) << 6) | v3) as u8);
+            } else if v2 & 0x03 != 0 {
+                return None;
+            }
+        } else if v1 & 0x0f != 0 {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_agent_identifiers_strictly() {
+        let uuid = "a1b2c3d4-e5f6-4a7b-8c9d-0123456789ab";
+        assert_eq!(ThreadId::parse(uuid).unwrap().as_str(), uuid);
+        assert_eq!(TurnId::parse(uuid).unwrap().as_str(), uuid);
+        assert_eq!(FindingId::parse(uuid).unwrap().as_str(), uuid);
+        assert!(ThreadId::parse("A1B2C3D4-E5F6-4A7B-8C9D-0123456789AB").is_err());
+        assert!(TurnId::parse("not-a-uuid").is_err());
+
+        let sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let snap = SnapshotId::parse(sha).unwrap();
+        assert_eq!(snap.as_str(), sha);
+        assert_eq!(snap.shard(), "e3");
+        assert!(SnapshotId::parse(&sha[..32]).is_err());
+        assert!(SnapshotId::parse(&sha.to_uppercase()).is_err());
+    }
+
+    #[test]
+    fn formats_utc_rfc3339_accurately_and_monotonically() {
+        assert_eq!(format_utc_rfc3339(0, 0), "1970-01-01T00:00:00.000000Z");
+        // 2000-02-29T12:34:56.789012Z (leap day)
+        assert_eq!(
+            format_utc_rfc3339(951_827_696, 789_012_345),
+            "2000-02-29T12:34:56.789012Z"
+        );
+        // 2026-12-01T00:00:00Z
+        assert_eq!(
+            format_utc_rfc3339(1_796_083_200, 5_000),
+            "2026-12-01T00:00:00.000005Z"
+        );
+        let earlier = format_utc_rfc3339(1_796_083_200, 1_000);
+        let later = format_utc_rfc3339(1_796_083_200, 2_000);
+        assert!(earlier < later);
+    }
+
+    #[test]
+    fn cursors_round_trip_and_reject_mismatches() {
+        let doc_a = ItemId::parse("10000000-0000-4000-8000-000000000001").unwrap();
+        let doc_b = ItemId::parse("10000000-0000-4000-8000-000000000002").unwrap();
+        let thread_a = ThreadId::parse("20000000-0000-4000-8000-000000000001").unwrap();
+        let thread_b = ThreadId::parse("20000000-0000-4000-8000-000000000002").unwrap();
+
+        let tc = ThreadCursor {
+            document_id: Some(doc_a.clone()),
+            last_activity_at: "2026-12-01T00:00:00.000000Z".to_owned(),
+            thread_id: thread_a.clone(),
+        };
+        let encoded = tc.encode();
+        assert!(!encoded.contains('='));
+        assert_eq!(ThreadCursor::decode(&encoded, Some(&doc_a)).unwrap(), tc);
+        assert_eq!(
+            ThreadCursor::decode(&encoded, Some(&doc_b)),
+            Err(CursorError::InvalidCursor)
+        );
+        assert_eq!(
+            ThreadCursor::decode(&encoded, None),
+            Err(CursorError::InvalidCursor)
+        );
+
+        let uc = TurnCursor {
+            thread_id: thread_a.clone(),
+            sequence: 7,
+        };
+        let uc_encoded = uc.encode();
+        assert_eq!(TurnCursor::decode(&uc_encoded, &thread_a).unwrap(), uc);
+        assert_eq!(
+            TurnCursor::decode(&uc_encoded, &thread_b),
+            Err(CursorError::InvalidCursor)
+        );
+        // Cross-type cursor rejected
+        assert_eq!(
+            ThreadCursor::decode(&uc_encoded, None),
+            Err(CursorError::InvalidCursor)
+        );
+        assert_eq!(
+            TurnCursor::decode(&encoded, &thread_a),
+            Err(CursorError::InvalidCursor)
+        );
+    }
+
+    #[test]
+    fn derives_safe_thread_titles() {
+        assert_eq!(
+            derive_thread_title("  Line one\nLine two\u{2028}  ").as_str(),
+            "Line one Line two"
+        );
+        assert_eq!(derive_thread_title("   \n\t  ").as_str(), "New chat");
+        let long = "a".repeat(250);
+        assert_eq!(derive_thread_title(&long).as_str().chars().count(), 200);
+    }
+
+    #[test]
+    fn validates_page_limits() {
+        assert_eq!(resolve_page_limit(None), Ok(50));
+        assert_eq!(resolve_page_limit(Some(1)), Ok(1));
+        assert_eq!(resolve_page_limit(Some(100)), Ok(100));
+        assert_eq!(resolve_page_limit(Some(0)), Err(CursorError::InvalidLimit));
+        assert_eq!(
+            resolve_page_limit(Some(101)),
+            Err(CursorError::InvalidLimit)
+        );
+    }
+}

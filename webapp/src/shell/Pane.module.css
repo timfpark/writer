@@ -8,6 +8,7 @@
 .docked {
   display: flex;
   flex-direction: column;
+  min-inline-size: 0;
   min-block-size: 0;
   overflow: auto;
   background: var(--color-chrome);
@@ -88,6 +89,7 @@
   display: flex;
   flex: 1;
   flex-direction: column;
+  min-inline-size: 0;
   min-block-size: 0;
 }
 
@@ -99,6 +101,7 @@
 
 .content {
   flex: 1;
+  min-inline-size: 0;
   min-block-size: 0;
   overflow: auto;
   padding: var(--space-2) var(--space-4) var(--space-4);

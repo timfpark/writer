@@ -1,0 +1,28 @@
+{
+  "id": "wp-bakery-dawn",
+  "task": "weak-prose",
+  "split": "tune",
+  "length": "scene",
+  "documents": [
+    "wp-bakery-dawn"
+  ],
+  "changedParagraph": "It was a really very difficult and challenging situation that made everything seem quite hard and complicated for everyone involved in the bakery. Things were honestly just very stressful and problematic in many different ways, and Naledi felt that the whole matter was genuinely tough to deal with under the current circumstances.",
+  "expected": [
+    {
+      "id": "vague-filler",
+      "kind": "weak-prose",
+      "passages": [
+        "It was a really very difficult and challenging situation that made everything seem quite hard"
+      ],
+      "note": "Vague generic abstractions and filler adverbs."
+    },
+    {
+      "id": "deafening-silence-cliche",
+      "kind": "weak-prose",
+      "passages": [
+        "time stood still as a deafening silence fell over the room like a heavy wet blanket"
+      ],
+      "note": "Stacked dead clich\u00e9s around the truck's arrival."
+    }
+  ]
+}

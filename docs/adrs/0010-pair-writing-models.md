@@ -2,7 +2,7 @@
 title: "ADR 0010: Local models for pair writing"
 description: Measures local models served by Ollama on the reference laptop for conversation and background review with a committed evaluation harness, chooses the models Writer runs first, records where none is good enough, and decides how the service reaches Ollama
 author: Tim Park
-ms.date: 2026-11-28
+ms.date: 2026-12-02
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -15,13 +15,14 @@ keywords:
   - ollama
   - evaluation
   - pair writing
-estimated_reading_time: 18
+estimated_reading_time: 24
 ---
 
 ## Status
 
 Accepted on 2026-11-23; amended on 2026-11-26 with the conversation prompt
-sweep and on 2026-11-28 with the story-notes continuity chaining evaluation.
+sweep, on 2026-11-28 with the story-notes continuity chaining evaluation,
+and on 2026-12-02 with the five pause-triggered background agent evaluations.
 
 The initial measurements ran unattended overnight on the reference machine,
 and the maintainer then scored a blind sheet of the leading configurations,
@@ -46,11 +47,14 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding the
 
 * Run the pair writer on local models served by Ollama, with no cloud
   model: Gemma 4 31B in Ollama's MLX build (`gemma4:31b-mlx`) for
-  conversation, because it starts replying in about 2 seconds and scored
-  well with the judge and the maintainer, and Muse Glimmer 30B in its MLX
-  build (`muse-glimmer:30b-mlx`) for background review, because it raises
-  more of the issues a writer wants to hear about with no false alarms. The
-  pair peaks at about 36 GB, so it needs a 48 GB machine.
+  conversation and, provisionally, short-pause background agents, because it
+  starts replying in about 2 seconds, finishes individual pause checks in
+  4.9 to 8.6 seconds on fiction (4.2x faster and 3.1x lower energy than
+  `muse-glimmer:30b-mlx`), and keeps chat and pauses on one resident 18.3 GB
+  model; and Muse Glimmer 30B in its MLX build (`muse-glimmer:30b-mlx`) for
+  chapter-settled background review and continuity chaining, where its
+  coverage and 12/12 continuity recall outweigh its higher latency. The pair
+  peaks at about 36 GB, so it needs a 48 GB machine.
 * Start conversation from
   [conversation-grounded.txt](../../evals/prompts/conversation-grounded.txt)
   (digest `c0a3c0b9f874`), chosen from a five-variant sweep across
@@ -91,6 +95,37 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding the
   therefore support multi-stage agent chaining, persisted per-chapter living
   artifacts with provenance, deterministic merging, incremental
   chapter-settled updates, and cross-document finding deduplication.
+* All five pause-triggered background agents (`Weak prose`, `Clarity`,
+  `Open questions`, `Point of view and tense`, and `Repetition`) are feasible
+  on local models with zero agents deferred, and `gemma4:31b-mlx` is
+  provisionally selected for [ADR 0011](./0011-background-agents-ux.md)'s
+  short-pause trigger primarily on latency, energy, and single-model
+  residency, pending [backlog 35](../backlog/0035-service-background-review.md)'s
+  prompt sweep and [backlog 65](../backlog/0065-multi-trial-eval-reliability.md)'s
+  multi-trial runs. Across 40 synthetic changed-paragraph-in-scene cases
+  (20 tuning, 20 unseen holdout, including coherent fiction and reusable
+  synthetic technical nonfiction controls, single trial each), all three
+  measured 27B to 31B MLX models achieved 100% valid JSON (40/40 each) and
+  0 false-alarm findings across 10 technical nonfiction cases;
+  `gemma4:31b-mlx` and `qwen3.8:27b-mlx` achieved 100% verbatim quote
+  anchoring, while `muse-glimmer:30b-mlx` achieved 100% on tune and 97% on
+  holdout. On fiction, `gemma4:31b-mlx` ran in 4.9 to 8.6 s and 0.088 to
+  0.154 Wh per agent (30.3 s and 0.550 Wh for all five sequentially), held
+  coherent fiction false alarms to 2 findings across 2 of 10 coherent cases,
+  matched `muse-glimmer:30b-mlx`'s overall judge score (4.9 tune, 4.8
+  holdout), and caught 35/40 planted issues (18/20 tune, 17/20 holdout;
+  19/20 inside the changed paragraph). `muse-glimmer:30b-mlx` achieved
+  higher raw recall (40/40 planted: 20/20 tune, 20/20 holdout) and tied
+  overall judge quality (4.9 tune, 4.8 holdout) but raised 9 coherent
+  fiction false-alarm findings across 3 of 10 coherent cases and took
+  127.0 s and 1.714 Wh across five sequential fiction passes (22.1 to 31.5 s
+  per agent), while `qwen3.8:27b-mlx` took 202.0 s across five sequential
+  fiction passes; neither fits short-pause latency targets. Because five
+  sequential `gemma4:31b-mlx` passes still total 30.3 s (exceeding
+  [ADR 0012](./0012-pair-writing-experience.md)'s 20 s full-pass AC target
+  even though first-agent SSE arrives in 4.9 to 8.6 s), backlog 35 should
+  sweep grouped versus separate passes, set per-agent budgets, and tune
+  restraint on `Open questions` and scene-wide coverage on `Clarity`.
 * On 32 GB machines, run Gemma 4 31B's MLX build alone for both modes
   (about 18 GB). Run Gemma 4 12B (`gemma4:12b-it-q4_K_M`, about 14 GB) on
   24 GB machines and Qwen 3.5 9B (`qwen3.5:9b-q4_K_M`, about 9 GB) on 16 GB
@@ -139,8 +174,8 @@ Models change quickly, so this measurement is the first of many. The
 harness, cases, and summaries are committed in a new `evals/` subsystem
 rather than in `service/evals/`, because the same harness compares models and
 runtimes the service never ships, will reach the pair writer through the
-service's HTTP API wherever the
-[agent architecture ADR](../backlog/0010-agent-architecture-adr.md) places
+service's HTTP API wherever
+[ADR 0013](./0013-pair-writing-agent-architecture.md) places
 it, and runs by hand on a capable GPU rather than in the validation gate.
 
 ## Decision drivers
@@ -484,7 +519,7 @@ at once, no local model reliably caught contradictions within or across
 chapters. [ADR 0011](./0011-background-agents-ux.md) proposed extracting
 living story notes chapter by chapter and checking continuity against those
 notes instead of rereading the whole manuscript. Before the
-[agent architecture ADR](../backlog/0010-agent-architecture-adr.md) fixes how
+[ADR 0013](./0013-pair-writing-agent-architecture.md) fixes how
 agents chain and store living artifacts, the `evals/` harness was extended
 with a `continuity` command, story-notes scoring (recall, precision, verbatim
 quote anchoring, and passage support), deterministic merging, and
@@ -621,6 +656,209 @@ Findings from the continuity chain evaluation:
   also rechecking chapters that reference entities whose notes changed or
   running a wider sweep when idle on AC power.
 
+### Pause-triggered background agents (2026-12-02)
+
+[ADR 0011](./0011-background-agents-ux.md) ranks five pause-triggered
+background agents first for [backlog 35](../backlog/0035-service-background-review.md):
+`Weak prose`, `Clarity`, `Open questions`, `Point of view and tense`, and
+`Repetition`. Before backlog 35 builds them and tunes their prompts, the
+`evals/` harness was extended with per-agent tasks, structured JSON schemas
+constrained to each agent's finding kind, a verbatim `changedParagraph`
+payload inside each scene, domain tagging (`fiction` versus
+`technical-nonfiction`) so false alarms report separately by domain, and an
+agent-aware judge prompt
+([judge-agent.txt](../../evals/prompts/judge-agent.txt), digest
+`f1c2ec317a66`).
+
+Forty synthetic cases (8 per agent: 4 tuning, 4 unseen holdout) were frozen
+before running any model, each marking a verbatim changed paragraph inside
+its scene:
+
+* Planted fiction (20 cases, 40 planted issues total): two tuning scenes and
+  two unseen holdout scenes per agent (260 to 390 words each), each with two
+  planted issues (one inside the changed paragraph, one elsewhere in the
+  scene).
+* Coherent fiction controls (10 cases): `grafting` (533 words) on tuning and
+  `cedar-kiln` (496 words) on holdout, where any finding is a false alarm.
+* Reusable synthetic technical nonfiction controls (10 cases):
+  `tech-storage-engine` (416 words, write-ahead log durability with headings,
+  a table, and fenced JSON) on tuning and `tech-sync-protocol` (356 words,
+  cursor-based delta sync with headings, a table, and fenced HTTP/JSON) on
+  holdout, written so
+  [backlog 63](../backlog/0063-remaining-background-agent-evals.md) reuses
+  the same documents for the remaining ten Wave 1 agents.
+
+One first prompt was written per agent with ADR 0011's explicit technical
+nonfiction restraint and a 3-finding cap:
+[weak-prose.txt](../../evals/prompts/weak-prose.txt) (`8885cce1c9f6`),
+[clarity.txt](../../evals/prompts/clarity.txt) (`7d5dff7b58ac`),
+[open-questions.txt](../../evals/prompts/open-questions.txt) (`17842d74c238`),
+[pov-tense.txt](../../evals/prompts/pov-tense.txt) (`0c4cb268a730`), and
+[repetition.txt](../../evals/prompts/repetition.txt) (`20486d134b22`).
+All five agents ran directly on the reference macOS laptop (sampling system
+power and energy via `ioreg`) on ADR 0010's review model
+(`muse-glimmer-30b-mlx`) and its two closest 27B to 31B MLX challengers
+(`gemma4-31b-mlx` and `qwen3.8-27b-mlx`) against the frozen committed cases
+(digest `9a2c347b8c62`), and all 120 outputs were scored by
+`judge-qwen3.8-flash-next`. Summaries are committed in
+[2026-12-02-gemma4-31b-mlx-pause-agents-11d7.json](../../evals/results/2026-12-02-gemma4-31b-mlx-pause-agents-11d7.json),
+[2026-12-02-muse-glimmer-30b-mlx-pause-agents-7810.json](../../evals/results/2026-12-02-muse-glimmer-30b-mlx-pause-agents-7810.json),
+and
+[2026-12-02-qwen3.8-27b-mlx-pause-agents-8713.json](../../evals/results/2026-12-02-qwen3.8-27b-mlx-pause-agents-8713.json).
+Because [backlog 45](../backlog/0045-cloud-model-proxy.md)'s cloud model
+proxy is not yet running, no frontier cloud ceiling ran here; none of the
+five agents failed on local models. In the tables below, `Coherent FA
+findings` and `Tech NF FA findings` count individual false-alarm findings
+(up to 3 per control case under the prompt cap), not cases.
+
+Tuning split (20 cases, 4 per agent):
+
+| Config               | Agent          | Cases | Valid | Anchored % | Planted | Coherent FA findings | Tech NF FA findings | Med s | Mean W | Med Wh | Judge |
+|----------------------|----------------|-------|-------|------------|---------|----------------------|---------------------|-------|--------|--------|-------|
+| gemma4-31b-mlx       | weak-prose     | 4     | 4/4   | 100        | 4/4     | 0                    | 0                   | 5.8   | 59.0   | 0.0995 | 5.0   |
+| gemma4-31b-mlx       | clarity        | 4     | 4/4   | 100        | 3/4     | 0                    | 0                   | 4.5   | 62.3   | 0.0862 | 5.0   |
+| gemma4-31b-mlx       | open-questions | 4     | 4/4   | 100        | 4/4     | 1                    | 0                   | 5.9   | 65.3   | 0.1114 | 4.6   |
+| gemma4-31b-mlx       | pov-tense      | 4     | 4/4   | 100        | 4/4     | 0                    | 0                   | 4.6   | 59.5   | 0.0767 | 5.0   |
+| gemma4-31b-mlx       | repetition     | 4     | 4/4   | 100        | 3/4     | 0                    | 0                   | 3.1   | 64.2   | 0.0556 | 5.0   |
+| muse-glimmer-30b-mlx | weak-prose     | 4     | 4/4   | 100        | 4/4     | 0                    | 0                   | 20.2  | 54.1   | 0.3115 | 5.0   |
+| muse-glimmer-30b-mlx | clarity        | 4     | 4/4   | 100        | 4/4     | 0                    | 0                   | 24.8  | 44.5   | 0.2916 | 4.9   |
+| muse-glimmer-30b-mlx | open-questions | 4     | 4/4   | 100        | 4/4     | 3                    | 0                   | 18.0  | 52.3   | 0.2715 | 4.6   |
+| muse-glimmer-30b-mlx | pov-tense      | 4     | 4/4   | 100        | 4/4     | 0                    | 0                   | 19.8  | 51.5   | 0.2882 | 5.0   |
+| muse-glimmer-30b-mlx | repetition     | 4     | 4/4   | 100        | 4/4     | 0                    | 0                   | 30.0  | 48.3   | 0.4126 | 4.9   |
+| qwen3.8-27b-mlx      | weak-prose     | 4     | 4/4   | 100        | 3/4     | 0                    | 0                   | 35.0  | 3.6    | 0.0257 | 5.0   |
+| qwen3.8-27b-mlx      | clarity        | 4     | 4/4   | 100        | 3/4     | 0                    | 0                   | 54.4  | 48.9   | 0.7399 | 5.0   |
+| qwen3.8-27b-mlx      | open-questions | 4     | 4/4   | 100        | 3/4     | 3                    | 0                   | 56.2  | 20.6   | 0.3317 | 4.8   |
+| qwen3.8-27b-mlx      | pov-tense      | 4     | 4/4   | 100        | 4/4     | 0                    | 0                   | 18.8  | 5.4    | 0.0113 | 5.0   |
+| qwen3.8-27b-mlx      | repetition     | 4     | 4/4   | 100        | 4/4     | 1                    | 0                   | 21.8  | 2.4    | 0.0015 | 4.4   |
+
+Tuning five-agent rollup:
+
+| Config               | Agents | Cases | Valid | Anchored % | Planted | Coherent FA findings | Tech NF FA findings | Pause s | Mean W | Pause Wh | Judge |
+|----------------------|--------|-------|-------|------------|---------|----------------------|---------------------|---------|--------|----------|-------|
+| gemma4-31b-mlx       | 5      | 20    | 20/20 | 100        | 18/20   | 1                    | 0                   | 23.8    | 62.1   | 0.4293   | 4.9   |
+| muse-glimmer-30b-mlx | 5      | 20    | 20/20 | 100        | 20/20   | 3                    | 0                   | 112.8   | 50.1   | 1.5755   | 4.9   |
+| qwen3.8-27b-mlx      | 5      | 20    | 20/20 | 100        | 17/20   | 4                    | 0                   | 186.2   | 16.2   | 1.1100   | 4.8   |
+
+Holdout split (20 unseen cases, 4 per agent):
+
+| Config               | Agent          | Cases | Valid | Anchored % | Planted | Coherent FA findings | Tech NF FA findings | Med s | Mean W | Med Wh | Judge |
+|----------------------|----------------|-------|-------|------------|---------|----------------------|---------------------|-------|--------|--------|-------|
+| gemma4-31b-mlx       | weak-prose     | 4     | 4/4   | 100        | 4/4     | 0                    | 0                   | 7.5   | 56.9   | 0.1200 | 5.0   |
+| gemma4-31b-mlx       | clarity        | 4     | 4/4   | 100        | 3/4     | 0                    | 0                   | 4.0   | 67.3   | 0.0767 | 4.7   |
+| gemma4-31b-mlx       | open-questions | 4     | 4/4   | 100        | 2/4     | 0                    | 0                   | 5.2   | 61.7   | 0.0910 | 5.0   |
+| gemma4-31b-mlx       | pov-tense      | 4     | 4/4   | 100        | 4/4     | 0                    | 0                   | 4.7   | 60.3   | 0.0792 | 5.0   |
+| gemma4-31b-mlx       | repetition     | 4     | 4/4   | 100        | 4/4     | 1                    | 0                   | 5.2   | 64.2   | 0.0935 | 4.3   |
+| muse-glimmer-30b-mlx | weak-prose     | 4     | 4/4   | 100        | 4/4     | 3                    | 0                   | 19.7  | 51.0   | 0.2749 | 4.6   |
+| muse-glimmer-30b-mlx | clarity        | 4     | 4/4   | 100        | 4/4     | 0                    | 0                   | 25.9  | 45.3   | 0.3284 | 5.0   |
+| muse-glimmer-30b-mlx | open-questions | 4     | 4/4   | 89         | 4/4     | 3                    | 0                   | 24.9  | 51.7   | 0.3508 | 4.5   |
+| muse-glimmer-30b-mlx | pov-tense      | 4     | 4/4   | 100        | 4/4     | 0                    | 0                   | 23.5  | 47.4   | 0.3145 | 5.0   |
+| muse-glimmer-30b-mlx | repetition     | 4     | 4/4   | 100        | 4/4     | 0                    | 0                   | 22.5  | 41.4   | 0.2310 | 5.0   |
+| qwen3.8-27b-mlx      | weak-prose     | 4     | 4/4   | 100        | 4/4     | 2                    | 0                   | 50.1  | 20.3   | 0.1036 | 4.5   |
+| qwen3.8-27b-mlx      | clarity        | 4     | 4/4   | 100        | 3/4     | 0                    | 0                   | 53.5  | 49.5   | 0.7087 | 4.7   |
+| qwen3.8-27b-mlx      | open-questions | 4     | 4/4   | 100        | 3/4     | 2                    | 0                   | 34.7  | 25.1   | 0.1679 | 4.0   |
+| qwen3.8-27b-mlx      | pov-tense      | 4     | 4/4   | 100        | 4/4     | 0                    | 0                   | 20.4  | 7.5    | 0.0576 | 5.0   |
+| qwen3.8-27b-mlx      | repetition     | 4     | 4/4   | 100        | 4/4     | 2                    | 0                   | 18.6  | 17.6   | 0.0853 | 4.4   |
+
+Holdout five-agent rollup:
+
+| Config               | Agents | Cases | Valid | Anchored % | Planted | Coherent FA findings | Tech NF FA findings | Pause s | Mean W | Pause Wh | Judge |
+|----------------------|--------|-------|-------|------------|---------|----------------------|---------------------|---------|--------|----------|-------|
+| gemma4-31b-mlx       | 5      | 20    | 20/20 | 100        | 17/20   | 1                    | 0                   | 26.7    | 62.1   | 0.4604   | 4.8   |
+| muse-glimmer-30b-mlx | 5      | 20    | 20/20 | 97         | 20/20   | 6                    | 0                   | 116.6   | 47.4   | 1.4997   | 4.8   |
+| qwen3.8-27b-mlx      | 5      | 20    | 20/20 | 100        | 18/20   | 6                    | 0                   | 177.3   | 24.0   | 1.1232   | 4.5   |
+
+Fiction-only cost per pause (excluding empty technical nonfiction skips,
+median across the 6 fiction scenes per agent; `qwen3.8-27b-mlx` power
+telemetry dropped intermittently on 21 of 40 cases during its 40-minute run,
+so its Wh figures below understate draw on agents after `clarity`):
+
+| Config               | Weak prose s / Wh | Clarity s / Wh | Open questions s / Wh | POV and tense s / Wh | Repetition s / Wh | 5-agent fiction sum | Tech NF median s / Wh |
+|----------------------|-------------------|----------------|-----------------------|----------------------|-------------------|---------------------|-----------------------|
+| gemma4-31b-mlx       | 8.6 / 0.154       | 5.0 / 0.095    | 6.4 / 0.121           | 5.5 / 0.092          | 4.9 / 0.088       | 30.3 s / 0.550 Wh   | 2.9 / 0.048           |
+| muse-glimmer-30b-mlx | 23.1 / 0.345      | 31.5 / 0.376   | 23.0 / 0.329          | 22.1 / 0.322         | 27.4 / 0.342      | 127.0 s / 1.714 Wh  | 5.2 / 0.071           |
+| qwen3.8-27b-mlx      | 49.3 / 0.103*     | 60.8 / 0.817   | 49.5 / 0.412*         | 20.6 / 0.058*        | 21.8 / 0.078*     | 202.0 s / 1.467 Wh* | 4.7 / 0.004*          |
+
+Feasibility verdict and findings (individual agents fit short pauses; five
+sequential passes total 30.3 s on `gemma4:31b-mlx` and need grouping or
+budgets in backlog 35 to finish inside 20 s):
+
+| Agent                   | Verdict  | Provisional model | Fiction cost (med s / Wh) | Individual fit and tuning notes for backlog 35                                                                                |
+|-------------------------|----------|-------------------|---------------------------|-------------------------------------------------------------------------------------------------------------------------------|
+| Weak prose              | Feasible | `gemma4:31b-mlx`  | 8.6 s / 0.154 Wh          | Fits individually (8/8 planted, 0 FA findings, 5.0 judge); test grouping with other prose passes to fit full pass under 20 s. |
+| Clarity                 | Feasible | `gemma4:31b-mlx`  | 5.0 s / 0.095 Wh          | Fits individually (6/8 planted, 0 FA findings, 4.7 holdout judge); both misses were outside changed paragraph; tune scope.    |
+| Open questions          | Feasible | `gemma4:31b-mlx`  | 6.4 s / 0.121 Wh          | Fits individually (6/8 planted, 1 coherent FA finding, 5.0 holdout judge); tune restraint on closed scenes and recall.        |
+| Point of view and tense | Feasible | `gemma4:31b-mlx`  | 5.5 s / 0.092 Wh          | Fits individually (8/8 planted, 0 FA findings, 5.0 judge); strongest candidate to run first or bundle with `Weak prose`.      |
+| Repetition              | Feasible | `gemma4:31b-mlx`  | 4.9 s / 0.088 Wh          | Fits individually (7/8 planted, 1 coherent FA finding, 4.3 holdout judge); tune scene-wide opening checks and restraint.      |
+
+* All five pause-triggered agents are feasible on local models; none is
+  deferred for quality or cost. Every model returned 100% valid structured
+  JSON (40/40 each). `gemma4:31b-mlx` and `qwen3.8:27b-mlx` anchored 100% of
+  quotes across all 40 cases, while `muse-glimmer:30b-mlx` anchored 100% on
+  tune and 97% on holdout (1 unanchored quote on `oq-cedar-kiln-coherent`).
+* `gemma4:31b-mlx` is provisionally selected for short-pause background
+  review primarily for latency, energy, and single-model residency, subject
+  to confirmation in [backlog 35](../backlog/0035-service-background-review.md)'s
+  prompt sweep and [backlog 65](../backlog/0065-multi-trial-eval-reliability.md)'s
+  multi-trial runs. On fiction, `gemma4:31b-mlx` ran 4.2x faster (30.3 s
+  vs. 127.0 s) at 3.1x lower energy (0.550 Wh vs. 1.714 Wh) than
+  `muse-glimmer:30b-mlx`, kept conversation and pause review on one resident
+  model (18.3 GB, avoiding two-model GPU switching on rapid pauses), held
+  coherent fiction false alarms to 2 findings across 2 of 10 coherent cases
+  (vs. 9 findings across 3 of 10 on `muse-glimmer:30b-mlx` and 10 findings
+  across 5 of 10 on `qwen3.8:27b-mlx`), and caught 19/20 planted issues
+  inside the changed paragraph (35/40 overall). Because this baseline is a
+  single trial on 2 planted cases and 2 controls per agent per split, and
+  `muse-glimmer:30b-mlx` caught 40/40 planted issues while tying overall
+  judge quality (4.9 tune, 4.8 holdout) and outscoring `gemma4:31b-mlx` per
+  agent on holdout `clarity` (5.0 vs. 4.7) and `repetition` (5.0 vs. 4.3)
+  under a judge that favors restraint (documented in
+  [backlog 66](../backlog/0066-calibrated-per-dimension-judge.md)), the
+  pause-model split stays provisional while `muse-glimmer:30b-mlx` remains
+  the default for slower chapter-settled review (`Story notes` and
+  `Continuity check`).
+* Technical nonfiction false alarms were 0 findings across all 10 technical
+  nonfiction cases on every model across all five agents. Explicit prompt
+  restraint kept every agent completely silent on both `tech-storage-engine`
+  (tune) and `tech-sync-protocol` (holdout). Even so, empty model calls
+  still cost 2.9 to 5.2 s and 0.048 to 0.071 Wh each on `gemma4:31b-mlx` and
+  `muse-glimmer:30b-mlx`, so [ADR 0011](./0011-background-agents-ux.md)'s
+  zero-cost structural quietness gates remain worth building in backlog 35
+  to avoid wasted GPU bursts on technical documents.
+* Fit with ADR 0011's short-pause trigger is only partially met for
+  sequential passes. On `gemma4:31b-mlx`, each individual agent finishes in
+  4.9 to 8.6 s (0.088 to 0.154 Wh) on fiction, so streaming per-agent SSE
+  findings delivers the first findings well within
+  [ADR 0012](./0012-pair-writing-experience.md)'s 20 s AC target. However,
+  running all five sequentially takes 30.3 s and 0.550 Wh on fiction (~0.8%
+  of a 72 Wh battery per full five-agent pass), so the later agents miss
+  ADR 0012's 20 s target and staying inside ADR 0011's 10% battery duty
+  cycle requires at least about 5.1 minutes between full five-agent
+  sequential passes. Neither `muse-glimmer:30b-mlx` (22.1 to 31.5 s per
+  agent; 127.0 s and 1.714 Wh total) nor `qwen3.8:27b-mlx` (20.6 to 60.8 s
+  per agent; 202.0 s total) fits even one agent cleanly inside 20 s.
+  Backlog 35 must therefore sweep grouped passes against separate passes and
+  set per-agent latency budgets on `gemma4:31b-mlx` to bring full five-agent
+  completion inside 20 s without losing precision.
+* `Open questions` carried the highest coherent-fiction false-alarm risk
+  (6 false-alarm findings across the two coherent controls on
+  `muse-glimmer:30b-mlx`, hitting the 3-finding cap on both; 5 findings on
+  `qwen3.8:27b-mlx`; and 1 finding on `gemma4:31b-mlx`), because models
+  invent speculative questions even on resolved scenes. Backlog 35's prompt
+  sweep should include negative worked examples for `Open questions` and
+  tighter restraint wording so closed scenes stay quiet.
+* Ceiling and case-design notes for
+  [backlog 68](../backlog/0068-capability-regression-eval-suites.md) and
+  backlog 35: the first-pass planted issues are deliberately clear-cut (for
+  example, stacked filler adjectives in `wp-bakery-dawn`), pushing JSON
+  validity, anchoring, and technical nonfiction silence near ceiling and
+  leaving limited headroom to separate models on subtle prose craft. In
+  addition, the two unattributed-dialogue clarity cases (`cl-tea-parlor` and
+  `cl-night-dispatch`) place a five-line dialogue exchange in
+  `changedParagraph` rather than a single prose paragraph. Backlog 68 should
+  graduate these baseline checks into the regression suite and add subtler
+  capability cases, while backlog 35 should watch for saturation when
+  tuning prompts.
+
 ### Two models together
 
 | Chat model        | Reviewer                   | Both loaded | Peak GB | TTFT idle s | TTFT during review s | Tok/s idle | Tok/s during review | Reviews |
@@ -671,12 +909,12 @@ which needs checking by hand.
 
 ### Models Writer runs first
 
-| Machine memory | Conversation           | Background review      | Peak GB | Why                                                              |
-|----------------|------------------------|------------------------|---------|------------------------------------------------------------------|
-| 48 GB or more  | `gemma4:31b-mlx`       | `muse-glimmer:30b-mlx` | 36      | Fast replies; reviews with the coverage the maintainer preferred |
-| 32 GB          | `gemma4:31b-mlx`       | `gemma4:31b-mlx`       | 18      | One model; 7 of 9 planted issues and no false alarms in review   |
-| 24 GB          | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | 14      | Fast, no false alarms, fewer issues found                        |
-| 16 GB          | `qwen3.5:9b-q4_K_M`    | `qwen3.5:9b-q4_K_M`    | 9       | Fits; grounds fewer quotes and raises false alarms               |
+| Machine memory | Conversation and provisional pause review | Chapter-settled review | Peak GB | Why                                                                                                             |
+|----------------|-------------------------------------------|------------------------|---------|-----------------------------------------------------------------------------------------------------------------|
+| 48 GB or more  | `gemma4:31b-mlx`                          | `muse-glimmer:30b-mlx` | 36      | Fast replies and 4.9 to 8.6 s pause checks with low false alarms (provisional); 12/12 continuity on chapter end |
+| 32 GB          | `gemma4:31b-mlx`                          | `gemma4:31b-mlx`       | 18      | One model; fast pause checks and catches 11/12 continuity disconnects                                           |
+| 24 GB          | `gemma4:12b-it-q4_K_M`                    | `gemma4:12b-it-q4_K_M` | 14      | Fast, no false alarms, fewer issues found                                                                       |
+| 16 GB          | `qwen3.5:9b-q4_K_M`                       | `qwen3.5:9b-q4_K_M`    | 9       | Fits; grounds fewer quotes and raises false alarms                                                              |
 
 Muse Glimmer's MLX build includes its speculative drafter and reviews a
 chapter in about 17 seconds. Its GGUF build with the drafter
@@ -750,9 +988,9 @@ chapter-settled cadence rather than a short typing pause, using
 
 ### Requirements on the agent architecture
 
-The story-notes continuity evaluation sets six concrete requirements for the
-[agent architecture ADR](../backlog/0010-agent-architecture-adr.md) and the
-[agent conversations ADR](../backlog/0037-agent-conversations-adr.md):
+The story-notes continuity evaluation sets six concrete requirements for
+[ADR 0013](./0013-pair-writing-agent-architecture.md) and
+[ADR 0014](./0014-agent-conversations.md):
 
 * Multi-stage agent chaining: background agents cannot be limited to one
   stateless review request per document; the architecture must run
@@ -895,11 +1133,20 @@ Trade-offs and risks:
   continuity checking, and single-chapter incremental updates on
   `muse-glimmer:30b-mlx` and `gemma4:31b-mlx`, confirming that chaining
   closes the disconnect gap and recording the six architectural requirements
-  above for [backlog 10](../backlog/0010-agent-architecture-adr.md).
-* [Backlog 48](../backlog/0048-background-agent-evals.md) and
-  [backlog 63](../backlog/0063-remaining-background-agent-evals.md): measure each
-  background agent that ships, the five pause-triggered agents first, and
-  give each a first prompt.
+  above for [ADR 0013](./0013-pair-writing-agent-architecture.md).
+* Pause-triggered background agents evaluation (settled on 2026-12-02, item
+  48): measured `Weak prose`, `Clarity`, `Open questions`, `Point of view and
+  tense`, and `Repetition` across 40 frozen synthetic cases (including
+  reusable technical nonfiction controls) on `gemma4:31b-mlx`,
+  `muse-glimmer:30b-mlx`, and `qwen3.8:27b-mlx`; confirmed all five are
+  feasible with 0 false-alarm findings across 10 technical nonfiction cases
+  and provisionally selected `gemma4:31b-mlx` for short-pause checks ahead
+  of [backlog 35](../backlog/0035-service-background-review.md) and
+  [backlog 65](../backlog/0065-multi-trial-eval-reliability.md).
+* [Backlog 63](../backlog/0063-remaining-background-agent-evals.md): measure
+  the remaining ten Wave 1 background agents on local models, reusing the
+  synthetic technical nonfiction controls added by item 48, and give each a
+  first prompt.
 * Conversation prompt sweep (settled on 2026-11-26): swept five prompt
   variants across `gemma4:31b-mlx` and four challengers, chose
   `conversation-grounded` (`c0a3c0b9f874`), kept `gemma4:31b-mlx`, and
@@ -910,14 +1157,13 @@ Trade-offs and risks:
   words a turn from these measurements, and kept suggestions advice-only,
   avoiding Muse Glimmer's usage-policy clause on representing model output
   as human generated.
-* [Backlog 10](../backlog/0010-agent-architecture-adr.md): configure a model
-  per mode, since conversation and review use different models, and meet the
-  story-notes chaining, persisted per-chapter artifact, incremental update,
-  and cross-document deduplication requirements above.
-* [Backlog 10](../backlog/0010-agent-architecture-adr.md): reuse cached
-  context for long documents, size the context to the document, call Ollama
-  through `OLLAMA_HOST`, and run the agent's cases through the `evals/`
-  harness against the service's HTTP API.
+* [ADR 0013](./0013-pair-writing-agent-architecture.md) (settled): configures
+  a model per mode, since conversation and review use different models, meets
+  the story-notes chaining, persisted per-chapter artifact, incremental update,
+  and cross-document deduplication requirements above, reuses cached context
+  for long documents, sizes the context to the document, calls Ollama through
+  `OLLAMA_HOST`, and runs the agent's cases through the `evals/` harness
+  against the service's HTTP API.
 * [Backlog 43](../backlog/0043-cloud-model-evals.md): measure inexpensive
   and frontier cloud models on the same cases, for quality and price per
   task, ahead of the

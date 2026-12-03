@@ -1,5 +1,5 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
-import { expect, expectAccessible, test } from "./fixtures";
+import { expect, expectAccessible, test, trackCreated } from "./fixtures";
 
 type PaneName = "Navigator" | "Assistant";
 
@@ -21,7 +21,9 @@ function pane(page: Page, name: PaneName): Locator {
 }
 
 function toggle(page: Page, name: PaneName): Locator {
-  return page.getByRole("banner").getByRole("button", { name, exact: true });
+  return name === "Assistant"
+    ? page.getByRole("banner").getByRole("button", { name: /^Assistant/ })
+    : page.getByRole("banner").getByRole("button", { name, exact: true });
 }
 
 // Taps on touch screens and clicks elsewhere, as a writer would.
@@ -163,6 +165,7 @@ test("moves focus between the panes with F6 and back to the page as a pane close
     data: { documentId, parentId: null, beforeId: null, title },
   });
   expect(created.status()).toBe(201);
+  trackCreated(page, "document", documentId);
   await page.goto(`/documents/${documentId}`);
   const editor = page.getByRole("textbox", { name: title });
   await expect(editor).toBeVisible();

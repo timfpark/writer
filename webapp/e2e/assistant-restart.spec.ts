@@ -1,0 +1,453 @@
+import type { Locator, Page } from "@playwright/test";
+import { expect, expectAccessible, test, trackCreated } from "./fixtures";
+import { readTextFile, restartService } from "./outside.js";
+import { servicePort } from "./ports";
+
+function unique(label: string): string {
+  return `${label} ${crypto.randomUUID().slice(0, 8)}`;
+}
+
+function assistantPane(page: Page): Locator {
+  return page.getByRole("complementary", { name: "Assistant" });
+}
+
+function transcript(page: Page): Locator {
+  return assistantPane(page).getByRole("log", { name: "Conversation" });
+}
+
+function messageBox(page: Page): Locator {
+  return assistantPane(page).getByRole("textbox", {
+    name: "Message the assistant",
+  });
+}
+
+async function openAssistant(page: Page) {
+  const pane = assistantPane(page);
+  if (!(await pane.isVisible())) {
+    await page
+      .getByRole("banner")
+      .getByRole("button", { name: /^Assistant/ })
+      .click();
+  }
+  await expect(pane).toBeVisible();
+}
+
+test("persists threads, snapshots, revival, deletions, and exports across reload and service restart", async ({
+  page,
+}) => {
+  const originalTitleA = unique("Harbor Draft");
+  const renamedTitleA = unique("Harbor Revised");
+  const titleB = unique("Tide Context");
+  const titleC = unique("Deleted Scene");
+  const folderTitle = unique("Act One");
+
+  const originalProseA =
+    "The lantern swayed above the harbor stones before dawn.";
+  const editedProseA = "The iron lantern swayed above the quiet pier at dusk.";
+  const contextProseB = "The November tide ebbs an hour before sunrise.";
+  const deletedProseC = "Salt fog settled across the empty ferry slip.";
+
+  const folderId = crypto.randomUUID();
+  expect(
+    (
+      await page.request.post("/api/v1/folders", {
+        data: {
+          folderId,
+          parentId: null,
+          beforeId: null,
+          title: folderTitle,
+        },
+      })
+    ).status(),
+  ).toBe(201);
+  trackCreated(page, "folder", folderId);
+
+  const docA = crypto.randomUUID();
+  expect(
+    (
+      await page.request.post("/api/v1/documents", {
+        data: {
+          documentId: docA,
+          parentId: null,
+          beforeId: null,
+          title: originalTitleA,
+          markdown: `${originalProseA}\n`,
+        },
+      })
+    ).status(),
+  ).toBe(201);
+  trackCreated(page, "document", docA);
+
+  const docB = crypto.randomUUID();
+  expect(
+    (
+      await page.request.post("/api/v1/documents", {
+        data: {
+          documentId: docB,
+          parentId: null,
+          beforeId: null,
+          title: titleB,
+          markdown: `${contextProseB}\n`,
+        },
+      })
+    ).status(),
+  ).toBe(201);
+  trackCreated(page, "document", docB);
+
+  const docC = crypto.randomUUID();
+  expect(
+    (
+      await page.request.post("/api/v1/documents", {
+        data: {
+          documentId: docC,
+          parentId: null,
+          beforeId: null,
+          title: titleC,
+          markdown: `${deletedProseC}\n`,
+        },
+      })
+    ).status(),
+  ).toBe(201);
+  trackCreated(page, "document", docC);
+
+  // 1. Open Doc A, attach Doc B via + Context, and send Turn 1.
+  await page.goto(`/documents/${docA}`);
+  await expect(
+    page.getByRole("textbox", { name: originalTitleA }),
+  ).toBeVisible();
+  await openAssistant(page);
+
+  await assistantPane(page).getByRole("button", { name: "Context" }).click();
+  const contextDialog = page.getByRole("dialog", {
+    name: "Add documents to context",
+  });
+  await expect(contextDialog).toBeVisible();
+  await contextDialog.getByRole("button", { name: new RegExp(titleB) }).click();
+  await expect(contextDialog).toBeHidden();
+
+  await messageBox(page).click();
+  await page.keyboard.type("How does the opening set the harbor mood?");
+  await page.keyboard.press("Enter");
+  await expect(transcript(page).getByText("What it read")).toHaveCount(1, {
+    timeout: 10_000,
+  });
+
+  // 2. Rename Doc A, move it into Act One, and edit its content via the API
+  //    (simulating real workspace changes), then reload to verify revival banner.
+  expect(
+    (
+      await page.request.put(`/api/v1/documents/${docA}/title`, {
+        data: { title: renamedTitleA },
+      })
+    ).status(),
+  ).toBe(200);
+  expect(
+    (
+      await page.request.put(`/api/v1/documents/${docA}/position`, {
+        data: { parentId: folderId, beforeId: null },
+      })
+    ).status(),
+  ).toBe(200);
+  const docMetaRaw: unknown = await (
+    await page.request.get(`/api/v1/documents/${docA}`)
+  ).json();
+  const baseRevision =
+    typeof docMetaRaw === "object" &&
+    docMetaRaw !== null &&
+    "revision" in docMetaRaw &&
+    typeof docMetaRaw.revision === "string"
+      ? docMetaRaw.revision
+      : "";
+  expect(baseRevision).not.toBe("");
+  expect(
+    (
+      await page.request.put(`/api/v1/documents/${docA}/content`, {
+        data: { markdown: `${editedProseA}\n`, baseRevision },
+      })
+    ).status(),
+  ).toBe(200);
+
+  await page.reload();
+  await expect(
+    page.getByRole("textbox", { name: renamedTitleA }),
+  ).toBeVisible();
+  await openAssistant(page);
+  await expect(
+    assistantPane(page).getByText("Document edited since this chat"),
+  ).toBeVisible({ timeout: 10_000 });
+  await expectAccessible(page);
+
+  // View text then opens the original pre-edit snapshot verbatim.
+  await assistantPane(page)
+    .getByRole("button", { name: "View text then" })
+    .click();
+  await expect(page.locator("[data-readonly-source]")).toHaveText(
+    originalProseA,
+  );
+  await page.keyboard.press("Escape");
+
+  // 3. Send Turn 2 against the edited draft -> adds Continuing divider.
+  await messageBox(page).click();
+  await page.keyboard.type("Does the revised iron lantern image work better?");
+  await page.keyboard.press("Enter");
+  await expect(
+    transcript(page).getByText("Continuing against the current draft"),
+  ).toBeVisible({ timeout: 10_000 });
+  await expect(transcript(page).getByText("What it read")).toHaveCount(2, {
+    timeout: 10_000,
+  });
+
+  // 4. Start a second thread on Doc A, then permanently delete it inline.
+  await assistantPane(page)
+    .getByRole("button", { name: "New", exact: true })
+    .click();
+  await messageBox(page).click();
+  await page.keyboard.type("Disposable scratch chat");
+  await page.keyboard.press("Enter");
+  await expect(transcript(page).getByText("What it read")).toHaveCount(1, {
+    timeout: 10_000,
+  });
+  await assistantPane(page)
+    .getByRole("button", { name: "Delete chat" })
+    .click();
+  await assistantPane(page)
+    .getByRole("button", { name: "Confirm delete" })
+    .click();
+  await expect(
+    assistantPane(page).getByRole("heading", { name: "New chat", level: 2 }),
+  ).toBeVisible();
+
+  // 5. Chat on Doc C, then delete Doc C and Doc B (attached context doc).
+  await page.goto(`/documents/${docC}`);
+  await expect(page.getByRole("textbox", { name: titleC })).toBeVisible();
+  await openAssistant(page);
+  await messageBox(page).click();
+  await page.keyboard.type("Remember this ferry slip scene");
+  await page.keyboard.press("Enter");
+  await expect(transcript(page).getByText("What it read")).toHaveCount(1, {
+    timeout: 10_000,
+  });
+
+  expect(
+    (await page.request.delete(`/api/v1/documents/${docC}`)).status(),
+  ).toBe(204);
+  expect(
+    (await page.request.delete(`/api/v1/documents/${docB}`)).status(),
+  ).toBe(204);
+
+  // 6. Restart the real writer-server process on the same data directory!
+  const restarted = await restartService(servicePort);
+  expect(restarted.pid).not.toBe(restarted.previousPid);
+
+  // 7. Reopen Doc A after the service restart.
+  await page.goto(`/documents/${docA}`);
+  const editorA = page.getByRole("textbox", { name: renamedTitleA });
+  await expect(editorA).toBeVisible();
+  // Document text was untouched by thread deletion and restart.
+  await expect(editorA).toContainText(editedProseA);
+
+  await openAssistant(page);
+  await expect(
+    transcript(page).getByText("How does the opening set the harbor mood?"),
+  ).toBeVisible({ timeout: 10_000 });
+  await expect(
+    transcript(page).getByText("Continuing against the current draft"),
+  ).toBeVisible();
+  await expect(
+    transcript(page).getByText(
+      "Does the revised iron lantern image work better?",
+    ),
+  ).toBeVisible();
+  await expect(transcript(page).getByText("What it read")).toHaveCount(2);
+  await expectAccessible(page);
+
+  // Turn 1's What it read opens both Doc A's original pre-edit snapshot AND
+  // deleted Doc B's snapshot verbatim.
+  const disclosures = transcript(page).getByText("What it read");
+  await disclosures.nth(0).click();
+  await transcript(page)
+    .getByRole("button", { name: new RegExp(originalTitleA) })
+    .click();
+  await expect(page.locator("[data-readonly-source]")).toHaveText(
+    originalProseA,
+  );
+  await page.keyboard.press("Escape");
+
+  await transcript(page)
+    .getByRole("button", { name: new RegExp(titleB) })
+    .click();
+  await expect(page.locator("[data-readonly-source]")).toHaveText(
+    contextProseB,
+  );
+  await page.keyboard.press("Escape");
+
+  // Turn 2's What it read opens Doc A's edited snapshot verbatim.
+  await disclosures.nth(1).click();
+  await transcript(page)
+    .getByRole("button", { name: new RegExp(renamedTitleA) })
+    .click();
+  await expect(page.locator("[data-readonly-source]")).toHaveText(editedProseA);
+  await page.keyboard.press("Escape");
+
+  // 8. Export the surviving thread as Markdown and JSON.
+  const mdDownloadPromise = page.waitForEvent("download");
+  await assistantPane(page)
+    .getByRole("button", { name: "Export chat" })
+    .click();
+  await page.getByRole("menuitem", { name: "Markdown (.md)" }).click();
+  const mdDownload = await mdDownloadPromise;
+  expect(mdDownload.suggestedFilename()).toMatch(/\.md$/);
+  const mdPath = await mdDownload.path();
+  expect(mdPath).toBeTruthy();
+  const mdText = readTextFile(mdPath);
+  expect(mdText).toContain("How does the opening set the harbor mood?");
+  expect(mdText).toContain("Continuing against the current draft");
+
+  const jsonDownloadPromise = page.waitForEvent("download");
+  await assistantPane(page)
+    .getByRole("button", { name: "Export chat" })
+    .click();
+  await page
+    .getByRole("menuitem", { name: "JSON with snapshots (.json)" })
+    .click();
+  const jsonDownload = await jsonDownloadPromise;
+  expect(jsonDownload.suggestedFilename()).toMatch(/\.json$/);
+  const jsonPath = await jsonDownload.path();
+  expect(jsonPath).toBeTruthy();
+  const parsedExport: unknown = JSON.parse(readTextFile(jsonPath));
+  expect(typeof parsedExport === "object" && parsedExport !== null).toBe(true);
+  const exportRecord =
+    typeof parsedExport === "object" && parsedExport !== null
+      ? Object.fromEntries(Object.entries(parsedExport))
+      : {};
+  expect(
+    Array.isArray(exportRecord["turns"]) ? exportRecord["turns"].length : 0,
+  ).toBe(2);
+  expect(
+    Array.isArray(exportRecord["snapshots"])
+      ? exportRecord["snapshots"].length
+      : 0,
+  ).toBeGreaterThanOrEqual(3);
+
+  // 9. Open Chats list: deleted scratch thread is gone for good, while deleted
+  //    Doc C's thread stays under All chats marked Deleted document and opens
+  //    View text then verbatim after the restart.
+  await assistantPane(page)
+    .getByRole("button", { name: /^Chats/ })
+    .click();
+  await expect(
+    assistantPane(page).getByText("Disposable scratch chat"),
+  ).toHaveCount(0);
+  await expect(
+    assistantPane(page).getByText(`${titleC} · Deleted document`),
+  ).toBeVisible();
+  await expectAccessible(page);
+
+  await assistantPane(page)
+    .getByRole("button", {
+      name: new RegExp(`Remember this ferry slip scene.*${titleC}`),
+    })
+    .click();
+  await expect(
+    assistantPane(page).getByText(
+      `This chat belongs to “${titleC}” (deleted document).`,
+    ),
+  ).toBeVisible();
+  await assistantPane(page)
+    .getByRole("button", { name: "View text then" })
+    .click();
+  await expect(page.locator("[data-readonly-source]")).toHaveText(
+    deletedProseC,
+  );
+  await expectAccessible(page);
+  await page.keyboard.press("Escape");
+});
+
+test("paginates This document and All chats with real service cursors", async ({
+  page,
+}) => {
+  const title = unique("Paginated Draft");
+  const docId = crypto.randomUUID();
+  expect(
+    (
+      await page.request.post("/api/v1/documents", {
+        data: {
+          documentId: docId,
+          parentId: null,
+          beforeId: null,
+          title,
+          markdown: "Three threads will paginate across two pages.\n",
+        },
+      })
+    ).status(),
+  ).toBe(201);
+  trackCreated(page, "document", docId);
+
+  const threadTitles = [
+    unique("First paged chat"),
+    unique("Second paged chat"),
+    unique("Third paged chat"),
+  ];
+  for (const threadTitle of threadTitles) {
+    const threadId = crypto.randomUUID();
+    expect(
+      (
+        await page.request.post("/api/v1/threads", {
+          data: {
+            threadId,
+            documentId: docId,
+            documentTitle: title,
+            title: threadTitle,
+          },
+        })
+      ).status(),
+    ).toBe(201);
+    trackCreated(page, "thread", threadId);
+  }
+
+  // Forward GET /api/v1/threads to the real service with limit=2 so the
+  // service issues real opaque keyset cursors across two pages.
+  await page.route("**/api/v1/threads*", async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    const url = new URL(route.request().url());
+    if (url.pathname !== "/api/v1/threads") {
+      await route.continue();
+      return;
+    }
+    url.searchParams.set("limit", "2");
+    await route.continue({ url: url.toString() });
+  });
+
+  await page.goto(`/documents/${docId}`);
+  await expect(page.getByRole("textbox", { name: title })).toBeVisible();
+  await openAssistant(page);
+  await assistantPane(page)
+    .getByRole("button", { name: /^Chats/ })
+    .click();
+
+  const loadMoreDoc = assistantPane(page).getByRole("button", {
+    name: "Load more chats for this document",
+  });
+  await expect(loadMoreDoc).toBeVisible();
+  await loadMoreDoc.click();
+  await expect(loadMoreDoc).toBeHidden();
+
+  const loadMoreAll = assistantPane(page).getByRole("button", {
+    name: "Load more chats",
+  });
+  await expect(loadMoreAll).toBeVisible();
+  await loadMoreAll.click();
+  await expect(loadMoreAll).toBeHidden();
+
+  for (const threadTitle of threadTitles) {
+    await expect(
+      assistantPane(page)
+        .getByRole("button", { name: new RegExp(threadTitle) })
+        .first(),
+    ).toBeVisible();
+  }
+  await expectAccessible(page);
+});

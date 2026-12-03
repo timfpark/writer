@@ -17,13 +17,15 @@ version of my work is ever out of reach.
 
 ## Context
 
-[ADR 0013](../adrs/0013-change-control.md) fixes the commit model, automatic
+[ADR 0015](../adrs/0015-change-control.md) fixes the commit model, automatic
 snapshot timing, restore semantics, backend storage, and history migration.
 [ADR 0005](../adrs/0005-workspace-model.md#attaching-version-history-later)
 fixes the API's additive shape and the restore behavior open clients rely
 on. [ADR 0004](../adrs/0004-api-conventions.md) sets the conventions the new
-endpoints follow, with ADR 0013's opaque cursor pagination scheme. If
-building reveals a flaw in these decisions, amend them in the same pull
+endpoints follow, reusing
+[ADR 0014](../adrs/0014-agent-conversations.md#pagination-scheme-amending-adr-0004)'s
+opaque cursor pagination scheme with ADR 0015's filter-bound commit cursors.
+If building reveals a flaw in these decisions, amend them in the same pull
 request.
 
 ## Scope

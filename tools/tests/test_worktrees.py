@@ -46,7 +46,7 @@ class WorktreeScriptsTest(unittest.TestCase):
         env = dict(os.environ, **GIT_ENV)
         return subprocess.run(
             ["git", *args],
-            cwd=cwd,
+            cwd=self.base if cwd is None else cwd,
             env=env,
             capture_output=True,
             text=True,

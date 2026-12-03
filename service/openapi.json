@@ -1168,98 +1168,6 @@
         }
       }
     },
-    "/api/v1/pair-writer/replies": {
-      "post": {
-        "tags": [
-          "pair-writer"
-        ],
-        "summary": "Stream a pair-writer reply for one conversation turn.",
-        "description": "Streams `text/event-stream` with `delta` (`ChatReplyDelta`) events, ending\nin either a `done` (`ChatReplyDone`) event or an `error` (`Problem`) event.",
-        "operationId": "createPairWriterReply",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreatePairWriterReplyRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Server-sent event stream (`text/event-stream`). Events: `delta` (`ChatReplyDelta`), ending with `done` (`ChatReplyDone`) or `error` (`Problem`).",
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The request body is not valid JSON.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "The request body exceeds the size limit.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "415": {
-            "description": "The request body is not sent as application/json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "The service failed unexpectedly.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The pair writer is not configured or not ready.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/pair-writer/reviews": {
       "post": {
         "tags": [
@@ -1371,6 +1279,824 @@
         }
       }
     },
+    "/api/v1/snapshots/{snapshotId}": {
+      "get": {
+        "tags": [
+          "snapshots"
+        ],
+        "summary": "Read an immutable text snapshot verbatim by its 64-character SHA-256 digest.",
+        "operationId": "getSnapshot",
+        "parameters": [
+          {
+            "name": "snapshotId",
+            "in": "path",
+            "description": "64-character lowercase SHA-256 snapshot digest.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The immutable text snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TextSnapshot"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No snapshot has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/threads": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "List conversation threads ordered by most recent activity with opaque keyset\ncursor pagination.",
+        "operationId": "listThreads",
+        "parameters": [
+          {
+            "name": "documentId",
+            "in": "query",
+            "description": "Optional document UUID filter for `This document`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Opaque cursor from a previous `nextCursor`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size from 1 to 100 (default 50).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of conversation threads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter is invalid or the cursor does not match.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Create a conversation thread idempotently by `threadId` or `findingId`.",
+        "operationId": "createThread",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateThreadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "A thread with this `threadId` or `findingId` already exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thread"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created the conversation thread.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The path of the new thread."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thread"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/threads/{threadId}": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Read one conversation thread's metadata and pinned finding.",
+        "operationId": "getThread",
+        "parameters": [
+          {
+            "name": "threadId",
+            "in": "path",
+            "description": "The thread's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The conversation thread.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thread"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No thread has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Permanently delete a conversation thread, cancelling any in-flight stream\nand removing its turns, audit records, and unreferenced snapshots.",
+        "operationId": "deleteThread",
+        "parameters": [
+          {
+            "name": "threadId",
+            "in": "path",
+            "description": "The thread's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Permanently deleted the thread and any unreferenced snapshots."
+          },
+          "404": {
+            "description": "No thread has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/threads/{threadId}/audit": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Return full audit records (including timings, tokens, and full prompt\ndigests) for every turn in a conversation thread.",
+        "operationId": "getThreadAudit",
+        "parameters": [
+          {
+            "name": "threadId",
+            "in": "path",
+            "description": "The thread's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit records for every turn in the thread.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadAudit"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No thread has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/threads/{threadId}/export": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Export a conversation thread on demand as Markdown or structured JSON\n(optionally embedding referenced text snapshots).",
+        "operationId": "getThreadExport",
+        "parameters": [
+          {
+            "name": "threadId",
+            "in": "path",
+            "description": "The thread's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Export format: `markdown` (default) or `json`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ThreadExportFormat"
+            }
+          },
+          {
+            "name": "includeSnapshots",
+            "in": "query",
+            "description": "When `true` with `format=json`, include referenced snapshot texts.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The exported conversation envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadExport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter is invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No thread has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/threads/{threadId}/read": {
+      "put": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Mark a conversation thread read (`unread = false`) or unread.",
+        "operationId": "replaceThreadRead",
+        "parameters": [
+          {
+            "name": "threadId",
+            "in": "path",
+            "description": "The thread's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceThreadReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated thread metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thread"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No thread has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/threads/{threadId}/stream": {
+      "delete": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Stop an actively streaming turn in a thread, persisting any partial reply\nwith `status: \"stopped\"` and releasing the GPU permit.",
+        "operationId": "deleteThreadStream",
+        "parameters": [
+          {
+            "name": "threadId",
+            "in": "path",
+            "description": "The thread's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Stopped any active turn in this thread (idempotent)."
+          },
+          "404": {
+            "description": "No thread has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/threads/{threadId}/turns": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "List turns in a conversation thread in `sequence ASC` order with opaque\nkeyset cursor pagination.",
+        "operationId": "listThreadTurns",
+        "parameters": [
+          {
+            "name": "threadId",
+            "in": "path",
+            "description": "The thread's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Opaque cursor from a previous `nextCursor`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size from 1 to 100 (default 50).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of turns.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter is invalid or the cursor does not match.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No thread has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Start and stream a persisted conversation turn in a thread.",
+        "description": "Streams `text/event-stream` with `started` (`TurnStartedEvent`), zero or\nmore `delta` (`ChatReplyDelta`), and a terminal `done` (`TurnDoneEvent`) or\n`error` (`Problem`) event. Closing the SSE connection does not stop\ngeneration; only `DELETE /api/v1/threads/{threadId}/stream` or deleting the\nthread ends it early.",
+        "operationId": "createThreadTurn",
+        "parameters": [
+          {
+            "name": "threadId",
+            "in": "path",
+            "description": "The thread's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateThreadTurnRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Server-sent event stream (`text/event-stream`). Events: `started` (`TurnStartedEvent`), `delta` (`ChatReplyDelta`), ending with `done` (`TurnDoneEvent`) or `error` (`Problem`).",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No thread has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another conversation turn is already streaming or the turnId already exists.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The model provider failed before the stream started.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The pair writer is not configured or its model is not installed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The model provider timed out before the stream started.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/workspace": {
       "get": {
         "tags": [
@@ -1405,6 +2131,73 @@
   },
   "components": {
     "schemas": {
+      "AuditOutcome": {
+        "type": "string",
+        "description": "Terminal outcome recorded in an audit entry.",
+        "enum": [
+          "completed",
+          "stopped",
+          "preempted",
+          "paused",
+          "failed"
+        ]
+      },
+      "AuditRecord": {
+        "type": "object",
+        "description": "Full execution audit record kept separate from `WhatItRead`.",
+        "required": [
+          "whatItRead",
+          "promptDigest",
+          "outcome",
+          "errorCode",
+          "startedAt",
+          "completedAt",
+          "metrics"
+        ],
+        "properties": {
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "errorCode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProblemCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metrics": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ChatReplyMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AuditOutcome"
+          },
+          "promptDigest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "startedAt": {
+            "type": "string"
+          },
+          "whatItRead": {
+            "$ref": "#/components/schemas/WhatItRead"
+          }
+        }
+      },
       "ChatContextDocument": {
         "type": "object",
         "description": "Another document added to the turn with `+ Context`.",
@@ -1425,84 +2218,6 @@
           }
         },
         "additionalProperties": false
-      },
-      "ChatDocumentInput": {
-        "type": "object",
-        "description": "The open document as it stands when the writer sends, unsaved edits\nincluded.",
-        "required": [
-          "documentId",
-          "title",
-          "content"
-        ],
-        "properties": {
-          "content": {
-            "type": "string",
-            "description": "Current Markdown or prose text of the open document (or its window\naround the selection or cursor when past the reading limit)."
-          },
-          "cursorOffset": {
-            "type": "integer",
-            "format": "int32",
-            "description": "Approximate character offset of the caret in `content` when no\nselection is active.",
-            "minimum": 0
-          },
-          "documentId": {
-            "type": "string"
-          },
-          "scope": {
-            "$ref": "#/components/schemas/ReadingScope",
-            "description": "Scope used if the caller already windowed a document past the limit."
-          },
-          "title": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
-      },
-      "ChatFindingInput": {
-        "type": "object",
-        "description": "A pinned finding handed off from the Findings tab to a Chat thread.",
-        "required": [
-          "agent",
-          "quote",
-          "note"
-        ],
-        "properties": {
-          "agent": {
-            "type": "string"
-          },
-          "note": {
-            "type": "string"
-          },
-          "quote": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
-      },
-      "ChatHistoryMessage": {
-        "type": "object",
-        "description": "One earlier message in the active thread.",
-        "required": [
-          "role",
-          "text"
-        ],
-        "properties": {
-          "role": {
-            "$ref": "#/components/schemas/ChatHistoryRole"
-          },
-          "text": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
-      },
-      "ChatHistoryRole": {
-        "type": "string",
-        "description": "Who spoke an earlier turn in a thread.",
-        "enum": [
-          "writer",
-          "assistant"
-        ]
       },
       "ChatReadSource": {
         "type": "object",
@@ -1560,57 +2275,6 @@
         "properties": {
           "text": {
             "type": "string"
-          }
-        }
-      },
-      "ChatReplyDone": {
-        "type": "object",
-        "description": "Payload of a `done` SSE event carrying the facts `What it read` shows and\nruntime timing and token counts for audit and measurement.",
-        "required": [
-          "model",
-          "promptVersion",
-          "sources",
-          "totalWords",
-          "droppedHistoryTurns",
-          "metrics"
-        ],
-        "properties": {
-          "droppedHistoryTurns": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          },
-          "metrics": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ChatReplyMetrics",
-                "description": "Timing and token counts reported by the model runtime, or `null` when\nnone are reported."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "model": {
-            "type": "string"
-          },
-          "promptVersion": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Prompt name and digest when a prompt is used, or `null` otherwise."
-          },
-          "sources": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ChatReadSource"
-            }
-          },
-          "totalWords": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
           }
         }
       },
@@ -1713,7 +2377,9 @@
           "selection",
           "finding",
           "contextDocument",
-          "history"
+          "livingArtifact",
+          "history",
+          "diff"
         ]
       },
       "CreateDocumentRequest": {
@@ -1794,47 +2460,6 @@
         },
         "additionalProperties": false
       },
-      "CreatePairWriterReplyRequest": {
-        "type": "object",
-        "description": "A stateless conversation turn sent to the pair writer.",
-        "required": [
-          "message",
-          "document"
-        ],
-        "properties": {
-          "contextDocuments": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ChatContextDocument"
-            },
-            "description": "Additional documents added with `+ Context`."
-          },
-          "document": {
-            "$ref": "#/components/schemas/ChatDocumentInput",
-            "description": "The open document as it stands."
-          },
-          "finding": {
-            "$ref": "#/components/schemas/ChatFindingInput",
-            "description": "Optional pinned finding when the thread was opened from the Findings tab."
-          },
-          "history": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ChatHistoryMessage"
-            },
-            "description": "Earlier messages in the current thread, oldest first."
-          },
-          "message": {
-            "type": "string",
-            "description": "The writer's question or prompt for this turn."
-          },
-          "selection": {
-            "$ref": "#/components/schemas/ChatSelectionInput",
-            "description": "Optional active selection in the open document."
-          }
-        },
-        "additionalProperties": false
-      },
       "CreatePairWriterReviewRequest": {
         "type": "object",
         "description": "Request to review changed paragraphs or scenes of one document.",
@@ -1862,6 +2487,81 @@
           },
           "title": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateThreadRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/threads`.",
+        "required": [
+          "threadId",
+          "documentId",
+          "documentTitle"
+        ],
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "description": "Stable UUID of the open document when this thread started."
+          },
+          "documentTitle": {
+            "type": "string",
+            "description": "Latest known title of `documentId`."
+          },
+          "findingId": {
+            "type": "string",
+            "description": "Optional finding UUID for idempotent `Answer in Chat` / `Discuss in Chat` handoffs."
+          },
+          "pinnedFinding": {
+            "$ref": "#/components/schemas/PinnedFindingInput",
+            "description": "Optional self-contained finding copy pinned to this thread."
+          },
+          "threadId": {
+            "type": "string",
+            "description": "Client-generated lowercase hyphenated UUID."
+          },
+          "title": {
+            "type": "string",
+            "description": "Optional 1 to 200 character thread title; derived automatically if omitted."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateThreadTurnRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/threads/{threadId}/turns`.",
+        "required": [
+          "turnId",
+          "message",
+          "document"
+        ],
+        "properties": {
+          "contextDocuments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatContextDocument"
+            },
+            "description": "Optional additional documents attached via `+ Context`."
+          },
+          "document": {
+            "$ref": "#/components/schemas/TurnDocumentInput",
+            "description": "Open document as it stands right now, unsaved edits included."
+          },
+          "initiator": {
+            "$ref": "#/components/schemas/TurnInitiator",
+            "description": "Who started the turn (`writer` by default, or `findingHandoff`)."
+          },
+          "message": {
+            "type": "string",
+            "description": "The writer's prompt text (up to 64 KiB UTF-8)."
+          },
+          "selection": {
+            "$ref": "#/components/schemas/ChatSelectionInput",
+            "description": "Optional active editor selection."
+          },
+          "turnId": {
+            "type": "string",
+            "description": "Client-generated lowercase hyphenated UUID for this turn."
           }
         },
         "additionalProperties": false
@@ -2134,6 +2834,126 @@
           }
         }
       },
+      "PinnedFinding": {
+        "type": "object",
+        "description": "Self-contained finding copy pinned to a chat thread on handoff.",
+        "required": [
+          "findingId",
+          "agent",
+          "quote",
+          "note",
+          "passages"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "findingId": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "passages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PinnedPassage"
+            }
+          },
+          "quote": {
+            "type": "string"
+          }
+        }
+      },
+      "PinnedFindingInput": {
+        "type": "object",
+        "description": "Request input for pinning a finding when creating a chat thread.",
+        "required": [
+          "findingId",
+          "agent",
+          "quote",
+          "note"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "findingId": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "passages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PinnedPassageInput"
+            }
+          },
+          "quote": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PinnedPassage": {
+        "type": "object",
+        "description": "One passage reference carried on a pinned finding.",
+        "required": [
+          "documentId",
+          "contentHash",
+          "blockKind",
+          "quote",
+          "snapshotId"
+        ],
+        "properties": {
+          "blockKind": {
+            "type": "string"
+          },
+          "contentHash": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "snapshotId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PinnedPassageInput": {
+        "type": "object",
+        "description": "Request input for a passage carried on a pinned finding.",
+        "required": [
+          "documentId",
+          "contentHash",
+          "quote"
+        ],
+        "properties": {
+          "blockKind": {
+            "type": "string"
+          },
+          "contentHash": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "snapshotId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "Problem": {
         "type": "object",
         "description": "An RFC 9457 problem details object describing why a request failed.",
@@ -2210,6 +3030,81 @@
           }
         }
       },
+      "ReadSource": {
+        "type": "object",
+        "description": "One source recorded in a persisted turn's `WhatItRead` disclosure.",
+        "required": [
+          "kind",
+          "documentId",
+          "title",
+          "scope",
+          "snapshotId",
+          "artifactKind",
+          "wordCount",
+          "label"
+        ],
+        "properties": {
+          "artifactKind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ReadSourceKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReadingScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "snapshotId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Content-addressed SHA-256 snapshot digest for document sources, or `null`."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wordCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ReadSourceKind": {
+        "type": "string",
+        "description": "The kind of source recorded in a persisted turn's `WhatItRead`.",
+        "enum": [
+          "document",
+          "selection",
+          "finding",
+          "contextDocument",
+          "livingArtifact",
+          "history",
+          "diff"
+        ]
+      },
       "ReadingScope": {
         "type": "string",
         "description": "How much of the open document a turn reads.",
@@ -2273,6 +3168,20 @@
               "null"
             ],
             "description": "The folder to place the item in, or `null` for the top level."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReplaceThreadReadRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/threads/{threadId}/read`.",
+        "required": [
+          "read"
+        ],
+        "properties": {
+          "read": {
+            "type": "boolean",
+            "description": "Set `true` to mark the thread read (`unread = false`), or `false` to mark unread."
           }
         },
         "additionalProperties": false
@@ -2375,6 +3284,518 @@
         },
         "additionalProperties": false
       },
+      "TextSnapshot": {
+        "type": "object",
+        "description": "An immutable UTF-8 text snapshot read by one or more turns or findings.",
+        "required": [
+          "snapshotId",
+          "content",
+          "wordCount",
+          "byteLength",
+          "createdAt"
+        ],
+        "properties": {
+          "byteLength": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Exact UTF-8 byte length of `content`.",
+            "minimum": 0
+          },
+          "content": {
+            "type": "string",
+            "description": "Exact UTF-8 Markdown text as the agent read it."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "UTC RFC 3339 timestamp when this snapshot digest was first stored."
+          },
+          "snapshotId": {
+            "type": "string",
+            "description": "Full 64-character lowercase hexadecimal SHA-256 digest of `content`."
+          },
+          "wordCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Word count computed with Writer's shared word counter.",
+            "minimum": 0
+          }
+        }
+      },
+      "Thread": {
+        "type": "object",
+        "description": "A persisted conversation thread's metadata.",
+        "required": [
+          "id",
+          "documentId",
+          "documentTitle",
+          "documentDeleted",
+          "findingId",
+          "pinnedFinding",
+          "title",
+          "unread",
+          "streaming",
+          "lastTurnDocumentSnapshotId",
+          "lastTurnDraftSnapshotId",
+          "turnCount",
+          "createdAt",
+          "lastActivityAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "documentDeleted": {
+            "type": "boolean"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "documentTitle": {
+            "type": "string"
+          },
+          "findingId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "lastActivityAt": {
+            "type": "string"
+          },
+          "lastTurnDocumentSnapshotId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastTurnDraftSnapshotId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pinnedFinding": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PinnedFinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "streaming": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "turnCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "unread": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ThreadAudit": {
+        "type": "object",
+        "description": "Full execution audit entries for every turn in a thread.",
+        "required": [
+          "threadId",
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TurnAudit"
+            }
+          },
+          "threadId": {
+            "type": "string"
+          }
+        }
+      },
+      "ThreadExport": {
+        "type": "object",
+        "description": "JSON envelope carrying an on-demand thread export (ADR 0014).",
+        "required": [
+          "format",
+          "suggestedFilename",
+          "mediaType",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "format": {
+            "$ref": "#/components/schemas/ThreadExportFormat"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "suggestedFilename": {
+            "type": "string"
+          }
+        }
+      },
+      "ThreadExportFormat": {
+        "type": "string",
+        "description": "Export format for `GET /api/v1/threads/{threadId}/export`.",
+        "enum": [
+          "markdown",
+          "json"
+        ]
+      },
+      "ThreadList": {
+        "type": "object",
+        "description": "Cursor-paginated list of conversation threads.",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Thread"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Opaque keyset cursor for the next page, or `null` on the final page."
+          }
+        }
+      },
+      "TriggerKind": {
+        "type": "string",
+        "description": "What triggered a turn or background run.",
+        "enum": [
+          "writerMessage",
+          "findingHandoff",
+          "typingPause",
+          "chapterSettled",
+          "artifactEdited",
+          "sessionIdle"
+        ]
+      },
+      "Turn": {
+        "type": "object",
+        "description": "One persisted turn inside a chat thread.",
+        "required": [
+          "id",
+          "threadId",
+          "sequence",
+          "initiator",
+          "userMessage",
+          "assistantReply",
+          "status",
+          "errorCode",
+          "draftSnapshotId",
+          "continuedAgainstCurrentDraft",
+          "selection",
+          "addedDocuments",
+          "whatItRead",
+          "createdAt",
+          "completedAt"
+        ],
+        "properties": {
+          "addedDocuments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TurnAddedDocument"
+            }
+          },
+          "assistantReply": {
+            "type": "string"
+          },
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "continuedAgainstCurrentDraft": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "draftSnapshotId": {
+            "type": "string"
+          },
+          "errorCode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProblemCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "initiator": {
+            "$ref": "#/components/schemas/TurnInitiator"
+          },
+          "selection": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TurnSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "status": {
+            "$ref": "#/components/schemas/TurnStatus"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "userMessage": {
+            "type": "string"
+          },
+          "whatItRead": {
+            "$ref": "#/components/schemas/WhatItRead"
+          }
+        }
+      },
+      "TurnAddedDocument": {
+        "type": "object",
+        "description": "Document attached to a turn via `+ Context`.",
+        "required": [
+          "documentId",
+          "title",
+          "snapshotId",
+          "wordCount"
+        ],
+        "properties": {
+          "documentId": {
+            "type": "string"
+          },
+          "snapshotId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "wordCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "TurnAudit": {
+        "type": "object",
+        "description": "One turn's full audit entry.",
+        "required": [
+          "turnId",
+          "sequence",
+          "audit"
+        ],
+        "properties": {
+          "audit": {
+            "$ref": "#/components/schemas/AuditRecord"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "turnId": {
+            "type": "string"
+          }
+        }
+      },
+      "TurnDocumentInput": {
+        "type": "object",
+        "description": "Open document state submitted with a persisted turn (unsaved edits included).",
+        "required": [
+          "title",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "cursorOffset": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ReadingScope"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TurnDoneEvent": {
+        "type": "object",
+        "description": "Payload of a `done` SSE event on `POST /api/v1/threads/{threadId}/turns`.",
+        "required": [
+          "turn",
+          "unread"
+        ],
+        "properties": {
+          "turn": {
+            "$ref": "#/components/schemas/Turn"
+          },
+          "unread": {
+            "type": "boolean"
+          }
+        }
+      },
+      "TurnInitiator": {
+        "type": "string",
+        "description": "Who started a conversation turn.",
+        "enum": [
+          "writer",
+          "findingHandoff"
+        ]
+      },
+      "TurnList": {
+        "type": "object",
+        "description": "Cursor-paginated list of turns in `sequence ASC` order.",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Turn"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Opaque keyset cursor for the next page, or `null` on the final page."
+          }
+        }
+      },
+      "TurnSelection": {
+        "type": "object",
+        "description": "Exact selected passage focused on for a turn.",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "TurnStartedEvent": {
+        "type": "object",
+        "description": "Payload of a `started` SSE event on `POST /api/v1/threads/{threadId}/turns`.",
+        "required": [
+          "turnId",
+          "sequence",
+          "continuedAgainstCurrentDraft",
+          "sources"
+        ],
+        "properties": {
+          "continuedAgainstCurrentDraft": {
+            "type": "boolean"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReadSource"
+            }
+          },
+          "turnId": {
+            "type": "string"
+          }
+        }
+      },
+      "TurnStatus": {
+        "type": "string",
+        "description": "Lifecycle state of a persisted turn.",
+        "enum": [
+          "streaming",
+          "completed",
+          "stopped",
+          "failed"
+        ]
+      },
+      "WhatItRead": {
+        "type": "object",
+        "description": "Facts displayed in the collapsed `What it read` disclosure (never timings\nor token counts).",
+        "required": [
+          "sources",
+          "reason",
+          "trigger",
+          "model",
+          "promptVersion",
+          "totalWords",
+          "droppedHistoryTurns"
+        ],
+        "properties": {
+          "droppedHistoryTurns": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "model": {
+            "type": "string"
+          },
+          "promptVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReadSource"
+            }
+          },
+          "totalWords": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/TriggerKind"
+          }
+        }
+      },
       "Workspace": {
         "type": "object",
         "description": "The whole workspace tree.",
@@ -2448,7 +3869,15 @@
     },
     {
       "name": "pair-writer",
-      "description": "Provisional pair-writer readiness and streamed replies"
+      "description": "Pair-writer readiness and provisional review endpoint"
+    },
+    {
+      "name": "threads",
+      "description": "Persisted pair-writer conversation threads, turns, audit records, and exports"
+    },
+    {
+      "name": "snapshots",
+      "description": "Immutable content-addressed text snapshots read by turns and findings"
     }
   ]
 }

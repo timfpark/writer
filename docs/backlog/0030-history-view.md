@@ -19,7 +19,7 @@ so that I can experiment freely without fear of losing a draft.
 
 [Backlog 29](./0029-service-history.md) exposes commits, historical reads,
 and restore through the contract.
-[ADR 0013](../adrs/0013-change-control.md) specifies explicit commits with
+[ADR 0015](../adrs/0015-change-control.md) specifies explicit commits with
 collapsed automatic snapshots on one linear chain, opaque cursor pagination,
 and pre-restore flushing and safety snapshots.
 [ADR 0005](../adrs/0005-workspace-model.md#attaching-version-history-later)

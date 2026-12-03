@@ -2,7 +2,7 @@
 title: "ADR 0005: Workspace model, autosave, and API"
 description: Defines folders and documents with client-generated identifiers and one manual sibling order, bounds the workspace so its tree is read whole, and specifies the workspace API, autosave with revision tokens and conflict recovery, the domain crate, and where version history attaches later
 author: Tim Park
-ms.date: 2026-11-29
+ms.date: 2026-12-03
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -53,16 +53,31 @@ string in the API so adding languages stays non-breaking, returned on
 `createDocument`, and changed with `PUT /api/v1/documents/{documentId}/language`
 without altering Markdown or `revision`.
 
-Amended on 2026-11-29 by [ADR 0013](./0013-change-control.md), which settles
+Amended on 2026-11-30 by [ADR 0014](./0014-agent-conversations.md), which
+defines how workspace moves and permanent deletion interact with stored
+pair-writer data: moving documents or folders across book roots via
+`WorkspaceStore::place` re-scopes living-artifact slices and migrates or
+partitions writer overrides, suppressions, and open-thread states via
+`AgentStore::on_items_moved`; deleting a document or folder marks its chat
+threads `documentDeleted = true` and preserves those threads and their
+referenced content-addressed text snapshots under `All chats` until the
+writer deletes them, while clearing document-owned active findings,
+dismissals, reviewed-passage hashes, per-chapter living-artifact slices,
+reader reactions, and file recaps (and book-scoped living artifacts when a
+top-level book folder is deleted). Workspace commits in
+[ADR 0015](./0015-change-control.md) version only the manuscript working
+state and exclude agent state, and reuse ADR 0014's opaque cursor pagination.
+
+Amended on 2026-12-03 by [ADR 0015](./0015-change-control.md), which settles
 the version history [follow-up decision](#follow-up-decisions). It adds
 `headCommitId`, `latestManualCommitId`, `hasUncommittedChanges`, and
 `lastSnapshotError` to `Workspace`, attaches additive `/api/v1/commits` and
-`/api/v1/progress` operations using opaque cursor pagination, records both
-explicit commits and permanent automatic snapshots on one linear chain, and
-specifies whole-workspace restore, single-document restore (content and
-language, preserving title and placement), deleted-item recovery, and
-automatic pre-restore safety snapshots alongside the open-client conflict
-recovery here.
+`/api/v1/progress` operations reusing ADR 0014's opaque cursor pagination,
+records both explicit commits and permanent automatic snapshots on one linear
+chain, and specifies whole-workspace restore, single-document restore
+(content and language, preserving title and placement), deleted-item
+recovery, and automatic pre-restore safety snapshots alongside the
+open-client conflict recovery here.
 
 ## Decision summary
 
@@ -933,7 +948,7 @@ Trade-offs and risks:
 * Webapp interface ([ADR 0007](./0007-webapp-interface.md)):
   the URL scheme for open documents, the server-state cache that applies
   optimistic changes, and the browser storage that holds unacknowledged text
-* Version history ([ADR 0013](./0013-change-control.md)): commits, automatic
+* Version history ([ADR 0015](./0015-change-control.md)): commits, automatic
   snapshots, history reads, restore, progress measures, and the opaque cursor
   pagination scheme its commit list uses
 * A trash, if its trigger occurs

@@ -12,13 +12,13 @@ Clients reach it only through the API and the committed
 [openapi.json](./openapi.json); the service never imports client code. People
 start with [README.md](./README.md).
 
-| Crate                                      | Responsibility                                                                                                                                      | May depend on                                                                                            |
-|--------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------|
-| [writer-server](./crates/writer-server/)   | Reads configuration, logs, opens storage, binds `127.0.0.1`, serves, and shuts down; no routes or rules                                             | `writer-api`, `writer-storage`, `writer-agent`, Tokio, axum                                              |
-| [writer-api](./crates/writer-api/)         | Routes, handlers, transport types, `Problem` errors, SSE streams, and the OpenAPI document                                                          | Lower internal crates, axum, `futures-core`, utoipa                                                      |
-| [writer-agent](./crates/writer-agent/)     | `ChatProvider`, 19,000-word reading assembly, [prompts/](./prompts/) loading, `OllamaProvider`, `ScriptedProvider`, and `UnconfiguredProvider`      | Tokio, `reqwest`, `serde`, `serde_json`, `sha2`, `tracing`; no axum, Tower, or utoipa                    |
-| [writer-storage](./crates/writer-storage/) | `WorkspaceStore`, `StoreError`, revisions, the conformance suite, and the filesystem backend                                                        | `writer-domain`, Tokio, serde, `sha2`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing` |
-| [writer-domain](./crates/writer-domain/)   | Workspace types, limits, and the `Tree` checks every backend applies; no I/O                                                                        | Nothing internal; no runtime or framework                                                                |
+| Crate                                      | Responsibility                                                                                                                                                              | May depend on                                                                                                 |
+|--------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------|
+| [writer-server](./crates/writer-server/)   | Reads configuration, logs, opens storage, builds `AgentCoordinator`, binds `127.0.0.1`, serves, and shuts down; no routes or rules                                          | `writer-api`, `writer-storage`, `writer-agent`, Tokio, axum                                                   |
+| [writer-api](./crates/writer-api/)         | Routes, handlers, transport types, `Problem` errors, SSE streams, and the OpenAPI document                                                                                  | Lower internal crates, axum, `futures-core`, utoipa                                                           |
+| [writer-agent](./crates/writer-agent/)     | `ModelProvider`, `AgentCoordinator`, 19,000-word reading assembly with 2,000-word reserve, 500-word revival diff, `PromptRegistry`, `OllamaProvider`, `ScriptedProvider`    | `writer-domain`, Tokio, `reqwest`, `serde`, `serde_json`, `sha2`, `tracing`; no axum, Tower, or utoipa        |
+| [writer-storage](./crates/writer-storage/) | `WorkspaceStore`, `AgentStore`, `StoreError`, revisions/snapshot digests, `conformance_tests!`, `agent_conformance_tests!`, and the filesystem backend (`.writer/agent/`)   | `writer-domain`, Tokio, serde, `sha2`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing`      |
+| [writer-domain](./crates/writer-domain/)   | Workspace and conversation domain types, opaque keyset cursors, limits, and the `Tree` checks every backend applies; no I/O                                                 | Nothing internal; no runtime or framework                                                                     |
 
 * Dependencies point downward: `writer-server` to `writer-api` to feature
   crates such as `writer-storage` or agent to `writer-domain`.
@@ -43,28 +43,38 @@ start with [README.md](./README.md).
   [writer-api/src/lib.rs](./crates/writer-api/src/lib.rs) through
   `OpenApiRouter` with `routes!`, so it is served and documented together.
   Handler paths are relative to `/api/v1`.
-* Handlers reach storage only through the `State<Store>` (an
-  `Arc<dyn WorkspaceStore>`) and the pair writer through `State<Agent>` (an
-  `Arc<dyn ChatProvider>`) supplied to `writer_api::router(store)` (defaulting
-  to `UnconfiguredProvider`) or `writer_api::router_with_agent(store, agent)`,
-  and map transport types to lower-crate types before calling them. Raise a
-  body limit per route with `routes!(...).layer(DefaultBodyLimit::max(...))`,
-  as the operations that carry document content do.
-* Provisional pair-writer routes live under `/api/v1/pair-writer`
-  (`getPairWriter` for readiness, `createPairWriterReply` on
-  `POST /api/v1/pair-writer/replies` for ADR 0004 SSE streams, and
-  `createPairWriterReview` on `POST /api/v1/pair-writer/reviews` for
-  scripted pause-triggered findings). By default
+* Handlers reach workspace storage through `State<Store>` (an
+  `Arc<dyn WorkspaceStore>`), agent persistence through
+  `State<AgentStoreHandle>` (an `Arc<dyn AgentStore>`), and the pair writer
+  through `State<Agent>` (an `Arc<AgentCoordinator>`) supplied to
+  `writer_api::router(store)` (defaulting to `AgentCoordinator::unconfigured()`)
+  or `writer_api::router_with_agent(store, agent_store, agent)`, and map
+  transport types to lower-crate types before calling them. Raise a body limit
+  per route with `routes!(...).layer(DefaultBodyLimit::max(...))`, as the
+  operations that carry document content do.
+* Persisted conversation and snapshot routes follow ADR 0014 under
+  `/api/v1/threads` (`listThreads`, `createThread`, `getThread`,
+  `listThreadTurns`, `createThreadTurn`, `deleteThreadStream`,
+  `replaceThreadRead`, `getThreadAudit`, `getThreadExport`, `deleteThread`)
+  and `/api/v1/snapshots/{snapshotId}` (`getSnapshot`). Pair-writer
+  readiness (`getPairWriter`) and the provisional review route
+  (`createPairWriterReview` on `POST /api/v1/pair-writer/reviews` until
+  backlog 36 removes it) live under `/api/v1/pair-writer`. By default
   (`WRITER_PAIR_WRITER=ollama` or unset), `writer-server` uses
   `OllamaProvider` against `OLLAMA_HOST` (default `http://127.0.0.1:11434`,
   or `http://host.docker.internal:11434` inside the development container) and
-  `WRITER_CONVERSATION_MODEL` (default `gemma4:31b-mlx`). Set
+  `WRITER_CONVERSATION_MODEL` (default `gemma4:31b-mlx`), with embedded
+  prompts optionally overridden by `WRITER_PROMPTS_DIR`. Set
   `WRITER_PAIR_WRITER=scripted` (with optional `WRITER_SCRIPTED_*` settings in
   [.env.example](./.env.example)) for deterministic replies in tests and
   demonstrations, or `WRITER_PAIR_WRITER=none` for `UnconfiguredProvider`.
-* Stop generating as soon as the SSE stream is dropped (client disconnect),
-  and never log request, document, or reply text. Verify with the synthetic
-  marker in [writer-api/tests/pair_writer.rs](./crates/writer-api/tests/pair_writer.rs).
+* For persisted turns (`POST /api/v1/threads/{threadId}/turns`), closing the
+  SSE stream does not stop generation; the turn finishes with `unread = true`,
+  and only `DELETE /api/v1/threads/{threadId}/stream` (`Stop`) or
+  `DELETE /api/v1/threads/{threadId}` cancels it early. Never log request,
+  document, title, snapshot, or reply text; verify with the synthetic markers
+  in [writer-api/tests/pair_writer.rs](./crates/writer-api/tests/pair_writer.rs)
+  and [writer-api/tests/threads.rs](./crates/writer-api/tests/threads.rs).
 * Give every `#[utoipa::path]` an explicit camelCase `operation_id` (such as
   `getHealth`) and exactly one `tag` equal to the first path segment after the
   version, declared in `ApiDoc`'s `tags(...)`.
@@ -183,11 +193,23 @@ Consult these when changing architecture, dependencies, or conventions:
   changes and stopped while a reply streams, findings kept by exact quoted
   text, audit metadata, setup and failure states, and first-token, memory,
   battery, and typing targets
-* [ADR 0013](../docs/adrs/0013-change-control.md): shared content-addressed
+* [ADR 0013](../docs/adrs/0013-pair-writing-agent-architecture.md): keeping
+  the pair writer inside `writer-agent` with direct `reqwest` providers,
+  `AgentCoordinator` GPU preemption, three-tier chaining and quietness gates,
+  dual-layer passage anchors, SSE findings and event streams, `pmset`/sysfs
+  power state, embedded prompts with `WRITER_PROMPTS_DIR`, and `ServiceRuntime`
+  evals
+* [ADR 0014](../docs/adrs/0014-agent-conversations.md): `AgentStore` trait
+  and conformance suite, content-addressed SHA-256 text snapshots, plain
+  atomic `.writer/agent/` storage and SQL migrations, opaque cursor
+  pagination, bounded revived-thread diffs, separate `WhatItRead` and
+  `AuditRecord` schemas, copy/commit boundaries, export, and zero-prose
+  privacy
+* [ADR 0015](../docs/adrs/0015-change-control.md): shared content-addressed
   hash tree for history across every backend, explicit commits and permanent
-  automatic snapshots, restore and roll-forward recovery, opaque cursor
-  pagination, stripped-Markdown progress stats, and the shared SHA-256 blob
-  boundary with agent conversations
+  automatic snapshots, restore and roll-forward recovery, filter-bound commit
+  cursor pagination, stripped-Markdown progress stats, and the shared SHA-256
+  blob boundary with agent conversations
 
 ## Commands
 
@@ -200,10 +222,12 @@ curl http://127.0.0.1:8888/api/v1/health                   # expect {"status":"o
 cargo test --workspace                                     # every test, including the contract check
 cargo test -p writer-domain                                # workspace rules only
 cargo test -p writer-storage                               # conformance suite and filesystem backend
-cargo test -p writer-storage conformance::                 # conformance suite only
+cargo test -p writer-storage conformance::                 # workspace conformance suite only
+cargo test -p writer-storage agent_conformance::           # AgentStore conformance suite only
 WRITER_DATA_DIR=/tmp/writer-data cargo run -p writer-server # serve with data in another folder
 cargo test -p writer-api --test conventions                # ADR 0004 conventions only
 cargo test -p writer-api --test workspace                  # workspace operations through the router
+cargo test -p writer-api --test threads                    # persisted threads, turns, and snapshots
 UPDATE_OPENAPI=1 cargo test -p writer-api --test openapi   # regenerate openapi.json
 cargo fmt --all                                            # format
 ```

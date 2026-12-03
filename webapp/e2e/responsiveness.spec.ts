@@ -1,5 +1,5 @@
 import { inCI, throttle } from "./environment.js";
-import { expect, test } from "./fixtures";
+import { expect, test, trackCreated } from "./fixtures";
 
 declare global {
   interface Window {
@@ -97,6 +97,7 @@ test("edits a 1 MiB document within the responsiveness targets", async ({
     data: { documentId, parentId: null, beforeId: null, title, markdown },
   });
   expect(created.status()).toBe(201);
+  trackCreated(page, "document", documentId);
 
   // Opening a small document first loads the editor's chunk, so the
   // measurement starts from the manuscript's content alone.
@@ -111,6 +112,7 @@ test("edits a 1 MiB document within the responsiveness targets", async ({
       markdown: "Calm water.\n",
     },
   });
+  trackCreated(page, "document", warmId);
   await page.goto(`/documents/${warmId}`);
   await expect(page.getByRole("textbox", { name: warmTitle })).toBeVisible();
 
@@ -140,13 +142,16 @@ test("edits a 1 MiB document within the responsiveness targets", async ({
     editableWithin,
   );
 
-  const middle = editor.locator("p").nth(400);
+  // Select top-level paragraphs rather than list items, which share a single
+  // parent block id and would abort an in-flight review of a sibling item.
+  const topParagraphs = editor.locator(":scope > p");
+  const middle = topParagraphs.nth(400);
   await middle.scrollIntoViewIfNeeded();
 
   // Trigger a pause review on an adjacent paragraph so underlines are shown on
   // the 1 MiB manuscript, then start a second review and hold it in flight
   // while measuring typing latency in `middle`, as ADR 0012 requires.
-  const triggerParagraph = editor.locator("p").nth(398);
+  const triggerParagraph = topParagraphs.nth(398);
   await triggerParagraph.click();
   await page.keyboard.press("End");
   await page.keyboard.type(" The harbor felt very dark.");
@@ -165,7 +170,7 @@ test("edits a 1 MiB document within the responsiveness targets", async ({
     await route.fulfill({ response }).catch(() => {});
   });
 
-  const secondParagraph = editor.locator("p").nth(399);
+  const secondParagraph = topParagraphs.nth(399);
   await secondParagraph.click();
   await page.keyboard.press("End");
   await page.keyboard.type(" She never told anyone why.");
@@ -226,6 +231,12 @@ test("edits a 1 MiB document within the responsiveness targets", async ({
   );
   await page.keyboard.press("Enter");
   await expect(assistant.getByRole("button", { name: "Stop" })).toBeVisible();
+  // Starting a long-titled chat thread must truncate inside the docked pane
+  // rather than widening the shell past the viewport and reflowing the editor.
+  const overflowsViewport = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth,
+  );
+  expect(overflowsViewport, "horizontal viewport overflow").toBe(false);
 
   await middle.click();
   await page.keyboard.press("End");

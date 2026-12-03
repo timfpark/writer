@@ -1,0 +1,29 @@
+{
+  "id": "oq-seed-vault",
+  "task": "open-questions",
+  "split": "holdout",
+  "length": "scene",
+  "documents": [
+    "oq-seed-vault"
+  ],
+  "changedParagraph": "At the rear of shelf four, behind three rows of barley tins, Priya pulled out a heavy glass jar dated 1968\u2014six years before the conservatory was founded\u2014sealed with matte black wax instead of the institute's stamped red lead. Its paper label bore only a set of coastal coordinates in faded iron gall ink. She set the jar quietly inside her canvas tool bag rather than logging it on the manifest.",
+  "expected": [
+    {
+      "id": "predated-black-wax-jar",
+      "kind": "open-questions",
+      "passages": [
+        "At the rear of shelf four, behind three rows of barley tins, Priya pulled out a heavy glass jar dated 1968",
+        "set the jar quietly inside her canvas tool bag rather than logging it on the manifest"
+      ],
+      "note": "Predated jar sealed with black wax concealed in Priya's bag."
+    },
+    {
+      "id": "erased-donor-name",
+      "kind": "open-questions",
+      "passages": [
+        "Why did you cross Dr. Okafor's name out of the founding endowment list with a razor line"
+      ],
+      "note": "Unanswered question about erasing Dr. Okafor's name."
+    }
+  ]
+}

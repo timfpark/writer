@@ -741,8 +741,10 @@ Trade-offs and risks:
 
 ## Follow-up decisions
 
-* How the pair writer names passages for suggestions, with the
-  [pair-writing agent decision](../backlog/0010-agent-architecture-adr.md);
+* How the pair writer names passages for suggestions is settled in
+  [ADR 0013](./0013-pair-writing-agent-architecture.md#passage-anchoring-and-edit-lifecycle)
+  (live UTF-16 per-block anchors with dual inward/outward ProseMirror mapping
+  and durable multi-document exact-quote anchors);
   how suggestions are shown and accepted is settled in
   [ADR 0012](./0012-pair-writing-experience.md#suggestions-stay-advice)
   (advice-only, never writing into the manuscript)

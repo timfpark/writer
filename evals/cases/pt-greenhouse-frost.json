@@ -1,0 +1,28 @@
+{
+  "id": "pt-greenhouse-frost",
+  "task": "pov-tense",
+  "split": "tune",
+  "length": "scene",
+  "documents": [
+    "pt-greenhouse-frost"
+  ],
+  "changedParagraph": "I knelt beside the kerosene heater valve, wiped the frosted pressure gauge with my wool cuff, and turned the brass wheel carefully until the blue wick flame steadied beneath the iron baffle.",
+  "expected": [
+    {
+      "id": "present-to-past-drift",
+      "kind": "pov-tense",
+      "passages": [
+        "I knelt beside the kerosene heater valve, wiped the frosted pressure gauge with my wool cuff"
+      ],
+      "note": "Unintentional slip from present tense to past tense."
+    },
+    {
+      "id": "ruth-head-hop-and-third-person",
+      "kind": "pov-tense",
+      "passages": [
+        "Ruth silently calculates how much she can sell her south meadow for in the spring, quietly pleased that Eli has no idea"
+      ],
+      "note": "First-person narrator abruptly head-hops into Ruth's private mind and refers to himself in third person."
+    }
+  ]
+}

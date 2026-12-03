@@ -2,9 +2,10 @@
 // with WRITER_PORT set. Each run gets a new, empty data folder, removed when
 // the service stops, so runs never share or keep a workspace. The folder is
 // named after the port, so e2e/outside.js can edit a document's file the way
-// another program would.
-import { spawn } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+// another program would or send SIGHUP to restart writer-server in place on
+// the same data folder.
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -12,6 +13,7 @@ import { fileURLToPath } from "node:url";
 
 const serviceDir = fileURLToPath(new URL("../../service/", import.meta.url));
 const dataDir = join(tmpdir(), `writer-e2e-${process.env.WRITER_PORT}`);
+const stateFile = join(dataDir, ".e2e-service.json");
 rmSync(dataDir, { recursive: true, force: true });
 mkdirSync(dataDir, { recursive: true });
 
@@ -19,42 +21,102 @@ function removeDataDir() {
   rmSync(dataDir, { recursive: true, force: true });
 }
 
-const service = spawn(
+// Build once upfront so in-place restarts spawn the binary directly in ~20 ms.
+const build = spawnSync(
   "cargo",
-  ["run", "--locked", "--quiet", "-p", "writer-server"],
-  {
-    cwd: serviceDir,
-    stdio: "inherit",
-    env: {
-      ...process.env,
-      WRITER_DATA_DIR: dataDir,
-      WRITER_PAIR_WRITER: process.env.WRITER_PAIR_WRITER ?? "scripted",
-      WRITER_SCRIPTED_FIRST_TOKEN_MS:
-        process.env.WRITER_SCRIPTED_FIRST_TOKEN_MS ?? "120",
-      WRITER_SCRIPTED_MS_PER_1000_WORDS:
-        process.env.WRITER_SCRIPTED_MS_PER_1000_WORDS ?? "0",
-      WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS:
-        process.env.WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS ?? "40",
-      WRITER_SCRIPTED_TOKENS_PER_SEC:
-        process.env.WRITER_SCRIPTED_TOKENS_PER_SEC ?? "60",
-      WRITER_SCRIPTED_REVIEW_MS: process.env.WRITER_SCRIPTED_REVIEW_MS ?? "120",
-    },
-  },
+  ["build", "--locked", "--quiet", "-p", "writer-server"],
+  { cwd: serviceDir, stdio: "inherit" },
 );
-
-for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.on(signal, () => service.kill(signal));
-}
-
-service.on("error", (error) => {
+if (build.error || build.status !== 0) {
   console.error(
-    `e2e-service: could not run cargo in ${serviceDir} (${error.message}); install rustup so cargo is on PATH`,
+    `e2e-service: could not build writer-server in ${serviceDir} (${build.error?.message ?? `exit ${build.status}`})`,
   );
   removeDataDir();
   process.exit(2);
+}
+
+const targetDir = process.env.CARGO_TARGET_DIR || join(serviceDir, "target");
+const binaryName =
+  process.platform === "win32" ? "writer-server.exe" : "writer-server";
+const binaryPath = join(targetDir, "debug", binaryName);
+
+const serviceEnv = {
+  ...process.env,
+  WRITER_DATA_DIR: dataDir,
+  WRITER_PAIR_WRITER: process.env.WRITER_PAIR_WRITER ?? "scripted",
+  WRITER_SCRIPTED_FIRST_TOKEN_MS:
+    process.env.WRITER_SCRIPTED_FIRST_TOKEN_MS ?? "120",
+  WRITER_SCRIPTED_MS_PER_1000_WORDS:
+    process.env.WRITER_SCRIPTED_MS_PER_1000_WORDS ?? "0",
+  WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS:
+    process.env.WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS ?? "40",
+  WRITER_SCRIPTED_TOKENS_PER_SEC:
+    process.env.WRITER_SCRIPTED_TOKENS_PER_SEC ?? "60",
+  WRITER_SCRIPTED_REVIEW_MS: process.env.WRITER_SCRIPTED_REVIEW_MS ?? "120",
+};
+
+let child = null;
+let generation = 0;
+let restarting = false;
+let shuttingDown = false;
+
+function startChild() {
+  generation += 1;
+  const current = existsSync(binaryPath)
+    ? spawn(binaryPath, [], {
+        cwd: serviceDir,
+        stdio: "inherit",
+        env: serviceEnv,
+      })
+    : spawn("cargo", ["run", "--locked", "--quiet", "-p", "writer-server"], {
+        cwd: serviceDir,
+        stdio: "inherit",
+        env: serviceEnv,
+      });
+  child = current;
+  writeFileSync(
+    stateFile,
+    JSON.stringify({
+      supervisorPid: process.pid,
+      servicePid: current.pid,
+      generation,
+    }),
+  );
+
+  current.on("error", (error) => {
+    console.error(
+      `e2e-service: could not run writer-server in ${serviceDir} (${error.message})`,
+    );
+    removeDataDir();
+    process.exit(2);
+  });
+
+  current.on("exit", (code) => {
+    if (restarting && !shuttingDown) {
+      restarting = false;
+      startChild();
+      return;
+    }
+    removeDataDir();
+    process.exit(code ?? 1);
+  });
+}
+
+process.on("SIGHUP", () => {
+  if (shuttingDown || restarting || !child) return;
+  restarting = true;
+  child.kill("SIGTERM");
 });
 
-service.on("exit", (code) => {
-  removeDataDir();
-  process.exit(code ?? 1);
-});
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    shuttingDown = true;
+    if (child) child.kill(signal);
+    else {
+      removeDataDir();
+      process.exit(0);
+    }
+  });
+}
+
+startChild();

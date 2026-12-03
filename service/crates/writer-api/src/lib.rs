@@ -10,6 +10,8 @@ mod folders;
 mod health;
 mod pair_writer;
 mod problem;
+mod snapshots;
+mod threads;
 mod workspace;
 
 use std::any::Any;
@@ -22,21 +24,31 @@ use tower_http::catch_panic::CatchPanicLayer;
 use utoipa::OpenApi;
 use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
 use utoipa_axum::routes;
-use writer_agent::UnconfiguredProvider;
+use writer_agent::AgentCoordinator;
+use writer_storage::{AgentStore, WorkspaceStore};
 
 pub use documents::{Document, DocumentContent};
 pub use folders::Folder;
 pub use health::{Health, HealthStatus};
 pub use pair_writer::{
-    Agent, ChatContextDocument, ChatDocumentInput, ChatFindingInput, ChatHistoryMessage,
-    ChatHistoryRole, ChatReadSource, ChatReplyDelta, ChatReplyDone, ChatReplyMetrics,
-    ChatSelectionInput, ChatSourceKind, CreatePairWriterReplyRequest,
-    CreatePairWriterReviewRequest, FindingAnchor, FindingAudit, FindingCategory, PairWriterIssue,
-    PairWriterReviewResponse, PairWriterStatus, ReadingScope, ReviewAgentKind, ReviewFinding,
-    ReviewPassageInput,
+    Agent, ChatContextDocument, ChatReadSource, ChatReplyDelta, ChatReplyMetrics,
+    ChatSelectionInput, ChatSourceKind, CreatePairWriterReviewRequest, FindingAnchor, FindingAudit,
+    FindingCategory, PairWriterIssue, PairWriterReviewResponse, PairWriterStatus, ReadingScope,
+    ReviewAgentKind, ReviewFinding, ReviewPassageInput,
 };
 pub use problem::{Problem, ProblemCode, ProblemFieldError};
+pub use snapshots::TextSnapshot;
+pub use threads::{
+    AuditOutcome, AuditRecord, CreateThreadRequest, CreateThreadTurnRequest, PinnedFinding,
+    PinnedFindingInput, PinnedPassage, PinnedPassageInput, ReadSource, ReadSourceKind,
+    ReplaceThreadReadRequest, Thread, ThreadAudit, ThreadExport, ThreadExportFormat, ThreadList,
+    TriggerKind, Turn, TurnAddedDocument, TurnAudit, TurnDocumentInput, TurnDoneEvent,
+    TurnInitiator, TurnList, TurnSelection, TurnStartedEvent, TurnStatus, WhatItRead,
+};
 pub use workspace::{ItemKind, Store, Workspace, WorkspaceItem};
+
+/// The agent storage every conversation and snapshot handler reaches through router state.
+pub type AgentStoreHandle = Arc<dyn AgentStore>;
 
 /// The request body limit of operations that carry document content: 1 MiB
 /// of content escaped at up to six bytes per character, plus the other
@@ -46,12 +58,19 @@ const CONTENT_BODY_LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Clone)]
 struct AppState {
     store: Store,
+    agent_store: AgentStoreHandle,
     agent: Agent,
 }
 
 impl FromRef<AppState> for Store {
     fn from_ref(state: &AppState) -> Self {
         Arc::clone(&state.store)
+    }
+}
+
+impl FromRef<AppState> for AgentStoreHandle {
+    fn from_ref(state: &AppState) -> Self {
+        Arc::clone(&state.agent_store)
     }
 }
 
@@ -72,15 +91,24 @@ impl FromRef<AppState> for Agent {
         (name = "workspace", description = "The whole tree of folders and documents"),
         (name = "folders", description = "Folders, which hold folders and documents"),
         (name = "documents", description = "Documents and their Markdown content"),
-        (name = "pair-writer", description = "Provisional pair-writer readiness and streamed replies")
+        (name = "pair-writer", description = "Pair-writer readiness and provisional review endpoint"),
+        (name = "threads", description = "Persisted pair-writer conversation threads, turns, audit records, and exports"),
+        (name = "snapshots", description = "Immutable content-addressed text snapshots read by turns and findings")
     ),
     components(schemas(
         ChatReplyDelta,
-        ChatReplyDone,
         ChatReplyMetrics,
         ChatReadSource,
         ChatSourceKind,
-        ReadingScope
+        ReadingScope,
+        TurnStartedEvent,
+        TurnDoneEvent,
+        ReadSource,
+        ReadSourceKind,
+        WhatItRead,
+        TriggerKind,
+        AuditRecord,
+        AuditOutcome
     ))
 )]
 struct ApiDoc;
@@ -109,13 +137,20 @@ fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(documents::replace_document_position))
         .routes(routes!(pair_writer::get_pair_writer))
         .routes(
-            routes!(pair_writer::create_pair_writer_reply)
-                .layer(DefaultBodyLimit::max(CONTENT_BODY_LIMIT)),
-        )
-        .routes(
             routes!(pair_writer::create_pair_writer_review)
                 .layer(DefaultBodyLimit::max(CONTENT_BODY_LIMIT)),
         )
+        .routes(routes!(threads::list_threads, threads::create_thread))
+        .routes(routes!(threads::get_thread, threads::delete_thread))
+        .routes(
+            routes!(threads::list_thread_turns, threads::create_thread_turn)
+                .layer(DefaultBodyLimit::max(CONTENT_BODY_LIMIT)),
+        )
+        .routes(routes!(threads::delete_thread_stream))
+        .routes(routes!(threads::replace_thread_read))
+        .routes(routes!(threads::get_thread_audit))
+        .routes(routes!(threads::get_thread_export))
+        .routes(routes!(snapshots::get_snapshot))
 }
 
 fn parts() -> (Router<AppState>, utoipa::openapi::OpenApi) {
@@ -142,15 +177,26 @@ fn panic_response(_panic: Box<dyn Any + Send + 'static>) -> Response {
 }
 
 /// The router the service serves with no pair-writer provider configured,
-/// reading and writing the workspace in `store`.
-pub fn router(store: Store) -> Router {
-    router_with_agent(store, Arc::new(UnconfiguredProvider))
+/// reading and writing the workspace and agent state in `store`.
+pub fn router<S: WorkspaceStore + AgentStore + 'static>(store: Arc<S>) -> Router {
+    let workspace_store: Store = store.clone();
+    let agent_store: AgentStoreHandle = store;
+    router_with_agent(
+        workspace_store,
+        agent_store,
+        Arc::new(AgentCoordinator::unconfigured()),
+    )
 }
 
-/// The router the service serves, reading and writing the workspace in
-/// `store` and answering pair-writer turns with `agent`.
-pub fn router_with_agent(store: Store, agent: Agent) -> Router {
-    with_problem_fallbacks(parts().0.with_state(AppState { store, agent }))
+/// The router the service serves, reading and writing workspace items in
+/// `store`, agent state in `agent_store`, and answering pair-writer turns with
+/// `agent`.
+pub fn router_with_agent(store: Store, agent_store: AgentStoreHandle, agent: Agent) -> Router {
+    with_problem_fallbacks(parts().0.with_state(AppState {
+        store,
+        agent_store,
+        agent,
+    }))
 }
 
 /// The OpenAPI document describing [`router`].

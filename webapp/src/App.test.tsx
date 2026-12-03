@@ -58,15 +58,71 @@ function problem(status: number, code: string, detail: string): Response {
   );
 }
 
-// Answers like a healthy service holding one synthetic document.
-function healthyService(request: Request): Promise<Response> {
-  const path = new URL(request.url).pathname;
-  if (path === "/api/v1/health") {
-    return Promise.resolve(Response.json({ status: "ok" }));
+async function readJsonObject(
+  request: Request,
+): Promise<Record<string, unknown>> {
+  const raw: unknown = await request.clone().json();
+  return typeof raw === "object" && raw !== null
+    ? Object.fromEntries(Object.entries(raw))
+    : {};
+}
+
+function stringField(obj: Record<string, unknown>, key: string): string {
+  const value = obj[key];
+  return typeof value === "string" ? value : "";
+}
+
+// Answers like a healthy service holding one synthetic document and persisted
+// conversation threads in memory for one test.
+function createFakeService(options?: {
+  model?: string;
+  promptVersion?: string | null;
+  replyText?: string;
+}) {
+  const model = options?.model ?? "scripted-pair-writer";
+  const promptVersion = options?.promptVersion ?? null;
+  const replyText =
+    options?.replyText ??
+    '1. In "The lamp burned low through the night.", consider *trimming one beat*.';
+
+  interface StoredThread {
+    id: string;
+    documentId: string;
+    documentTitle: string;
+    documentDeleted: boolean;
+    findingId: string | null;
+    pinnedFinding: unknown;
+    title: string;
+    unread: boolean;
+    streaming: boolean;
+    lastTurnDocumentSnapshotId: string | null;
+    lastTurnDraftSnapshotId: string | null;
+    turnCount: number;
+    createdAt: string;
+    lastActivityAt: string;
   }
-  if (path === "/api/v1/workspace") {
-    return Promise.resolve(
-      Response.json({
+
+  const threads = new Map<string, StoredThread>();
+  const turnsByThread = new Map<string, unknown[]>();
+  const snapshots = new Map<
+    string,
+    {
+      snapshotId: string;
+      content: string;
+      wordCount: number;
+      byteLength: number;
+      createdAt: string;
+    }
+  >();
+
+  return async function respond(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (path === "/api/v1/health") {
+      return Response.json({ status: "ok" });
+    }
+    if (path === "/api/v1/workspace") {
+      return Response.json({
         items: [
           {
             id: documentId,
@@ -76,72 +132,212 @@ function healthyService(request: Request): Promise<Response> {
             language: "en",
           },
         ],
-      }),
-    );
-  }
-  if (path === `/api/v1/documents/${documentId}`) {
-    return Promise.resolve(
-      Response.json({
+      });
+    }
+    if (path === `/api/v1/documents/${documentId}`) {
+      return Response.json({
         id: documentId,
         parentId: null,
         title: "Synthetic Chapter One",
         language: "en",
         revision: "r1",
-      }),
-    );
-  }
-  if (path === `/api/v1/documents/${documentId}/content`) {
-    return Promise.resolve(
-      Response.json({
+      });
+    }
+    if (path === `/api/v1/documents/${documentId}/content`) {
+      return Response.json({
         markdown: "The lamp burned *low* through the night.\n",
         revision: "r1",
-      }),
-    );
-  }
-  if (path === "/api/v1/pair-writer") {
-    return Promise.resolve(
-      Response.json({
+      });
+    }
+    if (path === "/api/v1/pair-writer") {
+      return Response.json({
         ready: true,
         provider: "scripted",
-        model: "scripted-pair-writer",
+        model,
         issue: null,
         detail: null,
-      }),
-    );
-  }
-  if (path === "/api/v1/pair-writer/replies" && request.method === "POST") {
-    return Promise.resolve(
-      sseResponse([
-        {
-          event: "delta",
-          data: {
-            text: '1. In "The lamp burned low through the night.", consider *trimming one beat*.',
+      });
+    }
+    if (path === "/api/v1/threads" && request.method === "GET") {
+      const filterDoc = url.searchParams.get("documentId");
+      const items = [...threads.values()]
+        .filter((t) => !filterDoc || t.documentId === filterDoc)
+        .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
+      return Response.json({ items, nextCursor: null });
+    }
+    if (path === "/api/v1/threads" && request.method === "POST") {
+      const body = await readJsonObject(request);
+      const threadId = stringField(body, "threadId");
+      const docId = stringField(body, "documentId");
+      const docTitle = stringField(body, "documentTitle");
+      const title = stringField(body, "title") || docTitle;
+      const findingId =
+        typeof body["findingId"] === "string" ? body["findingId"] : null;
+      const existing = threads.get(threadId);
+      if (existing) return Response.json(existing);
+      const now = new Date().toISOString();
+      const created: StoredThread = {
+        id: threadId,
+        documentId: docId,
+        documentTitle: docTitle,
+        documentDeleted: false,
+        findingId,
+        pinnedFinding: body["pinnedFinding"] ?? null,
+        title,
+        unread: false,
+        streaming: false,
+        lastTurnDocumentSnapshotId: null,
+        lastTurnDraftSnapshotId: null,
+        turnCount: 0,
+        createdAt: now,
+        lastActivityAt: now,
+      };
+      threads.set(created.id, created);
+      turnsByThread.set(created.id, []);
+      return Response.json(created, { status: 201 });
+    }
+    const threadMatch = /^\/api\/v1\/threads\/([^/]+)$/.exec(path);
+    if (threadMatch?.[1]) {
+      const threadId = threadMatch[1];
+      if (request.method === "GET") {
+        const found = threads.get(threadId);
+        return found
+          ? Response.json(found)
+          : problem(404, "notFound", "No such thread.");
+      }
+      if (request.method === "DELETE") {
+        threads.delete(threadId);
+        turnsByThread.delete(threadId);
+        return new Response(null, { status: 204 });
+      }
+    }
+    const readMatch = /^\/api\/v1\/threads\/([^/]+)\/read$/.exec(path);
+    if (readMatch?.[1] && request.method === "PUT") {
+      const found = threads.get(readMatch[1]);
+      if (!found) return problem(404, "notFound", "No such thread.");
+      const body = await readJsonObject(request);
+      found.unread = body["read"] !== true;
+      return Response.json(found);
+    }
+    const streamMatch = /^\/api\/v1\/threads\/([^/]+)\/stream$/.exec(path);
+    if (streamMatch?.[1] && request.method === "DELETE") {
+      return new Response(null, { status: 204 });
+    }
+    const turnsMatch = /^\/api\/v1\/threads\/([^/]+)\/turns$/.exec(path);
+    if (turnsMatch?.[1]) {
+      const threadId = turnsMatch[1];
+      const thread = threads.get(threadId);
+      if (!thread) return problem(404, "notFound", "No such thread.");
+      if (request.method === "GET") {
+        return Response.json({
+          items: turnsByThread.get(threadId) ?? [],
+          nextCursor: null,
+        });
+      }
+      if (request.method === "POST") {
+        const body = await readJsonObject(request);
+        const turnId = stringField(body, "turnId");
+        const message = stringField(body, "message");
+        const initiator =
+          body["initiator"] === "findingHandoff" ? "findingHandoff" : "writer";
+        const rawDoc = body["document"];
+        const docObj =
+          typeof rawDoc === "object" && rawDoc !== null
+            ? Object.fromEntries(Object.entries(rawDoc))
+            : {};
+        const docTitle = stringField(docObj, "title") || thread.documentTitle;
+        const docContent = stringField(docObj, "content");
+        const rawSel = body["selection"];
+        const selection =
+          typeof rawSel === "object" &&
+          rawSel !== null &&
+          "text" in rawSel &&
+          typeof rawSel.text === "string"
+            ? { text: rawSel.text }
+            : null;
+        const snapId = "a".repeat(64);
+        snapshots.set(snapId, {
+          snapshotId: snapId,
+          content: docContent,
+          wordCount: 7,
+          byteLength: docContent.length,
+          createdAt: new Date().toISOString(),
+        });
+        const list = turnsByThread.get(threadId) ?? [];
+        const sequence = list.length + 1;
+        const now = new Date().toISOString();
+        const sources = [
+          {
+            kind: "document" as const,
+            documentId: thread.documentId,
+            title: docTitle,
+            scope: "whole" as const,
+            snapshotId: snapId,
+            artifactKind: null,
+            wordCount: 7,
+            label: `${docTitle} · whole · 7 words`,
           },
-        },
-        {
-          event: "done",
-          data: {
-            model: "scripted-pair-writer",
-            promptVersion: null,
-            sources: [
-              {
-                kind: "document",
-                documentId,
-                title: "Synthetic Chapter One",
-                scope: "whole",
-                wordCount: 7,
-                label: "Synthetic Chapter One · whole · 7 words",
-              },
-            ],
+        ];
+        const turn = {
+          id: turnId,
+          threadId,
+          sequence,
+          initiator,
+          userMessage: message,
+          assistantReply: replyText,
+          status: "completed" as const,
+          errorCode: null,
+          draftSnapshotId: snapId,
+          continuedAgainstCurrentDraft: false,
+          selection,
+          addedDocuments: [],
+          whatItRead: {
+            sources,
+            reason: "Writer message in chat thread",
+            trigger: "writerMessage" as const,
+            model,
+            promptVersion,
             totalWords: 7,
             droppedHistoryTurns: 0,
-            metrics: null,
           },
-        },
-      ]),
-    );
-  }
-  return Promise.resolve(problem(404, "notFound", "No such item."));
+          createdAt: now,
+          completedAt: now,
+        };
+        list.push(turn);
+        turnsByThread.set(threadId, list);
+        thread.turnCount = list.length;
+        thread.lastTurnDocumentSnapshotId = snapId;
+        thread.lastTurnDraftSnapshotId = snapId;
+        thread.lastActivityAt = now;
+        thread.unread = true;
+        return sseResponse([
+          {
+            event: "started",
+            data: {
+              turnId,
+              sequence,
+              continuedAgainstCurrentDraft: false,
+              sources,
+            },
+          },
+          { event: "delta", data: { text: replyText } },
+          { event: "done", data: { turn, unread: true } },
+        ]);
+      }
+    }
+    const snapMatch = /^\/api\/v1\/snapshots\/([^/]+)$/.exec(path);
+    if (snapMatch?.[1] && request.method === "GET") {
+      const snap = snapshots.get(snapMatch[1]);
+      return snap
+        ? Response.json(snap)
+        : problem(404, "notFound", "No such snapshot.");
+    }
+    return problem(404, "notFound", "No such item.");
+  };
+}
+
+function healthyService(request: Request): Promise<Response> {
+  return createFakeService()(request);
 }
 
 // Makes every media query match, or none, so panes dock or overlay.
@@ -571,7 +767,7 @@ describe("assistant", () => {
   });
 
   it("streams a reply for the open document with a quote link and What it read", async () => {
-    stubFetch(healthyService);
+    stubFetch(createFakeService());
     renderApp(`/documents/${documentId}`);
     await screen.findByRole("textbox", { name: "Synthetic Chapter One" });
 
@@ -590,7 +786,7 @@ describe("assistant", () => {
   });
 
   it("starts a new line on Shift+Enter and sends nothing blank", async () => {
-    stubFetch(healthyService);
+    stubFetch(createFakeService());
     renderApp(`/documents/${documentId}`);
     await screen.findByRole("textbox", { name: "Synthetic Chapter One" });
 
@@ -608,7 +804,7 @@ describe("assistant", () => {
   });
 
   it("keeps the conversation while docked panes collapse and overlaid panes close", async () => {
-    stubFetch(healthyService);
+    stubFetch(createFakeService());
     renderApp(`/documents/${documentId}`);
     await screen.findByRole("textbox", { name: "Synthetic Chapter One" });
 
@@ -622,7 +818,7 @@ describe("assistant", () => {
 
     cleanup();
     stubViewport(false);
-    stubFetch(healthyService);
+    stubFetch(createFakeService());
     renderApp(`/documents/${documentId}`);
     await screen.findByRole("textbox", { name: "Synthetic Chapter One" });
 
@@ -646,6 +842,7 @@ describe("assistant", () => {
 
   it("shows the setup notice, keeps the typed message, and clears without reload", async () => {
     let ready = false;
+    const base = createFakeService();
     stubFetch((request) => {
       if (new URL(request.url).pathname === "/api/v1/pair-writer") {
         return Promise.resolve(
@@ -668,7 +865,7 @@ describe("assistant", () => {
           ),
         );
       }
-      return healthyService(request);
+      return base(request);
     });
     renderApp(`/documents/${documentId}`);
     await screen.findByRole("textbox", { name: "Synthetic Chapter One" });
@@ -700,6 +897,12 @@ describe("assistant", () => {
 
   it("clears the Ollama setup notice on window focus without reload and keeps metrics out of What it read", async () => {
     let ollamaReady = false;
+    const base = createFakeService({
+      model: "gemma4:31b-mlx",
+      promptVersion: "conversation-grounded@c0a3c0b9f874",
+      replyText:
+        '1. In "The lamp burned low through the night.", tighten *through the night*.',
+    });
     stubFetch((request) => {
       const path = new URL(request.url).pathname;
       if (path === "/api/v1/pair-writer") {
@@ -724,47 +927,7 @@ describe("assistant", () => {
           ),
         );
       }
-      if (path === "/api/v1/pair-writer/replies" && request.method === "POST") {
-        return Promise.resolve(
-          sseResponse([
-            {
-              event: "delta",
-              data: {
-                text: '1. In "The lamp burned low through the night.", tighten *through the night*.',
-              },
-            },
-            {
-              event: "done",
-              data: {
-                model: "gemma4:31b-mlx",
-                promptVersion: "conversation-grounded@c0a3c0b9f874",
-                sources: [
-                  {
-                    kind: "document",
-                    documentId,
-                    title: "Synthetic Chapter One",
-                    scope: "whole",
-                    wordCount: 7,
-                    label: "Synthetic Chapter One · whole · 7 words",
-                  },
-                ],
-                totalWords: 7,
-                droppedHistoryTurns: 0,
-                metrics: {
-                  firstTokenMs: 1842,
-                  totalMs: 4120,
-                  loadMs: 12,
-                  promptEvalMs: 1790,
-                  evalMs: 2280,
-                  promptTokens: 315,
-                  outputTokens: 64,
-                },
-              },
-            },
-          ]),
-        );
-      }
-      return healthyService(request);
+      return base(request);
     });
 
     renderApp(`/documents/${documentId}`);
@@ -792,12 +955,12 @@ describe("assistant", () => {
         "Prompt: conversation-grounded@c0a3c0b9f874",
       ),
     ).toBeTruthy();
-    // Runtime timing and token counts belong to the done event, not What it read.
+    // Runtime timing and token counts belong to /audit, never What it read.
     expect(within(transcript()).queryByText(/1842|4120|315/)).toBeNull();
   });
 
   it("navigates between the active thread and the full-pane Chats list", async () => {
-    stubFetch(healthyService);
+    stubFetch(createFakeService());
     renderApp(`/documents/${documentId}`);
     await screen.findByRole("textbox", { name: "Synthetic Chapter One" });
 
@@ -859,22 +1022,26 @@ describe("assistant", () => {
     const pendingReadiness: { resolve: ((res: Response) => void) | null } = {
       resolve: null,
     };
+    const base = createFakeService();
 
     stubFetch((request) => {
       const path = new URL(request.url).pathname;
       if (path === "/api/v1/pair-writer") {
         readinessCalls += 1;
         if (readinessCalls === 1) {
-          return healthyService(request);
+          return base(request);
         }
         return new Promise<Response>((resolve) => {
           pendingReadiness.resolve = resolve;
         });
       }
-      if (path === "/api/v1/pair-writer/replies") {
+      if (
+        /^\/api\/v1\/threads\/[^/]+\/turns$/.test(path) &&
+        request.method === "POST"
+      ) {
         replyCalls += 1;
       }
-      return healthyService(request);
+      return base(request);
     });
 
     renderApp(`/documents/${documentId}`);
@@ -915,6 +1082,7 @@ describe("assistant", () => {
       resolve: null,
     };
     let sentContent: string | null = null;
+    const base = createFakeService();
 
     stubFetch(async (request) => {
       const path = new URL(request.url).pathname;
@@ -956,13 +1124,16 @@ describe("assistant", () => {
       if (path === "/api/v1/pair-writer") {
         readinessCalls += 1;
         if (readinessCalls === 1) {
-          return healthyService(request);
+          return base(request);
         }
         return new Promise<Response>((resolve) => {
           pendingReadiness.resolve = resolve;
         });
       }
-      if (path === "/api/v1/pair-writer/replies" && request.method === "POST") {
+      if (
+        /^\/api\/v1\/threads\/[^/]+\/turns$/.test(path) &&
+        request.method === "POST"
+      ) {
         const body: unknown = await request.clone().json();
         if (
           typeof body === "object" &&
@@ -975,9 +1146,9 @@ describe("assistant", () => {
         ) {
           sentContent = body.document.content;
         }
-        return healthyService(request);
+        return base(request);
       }
-      return healthyService(request);
+      return base(request);
     });
 
     renderApp(`/documents/${documentId}`);
@@ -1017,15 +1188,16 @@ describe("assistant", () => {
     ).toBeTruthy();
   });
 
-  it("refreshes readiness and shows the setup notice when /replies returns 503 unavailable", async () => {
+  it("refreshes readiness and shows the setup notice when /turns returns 503 unavailable", async () => {
     let readinessChecks = 0;
+    const base = createFakeService();
     stubFetch((request) => {
       const path = new URL(request.url).pathname;
       if (path === "/api/v1/pair-writer") {
         readinessChecks += 1;
         // Ready on pane open and pre-send check, then missing on the refresh after 503.
         if (readinessChecks <= 2) {
-          return healthyService(request);
+          return base(request);
         }
         return Promise.resolve(
           Response.json({
@@ -1037,7 +1209,10 @@ describe("assistant", () => {
           }),
         );
       }
-      if (path === "/api/v1/pair-writer/replies" && request.method === "POST") {
+      if (
+        /^\/api\/v1\/threads\/[^/]+\/turns$/.test(path) &&
+        request.method === "POST"
+      ) {
         return Promise.resolve(
           problem(
             503,
@@ -1046,7 +1221,7 @@ describe("assistant", () => {
           ),
         );
       }
-      return healthyService(request);
+      return base(request);
     });
 
     renderApp(`/documents/${documentId}`);

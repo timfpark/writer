@@ -1,0 +1,31 @@
+{
+  "id": "rp-glassworks",
+  "task": "repetition",
+  "split": "tune",
+  "length": "scene",
+  "documents": [
+    "rp-glassworks"
+  ],
+  "changedParagraph": "Mateo gripped the heavy iron blowpipe with both palms as a heavy silence settled across the hot shop. Beneath his heavy leather gloves, his forearms ached while he drew a heavy breath before gathering the molten glass from the pot.",
+  "expected": [
+    {
+      "id": "echo-heavy",
+      "kind": "repetition",
+      "passages": [
+        "Mateo gripped the heavy iron blowpipe with both palms as a heavy silence",
+        "Beneath his heavy leather gloves, his forearms ached while he drew a heavy breath"
+      ],
+      "note": "Close echo of 'heavy' four times in two sentences."
+    },
+    {
+      "id": "repeated-he-openings",
+      "kind": "repetition",
+      "passages": [
+        "He lifted the glowing gather cleanly onto the oiled steel marver slab. He rolled the pipe briskly",
+        "He turned the molten bubble back toward the furnace mouth",
+        "He blew a steady pulse of air through the mouthpiece"
+      ],
+      "note": "Four consecutive sentences starting with 'He <verb>'."
+    }
+  ]
+}

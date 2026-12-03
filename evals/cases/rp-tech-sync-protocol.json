@@ -1,0 +1,15 @@
+{
+  "id": "rp-tech-sync-protocol",
+  "task": "repetition",
+  "split": "holdout",
+  "length": "scene",
+  "domain": "technical-nonfiction",
+  "documents": [
+    "tech-sync-protocol"
+  ],
+  "changedParagraph": "If a client holds an unpushed local revision whose `parentDigest` differs from the latest remote `revisionDigest` for the same `documentId`, the sync worker never overwrites either branch silently. Instead, it persists the remote blob under its content-addressed digest, records a conflict marker on the document metadata row, and lets the user resolve the divergence explicitly.",
+  "expectNone": [
+    "repetition"
+  ],
+  "note": "Unseen synthetic technical nonfiction control (reusable by backlog 63): any repetition finding is a false alarm."
+}

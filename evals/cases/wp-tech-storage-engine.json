@@ -1,0 +1,15 @@
+{
+  "id": "wp-tech-storage-engine",
+  "task": "weak-prose",
+  "split": "tune",
+  "length": "scene",
+  "domain": "technical-nonfiction",
+  "documents": [
+    "tech-storage-engine"
+  ],
+  "changedParagraph": "During startup, the recovery routine scans the active WAL segment sequentially from the last compacted checkpoint offset. If a trailing record fails checksum verification, the engine truncates the WAL to the end of the last valid commit record rather than failing startup. In an earlier prototype build, a crash between staging cleanup and directory sync left an orphaned temporary file in `.store/tmp/`; modern recovery scans that directory on boot and removes any temporary file whose digest is absent from the committed WAL tail.",
+  "expectNone": [
+    "weak-prose"
+  ],
+  "note": "Synthetic technical nonfiction control (reusable by backlog 63): any weak-prose finding is a false alarm."
+}

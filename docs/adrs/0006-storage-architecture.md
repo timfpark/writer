@@ -2,7 +2,7 @@
 title: "ADR 0006: Storage interface, filesystem backend, and SQL path"
 description: Defines the asynchronous storage interface and the conformance suite every backend passes, specifies the filesystem backend that mirrors the workspace as directories and Markdown files with one workspace index, and sets the SQLx path to SQLite and PostgreSQL, configuration, the data location, and test isolation
 author: Tim Park
-ms.date: 2026-11-29
+ms.date: 2026-12-03
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -44,7 +44,21 @@ load with the default `en`. Documents created outside Writer and adopted by
 reconciliation also get `en`, and changing a document's language rewrites only
 `.writer/workspace.json`, leaving the `.md` file untouched.
 
-Amended on 2026-11-29 by [ADR 0013](./0013-change-control.md), which replaces
+Amended on 2026-11-30 by [ADR 0014](./0014-agent-conversations.md), which
+adds an object-safe async `AgentStore` trait (and its `agent_conformance_tests!`
+suite) in `writer-storage` alongside `WorkspaceStore` so storage backends
+remain swappable without rearchitecting `writer-api`, `writer-agent`, or
+`webapp/`. The filesystem backend persists conversations, content-addressed
+SHA-256 text snapshots, findings, dismissals, living artifacts, writer rules,
+session recaps, and audit records as plain atomic files under
+`<data>/workspace/.writer/agent/` (skipped by reconciliation and excluded from
+future workspace commits) using the existing `.writer/lock` and `.writer/tmp/`
+atomic write steps; SQLite and PostgreSQL in `writer-storage-sql` (planned)
+store matching `agent_*` tables in the same database via SQLx migrations; and
+the planned copy command copies both workspace and agent state by default
+(with `--workspace-only` for manuscript-only export).
+
+Amended on 2026-12-03 by [ADR 0015](./0015-change-control.md), which replaces
 the [Committed revisions later](#committed-revisions-later) sketch (a Git
 repository at the filesystem root and separate SQL tables) with one
 Writer-owned, content-addressed Merkle hash tree shared by every backend
@@ -496,7 +510,7 @@ and, for documents, its BCP 47 `language` tag:
   entry and defaults to `en` when omitted, so an index written before
   document language existed still loads unchanged. An unsupported language
   tag, or a `"language"` field on a folder entry, makes the index invalid.
-  [ADR 0013](./0013-change-control.md#atomicity-restore-and-crash-recovery)
+  [ADR 0015](./0015-change-control.md#atomicity-restore-and-crash-recovery)
   also keeps `format` at `1` while extending `pending` with an
   `"operation": "restore"` variant for multi-item restores; in steady state
   `pending` is `null`, and an older `format: 1` binary opening a workspace
@@ -509,7 +523,7 @@ and, for documents, its BCP 47 `language` tag:
 * A missing index is rebuilt from the directories, as reconciliation below
   adopts new entries, so deleting `.writer/workspace.json` loses identifiers,
   exact titles, document languages, and order, but no content or history.
-  Because [ADR 0013](./0013-change-control.md) stores history in
+  Because [ADR 0015](./0015-change-control.md) stores history in
   `.writer/history/`, deleting the entire `.writer/` directory now also
   deletes all commit history.
 
@@ -649,7 +663,7 @@ structural change touches both. Each ordinary structural change is therefore
 at most one rename on disk, recorded in the index before it happens (for
 multi-item commit restores, which roll forward across two phases via
 `"operation": "restore"` after a pre-restore safety snapshot, see
-[ADR 0013](./0013-change-control.md#atomicity-restore-and-crash-recovery)):
+[ADR 0015](./0015-change-control.md#atomicity-restore-and-crash-recovery)):
 
 | Change                       | Rename on disk                                                    |
 |------------------------------|-------------------------------------------------------------------|
@@ -691,7 +705,7 @@ tree is entirely old or entirely new.
 
 When the backend opens and finds `pending` set for one of the single-rename
 operations above (for `"operation": "restore"`, it instead rolls forward as
-[ADR 0013](./0013-change-control.md#atomicity-restore-and-crash-recovery)
+[ADR 0015](./0015-change-control.md#atomicity-restore-and-crash-recovery)
 specifies before emptying `.writer/tmp/` and `.writer/trash/`), it lists the
 source's and target's directories and compares entry names case-sensitively
 after NFC normalization. A case-only rename on a case-insensitive file system
@@ -718,7 +732,7 @@ changes, because the visible tree changes only through that one rename, a
 crash at any step leaves either the old tree or the new one, and deleting a
 folder removes its whole subtree from the tree at once, as ADR 0005 requires
 (multi-item commit restores roll forward to the target commit instead, as
-[ADR 0013](./0013-change-control.md#atomicity-restore-and-crash-recovery)
+[ADR 0015](./0015-change-control.md#atomicity-restore-and-crash-recovery)
 specifies). Removing a deleted directory from `.writer/trash/` can stop
 partway without affecting the tree.
 
@@ -871,7 +885,7 @@ The service reads storage settings from its environment, as it reads
 
 ### Committed revisions later
 
-Superseded by [ADR 0013](./0013-change-control.md), which replaces the
+Superseded by [ADR 0015](./0015-change-control.md), which replaces the
 per-backend sketch below with one Writer-owned, content-addressed hash tree
 shared across every backend (`.writer/history/` on the filesystem and
 `history_*` tables in `writer-storage-sql`), keeps Git as an export format,
@@ -946,7 +960,7 @@ Trade-offs and risks:
   deleted. Writers should rename and move inside Writer.
 * Losing `.writer/workspace.json` loses identifiers, exact titles, and order,
   though no content or history, and a lossy name such as `Act 1_ Arrival_`
-  then becomes the title. Under [ADR 0013](./0013-change-control.md),
+  then becomes the title. Under [ADR 0015](./0015-change-control.md),
   deleting the entire `.writer/` directory also deletes `.writer/history/`
   and all commit history.
 * Order exists only in the index, so other tools list items alphabetically.
@@ -996,7 +1010,7 @@ Trade-offs and risks:
   and the copy command
 * The PostgreSQL backend: its TLS feature, `WRITER_DATABASE_URL`, and the
   PostgreSQL service CI runs its tests against
-* Change control ([ADR 0013](./0013-change-control.md)): shared
+* Change control ([ADR 0015](./0015-change-control.md)): shared
   content-addressed history across every backend, roll-forward restore
   recovery, and history migration in the copy command
 * Pushing tree changes to clients, if its trigger occurs

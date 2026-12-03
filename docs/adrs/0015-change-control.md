@@ -1,8 +1,8 @@
 ---
-title: "ADR 0013: Change control, version history, and writing progress"
-description: Adopts a Writer-owned content-addressed hash tree shared across every storage backend with Git as an export format, combines explicit commits with permanent automatic snapshots on one linear chain, defines restore semantics, opaque cursor pagination, and stripped-Markdown progress measures, and reconciles history with agent conversations
+title: "ADR 0015: Change control, version history, and writing progress"
+description: Adopts a Writer-owned content-addressed hash tree shared across every storage backend with Git as an export format, combines explicit commits with permanent automatic snapshots on one linear chain, defines restore semantics, filter-bound commit cursor pagination, and stripped-Markdown progress measures, and reconciles history with ADR 0014 agent conversations
 author: Tim Park
-ms.date: 2026-11-29
+ms.date: 2026-12-03
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -23,13 +23,14 @@ estimated_reading_time: 22
 
 ## Status
 
-Accepted on 2026-11-29.
+Accepted on 2026-12-03.
 
-Amends [ADR 0004](./0004-api-conventions.md), settling its deferred
-pagination decision with opaque cursor pagination (`cursor`, `limit`, and
-`nextCursor: string | null`) for unbounded collections across `/api/v1/`,
-and adding the `unreadableContent` problem code (HTTP `409`) for commits
-blocked by unreadable workspace files.
+Amends [ADR 0004](./0004-api-conventions.md), adding the `unreadableContent`
+problem code (HTTP `409`) for commits blocked by unreadable workspace files,
+and reuses the opaque keyset cursor pagination scheme settled by
+[ADR 0014](./0014-agent-conversations.md#pagination-scheme-amending-adr-0004)
+(`cursor`, `limit`, and `nextCursor: string | null`) for `GET /api/v1/commits`
+with filter-bound cursors.
 
 Amends [ADR 0005](./0005-workspace-model.md), attaching additive commit,
 restore, and progress operations under `/api/v1/`, adding `headCommitId`,
@@ -89,10 +90,12 @@ history, and ordering the SQLite backend before service history.
   and copy command ([backlog 28](../backlog/0028-sqlite-backend.md)) before
   service history ([backlog 29](../backlog/0029-service-history.md)) so the
   history conformance suite and history copy verify both backends together.
-* Settle ADR 0004's pagination scheme with opaque cursor pagination: optional
-  `cursor` (bound to query filters) and `limit` query parameters (default 50,
-  range 1 to 200) and a required nullable `nextCursor` field on paginated
-  collection responses.
+* Reuse [ADR 0004](./0004-api-conventions.md) and
+  [ADR 0014](./0014-agent-conversations.md#pagination-scheme-amending-adr-0004)'s
+  opaque keyset cursor pagination for `GET /api/v1/commits`: optional `cursor`
+  (bound to active `kind` and `itemId` query filters) and `limit` query
+  parameters (default 50, range 1 to 100) and a required nullable `nextCursor`
+  field on collection responses.
 * Measure writing progress from stripped Markdown prose using Unicode UAX #29
   word boundaries and word-level diffs keyed by item identifier, stored
   sparsely (only for affected documents and ancestor folders) as versioned
@@ -101,11 +104,12 @@ history, and ordering the SQLite backend before service history.
   backlog 31.
 * Keep ADR 0006's rule for external renames and moves: the filesystem backend
   does not heuristically follow items renamed or moved outside Writer.
-* Reconcile with the
-  [agent conversations ADR](../backlog/0037-agent-conversations-adr.md):
-  commits exclude conversations, findings, and living artifacts, and
-  conversations do not point to commits. Both systems share the same full
-  SHA-256 document blob derivation while keeping retention independent.
+* Uphold [ADR 0014](./0014-agent-conversations.md#reconciling-with-the-change-control-adr-backlog-27)'s
+  boundaries for agent conversations: commits exclude `.writer/agent/` and
+  `agent_*` tables, conversations and findings do not point to commits,
+  restores never delete threads, snapshots, or writer-edited living-artifact
+  overrides, and both systems share the same full SHA-256 document blob
+  derivation (`blobHash` / `snapshotId`) while keeping retention independent.
 
 ## Context
 
@@ -123,9 +127,12 @@ never silently discards unsaved text in an open editor.
 a different storage mechanism for each backend: a Git repository at the
 filesystem workspace root and relational commit tables in SQLite and
 PostgreSQL, leaving history migration between backends to this decision.
-[ADR 0004](./0004-api-conventions.md#deferred-decisions) deferred pagination
-until the first unbounded collection, explicitly naming the commit list as
-that trigger.
+[ADR 0004](./0004-api-conventions.md#deferred-decisions) originally deferred
+pagination until the first unbounded collection;
+[ADR 0014](./0014-agent-conversations.md#pagination-scheme-amending-adr-0004)
+subsequently settled opaque keyset cursor pagination for unbounded collections
+starting with chat threads and turns, leaving this record to apply that
+convention to commits.
 
 [ADR 0008](./0008-editor.md#autosave-timing-and-flush-events) saves edits in
 place 1 second after the last change and at most 5 seconds during continuous
@@ -138,10 +145,11 @@ Meanwhile, [ADR 0012](./0012-pair-writing-experience.md) requires every
 pair-writer chat turn and finding to reopen the exact document text it read
 even after edits, renames, moves, or deletion, while deleting a thread must
 permanently remove everything it recorded without touching documents.
-[Backlog 37](../backlog/0037-agent-conversations-adr.md) designs conversation
-storage ahead of change control, so this record must define a clean boundary
-that neither couples conversations to commits nor duplicates incompatible
-text-hashing rules.
+[ADR 0014](./0014-agent-conversations.md) implements that persistence with
+content-addressed SHA-256 text snapshots under `.writer/agent/` and `agent_*`
+SQL tables, setting explicit boundaries that this record upholds without
+coupling conversations to commits or duplicating incompatible text-hashing
+rules.
 
 ## Decision drivers
 
@@ -235,12 +243,14 @@ text-hashing rules.
 1. Offset and limit (`offset`, `limit`). Simple in SQL, but drifts as new
    commits are appended at the head, causing clients paging backward through
    history to see duplicate entries.
-2. Opaque cursor (`cursor`, `limit`, `nextCursor`). Completely stable on an
-   append-only newest-first commit chain because the cursor pins the boundary
-   commit; new commits at `HEAD` never shift later pages. Fits ADR 0004's
-   existing `{ "items": [...] }` collection envelope with one required
-   nullable field (`nextCursor: string | null`) and serves future unbounded
-   collections such as conversation threads.
+2. Opaque cursor (`cursor`, `limit`, `nextCursor`), reusing
+   [ADR 0014](./0014-agent-conversations.md#pagination-scheme-amending-adr-0004)'s
+   settled scheme for ADR 0004. Completely stable on an append-only
+   newest-first commit chain because the cursor pins the boundary commit; new
+   commits at `HEAD` never shift later pages. Fits ADR 0004's existing
+   `{ "items": [...] }` collection envelope with one required nullable field
+   (`nextCursor: string | null`) and shares `writer-domain`'s page-limit
+   validation (`1..=100`, default `50`).
 3. Timestamp keyset (`before` RFC 3339 timestamp). Breaks when two commits
    share a timestamp or when a system clock steps backward.
 
@@ -279,11 +289,12 @@ text-hashing rules.
    documents (up to 1 MiB each) across every turn that reads them.
 3. Keep commits and agent conversations independent while sharing the exact
    same SHA-256 document blob derivation. Commits capture only the workspace
-   tree and documents, never conversations or living artifacts. Backlog 37
-   references document versions by their full SHA-256 blob hash with its own
-   retention rules, so deleting a thread removes blobs referenced only by
-   that thread without touching commit history, and backlog 37 does not wait
-   on change control.
+   tree and documents, never `.writer/agent/` or `agent_*` tables.
+   [ADR 0014](./0014-agent-conversations.md) references document versions by
+   their full SHA-256 hash (`snapshotId`) under its own retention rules, so
+   deleting a thread removes snapshots referenced only by that thread without
+   touching commit history, and restoring a commit never modifies or deletes
+   agent conversations or living-artifact overrides.
 
 ## Decision
 
@@ -869,19 +880,22 @@ extends the copy command to history in the same milestone.
 
 ### Moving history between backends
 
-ADR 0006's one-shot copy command (built in backlog 28, extended in backlog
-29) moves both the working state and the complete commit history while the
-service is stopped, taking both stores' ownership locks:
+ADR 0006's one-shot copy command (built in backlog 28 with ADR 0014's agent
+state copy, extended in backlog 29) moves the working state, complete commit
+history, and (unless `--workspace-only` is passed per ADR 0014) agent state
+while the service is stopped, taking both stores' ownership locks:
 
-1. Copy the working state into the empty destination as ADR 0006 defines.
+1. Copy the working state into the empty destination as ADR 0006 defines
+   (and copy agent state as ADR 0014 defines unless `--workspace-only` is
+   set).
 2. Walk the source's history from root commit to `HEAD`, exporting every
    reachable blob, tree, commit, and stats record, and bulk-import them into
    the destination in topological order, finishing by setting `HEAD`.
 3. Verify the destination against the source without modifying the source:
-   compare both working trees and every working `revision`, compare `HEAD`,
-   and walk the destination's commit chain verifying every `commitId`,
-   `treeHash`, and `blobHash` by recomputing SHA-256 digests from the stored
-   bytes.
+   compare both working trees and every working `revision`, verify copied
+   agent state per ADR 0014 when included, compare `HEAD`, and walk the
+   destination's commit chain verifying every `commitId`, `treeHash`, and
+   `blobHash` by recomputing SHA-256 digests from the stored bytes.
 
 Because every backend uses identical SHA-256 derivations, copying a workspace
 from filesystem to SQLite to PostgreSQL and back produces bit-for-bit
@@ -889,28 +903,33 @@ identical commit identifiers, tree hashes, blob hashes, and revisions.
 
 ### API contract and pagination
 
-#### Opaque cursor pagination (amending ADR 0004)
+#### Opaque cursor pagination
 
-This record settles [ADR 0004](./0004-api-conventions.md#deferred-decisions)'s
-pagination convention for every unbounded collection under `/api/v1/`:
+`listCommits` reuses
+[ADR 0004](./0004-api-conventions.md#deferred-decisions) and
+[ADR 0014](./0014-agent-conversations.md#pagination-scheme-amending-adr-0004)'s
+opaque keyset cursor pagination convention:
 
 * Request query parameters:
-  * `cursor`: optional opaque string. Clients never construct, parse, or
-    persist cursors across incompatible queries; they pass only a prior
-    response's `nextCursor`. An invalid, malformed, or unrecognized cursor
-    returns `400 malformedRequest`.
+  * `cursor`: optional opaque URL-safe base64 string without padding. Clients
+    never construct, parse, or persist cursors across incompatible queries;
+    they pass only a prior response's `nextCursor`. An invalid, malformed, or
+    mismatched cursor returns `400 malformedRequest` with `errors: []` and a
+    service-authored `detail` that never echoes submitted values.
   * `limit`: optional positive integer, defaulting to `50` and bounded to
-    `1..=200`. Values outside the bound or non-integers return `400 malformedRequest`.
+    `1..=100` (reusing `writer-domain`'s `resolve_page_limit`). Values
+    outside the bound or non-integers return `400 malformedRequest`.
 * Response body: the standard collection object keeps `items` (non-null
   array) and adds `nextCursor` (`Option<String>` with
   `#[schema(required = true)]`, generating `nextCursor: string | null`).
   `nextCursor` is `null` on the final page.
 * Ordering and stability: for `listCommits`, items are ordered newest-first
-  from `HEAD` along `parent`. The cursor is a base64url-encoded opaque token
-  (never containing manuscript text) that binds the next `commitId` to the
-  query's active filters (`kind` and `itemId`). New commits appended at
-  `HEAD` never shift or duplicate later pages, and reusing a cursor with
-  different `kind` or `itemId` filters returns `400 malformedRequest`.
+  from `HEAD` along `parent`. The cursor is an unpadded base64url-encoded
+  opaque token (never containing manuscript text) that binds the next
+  `commitId` to the query's active filters (`kind` and `itemId`). New commits
+  appended at `HEAD` never shift or duplicate later pages, and reusing a
+  cursor with different `kind` or `itemId` filters returns
+  `400 malformedRequest`.
 
 #### Additive workspace fields and endpoints
 
@@ -1151,28 +1170,32 @@ and move inside Writer to keep per-item history continuous.
 [ADR 0012](./0012-pair-writing-experience.md) requires every chat turn and
 background finding to keep the exact text it read (including unsaved editor
 drafts), while deleting a thread must permanently remove everything it
-recorded without touching documents. The
-[agent conversations ADR](../backlog/0037-agent-conversations-adr.md)
-(backlog 37) lands ahead of change control. This record establishes the
-shared boundary both decisions uphold:
+recorded without touching documents.
+[ADR 0014](./0014-agent-conversations.md#reconciling-with-the-change-control-adr-backlog-27)
+implements that persistence ahead of change control and defines three
+invariants that this record upholds:
 
-* Commits record only the workspace tree and documents. Commits never include
-  chat threads, turns, findings, dismissals, or living artifacts, and
-  restoring a commit never modifies or deletes conversations or living
-  artifacts.
+* Commits record only the workspace tree and documents (`workspace.json` and
+  `.md` files). Commits never include `.writer/agent/` or `agent_*` SQL
+  tables (chat threads, turns, findings, dismissals, living artifacts, writer
+  rules, or recaps), and restoring a commit never modifies or deletes
+  conversations, snapshots, or writer-edited living-artifact overrides.
+  Because restoring a document to earlier bytes restores its full SHA-256
+  digest, any thread whose `lastTurnDraftSnapshotId` matches the restored
+  bytes automatically reflects that the draft matches again.
 * Agent conversations do not point to commits and do not trigger commits or
   automatic snapshots when a turn or background review runs.
 * Both systems share one document-version hash derivation: the full 64-hex
-  lowercase SHA-256 of UTF-8 Markdown bytes (`blobHash`, whose first 32 hex
-  chars equal ADR 0006's `revision`).
-* Backlog 37 stores or references the document versions its turns and
-  findings read by `blobHash` under its own retention lifecycle. Deleting a
-  thread permanently removes conversation records and any document blobs
+  lowercase SHA-256 of UTF-8 Markdown bytes (`blobHash` here, `snapshotId` in
+  ADR 0014, whose first 32 hex chars equal ADR 0006's `revision`).
+* ADR 0014 stores the document versions its turns and findings read by
+  `snapshotId` under its own reference-counted garbage collection. Deleting a
+  thread permanently removes conversation records and any snapshots
   referenced only by that thread, never touching blobs referenced by commit
   history. When both subsystems are built, a backend may either keep separate
   blob stores keyed by the same hash or share one content-addressed blob
-  store guarded by reference checks across both roots; either way, neither
-  feature blocks or invalidates the other.
+  store guarded by independent reference tracking across both roots; either
+  way, neither feature weakens or invalidates the other.
 
 ## Consequences
 
@@ -1189,8 +1212,8 @@ Positive outcomes:
 * Pre-restore safety snapshots plus ADR 0005's revision-checked recovery
   guarantee that neither the initiating tab nor another open tab can lose
   unsaved text during a restore.
-* ADR 0004 gains a stable, reusable opaque cursor pagination convention for
-  all unbounded collections in `v1`.
+* `listCommits` reuses ADR 0004 and ADR 0014's opaque keyset cursor
+  pagination convention cleanly with filter-bound commit cursors.
 * Stripped-Markdown, UAX #29 word diffs stored as derived metadata answer
   progress queries in milliseconds, survive renames and moves, and allow
   future counting refinements without breaking commit hashes.
@@ -1272,9 +1295,6 @@ Trade-offs and risks:
 * Writing progress ([backlog 31](../backlog/0031-writing-progress.md)):
   exposes `GET /api/v1/progress` over backlog 29's stored sparse stats and
   renders progress charts over days and commits in the webapp.
-* Agent conversations ([backlog 37](../backlog/0037-agent-conversations-adr.md)):
-  uses the shared SHA-256 `blobHash` derivation for `What it read` document
-  versions under conversation-owned retention.
 * Git export command: one-shot `git fast-import` export of linear history,
   scheduled when writers request Git interoperability.
 
@@ -1285,6 +1305,7 @@ Trade-offs and risks:
 * [ADR 0006: Storage interface, filesystem backend, and SQL path](./0006-storage-architecture.md)
 * [ADR 0008: Editor, Markdown subset, round trip, and autosave timing](./0008-editor.md)
 * [ADR 0012: Pair-writing experience](./0012-pair-writing-experience.md)
+* [ADR 0014: Agent conversations, snapshots, living artifacts, and audit storage](./0014-agent-conversations.md)
 * [RFC 8785: JSON Canonicalization Scheme (JCS)](https://www.rfc-editor.org/rfc/rfc8785)
 * [Unicode Standard Annex #29: Unicode Text Segmentation](https://unicode.org/reports/tr29/)
 * [Git `fast-import` stream format](https://git-scm.com/docs/git-fast-import)

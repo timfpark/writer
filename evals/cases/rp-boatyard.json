@@ -1,0 +1,31 @@
+{
+  "id": "rp-boatyard",
+  "task": "repetition",
+  "split": "holdout",
+  "length": "scene",
+  "documents": [
+    "rp-boatyard"
+  ],
+  "changedParagraph": "A sharp smell of pine tar rose from the iron kettle beside the cradle as the sharp tap of the mallet echoed through the shed. Outside the open bay, a sharp wind cut off the harbor while a sharp ache settled across Caleb's right shoulder.",
+  "expected": [
+    {
+      "id": "echo-sharp",
+      "kind": "repetition",
+      "passages": [
+        "A sharp smell of pine tar rose from the iron kettle beside the cradle as the sharp tap",
+        "a sharp wind cut off the harbor while a sharp ache settled"
+      ],
+      "note": "Close echo of 'sharp' four times in two sentences."
+    },
+    {
+      "id": "repeated-caleb-openings",
+      "kind": "repetition",
+      "passages": [
+        "Caleb checked the bevel along the garboard seam with his thumb. Caleb pressed a tight loop",
+        "Caleb wiped the excess putty cleanly off the cedar planking",
+        "Caleb set the brass iron aside and reached for the long-handled pitch ladle"
+      ],
+      "note": "Four consecutive sentences starting with 'Caleb <verb>'."
+    }
+  ]
+}

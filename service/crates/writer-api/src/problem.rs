@@ -159,6 +159,10 @@ impl From<StoreError> for Problem {
             ),
             StoreError::Conflict(conflict) => Self::new(ProblemCode::Conflict, conflict.detail()),
             StoreError::Invalid(violation) => Self::violations([violation]),
+            StoreError::InvalidCursor(_) => Self::new(
+                ProblemCode::MalformedRequest,
+                "A pagination query parameter is invalid.",
+            ),
             // The store has already logged the identifier and reason.
             StoreError::Unreadable { .. } => Self::internal_error(),
             StoreError::Internal(error) => {

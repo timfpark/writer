@@ -18,7 +18,7 @@ understand where my effort went.
 
 ## Context
 
-[ADR 0013](../adrs/0013-change-control.md#progress-measures) defines the
+[ADR 0015](../adrs/0015-change-control.md#progress-measures) defines the
 progress measures, stripped-Markdown UAX #29 word and character counting, and
 sparse versioned per-commit derived stats. Because history follows items by
 identifier, measures stay attached to a document across rename and move.

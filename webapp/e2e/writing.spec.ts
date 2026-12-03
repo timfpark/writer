@@ -1,5 +1,5 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
-import { expect, expectAccessible, test } from "./fixtures";
+import { expect, expectAccessible, test, trackCreated } from "./fixtures";
 import { writeDocumentFile } from "./outside.js";
 import { servicePort } from "./ports";
 
@@ -51,6 +51,7 @@ async function createDocument(
     data: { documentId, parentId, beforeId: null, title, markdown },
   });
   expect(response.status()).toBe(201);
+  trackCreated(page, "document", documentId);
   return documentId;
 }
 
@@ -60,6 +61,7 @@ async function createFolder(page: Page, title: string): Promise<string> {
     data: { folderId, parentId: null, beforeId: null, title },
   });
   expect(response.status()).toBe(201);
+  trackCreated(page, "folder", folderId);
   return folderId;
 }
 
@@ -176,8 +178,12 @@ async function headerLayout(page: Page) {
     const banner = document.querySelector("header");
     const buttons = [...(banner?.querySelectorAll("button") ?? [])];
     const named = (name: string) =>
-      buttons.find((button) => button.getAttribute("aria-label") === name) ??
-      null;
+      buttons.find((button) => {
+        const label = button.getAttribute("aria-label");
+        return name === "Assistant"
+          ? Boolean(label?.startsWith("Assistant"))
+          : label === name;
+      }) ?? null;
     const main = document.querySelector("main");
     let sheet = document.querySelector("[role=textbox]");
     while (sheet && sheet.parentElement !== main) sheet = sheet.parentElement;
@@ -256,7 +262,9 @@ test("starts the title over the document's text, with docked panes meeting the p
   ] as const) {
     if (width < docksFrom) continue;
     await press(
-      page.getByRole("banner").getByRole("button", { name, exact: true }),
+      name === "Assistant"
+        ? page.getByRole("banner").getByRole("button", { name: /^Assistant/ })
+        : page.getByRole("banner").getByRole("button", { name, exact: true }),
       hasTouch,
     );
     await expect(
