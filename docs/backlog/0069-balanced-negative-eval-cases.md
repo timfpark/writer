@@ -23,8 +23,10 @@ Review and continuity already include coherent control cases with
 [review-grafting-coherent.json](../../evals/cases/review-grafting-coherent.json)
 and
 [continuity-lighthouse-coherent.json](../../evals/cases/continuity-lighthouse-coherent.json),
-and [backlog 48](./0048-background-agent-evals.md) adds technical nonfiction
-false-alarm checks. Three coverage imbalances remain:
+and item 48
+([ADR 0010](../adrs/0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02))
+added reusable technical nonfiction false-alarm checks. Three coverage
+imbalances remain:
 
 * Every existing conversation case in [evals/cases/](../../evals/cases/) asks
   how to improve, develop, or explore a draft with room for critique; none

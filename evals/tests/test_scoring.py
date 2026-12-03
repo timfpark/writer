@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from writer_evals.cases import CaseError, Case, Document, Expected, ExpectedNote, load_cases
+from writer_evals.cases import PAUSE_AGENTS, CaseError, Case, Document, Expected, ExpectedNote, load_cases
 from writer_evals.scoring import (deduplicate_findings, entry_supported, merge_story_notes,
                                   overlaps, parse_findings, parse_story_notes, resolves,
                                   score_conversation, score_review, score_story_notes)
@@ -148,6 +148,63 @@ class ScoringTest(unittest.TestCase):
             {"document": "ch1", "quote": "Soren, twenty-four and already stooped from the furnace room"},
         ]}
         self.assertEqual(len(deduplicate_findings([f1, f2])), 1)
+
+
+    def test_pause_agent_scoring_enforces_agent_kind_and_counts_false_alarms(self):
+        planted = Case(
+            id="wp-test", task="weak-prose", split="tune", length="scene", documents=[DOC],
+            expected=[Expected("e1", "weak-prose", ["Mara had left Calloway three springs ago"])],
+        )
+        ok = score_review(planted, reply(("weak-prose", ["Mara had left Calloway three springs ago"])))
+        self.assertTrue(ok["valid"])
+        self.assertEqual(ok["planted"], {"e1": True})
+        wrong_kind = score_review(planted, reply(("clarity", ["Mara had left Calloway three springs ago"])))
+        self.assertFalse(wrong_kind["valid"])
+        self.assertEqual(wrong_kind["planted"], {"e1": False})
+
+        tech = Case(
+            id="wp-tech", task="weak-prose", split="tune", length="scene",
+            domain="technical-nonfiction", documents=[DOC], expect_none=["weak-prose"],
+        )
+        fa = score_review(tech, reply(("weak-prose", ["Mara had left Calloway three springs ago"])))
+        self.assertEqual(fa["falseAlarms"], {"weak-prose": 1})
+
+    def test_committed_cases_cover_all_five_pause_agents_with_controls_and_holdouts(self):
+        cases = load_cases(EVALS / "cases")
+        for agent in PAUSE_AGENTS:
+            agent_cases = [c for c in cases if c.task == agent]
+            self.assertEqual({c.split for c in agent_cases}, {"tune", "holdout"}, agent)
+            for split in ("tune", "holdout"):
+                split_cases = [c for c in agent_cases if c.split == split]
+                self.assertTrue(any(c.expected for c in split_cases), f"{agent}/{split} planted")
+                self.assertTrue(
+                    any(c.domain == "fiction" and agent in c.expect_none for c in split_cases),
+                    f"{agent}/{split} coherent fiction",
+                )
+                self.assertTrue(
+                    any(c.domain == "technical-nonfiction" and agent in c.expect_none for c in split_cases),
+                    f"{agent}/{split} technical nonfiction",
+                )
+
+    def test_changed_paragraph_and_domain_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "documents").mkdir()
+            (root / "documents" / "a.md").write_text("# A\n\nSome synthetic text here.\n")
+            (root / "bad-para.json").write_text(json.dumps({
+                "id": "bad-para", "task": "weak-prose", "split": "tune",
+                "length": "scene", "documents": ["a"],
+                "changedParagraph": "paragraph not present in doc"}))
+            with self.assertRaisesRegex(CaseError, r"bad-para\.json: 'changedParagraph' must appear verbatim"):
+                load_cases(root)
+
+            (root / "bad-para.json").unlink()
+            (root / "bad-kind.json").write_text(json.dumps({
+                "id": "bad-kind", "task": "weak-prose", "split": "tune",
+                "length": "scene", "documents": ["a"],
+                "expected": [{"id": "x", "kind": "clarity", "passages": ["Some synthetic text here."]}]}))
+            with self.assertRaisesRegex(CaseError, r"bad-kind\.json: expected kind must be one of weak-prose"):
+                load_cases(root)
 
 
 class CasesTest(unittest.TestCase):

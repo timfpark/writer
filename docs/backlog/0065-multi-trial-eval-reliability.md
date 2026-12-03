@@ -27,11 +27,12 @@ hides whether a prompt wins by luck or holds up consistently.
 
 In Writer's background review, a single false alarm on a coherent draft
 erodes trust, so consistency across repeated trials (`pass^k`) matters
-directly alongside capability (`pass@k`). Adding multi-trial execution before
-[backlog 48](./0048-background-agent-evals.md),
-[backlog 35](./0035-service-background-review.md), and
-[backlog 63](./0063-remaining-background-agent-evals.md) ensures the
-fifteen background agents are evaluated on reliable multi-trial signals
+directly alongside capability (`pass@k`). Adding multi-trial execution ahead
+of [backlog 35](./0035-service-background-review.md) and
+[backlog 63](./0063-remaining-background-agent-evals.md) (after item 48's
+single-trial baseline in
+[ADR 0010](../adrs/0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02))
+ensures the background agents are evaluated on reliable multi-trial signals
 rather than single-run noise.
 
 ## Scope

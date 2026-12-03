@@ -49,9 +49,11 @@ backlog 62 added scripted findings behind a
 provisional review endpoint, and
 backlog 12 aligned them with the agent
 ADR and added the conversation cases in `evals/`, all of which this story
-extends. [Backlog 48](./0048-background-agent-evals.md) wrote
-cases and a first prompt for each agent this story ships and measured
-which are feasible, and
+extends. Item 48
+([ADR 0010](../adrs/0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02))
+wrote cases and a first prompt for each agent this story ships, confirmed all
+five are feasible on `gemma4:31b-mlx` with zero technical nonfiction false
+alarms, and
 [evals/README.md](../../evals/README.md#sweeping-prompt-variants) documents
 how to sweep prompt variants in the harness. [ADR 0004](../adrs/0004-api-conventions.md) sets the endpoint
 conventions. Living artifacts such as story notes, and chapter-level and
@@ -143,4 +145,4 @@ agent ADR, amend it in the same pull request.
 
 ## Prerequisites
 
-* [Measure the first background agents](./0048-background-agent-evals.md)
+None.

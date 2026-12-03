@@ -1,0 +1,28 @@
+{
+  "id": "pt-tailor-fitting",
+  "task": "pov-tense",
+  "split": "holdout",
+  "length": "scene",
+  "documents": [
+    "pt-tailor-fitting"
+  ],
+  "changedParagraph": "Sabine knelt to check the break of the hem against his trouser cuffs. Above her, Hugo secretly despised the stiff high collar and silently wished he had never agreed to attend the council banquet, though he kept his expression completely smooth so Sabine would never guess his dread.",
+  "expected": [
+    {
+      "id": "hugo-head-hop",
+      "kind": "pov-tense",
+      "passages": [
+        "Hugo secretly despised the stiff high collar and silently wished he had never agreed to attend"
+      ],
+      "note": "Head-hop from Sabine's limited POV into Hugo's hidden thoughts."
+    },
+    {
+      "id": "sabine-tense-drift",
+      "kind": "pov-tense",
+      "passages": [
+        "She chalks a narrow white line along the shoulder seam, pins the sleeve head twice"
+      ],
+      "note": "Unintentional slip from past tense into present tense."
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "id": "wp-canal-lock",
+  "task": "weak-prose",
+  "split": "tune",
+  "length": "scene",
+  "documents": [
+    "wp-canal-lock"
+  ],
+  "changedParagraph": "When the upstream cable suddenly frayed beside the bollard, Henrik's blood ran cold and fear gripped his heart like an icy vice. Every muscle in his body froze in pure terror as a wave of sheer panic washed over him, knowing in his soul that disaster was right around the corner and everything could go horribly wrong in the blink of an eye.",
+  "expected": [
+    {
+      "id": "cliche-fear",
+      "kind": "weak-prose",
+      "passages": [
+        "Henrik's blood ran cold and fear gripped his heart like an icy vice"
+      ],
+      "note": "Clich\u00e9 and flat melodramatic telling of panic amid restrained prose."
+    },
+    {
+      "id": "purple-sunset",
+      "kind": "weak-prose",
+      "passages": [
+        "the magnificently glowing golden orb of the blazing autumn sun slowly and majestically sank downwards"
+      ],
+      "note": "Overwritten purple sunset with stacked adjectives and adverbs."
+    }
+  ]
+}

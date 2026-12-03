@@ -1,0 +1,32 @@
+{
+  "id": "cl-night-dispatch",
+  "task": "clarity",
+  "split": "holdout",
+  "length": "scene",
+  "documents": [
+    "cl-night-dispatch"
+  ],
+  "changedParagraph": "\"Tell the crew to hold south of the culvert until the line crew tests the relay.\"\n\n\"They already rolled past the whistle post five minutes ago.\"\n\n\"Who cleared them past the yard board without checking the siding?\"\n\n\"Nobody cleared them, the battery indicator flickered green for ten seconds before the wire iced over.\"\n\n\"Then call the section foreman right now before the snowplow reaches the junction.\"",
+  "expected": [
+    {
+      "id": "unattributed-dispatch-dialogue",
+      "kind": "clarity",
+      "passages": [
+        "\"Tell the crew to hold south of the culvert until the line crew tests the relay.\"",
+        "\"They already rolled past the whistle post five minutes ago.\"",
+        "\"Who cleared them past the yard board without checking the siding?\"",
+        "\"Nobody cleared them, the battery indicator flickered green",
+        "\"Then call the section foreman right now before the snowplow reaches the junction.\""
+      ],
+      "note": "Five unattributed lines among three dispatchers lose speaker identity."
+    },
+    {
+      "id": "tangled-rail-syntax",
+      "kind": "clarity",
+      "passages": [
+        "Having cleared the frozen switch behind the freight locomotive while pushing the stalled flatcars ahead of the siding that the snowplow had already backed out of before the signal relay tripped, the brakeman lanterned the conductor onto the track beside the caboose that had not yet reached the yard limit."
+      ],
+      "note": "Tangled sentence with dangling participle obscures who moved which cars and in what order."
+    }
+  ]
+}

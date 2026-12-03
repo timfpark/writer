@@ -19,8 +19,9 @@ writer's machine can do well reach backlog 49 to 53.
 
 [ADR 0011](../adrs/0011-background-agents-ux.md) picks the fifteen Wave 1
 shipping agents, their shapes, triggers, structural quietness gates, and
-ranked order. [Backlog 48](./0048-background-agent-evals.md) measures the
-five pause-triggered agents that
+ranked order. Item 48
+([ADR 0010](../adrs/0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02))
+measured the five pause-triggered agents that
 [backlog 35](./0035-service-background-review.md) ships first. This story
 measures the other ten, which the later delivery stories build:
 
@@ -86,4 +87,4 @@ experience current at the time.
 
 ## Prerequisites
 
-* [Measure the first background agents](./0048-background-agent-evals.md)
+None.

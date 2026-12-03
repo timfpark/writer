@@ -1,0 +1,28 @@
+{
+  "id": "cl-bridge-survey",
+  "task": "clarity",
+  "split": "tune",
+  "length": "scene",
+  "documents": [
+    "cl-bridge-survey"
+  ],
+  "changedParagraph": "Martin handed Devon his notebook before he climbed down to check his harness, telling him that if he slipped he would have to haul him back up himself because he had left his spare carabiner in his truck.",
+  "expected": [
+    {
+      "id": "ambiguous-pronouns",
+      "kind": "clarity",
+      "passages": [
+        "Martin handed Devon his notebook before he climbed down to check his harness"
+      ],
+      "note": "Ambiguous he/his/him pronouns between Martin and Devon."
+    },
+    {
+      "id": "muddled-bridge-blocking",
+      "kind": "clarity",
+      "passages": [
+        "Standing beneath the steel railing on the dry bank while still leaning over the mid-span guardrail above the current, Devon passed the wrench up through the ladder from the toolbox sitting on the far abutment, setting the crate beside the bolted plate that was already submerged below his boots on the catwalk."
+      ],
+      "note": "Spatially impossible blocking mixing bank, mid-span guardrail, far abutment, and submerged plate."
+    }
+  ]
+}
