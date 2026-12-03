@@ -1372,6 +1372,16 @@ impl AgentState {
         op: Operation,
         op_id: Option<&str>,
     ) -> Result<(), StoreError> {
+        self.release_snapshot_owners_except(owners, &BTreeMap::new(), op, op_id)
+    }
+
+    fn release_snapshot_owners_except(
+        &mut self,
+        owners: &[String],
+        retained: &BTreeMap<String, BTreeSet<SnapshotId>>,
+        op: Operation,
+        op_id: Option<&str>,
+    ) -> Result<(), StoreError> {
         if owners.is_empty() {
             return Ok(());
         }
@@ -1380,6 +1390,12 @@ impl AgentState {
         for (snap_id, entry) in &mut self.refs {
             let mut removed_any = false;
             for owner in owners {
+                if retained
+                    .get(owner)
+                    .is_some_and(|keep| keep.contains(snap_id))
+                {
+                    continue;
+                }
                 if entry.owners.remove(owner) {
                     removed_any = true;
                     refs_changed = true;
@@ -1576,6 +1592,10 @@ impl AgentState {
             if item.finding.created_at.is_empty() {
                 item.finding.created_at = self.next_timestamp();
             }
+            if let Some(pos) = kept.iter().position(|f| f.id == item.finding.id.as_str()) {
+                kept.remove(pos);
+                removed_finding_ids.push(item.finding.id.clone());
+            }
             let stored_finding = StoredFinding::from_domain(&item.finding, &item.audit);
             let snap_ids = collect_finding_snapshot_ids(&stored_finding);
             added_owners.push((item.finding.id.clone(), snap_ids));
@@ -1596,6 +1616,16 @@ impl AgentState {
             }
         }
 
+        let mut retained_owners: BTreeMap<String, BTreeSet<SnapshotId>> = BTreeMap::new();
+        for f in &kept {
+            if let Ok(fid) = FindingId::parse(&f.id) {
+                retained_owners
+                    .entry(finding_owner(&fid))
+                    .or_default()
+                    .extend(collect_finding_snapshot_ids(f));
+            }
+        }
+
         stored.findings = kept;
         self.save_findings_file(&doc_id, &stored, OP)?;
 
@@ -1607,7 +1637,12 @@ impl AgentState {
         }
 
         let removed_owners: Vec<String> = removed_finding_ids.iter().map(finding_owner).collect();
-        self.release_snapshot_owners(&removed_owners, OP, Some(doc_id.as_str()))?;
+        self.release_snapshot_owners_except(
+            &removed_owners,
+            &retained_owners,
+            OP,
+            Some(doc_id.as_str()),
+        )?;
 
         let mut result = Vec::with_capacity(stored.findings.len());
         for raw in &stored.findings {

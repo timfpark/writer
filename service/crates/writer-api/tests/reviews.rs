@@ -21,8 +21,7 @@ use writer_agent::{
     AgentCoordinator, AgentFuture, FixedPowerMonitor, ModelChatRequest, ModelProvider,
     ModelReplyStream, ModelStreamEvent, ModelStructuredRequest, OllamaConfig, OllamaProvider,
     PairWriterStatus, PowerSource, PromptRegistry, RawPowerReading, ReplyError, ReviewRequest,
-    ReviewResponse, ScriptedConfig, ScriptedMode, ScriptedProvider, StructuredCompletion,
-    review::sha256_hex,
+    ReviewResponse, ScriptedConfig, ScriptedProvider, StructuredCompletion, review::sha256_hex,
 };
 use writer_api::{
     AuditRecord, Dismissal, DismissalList, Document, DocumentFindings, PairWriterPauseStatus,
@@ -137,13 +136,15 @@ async fn json_request(
 }
 
 /// Counts structured LLM calls and returns scripted findings so tests can prove
-/// unchanged text makes zero model calls.
+/// unchanged text makes zero model calls and deterministically gate in-flight reviews.
 struct CountingProvider {
     calls: Arc<AtomicUsize>,
     response_json: String,
     delay: Duration,
     entered: Option<Arc<Notify>>,
     release: Option<Arc<Notify>>,
+    review_entered: Option<Arc<Notify>>,
+    review_release: Option<Arc<Notify>>,
 }
 
 impl ModelProvider for CountingProvider {
@@ -211,7 +212,15 @@ impl ModelProvider for CountingProvider {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let delay = self.delay;
         let content = self.response_json.clone();
+        let review_entered = self.review_entered.clone();
+        let review_release = self.review_release.clone();
         Box::pin(async move {
+            if let Some(notify) = review_entered {
+                notify.notify_one();
+            }
+            if let Some(gate) = review_release {
+                gate.notified().await;
+            }
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
@@ -276,6 +285,8 @@ async fn reviewing_unchanged_text_makes_zero_model_calls_even_after_restart() {
             delay: Duration::ZERO,
             entered: None,
             release: None,
+            review_entered: None,
+            review_release: None,
         });
         let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
         let app = router_with_agent(store.clone(), store, agent);
@@ -348,6 +359,8 @@ async fn reviewing_unchanged_text_makes_zero_model_calls_even_after_restart() {
             delay: Duration::ZERO,
             entered: None,
             release: None,
+            review_entered: None,
+            review_release: None,
         });
         let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
         let app = router_with_agent(store.clone(), store, agent);
@@ -368,20 +381,32 @@ async fn reviewing_unchanged_text_makes_zero_model_calls_even_after_restart() {
 async fn edit_outside_keeps_review_running_edit_inside_cancels_and_chat_preempts() {
     let dir = TempDir::new().unwrap();
     let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
-    let provider = Arc::new(ScriptedProvider::new(ScriptedConfig {
-        first_token_delay: Duration::from_millis(20),
-        per_1000_words_delay: Duration::ZERO,
-        followup_first_token_delay: Duration::from_millis(10),
-        tokens_per_second: 50,
-        review_delay: Duration::from_millis(250),
-        mode: ScriptedMode::Ready,
-        model: "scripted-pair-writer".to_owned(),
-    }));
-    let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
-    let app = router_with_agent(store.clone(), store, agent);
-
     let doc_id = "22222222-2222-4222-8222-222222222222";
     let (content, passages) = synthetic_long_scene();
+
+    let review_entered = Arc::new(Notify::new());
+    let review_release = Arc::new(Notify::new());
+    let provider = Arc::new(CountingProvider {
+        calls: Arc::new(AtomicUsize::new(0)),
+        response_json: json!({
+            "findings": [{
+                "kind": "weak-prose",
+                "text": "Tighten the weak intensifier.",
+                "passages": [{
+                    "document": doc_id,
+                    "quote": "a very bright brass lantern"
+                }]
+            }]
+        })
+        .to_string(),
+        delay: Duration::ZERO,
+        entered: None,
+        release: None,
+        review_entered: Some(Arc::clone(&review_entered)),
+        review_release: Some(Arc::clone(&review_release)),
+    });
+    let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let app = router_with_agent(store.clone(), store, agent);
 
     // Create the document in the workspace store so PUT /content can save edits to it.
     let (c_status, c_body) = json_request(
@@ -422,7 +447,7 @@ async fn edit_outside_keeps_review_running_edit_inside_cancels_and_chat_preempts
         )
         .await
     });
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    review_entered.notified().await;
 
     let edited_outside = content.replace("breakwater stones", "granite breakwater stones");
     let (s_status, s_body) = json_request(
@@ -438,6 +463,7 @@ async fn edit_outside_keeps_review_running_edit_inside_cancels_and_chat_preempts
     assert_eq!(s_status, StatusCode::OK);
     let doc: Document = serde_json::from_str(&s_body).unwrap();
 
+    review_release.notify_one();
     let (r1_status, r1_body) = review_task.await.unwrap();
     assert_eq!(r1_status, StatusCode::OK);
     let events1 = parse_sse_events(&r1_body);
@@ -445,7 +471,7 @@ async fn edit_outside_keeps_review_running_edit_inside_cancels_and_chat_preempts
     assert_eq!(done1.status, ReviewDoneStatus::Completed);
     assert!(done1.findings_count >= 1);
 
-    // 2. Edit INSIDE passage p-2 cancels the in-flight review of p-2 immediately.
+    // 2. Edit INSIDE passage p-2 (mid-paragraph replacement) cancels the in-flight review.
     let review_p2 = json!({
         "title": "Harbor Scene",
         "content": edited_outside,
@@ -467,10 +493,10 @@ async fn edit_outside_keeps_review_running_edit_inside_cancels_and_chat_preempts
         )
         .await
     });
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    review_entered.notified().await;
 
     let edited_inside = edited_outside.replace("heavy ledger", "waterlogged brass ledger");
-    let (s2_status, _s2_body) = json_request(
+    let (s2_status, s2_body) = json_request(
         &app,
         "PUT",
         &format!("/api/v1/documents/{doc_id}/content"),
@@ -481,6 +507,7 @@ async fn edit_outside_keeps_review_running_edit_inside_cancels_and_chat_preempts
     )
     .await;
     assert_eq!(s2_status, StatusCode::OK);
+    let doc: Document = serde_json::from_str(&s2_body).unwrap();
 
     let (r2_status, r2_body) = review_task2.await.unwrap();
     assert_eq!(r2_status, StatusCode::OK);
@@ -489,12 +516,62 @@ async fn edit_outside_keeps_review_running_edit_inside_cancels_and_chat_preempts
     assert_eq!(done2.status, ReviewDoneStatus::Preempted);
     assert_eq!(done2.findings_count, 0);
 
-    // 3. Starting a chat turn preempts an in-flight review and blocks reviews until
+    // 3. Appending to the end of reviewed passage p-4 cancels the in-flight review
+    //    even though the old text remains a prefix substring.
+    let review_p4 = json!({
+        "title": "Harbor Scene",
+        "content": edited_inside,
+        "passages": [{
+            "passageId": passages[3].0,
+            "index": 3,
+            "blockKind": "paragraph",
+            "text": passages[3].1,
+            "contentHash": passages[3].2,
+        }]
+    });
+    let app_rev3 = app.clone();
+    let review_task3 = tokio::spawn(async move {
+        json_request(
+            &app_rev3,
+            "POST",
+            &format!("/api/v1/documents/{doc_id}/reviews"),
+            Some(review_p4),
+        )
+        .await
+    });
+    review_entered.notified().await;
+
+    let appended_inside = edited_inside.replace(
+        &passages[3].1,
+        &format!("{} Rain hammered the shutters.", passages[3].1),
+    );
+    let (s3_status, _s3_body) = json_request(
+        &app,
+        "PUT",
+        &format!("/api/v1/documents/{doc_id}/content"),
+        Some(json!({
+            "markdown": appended_inside,
+            "baseRevision": doc.revision,
+        })),
+    )
+    .await;
+    assert_eq!(s3_status, StatusCode::OK);
+
+    let (r3_status, r3_body) = review_task3.await.unwrap();
+    assert_eq!(r3_status, StatusCode::OK);
+    let events3 = parse_sse_events(&r3_body);
+    let done3: ReviewDoneEvent = serde_json::from_value(events3.last().unwrap().1.clone()).unwrap();
+    assert_eq!(done3.status, ReviewDoneStatus::Preempted);
+    assert_eq!(done3.findings_count, 0);
+
+    // 4. Starting a chat turn preempts an in-flight review and blocks reviews until
     //    the reply ends; afterward, review resumes normally.
     let dir2 = TempDir::new().unwrap();
     let store2 = Arc::new(FilesystemStore::open(dir2.path()).await.unwrap());
     let chat_entered = Arc::new(Notify::new());
     let chat_release = Arc::new(Notify::new());
+    let rev2_entered = Arc::new(Notify::new());
+    let rev2_release = Arc::new(Notify::new());
     let gated_provider = Arc::new(CountingProvider {
         calls: Arc::new(AtomicUsize::new(0)),
         response_json: json!({
@@ -508,9 +585,11 @@ async fn edit_outside_keeps_review_running_edit_inside_cancels_and_chat_preempts
             }]
         })
         .to_string(),
-        delay: Duration::from_millis(400),
+        delay: Duration::ZERO,
         entered: Some(Arc::clone(&chat_entered)),
         release: Some(Arc::clone(&chat_release)),
+        review_entered: Some(Arc::clone(&rev2_entered)),
+        review_release: Some(Arc::clone(&rev2_release)),
     });
     let agent2 = Arc::new(AgentCoordinator::new(
         gated_provider,
@@ -544,7 +623,8 @@ async fn edit_outside_keeps_review_running_edit_inside_cancels_and_chat_preempts
         }]
     });
 
-    // Launch slow review, then immediately preempt it with a chat turn.
+    // Launch review and wait until it is deterministically inside the model call,
+    // then preempt it with a chat turn.
     let app2_rev = app2.clone();
     let rev_payload_clone = review_p5.clone();
     let preempted_rev = tokio::spawn(async move {
@@ -556,7 +636,7 @@ async fn edit_outside_keeps_review_running_edit_inside_cancels_and_chat_preempts
         )
         .await
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    rev2_entered.notified().await;
 
     let app2_chat = app2.clone();
     let content_for_chat = content.clone();
@@ -602,13 +682,19 @@ async fn edit_outside_keeps_review_running_edit_inside_cancels_and_chat_preempts
     let (chat_status, _) = chat_task.await.unwrap();
     assert_eq!(chat_status, StatusCode::OK);
 
-    let (_, after_chat_body) = json_request(
-        &app2,
-        "POST",
-        &format!("/api/v1/documents/{doc_id}/reviews"),
-        Some(review_p5),
-    )
-    .await;
+    let app2_after = app2.clone();
+    let after_task = tokio::spawn(async move {
+        json_request(
+            &app2_after,
+            "POST",
+            &format!("/api/v1/documents/{doc_id}/reviews"),
+            Some(review_p5),
+        )
+        .await
+    });
+    rev2_entered.notified().await;
+    rev2_release.notify_one();
+    let (_, after_chat_body) = after_task.await.unwrap();
     let after_evs = parse_sse_events(&after_chat_body);
     let after_done: ReviewDoneEvent =
         serde_json::from_value(after_evs.last().unwrap().1.clone()).unwrap();
@@ -1021,4 +1107,244 @@ async fn workspace_events_stream_publishes_pause_and_findings_updates() {
             resume_anyway: false,
         }
     );
+}
+
+#[tokio::test]
+async fn deleting_document_or_folder_cancels_in_flight_review_without_resurrecting_findings() {
+    let dir = TempDir::new().unwrap();
+    let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let (content, passages) = synthetic_long_scene();
+    let snapshot_id = sha256_hex(content.as_bytes());
+    let doc_direct = "88888888-8888-4888-8888-888888888881";
+    let folder_id = "88888888-8888-4888-8888-888888888882";
+    let doc_nested = "88888888-8888-4888-8888-888888888883";
+
+    let review_entered = Arc::new(Notify::new());
+    let review_release = Arc::new(Notify::new());
+    let provider = Arc::new(CountingProvider {
+        calls: Arc::new(AtomicUsize::new(0)),
+        response_json: json!({
+            "findings": [{
+                "kind": "weak-prose",
+                "text": "Tighten the weak intensifier.",
+                "passages": [{
+                    "document": doc_direct,
+                    "quote": "a very bright brass lantern"
+                }]
+            }]
+        })
+        .to_string(),
+        delay: Duration::ZERO,
+        entered: None,
+        release: None,
+        review_entered: Some(Arc::clone(&review_entered)),
+        review_release: Some(Arc::clone(&review_release)),
+    });
+    let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let app = router_with_agent(store.clone(), store, agent);
+
+    // 1. Direct document delete cancels in-flight review and leaves no findings or snapshot.
+    let (c1, _) = json_request(
+        &app,
+        "POST",
+        "/api/v1/documents",
+        Some(json!({
+            "documentId": doc_direct,
+            "parentId": null,
+            "beforeId": null,
+            "title": "Harbor Scene",
+            "markdown": content,
+        })),
+    )
+    .await;
+    assert_eq!(c1, StatusCode::CREATED);
+
+    let review_payload = json!({
+        "title": "Harbor Scene",
+        "content": content,
+        "passages": [{
+            "passageId": passages[0].0,
+            "index": 0,
+            "blockKind": "paragraph",
+            "text": passages[0].1,
+            "contentHash": passages[0].2,
+        }]
+    });
+    let app_rev = app.clone();
+    let payload_clone = review_payload.clone();
+    let rev_task = tokio::spawn(async move {
+        json_request(
+            &app_rev,
+            "POST",
+            &format!("/api/v1/documents/{doc_direct}/reviews"),
+            Some(payload_clone),
+        )
+        .await
+    });
+    review_entered.notified().await;
+
+    let (del_status, _) = json_request(
+        &app,
+        "DELETE",
+        &format!("/api/v1/documents/{doc_direct}"),
+        None,
+    )
+    .await;
+    assert_eq!(del_status, StatusCode::NO_CONTENT);
+
+    let (_, rev_body) = rev_task.await.unwrap();
+    let evs = parse_sse_events(&rev_body);
+    let done: ReviewDoneEvent = serde_json::from_value(evs.last().unwrap().1.clone()).unwrap();
+    assert_eq!(done.status, ReviewDoneStatus::Preempted);
+    assert_eq!(done.findings_count, 0);
+
+    let (f_status, f_body) = json_request(
+        &app,
+        "GET",
+        &format!("/api/v1/documents/{doc_direct}/findings"),
+        None,
+    )
+    .await;
+    assert_eq!(f_status, StatusCode::OK);
+    let listed: DocumentFindings = serde_json::from_str(&f_body).unwrap();
+    assert!(listed.items.is_empty());
+
+    let (snap_status, _) = json_request(
+        &app,
+        "GET",
+        &format!("/api/v1/snapshots/{snapshot_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(snap_status, StatusCode::NOT_FOUND);
+
+    // 2. Deleting a containing folder also cancels an in-flight review on its descendant document.
+    let (cf, _) = json_request(
+        &app,
+        "POST",
+        "/api/v1/folders",
+        Some(json!({
+            "folderId": folder_id,
+            "parentId": null,
+            "beforeId": null,
+            "title": "Part One",
+        })),
+    )
+    .await;
+    assert_eq!(cf, StatusCode::CREATED);
+    let (c2, _) = json_request(
+        &app,
+        "POST",
+        "/api/v1/documents",
+        Some(json!({
+            "documentId": doc_nested,
+            "parentId": folder_id,
+            "beforeId": null,
+            "title": "Harbor Scene",
+            "markdown": content,
+        })),
+    )
+    .await;
+    assert_eq!(c2, StatusCode::CREATED);
+
+    let app_rev2 = app.clone();
+    let rev_task2 = tokio::spawn(async move {
+        json_request(
+            &app_rev2,
+            "POST",
+            &format!("/api/v1/documents/{doc_nested}/reviews"),
+            Some(review_payload),
+        )
+        .await
+    });
+    review_entered.notified().await;
+
+    let (del_folder_status, _) = json_request(
+        &app,
+        "DELETE",
+        &format!("/api/v1/folders/{folder_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(del_folder_status, StatusCode::NO_CONTENT);
+
+    let (_, rev_body2) = rev_task2.await.unwrap();
+    let evs2 = parse_sse_events(&rev_body2);
+    let done2: ReviewDoneEvent = serde_json::from_value(evs2.last().unwrap().1.clone()).unwrap();
+    assert_eq!(done2.status, ReviewDoneStatus::Preempted);
+    assert_eq!(done2.findings_count, 0);
+
+    let (snap_status2, _) = json_request(
+        &app,
+        "GET",
+        &format!("/api/v1/snapshots/{snapshot_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(snap_status2, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn failed_and_cancelled_reviews_count_toward_per_document_cap() {
+    let dir = TempDir::new().unwrap();
+    let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let doc_id = "99999999-9999-4999-8999-999999999991";
+    let (content, passages) = synthetic_long_scene();
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(CountingProvider {
+        calls: Arc::clone(&calls),
+        // Malformed JSON triggers 2 provider attempts then fails; must still count toward cap.
+        response_json: "not valid json".to_owned(),
+        delay: Duration::ZERO,
+        entered: None,
+        release: None,
+        review_entered: None,
+        review_release: None,
+    });
+    let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let app = router_with_agent(store.clone(), store, agent);
+
+    let payload = json!({
+        "title": "Harbor Scene",
+        "content": content,
+        "passages": [{
+            "passageId": passages[0].0,
+            "index": 0,
+            "blockKind": "paragraph",
+            "text": passages[0].1,
+            "contentHash": passages[0].2,
+        }]
+    });
+
+    // 12 failed reviews consume the full 12-per-60s per-document cap.
+    for _ in 0..12 {
+        let (status, body) = json_request(
+            &app,
+            "POST",
+            &format!("/api/v1/documents/{doc_id}/reviews"),
+            Some(payload.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let evs = parse_sse_events(&body);
+        assert_eq!(evs.last().unwrap().0, "error");
+    }
+    let calls_at_cap = calls.load(Ordering::SeqCst);
+    assert_eq!(calls_at_cap, 24);
+
+    // The 13th review must short-circuit with zero model calls.
+    let (status13, body13) = json_request(
+        &app,
+        "POST",
+        &format!("/api/v1/documents/{doc_id}/reviews"),
+        Some(payload),
+    )
+    .await;
+    assert_eq!(status13, StatusCode::OK);
+    assert_eq!(calls.load(Ordering::SeqCst), calls_at_cap);
+    let evs13 = parse_sse_events(&body13);
+    let done13: ReviewDoneEvent = serde_json::from_value(evs13.last().unwrap().1.clone()).unwrap();
+    assert_eq!(done13.status, ReviewDoneStatus::Completed);
+    assert_eq!(done13.findings_count, 0);
 }

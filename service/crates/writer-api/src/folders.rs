@@ -9,6 +9,7 @@ use writer_domain::{self as domain, Item, ItemId, NewItem, Title, Violation};
 use writer_storage::Created;
 
 use crate::extract::{Json, Path};
+use crate::pair_writer::Agent;
 use crate::problem::{BodyProblems, Problem};
 use crate::workspace::{
     ItemKind, ReplacePositionRequest, ReplaceTitleRequest, Store, created_response, delete,
@@ -255,7 +256,8 @@ pub(crate) async fn replace_folder_position(
 )]
 pub(crate) async fn delete_folder(
     State(store): State<Store>,
+    State(agent): State<Agent>,
     Path(folder_id): Path<String>,
 ) -> Result<StatusCode, Problem> {
-    delete(&store, &folder_id, ItemKind::Folder).await
+    delete(&store, &agent, &folder_id, ItemKind::Folder).await
 }

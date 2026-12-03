@@ -439,7 +439,8 @@ pub(crate) async fn replace_document_position(
 )]
 pub(crate) async fn delete_document(
     State(store): State<Store>,
+    State(agent): State<Agent>,
     Path(document_id): Path<String>,
 ) -> Result<StatusCode, Problem> {
-    delete(&store, &document_id, ItemKind::Document).await
+    delete(&store, &agent, &document_id, ItemKind::Document).await
 }

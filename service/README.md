@@ -196,7 +196,11 @@ missing.
    with two short scenes containing an issue for each of the five shipped
    pause agents (`Weak prose`, `Clarity`, `Repetition`, `Open questions`, and
    `Point of view and tense`), then inspect the persisted findings and verify
-   every anchor resolves verbatim inside the document:
+   every anchor resolves verbatim inside the document. Because ADR 0011 caps
+   each pause-review pass at 3 findings per scene (6 per chapter), a single
+   unsteered request across all five paragraphs caps at 3 findings; the
+   walkthrough submits two scene batches with explicit `agents` subsets so one
+   run demonstrates all five agents together:
 
    ```bash
    doc_id="d7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a"

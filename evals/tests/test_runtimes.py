@@ -348,7 +348,10 @@ class ServiceRuntimeTest(unittest.TestCase):
         ]
         case = Case(
             id="wp-test", task="weak-prose", split="tune", length="scene",
-            documents=[Document("wp-doc", "Harbor", "Her blood ran cold beneath the iron lamp.")],
+            documents=[Document(
+                "wp-doc", "Harbor",
+                "Rain rattled the iron latch.\n\nHer blood ran cold beneath the iron lamp.",
+            )],
             changed_paragraph="Her blood ran cold beneath the iron lamp.",
         )
         gen = self.runtime.review_case(case)
@@ -358,6 +361,8 @@ class ServiceRuntimeTest(unittest.TestCase):
         self.assertEqual(parsed["findings"][0]["passages"][0]["document"], "wp-doc")
         self.assertEqual(gen.prompt_version, "pause-combined-focused@abcd12345678")
         self.assertEqual(gen.prompt_tokens, 350)
+        review_req = next(b for m, p, b in self.server.requests if m == "POST" and p.endswith("/reviews"))
+        self.assertEqual(review_req["passages"][0]["index"], 1)
         self.assertEqual(gen.output_tokens, 75)
         methods_paths = [(m, p) for m, p, _ in self.server.requests]
         self.assertTrue(any(m == "POST" and p.endswith("/reviews") for m, p in methods_paths))

@@ -1014,6 +1014,63 @@ pub async fn findings_replace_audit_delete_and_gc_superseded_snapshots<H: AgentH
     assert_eq!(audit.outcome, AuditOutcome::Completed);
     assert_eq!(audit.metrics.unwrap().output_tokens, Some(45));
 
+    // Re-emitting a finding with the same deterministic ID over unchanged text must
+    // keep its snapshot owned and readable (e.g., after a prompt-version change).
+    let f1_same_snap = sample_finding(
+        finding_id(1),
+        doc_id(1),
+        BackgroundAgent::WeakProse,
+        "hash-p1",
+        "Her blood ran cold as fear gripped her heart.",
+        snap1_id.clone(),
+    );
+    let reemitted_same = store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_id(1),
+            replaced_agents: vec![BackgroundAgent::WeakProse],
+            replaced_passage_hashes: Some(vec!["hash-p1".to_owned()]),
+            active_passage_hashes: Some(vec!["hash-p1".to_owned()]),
+            findings: vec![f1_same_snap],
+            snapshots: vec![markdown("Her blood ran cold as fear gripped her heart.\n")],
+        })
+        .await
+        .unwrap();
+    assert_eq!(reemitted_same.len(), 1);
+    assert_eq!(reemitted_same[0].id, finding_id(1));
+    assert!(store.get_snapshot(&snap1_id).await.is_ok());
+
+    // Re-emitting a finding with the same ID over an edited paragraph must prune the
+    // old snapshot while keeping the new snapshot owned and readable.
+    let draft1_edited =
+        markdown("Her blood ran cold as fear gripped her heart. Rain tapped the sill.\n");
+    let snap1_edited_id = snapshot_id_of(draft1_edited.as_str().as_bytes());
+    let f1_new_snap = sample_finding(
+        finding_id(1),
+        doc_id(1),
+        BackgroundAgent::WeakProse,
+        "hash-p1-edited",
+        "Her blood ran cold as fear gripped her heart.",
+        snap1_edited_id.clone(),
+    );
+    let reemitted_new = store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_id(1),
+            replaced_agents: vec![BackgroundAgent::WeakProse],
+            replaced_passage_hashes: Some(vec!["hash-p1-edited".to_owned()]),
+            active_passage_hashes: Some(vec!["hash-p1-edited".to_owned()]),
+            findings: vec![f1_new_snap],
+            snapshots: vec![draft1_edited],
+        })
+        .await
+        .unwrap();
+    assert_eq!(reemitted_new.len(), 1);
+    assert_eq!(reemitted_new[0].id, finding_id(1));
+    assert!(matches!(
+        store.get_snapshot(&snap1_id).await,
+        Err(StoreError::NotFound)
+    ));
+    assert!(store.get_snapshot(&snap1_edited_id).await.is_ok());
+
     // Replacing with a new draft immediately prunes the superseded finding-only snapshot.
     let draft2 = markdown("Cold sweat beaded on her collar.\n");
     let snap2_id = snapshot_id_of(draft2.as_str().as_bytes());
@@ -1039,7 +1096,7 @@ pub async fn findings_replace_audit_delete_and_gc_superseded_snapshots<H: AgentH
     assert_eq!(replaced.len(), 1);
     assert_eq!(replaced[0].id, finding_id(2));
     assert!(matches!(
-        store.get_snapshot(&snap1_id).await,
+        store.get_snapshot(&snap1_edited_id).await,
         Err(StoreError::NotFound)
     ));
     assert!(store.get_snapshot(&snap2_id).await.is_ok());

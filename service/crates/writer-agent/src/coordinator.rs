@@ -31,11 +31,9 @@ use crate::quietness::{
     CapCandidate, MAX_FINDINGS_PER_CHAPTER, MAX_PAUSE_FINDINGS_PER_SCENE, apply_density_caps,
     detect_document_shape, pause_quietness_skip_reason,
 };
-use crate::reading::{
-    AssembledReading, assemble_reading, count_words, format_words, strip_markdown_inline,
-};
+use crate::reading::{AssembledReading, assemble_reading, count_words, format_words};
 use crate::review::{
-    ReviewAgentKind, ReviewPassageInput, ReviewRequest, ReviewResponse,
+    DocumentBlock, ReviewAgentKind, ReviewPassageInput, ReviewRequest, ReviewResponse,
     SCRIPTED_REVIEW_PROMPT_VERSION, deterministic_uuid_v5, parse_structured_findings,
     pause_findings_schema, resolve_quote_in_text, scripted_review, sha256_hex,
     split_document_blocks,
@@ -453,29 +451,79 @@ enum ReviewCancelReason {
     PreemptedByChat,
     Paused,
     EditedInside,
+    Deleted,
 }
 
 struct ActiveReview {
     id: u64,
     document_id: ItemId,
-    passage_texts: Vec<String>,
+    required_block_hashes: HashMap<String, usize>,
     cancel_tx: watch::Sender<ReviewCancelReason>,
+    done: Arc<Notify>,
 }
 
 struct ActiveReviewGuard {
     id: u64,
     slot: Arc<std::sync::Mutex<Option<ActiveReview>>>,
+    done: Arc<Notify>,
+    released: bool,
+}
+
+impl ActiveReviewGuard {
+    fn release_now(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        {
+            let mut guard = self
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.as_ref().is_some_and(|active| active.id == self.id) {
+                *guard = None;
+            }
+        }
+        self.done.notify_waiters();
+    }
 }
 
 impl Drop for ActiveReviewGuard {
     fn drop(&mut self) {
-        let mut guard = self
-            .slot
+        self.release_now();
+    }
+}
+
+struct ReviewRateGuard {
+    rate_state: Arc<std::sync::Mutex<ReviewRateState>>,
+    document_id: ItemId,
+    started: Instant,
+    on_battery: bool,
+    recorded: bool,
+}
+
+impl ReviewRateGuard {
+    fn record_now(&mut self) {
+        if self.recorded {
+            return;
+        }
+        self.recorded = true;
+        let mut rate = self
+            .rate_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.as_ref().is_some_and(|active| active.id == self.id) {
-            *guard = None;
-        }
+        rate.record_review(
+            self.document_id.clone(),
+            Instant::now(),
+            self.started.elapsed(),
+            self.on_battery,
+        );
+    }
+}
+
+impl Drop for ReviewRateGuard {
+    fn drop(&mut self) {
+        self.record_now();
     }
 }
 
@@ -538,6 +586,7 @@ pub struct AgentCoordinator {
     gpu_permit: Arc<Semaphore>,
     active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
     active_review: Arc<std::sync::Mutex<Option<ActiveReview>>>,
+    doc_deletion_seq: Arc<std::sync::Mutex<HashMap<ItemId, u64>>>,
     next_review_id: AtomicU64,
     pause_state: Arc<std::sync::RwLock<PauseState>>,
     rate_state: Arc<std::sync::Mutex<ReviewRateState>>,
@@ -562,6 +611,7 @@ impl AgentCoordinator {
             gpu_permit: Arc::new(Semaphore::new(1)),
             active_turn: Arc::new(std::sync::Mutex::new(None)),
             active_review: Arc::new(std::sync::Mutex::new(None)),
+            doc_deletion_seq: Arc::new(std::sync::Mutex::new(HashMap::new())),
             next_review_id: AtomicU64::new(1),
             pause_state: Arc::new(std::sync::RwLock::new(PauseState::default())),
             rate_state: Arc::new(std::sync::Mutex::new(ReviewRateState::default())),
@@ -681,11 +731,29 @@ impl AgentCoordinator {
     }
 
     /// Notifies the coordinator that `document_id`'s content changed (ADR 0012):
-    /// if a background review is active on `document_id` and any passage under
-    /// review was modified, cancels that review immediately; edits outside the
-    /// text under review leave the review running.
+    /// if a background review is active on `document_id` and any block under
+    /// review was modified (including appending or prepending to it), cancels
+    /// that review immediately; edits outside the blocks under review leave the
+    /// review running.
     pub fn notify_document_updated(&self, document_id: &ItemId, new_content: &str) {
-        let plain = strip_markdown_inline(new_content);
+        let matches_active = {
+            let guard = self
+                .active_review
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .as_ref()
+                .is_some_and(|active| &active.document_id == document_id)
+        };
+        if !matches_active {
+            return;
+        }
+
+        let mut new_counts: HashMap<String, usize> = HashMap::new();
+        for block in split_document_blocks(new_content) {
+            *new_counts.entry(block.content_hash).or_insert(0) += 1;
+        }
+
         let cancel_tx = {
             let guard = self
                 .active_review
@@ -697,17 +765,63 @@ impl AgentCoordinator {
             if &active.document_id != document_id {
                 return;
             }
-            let all_untouched = active.passage_texts.iter().all(|p| {
-                let p_plain = strip_markdown_inline(p);
-                let trimmed = p_plain.trim();
-                trimmed.is_empty() || plain.contains(trimmed) || new_content.contains(p.trim())
-            });
+            let all_untouched = active
+                .required_block_hashes
+                .iter()
+                .all(|(hash, &min_count)| new_counts.get(hash).copied().unwrap_or(0) >= min_count);
             if all_untouched {
                 return;
             }
             active.cancel_tx.clone()
         };
         let _ = cancel_tx.send(ReviewCancelReason::EditedInside);
+    }
+
+    /// Cancels any active background review for `document_ids` before permanent
+    /// deletion so in-flight reviews cannot resurrect findings or snapshots after
+    /// `on_documents_deleted` runs (ADR 0014).
+    pub async fn cancel_reviews_for_documents(&self, document_ids: &[ItemId]) {
+        if document_ids.is_empty() {
+            return;
+        }
+        {
+            let mut seq = self
+                .doc_deletion_seq
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for doc_id in document_ids {
+                let entry = seq.entry(doc_id.clone()).or_insert(0);
+                *entry = entry.wrapping_add(1);
+            }
+        }
+        let done = {
+            let guard = self
+                .active_review
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match guard.as_ref() {
+                Some(active) if document_ids.contains(&active.document_id) => {
+                    Arc::clone(&active.done)
+                }
+                _ => return,
+            }
+        };
+        let notified = done.notified_owned();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let guard = self
+                .active_review
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match guard.as_ref() {
+                Some(active) if document_ids.contains(&active.document_id) => {
+                    let _ = active.cancel_tx.send(ReviewCancelReason::Deleted);
+                }
+                _ => return,
+            }
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(5), notified).await;
     }
 
     fn cancel_active_review(&self, reason: ReviewCancelReason) {
@@ -888,12 +1002,20 @@ impl AgentCoordinator {
     ) -> DocumentReviewStream {
         let (tx, rx) = mpsc::channel(32);
         let review_id = self.next_review_id.fetch_add(1, Ordering::Relaxed);
+        let start_deletion_seq = self
+            .doc_deletion_seq
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&request.document_id)
+            .copied()
+            .unwrap_or(0);
         let provider = Arc::clone(&self.provider);
         let prompts = Arc::clone(&self.prompts);
         let power_monitor = Arc::clone(&self.power_monitor);
         let gpu_permit = Arc::clone(&self.gpu_permit);
         let active_turn = Arc::clone(&self.active_turn);
         let active_review = Arc::clone(&self.active_review);
+        let doc_deletion_seq = Arc::clone(&self.doc_deletion_seq);
         let pause_state = Arc::clone(&self.pause_state);
         let rate_state = Arc::clone(&self.rate_state);
         let events_tx = self.events_tx.clone();
@@ -901,12 +1023,14 @@ impl AgentCoordinator {
         tokio::spawn(async move {
             run_document_review_task(
                 review_id,
+                start_deletion_seq,
                 provider,
                 prompts,
                 power_monitor,
                 gpu_permit,
                 active_turn,
                 active_review,
+                doc_deletion_seq,
                 pause_state,
                 rate_state,
                 events_tx,
@@ -1449,12 +1573,14 @@ async fn run_thread_turn_task(
 #[allow(clippy::too_many_arguments)]
 async fn run_document_review_task(
     review_id: u64,
+    start_deletion_seq: u64,
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
     power_monitor: Arc<dyn PowerMonitor>,
     gpu_permit: Arc<Semaphore>,
     active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
     active_review: Arc<std::sync::Mutex<Option<ActiveReview>>>,
+    doc_deletion_seq: Arc<std::sync::Mutex<HashMap<ItemId, u64>>>,
     pause_state: Arc<std::sync::RwLock<PauseState>>,
     rate_state: Arc<std::sync::Mutex<ReviewRateState>>,
     events_tx: broadcast::Sender<WorkspaceAgentEvent>,
@@ -1462,6 +1588,15 @@ async fn run_document_review_task(
     request: StartDocumentReviewRequest,
     tx: mpsc::Sender<DocumentReviewEvent>,
 ) {
+    let is_doc_deleted = || {
+        doc_deletion_seq
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&request.document_id)
+            .copied()
+            .unwrap_or(0)
+            != start_deletion_seq
+    };
     let send_done = |tx: &mpsc::Sender<DocumentReviewEvent>,
                      status: DocumentReviewDoneStatus,
                      findings_count: usize| {
@@ -1652,9 +1787,11 @@ async fn run_document_review_task(
         })
         .collect();
 
-    // 7. Register active review for preemption / Pause / edit-inside cancellation
-    //    and acquire the single GPU execution permit.
+    // 7. Register active review for preemption / Pause / edit-inside / delete
+    //    cancellation and acquire the single GPU execution permit.
+    let required_block_hashes = reviewed_block_requirements(&doc_blocks, &unreviewed_passages);
     let (cancel_tx, mut cancel_rx) = watch::channel(ReviewCancelReason::Running);
+    let review_done = Arc::new(Notify::new());
     {
         let mut slot = active_review
             .lock()
@@ -1665,16 +1802,24 @@ async fn run_document_review_task(
         *slot = Some(ActiveReview {
             id: review_id,
             document_id: request.document_id.clone(),
-            passage_texts: unreviewed_passages.iter().map(|p| p.text.clone()).collect(),
+            required_block_hashes,
             cancel_tx,
+            done: Arc::clone(&review_done),
         });
     }
-    let _review_guard = ActiveReviewGuard {
+    let mut review_guard = ActiveReviewGuard {
         id: review_id,
         slot: Arc::clone(&active_review),
+        done: review_done,
+        released: false,
     };
 
-    // Re-check chat turn and Pause after registration to close any check-then-register race.
+    // Re-check delete, chat turn, and Pause after registration to close any
+    // check-then-register race.
+    if is_doc_deleted() {
+        send_done(&tx, DocumentReviewDoneStatus::Preempted, 0).await;
+        return;
+    }
     let chat_active_now = active_turn
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1708,11 +1853,14 @@ async fn run_document_review_task(
             }
         }
     };
-    let _permit = permit;
+    let permit = permit;
 
     // 8. Run provider (scripted or schema-constrained Ollama) under cancellation.
+    //    Once the model call starts, `rate_guard` ensures GPU elapsed time and the
+    //    per-document review count are recorded even on cancel, disconnect, or error.
     let started_at = utc_rfc3339_now();
-    let run_clock = Instant::now();
+    let on_battery = raw_power.source == PowerSource::Battery;
+    let mut rate_guard: ReviewRateGuard;
     let snapshot_id = sha256_snapshot_id(request.content.as_str().as_bytes());
     let doc_words = u32::try_from(count_words(request.content.as_str())).unwrap_or(u32::MAX);
     let scope_phrase = if unreviewed_passages.len() == 1 {
@@ -1736,6 +1884,13 @@ async fn run_document_review_task(
                     .await;
                 return;
             }
+            rate_guard = ReviewRateGuard {
+                rate_state: Arc::clone(&rate_state),
+                document_id: request.document_id.clone(),
+                started: Instant::now(),
+                on_battery,
+                recorded: false,
+            };
             if !delay.is_zero() {
                 tokio::select! {
                     biased;
@@ -1894,6 +2049,14 @@ async fn run_document_review_task(
             let mut parsed_result = None;
             let mut final_model = String::new();
             let mut final_metrics: Option<ReplyMetrics> = None;
+
+            rate_guard = ReviewRateGuard {
+                rate_state: Arc::clone(&rate_state),
+                document_id: request.document_id.clone(),
+                started: Instant::now(),
+                on_battery,
+                recorded: false,
+            };
 
             // Bounded JSON-parse retry (at most 1 retry per ADR 0013).
             for attempt in 0..2 {
@@ -2057,29 +2220,42 @@ async fn run_document_review_task(
             (built, final_metrics, final_model)
         };
 
-    // Final cancellation check before committing findings or marking passages reviewed.
+    // Cancellation check before reading persistence state for capping.
     let cancel_now = *cancel_rx.borrow();
-    if cancel_now != ReviewCancelReason::Running {
+    if cancel_now != ReviewCancelReason::Running || is_doc_deleted() {
         send_done(&tx, cancel_to_done_status(cancel_now), 0).await;
         return;
     }
 
     // 9. Apply persisted dismissals and ADR 0011/0013 density caps (3/scene, 6/chapter).
-    let dismissals = repo
-        .list_dismissals(request.document_id.clone())
-        .await
-        .unwrap_or_default();
+    let dismissals = tokio::select! {
+        biased;
+        () = tx.closed() => return,
+        _ = cancel_rx.changed() => {
+            let status = cancel_to_done_status(*cancel_rx.borrow());
+            send_done(&tx, status, 0).await;
+            return;
+        }
+        res = repo.list_dismissals(request.document_id.clone()) => res.unwrap_or_default(),
+    };
     let dismissed_set: HashSet<(BackgroundAgent, String)> = dismissals
         .into_iter()
         .map(|d| (d.agent, d.quote_sha256))
         .collect();
 
     let capped = apply_density_caps(candidates, &dismissed_set, MAX_PAUSE_FINDINGS_PER_SCENE);
-    let existing_findings = repo
-        .list_document_findings(request.document_id.clone())
-        .await
-        .map(|d| d.items)
-        .unwrap_or_default();
+    let existing_findings = tokio::select! {
+        biased;
+        () = tx.closed() => return,
+        _ = cancel_rx.changed() => {
+            let status = cancel_to_done_status(*cancel_rx.borrow());
+            send_done(&tx, status, 0).await;
+            return;
+        }
+        res = repo.list_document_findings(request.document_id.clone()) => {
+            res.map(|d| d.items).unwrap_or_default()
+        }
+    };
     let replaced_hashes: Vec<String> = unreviewed_passages
         .iter()
         .map(|p| p.content_hash.clone())
@@ -2100,6 +2276,17 @@ async fn run_document_review_task(
     let remaining_chapter_budget = MAX_FINDINGS_PER_CHAPTER.saturating_sub(surviving_existing);
     let final_pairs: Vec<(LiveReviewFinding, AuditRecord)> =
         capped.into_iter().take(remaining_chapter_budget).collect();
+
+    // Final cancellation & document-deletion check immediately before committing
+    // findings or snapshots to storage.
+    let cancel_now = *cancel_rx.borrow();
+    if cancel_now != ReviewCancelReason::Running || is_doc_deleted() {
+        send_done(&tx, cancel_to_done_status(cancel_now), 0).await;
+        return;
+    }
+    if tx.is_closed() {
+        return;
+    }
 
     // 10. Persist findings (pruning superseded snapshots) and record reviewed hashes.
     let findings_with_audit: Vec<FindingWithAudit> = final_pairs
@@ -2136,39 +2323,41 @@ async fn run_document_review_task(
         return;
     }
 
-    let now_ts = utc_rfc3339_now();
-    let mut hashes_to_record =
-        Vec::with_capacity(unreviewed_passages.len() * unreviewed_agents.len());
-    for p in &unreviewed_passages {
-        for agent in &unreviewed_agents {
-            hashes_to_record.push(ReviewedPassageHash {
-                document_id: request.document_id.clone(),
-                passage_content_hash: p.content_hash.clone(),
-                agent: *agent,
-                prompt_version: prompt_version.clone(),
-                reviewed_at: now_ts.clone(),
-            });
+    if *cancel_rx.borrow() == ReviewCancelReason::Running && !is_doc_deleted() {
+        let now_ts = utc_rfc3339_now();
+        let mut hashes_to_record =
+            Vec::with_capacity(unreviewed_passages.len() * unreviewed_agents.len());
+        for p in &unreviewed_passages {
+            for agent in &unreviewed_agents {
+                hashes_to_record.push(ReviewedPassageHash {
+                    document_id: request.document_id.clone(),
+                    passage_content_hash: p.content_hash.clone(),
+                    agent: *agent,
+                    prompt_version: prompt_version.clone(),
+                    reviewed_at: now_ts.clone(),
+                });
+            }
         }
+        let _ = repo
+            .record_reviewed_hashes(
+                request.document_id.clone(),
+                hashes_to_record,
+                Some(active_passage_hashes),
+            )
+            .await;
     }
-    let _ = repo
-        .record_reviewed_hashes(
-            request.document_id.clone(),
-            hashes_to_record,
-            Some(active_passage_hashes),
-        )
-        .await;
 
-    // Record GPU time for battery duty-cycle & per-document period caps.
-    {
-        let mut rate = rate_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        rate.record_review(
-            request.document_id.clone(),
-            Instant::now(),
-            run_clock.elapsed(),
-            raw_power.source == PowerSource::Battery,
-        );
+    // Record GPU time now and release both the GPU permit and active-review slot
+    // before streaming SSE events so slow clients do not block subsequent work or
+    // document deletion.
+    rate_guard.record_now();
+    drop(permit);
+    review_guard.release_now();
+
+    let cancel_after = *cancel_rx.borrow();
+    if cancel_after != ReviewCancelReason::Running || is_doc_deleted() {
+        send_done(&tx, cancel_to_done_status(cancel_after), 0).await;
+        return;
     }
 
     // 11. Stream findings over SSE and notify workspace subscribers.
@@ -2198,11 +2387,48 @@ async fn run_document_review_task(
     send_done(&tx, DocumentReviewDoneStatus::Completed, count).await;
 }
 
+fn reviewed_block_requirements(
+    doc_blocks: &[DocumentBlock],
+    passages: &[DocumentReviewPassageInput],
+) -> HashMap<String, usize> {
+    let mut doc_counts: HashMap<&str, usize> = HashMap::new();
+    for block in doc_blocks {
+        *doc_counts.entry(block.content_hash.as_str()).or_insert(0) += 1;
+    }
+
+    let mut required: HashMap<String, usize> = HashMap::new();
+    for passage in passages {
+        let p_blocks = split_document_blocks(&passage.text);
+        for pb in p_blocks {
+            if let Some(&count) = doc_counts.get(pb.content_hash.as_str()) {
+                required.insert(pb.content_hash, count);
+                continue;
+            }
+            let mut matched_container = false;
+            for block in doc_blocks {
+                if block.plain_text.contains(pb.plain_text.as_str()) {
+                    let count = doc_counts
+                        .get(block.content_hash.as_str())
+                        .copied()
+                        .unwrap_or(1);
+                    required.insert(block.content_hash.clone(), count);
+                    matched_container = true;
+                }
+            }
+            if !matched_container {
+                required.insert(pb.content_hash, 1);
+            }
+        }
+    }
+    required
+}
+
 fn cancel_to_done_status(reason: ReviewCancelReason) -> DocumentReviewDoneStatus {
     match reason {
         ReviewCancelReason::Paused => DocumentReviewDoneStatus::Paused,
         ReviewCancelReason::PreemptedByChat
         | ReviewCancelReason::EditedInside
+        | ReviewCancelReason::Deleted
         | ReviewCancelReason::Running => DocumentReviewDoneStatus::Preempted,
     }
 }
@@ -2705,5 +2931,271 @@ mod tests {
         assert!(saw_done);
         assert_eq!(repo.turns.lock().unwrap().len(), 1);
         assert!(!repo.thread.lock().unwrap().streaming);
+    }
+
+    struct GatedReviewProvider {
+        entered: Option<Arc<Notify>>,
+        release: Option<Arc<Notify>>,
+        response_json: String,
+    }
+
+    impl ModelProvider for GatedReviewProvider {
+        fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
+            Box::pin(async {
+                let mode = crate::ModeReadiness {
+                    ready: true,
+                    model: Some("gated-review".to_owned()),
+                    issue: None,
+                    detail: None,
+                };
+                PairWriterStatus {
+                    ready: true,
+                    provider: Some("gated".to_owned()),
+                    model: Some("gated-review".to_owned()),
+                    issue: None,
+                    detail: None,
+                    modes: crate::PairWriterModes {
+                        conversation: mode.clone(),
+                        pause_review: mode.clone(),
+                        review: mode,
+                    },
+                    paused: false,
+                    resume_anyway: false,
+                    power: crate::power::RawPowerReading::default()
+                        .evaluate_policy(false, false, false),
+                }
+            })
+        }
+
+        fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
+            Box::pin(async { Ok(vec!["gated-review".to_owned()]) })
+        }
+
+        fn complete_structured(
+            &self,
+            _request: ModelStructuredRequest,
+        ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>> {
+            let entered = self.entered.clone();
+            let release = self.release.clone();
+            let content = self.response_json.clone();
+            Box::pin(async move {
+                if let Some(notify) = entered {
+                    notify.notify_one();
+                }
+                if let Some(gate) = release {
+                    gate.notified().await;
+                }
+                Ok(StructuredCompletion {
+                    content,
+                    model: "gated-review".to_owned(),
+                    metrics: None,
+                })
+            })
+        }
+
+        fn stream_chat(
+            &self,
+            _request: ModelChatRequest,
+        ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
+            Box::pin(async {
+                Err(ReplyError {
+                    kind: ReplyErrorKind::Unavailable,
+                    detail: "unused".to_owned(),
+                })
+            })
+        }
+
+        fn review(
+            &self,
+            _request: ReviewRequest,
+        ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
+            Box::pin(async {
+                Err(ReplyError {
+                    kind: ReplyErrorKind::Unavailable,
+                    detail: "unused".to_owned(),
+                })
+            })
+        }
+    }
+
+    struct GatedFindingsRepo {
+        dismissals_entered: Option<Arc<Notify>>,
+        dismissals_release: Option<Arc<Notify>>,
+        replace_calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl FindingsRepository for GatedFindingsRepo {
+        fn put_snapshot(
+            &self,
+            _content: Markdown,
+        ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>> {
+            Box::pin(async { Err(RepositoryError::Internal) })
+        }
+
+        fn list_document_findings(
+            &self,
+            _document_id: ItemId,
+        ) -> AgentFuture<'_, Result<DocumentFindings, RepositoryError>> {
+            Box::pin(async {
+                Ok(DocumentFindings {
+                    items: vec![],
+                    reader_reaction: None,
+                })
+            })
+        }
+
+        fn replace_document_findings(
+            &self,
+            _update: FindingsUpdate,
+        ) -> AgentFuture<'_, Result<Vec<Finding>, RepositoryError>> {
+            self.replace_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(vec![]) })
+        }
+
+        fn list_dismissals(
+            &self,
+            _document_id: ItemId,
+        ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>> {
+            let entered = self.dismissals_entered.clone();
+            let release = self.dismissals_release.clone();
+            Box::pin(async move {
+                if let Some(notify) = entered {
+                    notify.notify_one();
+                }
+                if let Some(gate) = release {
+                    gate.notified().await;
+                }
+                Ok(vec![])
+            })
+        }
+
+        fn reviewed_hashes(
+            &self,
+            _document_id: ItemId,
+        ) -> AgentFuture<'_, Result<Vec<ReviewedPassageHash>, RepositoryError>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+
+        fn record_reviewed_hashes(
+            &self,
+            _document_id: ItemId,
+            _hashes: Vec<ReviewedPassageHash>,
+            _active_passage_hashes: Option<Vec<String>>,
+        ) -> AgentFuture<'_, Result<(), RepositoryError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn long_synthetic_prose() -> String {
+        let p = "Mara climbed the slate stairwell with a very bright brass lantern in her left hand while salt fog curled beneath the timber beams of the watchtower and the iron bell struck nine across the harbor channel below the stone seawall.";
+        format!("{p}\n\n{p}\n\n{p}\n\n{p}\n\n{p}\n")
+    }
+
+    #[tokio::test]
+    async fn cancelled_battery_review_records_gpu_duty_span() {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let provider = Arc::new(GatedReviewProvider {
+            entered: Some(Arc::clone(&entered)),
+            release: Some(Arc::clone(&release)),
+            response_json: "{\"findings\":[]}".to_owned(),
+        });
+        let battery = Arc::new(FixedPowerMonitor::new(crate::power::RawPowerReading {
+            source: PowerSource::Battery,
+            battery_percent: Some(65),
+            low_power_mode: false,
+        }));
+        let coordinator =
+            AgentCoordinator::new_with_power(provider, PromptRegistry::embedded(), battery);
+        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000010").unwrap();
+        let repo = Arc::new(GatedFindingsRepo {
+            dismissals_entered: None,
+            dismissals_release: None,
+            replace_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+
+        let mut stream = coordinator.start_document_review(
+            repo,
+            StartDocumentReviewRequest {
+                document_id: doc_id.clone(),
+                title: Title::parse("Harbor").unwrap(),
+                content: Markdown::parse(long_synthetic_prose()).unwrap(),
+                passages: vec![],
+                active_passage_hashes: None,
+                agents: None,
+            },
+        );
+        entered.notified().await;
+        coordinator.set_pause_state(true, false);
+
+        let mut done_status = None;
+        while let Some(ev) = stream.recv().await {
+            if let DocumentReviewEvent::Done { status, .. } = ev {
+                done_status = Some(status);
+            }
+        }
+        assert_eq!(done_status, Some(DocumentReviewDoneStatus::Paused));
+
+        let rate = coordinator.rate_state.lock().unwrap();
+        assert_eq!(rate.battery_gpu_spans.len(), 1);
+        assert_eq!(rate.doc_reviews.get(&doc_id).map(Vec::len), Some(1));
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_dismissals_lookup_skips_persisting_findings() {
+        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000011").unwrap();
+        let dismissals_entered = Arc::new(Notify::new());
+        let dismissals_release = Arc::new(Notify::new());
+        let replace_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let provider = Arc::new(GatedReviewProvider {
+            entered: None,
+            release: None,
+            response_json: serde_json::json!({
+                "findings": [{
+                    "kind": "weak-prose",
+                    "text": "Tighten the intensifier.",
+                    "passages": [{
+                        "document": doc_id.as_str(),
+                        "quote": "a very bright brass lantern"
+                    }]
+                }]
+            })
+            .to_string(),
+        });
+        let coordinator = AgentCoordinator::new(provider, PromptRegistry::embedded());
+        let repo = Arc::new(GatedFindingsRepo {
+            dismissals_entered: Some(Arc::clone(&dismissals_entered)),
+            dismissals_release: Some(Arc::clone(&dismissals_release)),
+            replace_calls: Arc::clone(&replace_calls),
+        });
+
+        let mut stream = coordinator.start_document_review(
+            repo,
+            StartDocumentReviewRequest {
+                document_id: doc_id,
+                title: Title::parse("Harbor").unwrap(),
+                content: Markdown::parse(long_synthetic_prose()).unwrap(),
+                passages: vec![],
+                active_passage_hashes: None,
+                agents: None,
+            },
+        );
+        dismissals_entered.notified().await;
+        coordinator.set_pause_state(true, false);
+        dismissals_release.notify_one();
+
+        let mut saw_finding = false;
+        let mut done_status = None;
+        while let Some(ev) = stream.recv().await {
+            match ev {
+                DocumentReviewEvent::Finding(_) => saw_finding = true,
+                DocumentReviewEvent::Done { status, .. } => done_status = Some(status),
+                DocumentReviewEvent::Error(e) => panic!("unexpected error: {e:?}"),
+            }
+        }
+        assert!(!saw_finding);
+        assert_eq!(done_status, Some(DocumentReviewDoneStatus::Paused));
+        assert_eq!(replace_calls.load(Ordering::SeqCst), 0);
     }
 }

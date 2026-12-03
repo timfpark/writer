@@ -926,6 +926,12 @@ Unseen holdout split comparison on `gemma4:31b-mlx` (20 cases, 4 per agent):
 | Finalist combined (chosen)  | 1 combined      | `f0900ff22d82`   | 20/20 | 100        | 17/20   | 0           | 0          | 6.8 (single pass)       | 200 total   | 4.9   |
 | Service end-to-end (`b255`) | `writer-server` | `f0900ff22d82`   | 20/20 | 100        | 18/20   | 0           | 0          | 8.2 (single pass)       | 344 total   | 4.9   |
 
+In the `b255` rows above, `Med out tok` (329 tune, 344 holdout) covers only
+cases that emitted at least one finding, because `ServiceRuntime.review_case`
+reads token counts from `GET /api/v1/findings/{findingId}/audit` and silent
+controls persist no finding audit record; direct runs include silent controls
+(`{"findings":[]}`) in their medians (217 tune, 200 holdout).
+
 Per-agent holdout breakdown for the chosen combined prompt
 (`pause-combined-focused`, `f0900ff22d82`) on `gemma4:31b-mlx` (direct
 `3422` and through `writer-server` `b255`):

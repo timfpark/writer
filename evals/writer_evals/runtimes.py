@@ -428,7 +428,7 @@ class ServiceRuntime:
             p_hash = hashlib.sha256(case.changed_paragraph.encode("utf-8")).hexdigest()
             body["passages"] = [{
                 "passageId": "eval-changed",
-                "index": 0,
+                "index": _paragraph_index(primary.text, case.changed_paragraph),
                 "blockKind": "paragraph",
                 "text": case.changed_paragraph,
                 "contentHash": p_hash,
@@ -510,6 +510,16 @@ class ServiceRuntime:
                     pass
             except Exception:
                 pass
+
+
+def _paragraph_index(document_text: str, changed_paragraph: str) -> int:
+    """Locate the 0-based blank-line-separated block index of changed_paragraph."""
+    blocks = [b.strip() for b in document_text.replace("\r\n", "\n").split("\n\n") if b.strip()]
+    needle = changed_paragraph.strip()
+    for idx, block in enumerate(blocks):
+        if block == needle or needle in block or block in needle:
+            return idx
+    return 0
 
 
 def collect_sse_turn(resp, start: float, clock: Callable[[], float]) -> Generation:
