@@ -20,14 +20,17 @@ from writer_proxy.core import (  # noqa: E402
     ALLOWED_LEDGER_FIELDS,
     BudgetExceededError,
     BudgetSettings,
+    CallAccountingTracker,
     LedgerEntry,
     MissingRunIdError,
     ModelPricing,
     ProxyConfigError,
     SpendLedger,
     count_request_prompt_chars,
+    estimate_aborted_stream_usage,
     estimate_cost_usd,
     estimate_tokens_from_chars,
+    extract_request_max_tokens,
     extract_run_id,
     find_canary_leaks,
     format_utc,
@@ -125,7 +128,7 @@ class RunIdAndRouteHardeningTest(unittest.TestCase):
         with self.assertRaises(MissingRunIdError):
             require_run_id({"X-Writer-Run-Id": "bad\nheader"})
 
-    def test_blocked_routes_cover_ui_and_mcp_surfaces(self):
+    def test_blocked_routes_cover_ui_mcp_and_unused_model_surfaces(self):
         for blocked in (
             "/ui",
             "/ui/login",
@@ -133,9 +136,21 @@ class RunIdAndRouteHardeningTest(unittest.TestCase):
             "/litellm-asset-prefix/app.js",
             "/mcp",
             "/mcp/tools",
+            "/mcp/proxy",
+            "/server-a/mcp",
+            "/toolset/t1/mcp",
             "/mcp-rest/test/connection",
             "/mcp-rest/test/tools/list",
             "/v1/mcp/tools",
+            "/v1beta/models/foundry-gpt-5.5:generateContent",
+            "/v1/responses/compact",
+            "/v1/realtime",
+            "/openai/v1/realtime",
+            "/realtime",
+            "/v1/audio/speech",
+            "/v1/images/generations",
+            "/v1/moderations",
+            "/v1/rerank",
         ):
             self.assertTrue(is_blocked_route(blocked), blocked)
         for allowed in (
@@ -145,6 +160,84 @@ class RunIdAndRouteHardeningTest(unittest.TestCase):
             "/v1/responses",
         ):
             self.assertFalse(is_blocked_route(allowed), allowed)
+
+
+class CallAccountingAndAbortedStreamTest(unittest.TestCase):
+    def test_retry_error_does_not_block_subsequent_billed_success(self):
+        tracker = CallAccountingTracker()
+        # Attempt 1 fails (e.g., Azure 429 or 500) -> 0 cost recorded.
+        self.assertEqual(tracker.plan_record("call-1", "error", 0.0), 0.0)
+        # Attempt 2 also fails -> duplicate 0-cost error skipped.
+        self.assertIsNone(tracker.plan_record("call-1", "error", 0.0))
+        # Attempt 3 succeeds with $2.20 spend -> MUST be recorded in full.
+        self.assertAlmostEqual(tracker.plan_record("call-1", "ok", 2.20), 2.20)
+        # Duplicate success callback -> skipped.
+        self.assertIsNone(tracker.plan_record("call-1", "ok", 2.20))
+
+    def test_pre_call_guard_rejection_skips_failure_logging(self):
+        tracker = CallAccountingTracker()
+        tracker.mark_rejected("call-400")
+        self.assertIsNone(tracker.plan_record("call-400", "error", 0.0))
+
+    def test_aborted_stream_reconciles_upward_without_double_counting(self):
+        tracker = CallAccountingTracker()
+        # Client aborts and records conservative estimate $0.132.
+        self.assertAlmostEqual(tracker.plan_record("call-abort-1", "aborted", 0.132), 0.132)
+        # Duplicate aborted call -> skipped.
+        self.assertIsNone(tracker.plan_record("call-abort-1", "aborted", 0.132))
+        # Later partial-chunk disconnect billing ($0.002) is lower -> skipped (keeps upper bound).
+        self.assertIsNone(tracker.plan_record("call-abort-1", "ok", 0.002))
+
+        # If a later accurate event exceeds the aborted estimate, record only the positive delta.
+        self.assertAlmostEqual(tracker.plan_record("call-abort-2", "aborted", 0.10), 0.10)
+        self.assertAlmostEqual(tracker.plan_record("call-abort-2", "ok", 0.18), 0.08)
+        self.assertIsNone(tracker.plan_record("call-abort-2", "ok", 0.18))
+
+    def test_aborted_stream_estimate_uses_request_max_tokens_upper_bound(self):
+        pricing = {"foundry-gpt-5.5": ModelPricing(0.0000055, 0.000033, "gpt-5.5")}
+        self.assertEqual(extract_request_max_tokens({"max_completion_tokens": 2000}), 2000)
+        self.assertEqual(extract_request_max_tokens({"max_tokens": 1500}), 1500)
+        self.assertEqual(extract_request_max_tokens({"max_output_tokens": 800}), 800)
+        self.assertIsNone(extract_request_max_tokens({}))
+
+        # Early disconnect with 0 visible chars (reasoning model thinking) charges max_completion_tokens.
+        p_tok, c_tok, cost = estimate_aborted_stream_usage(
+            pricing_by_alias=pricing,
+            model_alias="foundry-gpt-5.5",
+            prompt_chars=400,
+            output_chars=0,
+            request_max_tokens=2000,
+            default_aborted_max_tokens=4096,
+        )
+        self.assertEqual(p_tok, 100)
+        self.assertEqual(c_tok, 2000)
+        self.assertAlmostEqual(cost, 100 * 0.0000055 + 2000 * 0.000033)
+
+        # Without a request token limit, falls back to default_aborted_max_tokens ceiling.
+        _, c_tok_default, cost_default = estimate_aborted_stream_usage(
+            pricing_by_alias=pricing,
+            model_alias="foundry-gpt-5.5",
+            prompt_chars=400,
+            output_chars=12,
+            request_max_tokens=None,
+            default_aborted_max_tokens=4096,
+        )
+        self.assertEqual(c_tok_default, 4096)
+        self.assertAlmostEqual(cost_default, 100 * 0.0000055 + 4096 * 0.000033)
+
+        # When final usage arrived before disconnect, uses exact usage and stream cost.
+        p_exact, c_exact, cost_exact = estimate_aborted_stream_usage(
+            pricing_by_alias=pricing,
+            model_alias="foundry-gpt-5.5",
+            prompt_chars=400,
+            output_chars=12,
+            request_max_tokens=2000,
+            prompt_tokens=90,
+            completion_tokens=150,
+            stream_cost=0.005445,
+        )
+        self.assertEqual((p_exact, c_exact), (90, 150))
+        self.assertAlmostEqual(cost_exact, 0.005445)
 
 
 class SpendLedgerTest(unittest.TestCase):

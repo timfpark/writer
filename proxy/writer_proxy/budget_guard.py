@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import logging
 import os
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, Mapping, Optional, Set
 
@@ -24,12 +26,14 @@ from .core import (
     BLOCKED_LAZY_FEATURES,
     BudgetExceededError,
     BudgetSettings,
+    CallAccountingTracker,
     LedgerEntry,
     MissingRunIdError,
     ModelPricing,
     count_request_prompt_chars,
+    estimate_aborted_stream_usage,
     estimate_cost_usd,
-    estimate_tokens_from_chars,
+    extract_request_max_tokens,
     extract_run_id,
     format_utc,
     is_blocked_route,
@@ -39,18 +43,12 @@ from .core import (
     utc_now,
 )
 
-MODEL_CALL_TYPES = frozenset({
-    "completion",
-    "acompletion",
-    "text_completion",
-    "atext_completion",
-    "responses",
-    "aresponses",
-    "anthropic_messages",
-    "aanthropic_messages",
-    "embedding",
-    "aembedding",
-})
+_LOGGER = logging.getLogger("writer_proxy.budget_guard")
+_GUARD_ERROR_CODES = frozenset({MissingRunIdError.code, BudgetExceededError.code})
+
+
+class _GuardHTTPException(HTTPException):
+    """HTTPException raised by WriterBudgetGuard for pre-call 400/429 rejections."""
 
 
 def _default_config_path() -> Path:
@@ -60,6 +58,17 @@ def _default_config_path() -> Path:
     return Path(__file__).resolve().parent.parent / "config.yaml"
 
 
+def _extract_call_id(mapping: Mapping[str, Any]) -> str:
+    raw = mapping.get("litellm_call_id")
+    if isinstance(raw, str) and raw:
+        return raw
+    logging_obj = mapping.get("litellm_logging_obj")
+    obj_id = getattr(logging_obj, "litellm_call_id", None) if logging_obj is not None else None
+    if isinstance(obj_id, str) and obj_id:
+        return obj_id
+    return ""
+
+
 def _extract_headers_from_data(data: Mapping[str, Any]) -> Dict[str, Any]:
     headers: Dict[str, Any] = {}
     proxy_req = data.get("proxy_server_request")
@@ -67,11 +76,12 @@ def _extract_headers_from_data(data: Mapping[str, Any]) -> Dict[str, Any]:
         raw = proxy_req.get("headers")
         if isinstance(raw, Mapping):
             headers.update(raw)
-    metadata = data.get("metadata")
-    if isinstance(metadata, Mapping):
-        raw = metadata.get("headers")
-        if isinstance(raw, Mapping):
-            headers.update(raw)
+    for meta_key in ("litellm_metadata", "metadata"):
+        metadata = data.get(meta_key)
+        if isinstance(metadata, Mapping):
+            raw = metadata.get("headers")
+            if isinstance(raw, Mapping):
+                headers.update(raw)
     extra_headers = data.get("extra_headers")
     if isinstance(extra_headers, Mapping):
         headers.update(extra_headers)
@@ -83,27 +93,40 @@ def _extract_headers_from_kwargs(kwargs: Mapping[str, Any]) -> Dict[str, Any]:
     litellm_params = kwargs.get("litellm_params")
     if isinstance(litellm_params, Mapping):
         headers.update(_extract_headers_from_data(litellm_params))
-        metadata = litellm_params.get("metadata")
-        if isinstance(metadata, Mapping):
-            raw = metadata.get("headers")
-            if isinstance(raw, Mapping):
-                headers.update(raw)
     headers.update(_extract_headers_from_data(kwargs))
     return headers
 
 
-def _extract_model_alias(kwargs: Mapping[str, Any]) -> str:
+def _extract_model_alias(kwargs: Mapping[str, Any], fallback_alias: Optional[str] = None) -> str:
     litellm_params = kwargs.get("litellm_params")
     if isinstance(litellm_params, Mapping):
-        metadata = litellm_params.get("metadata")
-        if isinstance(metadata, Mapping):
-            group = metadata.get("model_group")
-            if isinstance(group, str) and group:
-                return group
+        for meta_key in ("litellm_metadata", "metadata"):
+            metadata = litellm_params.get(meta_key)
+            if isinstance(metadata, Mapping):
+                group = metadata.get("model_group")
+                if isinstance(group, str) and group:
+                    return group
+    if fallback_alias:
+        return fallback_alias
     model = kwargs.get("model")
     if isinstance(model, str) and model:
         return model
     return "unknown"
+
+
+def _is_guard_rejection(kwargs: Mapping[str, Any], response_obj: Any) -> bool:
+    for candidate in (
+        kwargs.get("exception"),
+        kwargs.get("original_exception"),
+        response_obj,
+    ):
+        if isinstance(candidate, _GuardHTTPException):
+            return True
+        if isinstance(candidate, HTTPException) and candidate.status_code in (400, 429):
+            detail = getattr(candidate, "detail", None)
+            if isinstance(detail, Mapping) and detail.get("code") in _GUARD_ERROR_CODES:
+                return True
+    return False
 
 
 def _extract_usage(response_obj: Any, kwargs: Mapping[str, Any]) -> tuple[int, int]:
@@ -183,10 +206,11 @@ class WriterBudgetGuard(CustomLogger):
     def __init__(self) -> None:
         super().__init__()
         self._ledger = None
+        self._settings: Optional[BudgetSettings] = None
         self._pricing: Dict[str, ModelPricing] = {}
         self._state_lock = threading.Lock()
-        self._recorded_call_ids: Set[str] = set()
-        self._stream_meta: Dict[str, Dict[str, Any]] = {}
+        self._tracker = CallAccountingTracker()
+        self._call_context: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
 
     def _ensure_initialized(self) -> None:
         if self._ledger is not None:
@@ -199,20 +223,37 @@ class WriterBudgetGuard(CustomLogger):
             settings = BudgetSettings.from_env()
             config_data = load_and_validate_config(_default_config_path())
             self._pricing = load_pricing_map(config_data)
+            self._settings = settings
             self._ledger = SpendLedger(settings)
 
-    def _mark_recorded(self, call_id: Optional[str]) -> bool:
-        """Return True if this call_id was not yet recorded, and mark it recorded."""
+    def _remember_call_context(self, call_id: str, context: Dict[str, Any]) -> None:
         if not call_id:
-            return True
+            return
         with self._state_lock:
-            if call_id in self._recorded_call_ids:
-                return False
-            self._recorded_call_ids.add(call_id)
-            if len(self._recorded_call_ids) > 10_000:
-                self._recorded_call_ids.clear()
-                self._recorded_call_ids.add(call_id)
-            return True
+            if call_id in self._call_context:
+                self._call_context.move_to_end(call_id)
+            self._call_context[call_id] = context
+            while len(self._call_context) > 10_000:
+                self._call_context.popitem(last=False)
+
+    def _get_call_context(self, call_id: str) -> Dict[str, Any]:
+        if not call_id:
+            return {}
+        with self._state_lock:
+            ctx = self._call_context.get(call_id)
+            return dict(ctx) if ctx is not None else {}
+
+    def _write_ledger(self, entry: LedgerEntry) -> None:
+        assert self._ledger is not None
+        try:
+            self._ledger.record(entry)
+        except OSError as exc:
+            _LOGGER.error(
+                "writer_proxy: failed to append spend ledger (%s): %s",
+                type(exc).__name__,
+                exc,
+            )
+            raise
 
     async def async_pre_call_hook(
         self,
@@ -222,24 +263,33 @@ class WriterBudgetGuard(CustomLogger):
         call_type: Any,
     ) -> Any:
         self._ensure_initialized()
-        if str(call_type) not in MODEL_CALL_TYPES:
-            return data
-
+        call_id = _extract_call_id(data)
         headers = _extract_headers_from_data(data)
         try:
             run_id = require_run_id(headers)
             assert self._ledger is not None
             self._ledger.check_budget(run_id)
         except MissingRunIdError as err:
-            raise HTTPException(status_code=err.status_code, detail=err.to_payload()["error"])
+            self._tracker.mark_rejected(call_id or None)
+            raise _GuardHTTPException(status_code=err.status_code, detail=err.to_payload()["error"])
         except BudgetExceededError as err:
-            raise HTTPException(status_code=err.status_code, detail=err.to_payload()["error"])
+            self._tracker.mark_rejected(call_id or None)
+            raise _GuardHTTPException(status_code=err.status_code, detail=err.to_payload()["error"])
 
-        metadata = data.setdefault("metadata", {})
-        if isinstance(metadata, dict):
-            metadata["writer_run_id"] = run_id
-            metadata["writer_prompt_chars"] = count_request_prompt_chars(data)
-            metadata["writer_started_monotonic"] = time.monotonic()
+        # Keep Writer bookkeeping strictly inside the guard keyed by call_id so
+        # provider-visible metadata fields on /v1/responses and /v1/messages are
+        # never mutated.
+        self._remember_call_context(
+            call_id,
+            {
+                "run_id": run_id,
+                "prompt_chars": count_request_prompt_chars(data),
+                "started_monotonic": time.monotonic(),
+                "request_max_tokens": extract_request_max_tokens(data),
+                "model_alias": str(data.get("model") or ""),
+                "call_type": str(call_type or "acompletion"),
+            },
+        )
         return data
 
     async def async_post_call_streaming_iterator_hook(
@@ -249,34 +299,35 @@ class WriterBudgetGuard(CustomLogger):
         request_data: dict,
     ) -> AsyncGenerator[Any, None]:
         self._ensure_initialized()
-        metadata = request_data.get("metadata") if isinstance(request_data, Mapping) else {}
+        call_id = _extract_call_id(request_data)
+        ctx = self._get_call_context(call_id)
         headers = _extract_headers_from_data(request_data)
-        run_id = (
-            (metadata.get("writer_run_id") if isinstance(metadata, Mapping) else None)
-            or extract_run_id(headers)
-            or "unknown"
-        )
-        call_id = str(request_data.get("litellm_call_id") or "")
-        model_alias = str(request_data.get("model") or "unknown")
-        prompt_chars = (
-            int(metadata.get("writer_prompt_chars", 0))
-            if isinstance(metadata, Mapping)
+        run_id = ctx.get("run_id") or extract_run_id(headers) or "unknown"
+        model_alias = str(ctx.get("model_alias") or request_data.get("model") or "unknown")
+        prompt_chars = int(
+            ctx.get("prompt_chars")
+            if "prompt_chars" in ctx
             else count_request_prompt_chars(request_data)
         )
-        started = (
-            float(metadata.get("writer_started_monotonic", time.monotonic()))
-            if isinstance(metadata, Mapping)
-            else time.monotonic()
+        request_max_tokens = (
+            ctx.get("request_max_tokens")
+            if "request_max_tokens" in ctx
+            else extract_request_max_tokens(request_data)
         )
+        started = float(ctx.get("started_monotonic", time.monotonic()))
+        call_type = str(ctx.get("call_type") or request_data.get("call_type") or "acompletion")
 
         output_chars = 0
         prompt_tokens: Optional[int] = None
         completion_tokens: Optional[int] = None
         stream_cost: Optional[float] = None
+        saw_chunk = False
         finished_normally = False
+        handled = False
 
         try:
             async for chunk in response:
+                saw_chunk = True
                 output_chars += _chunk_text_len(chunk)
                 usage = getattr(chunk, "usage", None)
                 if usage is None and isinstance(chunk, Mapping):
@@ -295,77 +346,102 @@ class WriterBudgetGuard(CustomLogger):
                         stream_cost = float(raw_cost)
                 yield chunk
             finished_normally = True
-        except (GeneratorExit, asyncio.CancelledError, Exception):
-            # Record an aborted ledger line before propagating cancellation or client disconnect.
-            self._record_aborted_stream(
+        except (GeneratorExit, asyncio.CancelledError):
+            handled = True
+            self._record_stream_interruption(
                 call_id=call_id,
                 model_alias=model_alias,
+                call_type=call_type,
                 run_id=run_id,
-                prompt_tokens=(
-                    prompt_tokens
-                    if prompt_tokens is not None
-                    else estimate_tokens_from_chars(prompt_chars)
-                ),
-                completion_tokens=(
-                    completion_tokens
-                    if completion_tokens is not None
-                    else estimate_tokens_from_chars(output_chars)
-                ),
+                status="aborted",
+                prompt_chars=prompt_chars,
+                output_chars=output_chars,
+                request_max_tokens=request_max_tokens,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
                 stream_cost=stream_cost,
                 latency_ms=max(0, int((time.monotonic() - started) * 1000)),
             )
             raise
-        finally:
-            if not finished_normally:
-                self._record_aborted_stream(
+        except Exception:
+            handled = True
+            if saw_chunk or prompt_tokens is not None or completion_tokens is not None:
+                self._record_stream_interruption(
                     call_id=call_id,
                     model_alias=model_alias,
+                    call_type=call_type,
                     run_id=run_id,
-                    prompt_tokens=(
-                        prompt_tokens
-                        if prompt_tokens is not None
-                        else estimate_tokens_from_chars(prompt_chars)
-                    ),
-                    completion_tokens=(
-                        completion_tokens
-                        if completion_tokens is not None
-                        else estimate_tokens_from_chars(output_chars)
-                    ),
+                    status="error",
+                    prompt_chars=prompt_chars,
+                    output_chars=output_chars,
+                    request_max_tokens=request_max_tokens,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    stream_cost=stream_cost,
+                    latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+                )
+            raise
+        finally:
+            if not finished_normally and not handled:
+                # Defensive fallback if an unexpected BaseException terminated iteration.
+                self._record_stream_interruption(
+                    call_id=call_id,
+                    model_alias=model_alias,
+                    call_type=call_type,
+                    run_id=run_id,
+                    status="aborted",
+                    prompt_chars=prompt_chars,
+                    output_chars=output_chars,
+                    request_max_tokens=request_max_tokens,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
                     stream_cost=stream_cost,
                     latency_ms=max(0, int((time.monotonic() - started) * 1000)),
                 )
 
-    def _record_aborted_stream(
+    def _record_stream_interruption(
         self,
         call_id: str,
         model_alias: str,
+        call_type: str,
         run_id: str,
-        prompt_tokens: int,
-        completion_tokens: int,
+        status: str,
+        prompt_chars: int,
+        output_chars: int,
+        request_max_tokens: Optional[int],
+        prompt_tokens: Optional[int],
+        completion_tokens: Optional[int],
         stream_cost: Optional[float],
         latency_ms: int,
     ) -> None:
-        if not self._mark_recorded(call_id or None):
+        assert self._settings is not None
+        est_prompt, est_completion, cost_usd = estimate_aborted_stream_usage(
+            pricing_by_alias=self._pricing,
+            model_alias=model_alias,
+            prompt_chars=prompt_chars,
+            output_chars=output_chars,
+            request_max_tokens=request_max_tokens,
+            default_aborted_max_tokens=self._settings.aborted_max_tokens,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            stream_cost=stream_cost,
+        )
+        planned_cost = self._tracker.plan_record(call_id or None, status, cost_usd)
+        if planned_cost is None:
             return
-        assert self._ledger is not None
         pricing = self._pricing.get(model_alias)
         deployment = pricing.deployment if pricing else model_alias
-        cost_usd = (
-            round(float(stream_cost), 10)
-            if stream_cost is not None and stream_cost > 0
-            else estimate_cost_usd(self._pricing, model_alias, prompt_tokens, completion_tokens)
-        )
-        self._ledger.record(
+        self._write_ledger(
             LedgerEntry(
                 timestamp=format_utc(utc_now()),
                 model_alias=model_alias,
                 deployment=deployment,
-                call_type="acompletion",
+                call_type=call_type,
                 run_id=run_id,
-                status="aborted",
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                cost_usd=cost_usd,
+                status=status,
+                prompt_tokens=est_prompt,
+                completion_tokens=est_completion,
+                cost_usd=planned_cost,
                 latency_ms=latency_ms,
             )
         )
@@ -379,29 +455,24 @@ class WriterBudgetGuard(CustomLogger):
         status: str,
     ) -> None:
         self._ensure_initialized()
-        call_id = str(kwargs.get("litellm_call_id") or "")
-        if not self._mark_recorded(call_id or None):
+        if status == "error" and _is_guard_rejection(kwargs, response_obj):
             return
+        call_id = _extract_call_id(kwargs)
+        ctx = self._get_call_context(call_id)
         headers = _extract_headers_from_kwargs(kwargs)
-        metadata = {}
-        litellm_params = kwargs.get("litellm_params")
-        if isinstance(litellm_params, Mapping) and isinstance(litellm_params.get("metadata"), Mapping):
-            metadata = litellm_params["metadata"]
-        run_id = (
-            (metadata.get("writer_run_id") if isinstance(metadata, Mapping) else None)
-            or extract_run_id(headers)
-            or "unknown"
-        )
-        model_alias = _extract_model_alias(kwargs)
+        run_id = ctx.get("run_id") or extract_run_id(headers) or "unknown"
+        model_alias = _extract_model_alias(kwargs, fallback_alias=ctx.get("model_alias"))
         pricing = self._pricing.get(model_alias)
         deployment = pricing.deployment if pricing else str(kwargs.get("model") or model_alias)
         prompt_tokens, completion_tokens = _extract_usage(response_obj, kwargs)
         cost_usd = _extract_cost_usd(
             kwargs, self._pricing, model_alias, prompt_tokens, completion_tokens
         )
-        call_type = str(kwargs.get("call_type") or "completion")
-        assert self._ledger is not None
-        self._ledger.record(
+        planned_cost = self._tracker.plan_record(call_id or None, status, cost_usd)
+        if planned_cost is None:
+            return
+        call_type = str(kwargs.get("call_type") or ctx.get("call_type") or "completion")
+        self._write_ledger(
             LedgerEntry(
                 timestamp=format_utc(utc_now()),
                 model_alias=model_alias,
@@ -411,7 +482,7 @@ class WriterBudgetGuard(CustomLogger):
                 status=status,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
-                cost_usd=cost_usd,
+                cost_usd=planned_cost,
                 latency_ms=_latency_ms(start_time, end_time),
             )
         )

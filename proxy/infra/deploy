@@ -82,11 +82,18 @@ if [[ -z "$principal_id" ]]; then
   exit 2
 fi
 
-echo "proxy/infra/deploy: ensuring resource group '$AZURE_RESOURCE_GROUP' in '$AZURE_LOCATION'"
-az group create \
-  --name "$AZURE_RESOURCE_GROUP" \
-  --location "$AZURE_LOCATION" \
-  --output none
+if [[ "$what_if" == "true" ]]; then
+  if [[ "$(az group exists --name "$AZURE_RESOURCE_GROUP" -o tsv)" != "true" ]]; then
+    echo "proxy/infra/deploy: --what-if: resource group '$AZURE_RESOURCE_GROUP' does not exist in '$AZURE_LOCATION'; skipping creation and deployment preview"
+    exit 0
+  fi
+else
+  echo "proxy/infra/deploy: ensuring resource group '$AZURE_RESOURCE_GROUP' in '$AZURE_LOCATION'"
+  az group create \
+    --name "$AZURE_RESOURCE_GROUP" \
+    --location "$AZURE_LOCATION" \
+    --output none
+fi
 
 deployments_json="$(python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1], encoding="utf-8")), separators=(",", ":")))' "$deployments_file")"
 

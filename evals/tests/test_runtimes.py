@@ -495,11 +495,20 @@ class ProxyRuntimeTest(unittest.TestCase):
         self.assertEqual(self.runtime.version(), "litellm-proxy")
         info = self.runtime.info("foundry-gpt-6-luna")
         self.assertEqual((info.name, info.runner), ("foundry-gpt-6-luna", "proxy"))
+        self.assertEqual(info.thinking, ["low", "medium", "high"])
 
         gen = self.runtime.chat(
             "foundry-gpt-6-luna",
             [{"role": "user", "content": "Review this."}],
-            options={"num_predict": 500, "seed": 39},
+            options={
+                "num_predict": 500,
+                "seed": 39,
+                "temperature": 0.2,
+                "top_p": 0.9,
+                "presence_penalty": 0.1,
+                "frequency_penalty": 0.2,
+            },
+            think="low",
             fmt={"type": "object"},
         )
         self.assertEqual(gen.text, "Keep the signal lamp.")
@@ -518,7 +527,28 @@ class ProxyRuntimeTest(unittest.TestCase):
         self.assertEqual(body["stream"], True)
         self.assertEqual(body["stream_options"], {"include_usage": True})
         self.assertEqual(body["max_completion_tokens"], 500)
+        self.assertEqual(body["seed"], 39)
+        self.assertEqual(body["temperature"], 0.2)
+        self.assertEqual(body["top_p"], 0.9)
+        self.assertEqual(body["presence_penalty"], 0.1)
+        self.assertEqual(body["frequency_penalty"], 0.2)
+        self.assertEqual(body["reasoning_effort"], "low")
         self.assertEqual(body["response_format"], {"type": "json_object"})
+
+        # Verify think mapping variants (lowest/highest/False/True/None).
+        for think_val, expected in (
+            ("lowest", "low"),
+            ("highest", "high"),
+            (False, "none"),
+            (True, "medium"),
+            (None, None),
+        ):
+            self.runtime.chat("foundry-gpt-6-luna", [{"role": "user", "content": "hi"}], think=think_val)
+            _, _, _, req_body = self.server.requests[-1]
+            if expected is None:
+                self.assertNotIn("reasoning_effort", req_body)
+            else:
+                self.assertEqual(req_body.get("reasoning_effort"), expected)
 
     def test_missing_run_id_400_and_budget_429_raise_generation_failed(self):
         self.runtime.set_run_id("")
@@ -564,8 +594,8 @@ class ProxyRuntimeTest(unittest.TestCase):
                 model="foundry-gpt-6-luna",
                 hypothesis="proxy test",
                 tasks={
-                    "conversation": {"prompt": "conversation", "options": {"num_predict": 500}},
-                    "review": {"prompt": "review", "options": {"num_predict": 500}},
+                    "conversation": {"prompt": "conversation", "think": "lowest", "options": {"num_predict": 500}},
+                    "review": {"prompt": "review", "think": "lowest", "options": {"num_predict": 500}},
                 },
             )
             case = Case(
@@ -575,10 +605,12 @@ class ProxyRuntimeTest(unittest.TestCase):
             )
             summary_path = run_config(env, config, [case])
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            self.assertEqual(summary["items"][0]["think"], "low")
             self.assertAlmostEqual(summary["items"][0]["costUsd"], 0.0000495)
             self.assertAlmostEqual(summary["totalCostUsd"], 0.0000495)
-            post_headers = next(h for m, p, h, _ in self.server.requests if m == "POST" and p == "/v1/chat/completions")
-            self.assertEqual(post_headers.get("X-Writer-Run-Id"), summary["id"])
+            post_req = next((h, b) for m, p, h, b in self.server.requests if m == "POST" and p == "/v1/chat/completions")
+            self.assertEqual(post_req[0].get("X-Writer-Run-Id"), summary["id"])
+            self.assertEqual(post_req[1].get("reasoning_effort"), "low")
             md = report([summary_path])
             self.assertIn("Cost $", md)
             self.assertIn("0.0000", md)

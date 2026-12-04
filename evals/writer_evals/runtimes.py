@@ -673,6 +673,26 @@ def proxy_api_key_from_env(env: Optional[Dict[str, str]] = None) -> str:
     return (env if env is not None else os.environ).get("WRITER_PROXY_API_KEY", "").strip()
 
 
+def _proxy_reasoning_effort(think: Any) -> Optional[str]:
+    """Map evals think settings onto OpenAI-compatible reasoning_effort values."""
+    if think is None:
+        return None
+    if think is False:
+        return "none"
+    if think is True:
+        return "medium"
+    if isinstance(think, str):
+        value = think.strip()
+        if not value:
+            return None
+        if value == "lowest":
+            return "low"
+        if value == "highest":
+            return "high"
+        return value
+    return None
+
+
 class ProxyRuntime:
     """OpenAI-compatible HTTP/SSE adapter for Writer's local cloud model proxy (ADR 0016)."""
 
@@ -765,7 +785,11 @@ class ProxyRuntime:
                 f"model alias '{model}' is not served by proxy at {self.base_url} "
                 f"(available: {available})"
             )
-        return ModelInfo(name=model, runner="proxy")
+        return ModelInfo(
+            name=model,
+            runner="proxy",
+            thinking=["low", "medium", "high"],
+        )
 
     def loaded(self) -> List[LoadedModel]:
         return []
@@ -801,6 +825,13 @@ class ProxyRuntime:
         seed = opts.get("seed")
         if isinstance(seed, int) and not isinstance(seed, bool):
             body["seed"] = seed
+        for key in ("temperature", "top_p", "presence_penalty", "frequency_penalty"):
+            value = opts.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                body[key] = value
+        effort = _proxy_reasoning_effort(think)
+        if effort is not None:
+            body["reasoning_effort"] = effort
         if fmt is not None:
             body["response_format"] = {"type": "json_object"}
         start = self.clock()

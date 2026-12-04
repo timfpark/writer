@@ -99,6 +99,13 @@ export WRITER_PROXY_CONFIG="$config_file"
 export WRITER_PROXY_LEDGER="$ledger_path"
 export PYTHONPATH="$proxy_dir${PYTHONPATH:+:$PYTHONPATH}"
 
+if ! "$proxy_dir/.venv/bin/python" -c \
+  'import pathlib, sys; from writer_proxy.core import load_and_validate_config; load_and_validate_config(pathlib.Path(sys.argv[1]))' \
+  "$config_file"; then
+  echo "proxy/start: invalid config file: $config_file" >&2
+  exit 2
+fi
+
 echo "proxy/start: starting LiteLLM Proxy on http://127.0.0.1:${port} (ledger: ${ledger_path})"
 exec "$venv_litellm" \
   --config "$config_file" \

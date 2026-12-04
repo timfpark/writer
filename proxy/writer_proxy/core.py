@@ -16,6 +16,7 @@ import json
 import os
 import re
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -29,6 +30,7 @@ RUN_ID_HEADER = "x-writer-run-id"
 DEFAULT_MAX_RUN_USD = 5.0
 DEFAULT_MAX_PERIOD_USD = 700.0
 DEFAULT_PERIOD_DAYS = 30
+DEFAULT_ABORTED_MAX_TOKENS = 4096
 
 ALLOWED_LEDGER_FIELDS = frozenset({
     "timestamp",
@@ -48,7 +50,8 @@ ALLOWED_TIERS = frozenset({"inexpensive", "frontier"})
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
 
 # Route prefixes stripped and rejected by proxy hardening (ADR 0016):
-# Admin UI assets, Swagger/ReDoc, and MCP endpoints (CVE-2026-42271).
+# Admin UI assets, Swagger/ReDoc, MCP endpoints (CVE-2026-42271), and unused
+# model-calling surfaces that Writer does not expose.
 BLOCKED_ROUTE_PREFIXES: Tuple[str, ...] = (
     "/ui",
     "/_next",
@@ -56,6 +59,15 @@ BLOCKED_ROUTE_PREFIXES: Tuple[str, ...] = (
     "/mcp",
     "/mcp-rest",
     "/v1/mcp",
+    "/v1beta",
+    "/v1/responses/compact",
+    "/v1/realtime",
+    "/openai/v1/realtime",
+    "/realtime",
+    "/v1/audio",
+    "/v1/images",
+    "/v1/moderations",
+    "/v1/rerank",
 )
 
 BLOCKED_LAZY_FEATURES = frozenset({
@@ -143,6 +155,7 @@ class BudgetSettings:
     max_run_usd: float = DEFAULT_MAX_RUN_USD
     max_period_usd: float = DEFAULT_MAX_PERIOD_USD
     period_days: int = DEFAULT_PERIOD_DAYS
+    aborted_max_tokens: int = DEFAULT_ABORTED_MAX_TOKENS
 
     @classmethod
     def from_env(
@@ -175,11 +188,17 @@ class BudgetSettings:
             DEFAULT_PERIOD_DAYS,
             "WRITER_PROXY_PERIOD_DAYS",
         )
+        aborted_max_tokens = _parse_positive_int(
+            source.get("WRITER_PROXY_ABORTED_MAX_TOKENS"),
+            DEFAULT_ABORTED_MAX_TOKENS,
+            "WRITER_PROXY_ABORTED_MAX_TOKENS",
+        )
         return cls(
             ledger_path=ledger_path,
             max_run_usd=max_run,
             max_period_usd=max_period,
             period_days=period_days,
+            aborted_max_tokens=aborted_max_tokens,
         )
 
 
@@ -256,12 +275,148 @@ def require_run_id(headers: Optional[Mapping[str, Any]]) -> str:
 
 
 def is_blocked_route(path: str) -> bool:
-    """Return True when a request path targets a disabled Admin UI or MCP surface."""
+    """Return True when a request path targets a disabled UI, MCP, or unused model surface."""
     normalized = "/" + path.lstrip("/")
     for prefix in BLOCKED_ROUTE_PREFIXES:
         if normalized == prefix or normalized.startswith(prefix + "/"):
             return True
+    trimmed = normalized.rstrip("/")
+    if trimmed == "/mcp" or trimmed.endswith("/mcp") or "/mcp/" in normalized:
+        return True
     return False
+
+
+def extract_request_max_tokens(data: Mapping[str, Any]) -> Optional[int]:
+    """Return the requested completion token limit if present and positive."""
+    for key in ("max_completion_tokens", "max_tokens", "max_output_tokens"):
+        val = data.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+    return None
+
+
+def estimate_aborted_stream_usage(
+    pricing_by_alias: Mapping[str, ModelPricing],
+    model_alias: str,
+    prompt_chars: int,
+    output_chars: int,
+    request_max_tokens: Optional[int] = None,
+    default_aborted_max_tokens: int = DEFAULT_ABORTED_MAX_TOKENS,
+    prompt_tokens: Optional[int] = None,
+    completion_tokens: Optional[int] = None,
+    stream_cost: Optional[float] = None,
+) -> Tuple[int, int, float]:
+    """Compute recorded or conservative upper-bound tokens and USD cost for an aborted stream.
+
+    When a client disconnects before the final usage chunk arrives, reasoning models
+    may have billed hidden reasoning tokens that never appeared in streamed text.
+    Charge at least the request's completion-token cap (or fallback ceiling) at the
+    output rate so aborted streams cannot undercount spend.
+    """
+    est_prompt = (
+        max(0, int(prompt_tokens))
+        if prompt_tokens is not None
+        else estimate_tokens_from_chars(prompt_chars)
+    )
+    if completion_tokens is not None:
+        est_completion = max(0, int(completion_tokens))
+        cost = (
+            round(float(stream_cost), 10)
+            if stream_cost is not None and stream_cost > 0
+            else estimate_cost_usd(pricing_by_alias, model_alias, est_prompt, est_completion)
+        )
+        return est_prompt, est_completion, cost
+
+    visible_tokens = estimate_tokens_from_chars(output_chars)
+    ceiling = (
+        request_max_tokens
+        if isinstance(request_max_tokens, int)
+        and not isinstance(request_max_tokens, bool)
+        and request_max_tokens > 0
+        else max(1, int(default_aborted_max_tokens))
+    )
+    est_completion = max(visible_tokens, ceiling)
+    cost = estimate_cost_usd(pricing_by_alias, model_alias, est_prompt, est_completion)
+    return est_prompt, est_completion, cost
+
+
+class CallAccountingTracker:
+    """Track per-call ledger outcomes across retries, aborts, and pre-call rejections.
+
+    Invariants:
+    * Pre-call guard rejections (400/429) never produce ledger noise.
+    * Failed retry attempts (`error`) never block a later `ok` or `aborted` outcome.
+    * An `aborted` conservative estimate is never double-counted by a lower partial
+      callback, and reconciles upward by the positive delta if a higher accurate
+      `ok` cost arrives later.
+    """
+
+    def __init__(self, max_entries: int = 10_000) -> None:
+        self._max_entries = max(1, int(max_entries))
+        self._lock = threading.Lock()
+        self._states: "OrderedDict[str, Tuple[str, float]]" = OrderedDict()
+
+    def _put(self, call_id: str, state: Tuple[str, float]) -> None:
+        if call_id in self._states:
+            self._states.move_to_end(call_id)
+        self._states[call_id] = state
+        while len(self._states) > self._max_entries:
+            self._states.popitem(last=False)
+
+    def mark_rejected(self, call_id: Optional[str]) -> None:
+        if not call_id:
+            return
+        with self._lock:
+            self._put(call_id, ("rejected", 0.0))
+
+    def plan_record(
+        self, call_id: Optional[str], status: str, cost_usd: float
+    ) -> Optional[float]:
+        """Return the USD amount to append to the ledger, or None to skip recording."""
+        amount = round(max(0.0, float(cost_usd)), 10)
+        if not call_id:
+            return amount
+        with self._lock:
+            existing = self._states.get(call_id)
+            if existing is not None and existing[0] == "rejected":
+                return None
+
+            prev_status = existing[0] if existing is not None else None
+            prev_cost = existing[1] if existing is not None else 0.0
+
+            if status == "error":
+                if prev_status in ("ok", "aborted"):
+                    return None
+                if prev_status == "error":
+                    if amount <= prev_cost:
+                        return None
+                    delta = round(amount - prev_cost, 10)
+                    self._put(call_id, ("error", amount))
+                    return delta
+                self._put(call_id, ("error", amount))
+                return amount
+
+            if status == "aborted":
+                if prev_status in ("ok", "aborted"):
+                    return None
+                delta = round(max(0.0, amount - prev_cost), 10)
+                self._put(call_id, ("aborted", max(prev_cost, amount)))
+                return delta
+
+            if status == "ok":
+                if prev_status == "ok":
+                    return None
+                if prev_status == "aborted":
+                    if amount <= prev_cost:
+                        return None
+                    delta = round(amount - prev_cost, 10)
+                    self._put(call_id, ("ok", amount))
+                    return delta
+                delta = round(max(0.0, amount - prev_cost), 10)
+                self._put(call_id, ("ok", max(prev_cost, amount)))
+                return delta
+
+            return amount
 
 
 def estimate_tokens_from_chars(char_count: int) -> int:
@@ -418,7 +573,13 @@ class SpendLedger:
         payload = entry.to_record()
         ts = parse_utc(payload["timestamp"])
         line = json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
+        cost = float(payload["cost_usd"])
+        run_id = str(payload["run_id"])
         with self._lock:
+            # Update in-memory cap totals even if appending to disk fails so the
+            # running proxy never loses spend enforcement after an I/O error.
+            self._entries.append((ts, run_id, cost))
+            self._run_totals[run_id] = self._run_totals.get(run_id, 0.0) + cost
             path = self.settings.ledger_path
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as handle:
@@ -430,10 +591,6 @@ class SpendLedger:
                 finally:
                     if fcntl is not None:
                         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-            cost = float(payload["cost_usd"])
-            run_id = str(payload["run_id"])
-            self._entries.append((ts, run_id, cost))
-            self._run_totals[run_id] = self._run_totals.get(run_id, 0.0) + cost
         return payload
 
 

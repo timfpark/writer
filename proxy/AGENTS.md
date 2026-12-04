@@ -14,15 +14,15 @@ budget, audit, and config validation core in
 provisioning templates under [infra/](./infra/). People start with
 [README.md](./README.md).
 
-| Path                               | Responsibility                                                                          |
-|------------------------------------|-----------------------------------------------------------------------------------------|
-| [pyproject.toml](./pyproject.toml) | Python 3.14 pin, `litellm[proxy]` + `azure-identity`, Microsoft PyPI proxy, 7d cooldown |
-| [uv.lock](./uv.lock)               | Locked hashes for host-only `proxy/.venv/` installation                                 |
-| [config.yaml](./config.yaml)       | JSON-subset YAML mapping Writer aliases to Foundry deployments and token pricing        |
-| [start](./start)                   | Non-interactive foreground launcher binding `127.0.0.1:4100` with hardening flags       |
-| [writer_proxy/](./writer_proxy/)   | Standard-library core (`core.py`) and thin LiteLLM hook (`budget_guard.py`)             |
-| [infra/](./infra/)                 | Foundry Bicep template, deployment list, and non-interactive `az` deploy wrapper        |
-| [tests/](./tests/)                 | Offline standard-library unit tests run by `tools/check`                                |
+| Path                               | Responsibility                                                                                              |
+|------------------------------------|-------------------------------------------------------------------------------------------------------------|
+| [pyproject.toml](./pyproject.toml) | Python 3.14 pin, `litellm[proxy]` + `azure-identity` + `starlette>=1.10.0`, Microsoft PyPI proxy, 7d window |
+| [uv.lock](./uv.lock)               | Locked hashes for host-only `proxy/.venv/` installation                                                     |
+| [config.yaml](./config.yaml)       | JSON-subset YAML mapping Writer aliases to Foundry deployments and token pricing                            |
+| [start](./start)                   | Non-interactive foreground launcher binding `127.0.0.1:4100` with hardening flags                           |
+| [writer_proxy/](./writer_proxy/)   | Standard-library core (`core.py`) and thin LiteLLM hook (`budget_guard.py`)                                 |
+| [infra/](./infra/)                 | Foundry Bicep template, deployment list, and non-interactive `az` deploy wrapper                            |
+| [tests/](./tests/)                 | Offline standard-library unit tests run by `tools/check`                                                    |
 
 * `proxy/` calls Azure AI Foundry using keyless Microsoft Entra ID via the
   host's `az login` session (`disableLocalAuth: true`). It never imports

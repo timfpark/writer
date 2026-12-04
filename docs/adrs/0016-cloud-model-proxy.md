@@ -572,6 +572,44 @@ shaped this decision:
    Claude routing and keyless `DefaultAzureCredential` (`az login`) token
    refresh unverified for backlog 45 to prove.
 
+## Delivery verification
+
+On 2026-12-04, item 45 verified the delivered [proxy/](../../proxy/README.md)
+subsystem on the host against LiteLLM `1.110.2` and live `eastus2` Foundry
+deployments (`disableLocalAuth: true`, keyless Entra ID via `az login`):
+
+1. Model set and container reachability: all six aliases
+   (`foundry-gpt-6-luna`, `foundry-gpt-5.4-nano`,
+   `foundry-deepseek-v4.1-flash`, `foundry-deepseek-v3.2`,
+   `foundry-deepseek-v4-pro`, `foundry-gpt-5.5`) answered live requests on
+   the host and from the development container via
+   `http://host.docker.internal:4100`, and `writer_evals run <alias> --case
+   review-harbor` recorded tokens, timings, and reported USD cost for each
+   model.
+2. Hardened routes rejected: `GET /ui`, `POST /mcp-rest/test/connection`,
+   `POST /mcp-rest/test/tools/list`, and unused model routes such as
+   `POST /v1beta/models/foundry-gpt-6-luna:generateContent` returned HTTP 404
+   via `harden_proxy_app`'s route stripping, lazy-feature filtering, and
+   blocking middleware; `async_pre_call_hook` also fails closed on any call
+   type lacking `X-Writer-Run-Id`.
+3. Missing run ID and budget caps: omitting `X-Writer-Run-Id` returned HTTP
+   400 (`missing_run_id`) before calling Foundry without appending ledger
+   noise. Exceeding `WRITER_PROXY_MAX_RUN_USD` returned HTTP 429
+   (`budget_exceeded`, `scope: "run"`) before calling Foundry without
+   appending ledger noise. Against a local fake upstream returning HTTP 500
+   then HTTP 200, the retried call recorded its billed `status: "ok"` spend
+   and tripped the run cap on the next request.
+4. Aborted-stream accounting: closing the client socket immediately after
+   receiving the first SSE chunk from `foundry-gpt-6-luna`
+   (`max_completion_tokens: 400`) wrote a single `status: "aborted"` ledger
+   entry charged at the conservative 400-token upper bound (`$0.0002222`),
+   tripping a `$0.0001` run cap on the next request.
+5. No-prose and metadata hygiene: synthetic prompt and completion canary
+   strings echoed by live `foundry-gpt-6-luna` produced zero matches in
+   both the proxy log and the JSONL usage ledger, and `/v1/responses` calls
+   against a capturing upstream carried no `writer_*` bookkeeping fields in
+   provider-visible `metadata`.
+
 ## Consequences
 
 * `evals/`, `service/`, and the development container stay completely free

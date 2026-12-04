@@ -70,13 +70,16 @@ conservative upper bound because no separate Global meter is listed).
 | No database or Prisma tables                                   | `DATABASE_URL` unset, `general_settings.store_model_in_db: false`                                              | Runs statelessly with no PostgreSQL or Prisma dependency                         |
 | No prompt or completion logging                                | `turn_off_message_logging: true`, `set_verbose: false`, `disable_spend_logs: true`, `disable_error_logs: true` | Keeps manuscript and prompt text out of logs and error records                   |
 | Admin UI, Swagger, and ReDoc disabled                          | `DISABLE_ADMIN_UI=true`, `NO_DOCS=true`, `NO_REDOC=true`, `ui_access_mode: "admin_only"`                       | Disables UI login/discovery and API docs routes                                  |
-| MCP stdio and REST routes disabled (CVE-2026-42271 defense)    | `LITELLM_ENABLE_MCP_STDIO` unset; `LITELLM_WORKER_STARTUP_HOOKS=writer_proxy.budget_guard:harden_proxy_app`    | Strips `/ui`, `/_next`, `/mcp`, `/mcp-rest`, `/v1/mcp` and blocks lazy MCP load  |
-| Required run ID and persistent per-run and rolling-period caps | `callbacks: ["writer_proxy.budget_guard.budget_guard"]`, `.local/proxy/usage.jsonl`                            | Returns HTTP 400 on missing `X-Writer-Run-Id` and HTTP 429 over USD caps         |
+| MCP and unused model routes disabled (CVE-2026-42271 defense)  | `LITELLM_ENABLE_MCP_STDIO` unset; `LITELLM_WORKER_STARTUP_HOOKS=writer_proxy.budget_guard:harden_proxy_app`    | Strips `/ui`, `/_next`, `/mcp*`, `/v1beta`, `/v1/realtime`, and unused routes    |
+| Required run ID and persistent per-run and rolling-period caps | `callbacks: ["writer_proxy.budget_guard.budget_guard"]`, `.local/proxy/usage.jsonl`                            | Fails closed with HTTP 400 without `X-Writer-Run-Id` and HTTP 429 over USD caps  |
 
 Client-aborted streams are intercepted by
 `WriterBudgetGuard.async_post_call_streaming_iterator_hook`, which records an
-`aborted` ledger entry with conservative estimated tokens and USD cost when a
-client disconnects before receiving the final usage chunk.
+`aborted` ledger entry charged at a conservative completion-token upper bound
+(the request's `max_completion_tokens` or `max_tokens`, or
+`WRITER_PROXY_ABORTED_MAX_TOKENS`, defaulting to `4096`) when a client
+disconnects before receiving the final usage chunk, so hidden reasoning tokens
+cannot escape the spending caps.
 
 ## Host setup
 
