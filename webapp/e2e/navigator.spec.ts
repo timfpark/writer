@@ -431,23 +431,33 @@ test("creates items at the top level and in folders from the context menu", asyn
   const document = unique("Context document");
 
   // Below the last row, the menu creates at the top level. Earlier tests'
-  // items may fill the pane, so it scrolls to the end first.
+  // items may fill the pane, and a concurrent test can append a row into the
+  // space measured just before the click, so scroll to the end and retry if
+  // a row's menu opens instead of the top-level menu.
   const tree = navigator.getByRole("treegrid");
-  await navigator.evaluate((pane) => {
-    for (const element of pane.querySelectorAll("*")) {
-      element.scrollTop = element.scrollHeight;
+  const topLevelMenu = page.getByRole("menu", { name: "Workspace actions" });
+  await expect(async () => {
+    if (await page.getByRole("menu").isVisible()) {
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menu")).toHaveCount(0);
     }
-  });
-  const box = await tree.boundingBox();
-  if (!box) throw new Error("the tree has no layout box");
-  await page.mouse.click(box.x + 40, box.y + box.height + 16, {
-    button: "right",
-  });
+    await navigator.evaluate((pane) => {
+      for (const element of pane.querySelectorAll("*")) {
+        element.scrollTop = element.scrollHeight;
+      }
+    });
+    const box = await tree.boundingBox();
+    if (!box) throw new Error("the tree has no layout box");
+    await page.mouse.click(box.x + 40, box.y + box.height + 16, {
+      button: "right",
+    });
+    await expect(topLevelMenu).toBeVisible({ timeout: 1000 });
+  }).toPass();
   await expect(
-    page.getByRole("menuitem", { name: "New folder" }),
+    topLevelMenu.getByRole("menuitem", { name: "New folder" }),
   ).toBeVisible();
   await expectAccessible(page);
-  await page.getByRole("menuitem", { name: "New folder" }).click();
+  await topLevelMenu.getByRole("menuitem", { name: "New folder" }).click();
   await nameNewItem(navigator, folder);
   await expect(row(navigator, folder)).toHaveAttribute("aria-level", "1");
 
