@@ -74,4 +74,3 @@ or sends it.
 ## Prerequisites
 
 * [Choose the model for each mode in settings](./0057-model-settings.md)
-* [Show background findings in the webapp](./0036-background-findings-view.md)

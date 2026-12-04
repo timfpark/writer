@@ -1,4 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
+import type { BlockKind } from "../api/client";
 
 // Lightweight bridge between the lazily loaded DocumentEditor chunk and the
 // workspace shell / assistant pane. Importing this module pulls in nothing
@@ -32,6 +33,7 @@ export interface PassageDescriptor {
   passageId: string;
   index: number;
   sceneIndex: number;
+  blockKind: BlockKind;
   text: string;
 }
 
@@ -99,7 +101,7 @@ export interface EditorHandle {
   hasExactQuote(quote: string): boolean;
   highlightQuote(quote: string): boolean;
   setSelectionIgnored(ignored: boolean): void;
-  readPassages(passageIds: ReadonlySet<string>): PassageDescriptor[];
+  readPassages(passageIds?: ReadonlySet<string>): PassageDescriptor[];
   resolveAnchor(anchor: {
     passageId: string;
     startOffset: number;
@@ -118,6 +120,9 @@ export class EditorBridge {
   private currentSummary: EditorSummary | null = null;
   private readonly quoteCache = new Map<string, boolean>();
   private readonly listeners = new Set<() => void>();
+  private readonly handleListeners = new Set<
+    (documentId: string | null) => void
+  >();
   private readonly transactionListeners = new Set<
     (report: EditorTransactionReport) => void
   >();
@@ -128,6 +133,13 @@ export class EditorBridge {
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  };
+
+  onHandleChange = (
+    listener: (documentId: string | null) => void,
+  ): (() => void) => {
+    this.handleListeners.add(listener);
+    return () => this.handleListeners.delete(listener);
   };
 
   onTransaction = (
@@ -159,12 +171,14 @@ export class EditorBridge {
       this.currentSummary = initial;
       this.emit();
     }
+    for (const listener of this.handleListeners) listener(handle.documentId);
     return () => {
       if (this.handle !== handle) return;
       this.handle = null;
       this.currentSummary = null;
       this.quoteCache.clear();
       this.emit();
+      for (const listener of this.handleListeners) listener(null);
     };
   }
 
@@ -229,7 +243,7 @@ export class EditorBridge {
 
   readPassages(
     documentId: string,
-    passageIds: ReadonlySet<string>,
+    passageIds?: ReadonlySet<string>,
   ): PassageDescriptor[] {
     if (this.handle?.documentId !== documentId) return [];
     return this.handle.readPassages(passageIds);

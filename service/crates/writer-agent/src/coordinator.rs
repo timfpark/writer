@@ -28,12 +28,12 @@ use crate::power::{
 };
 use crate::prompt::{PromptMessage, PromptRegistry};
 use crate::quietness::{
-    CapCandidate, MAX_FINDINGS_PER_CHAPTER, MAX_PAUSE_FINDINGS_PER_SCENE, apply_density_caps,
+    CapCandidate, MAX_FINDINGS_PER_CHAPTER, MAX_PAUSE_FINDINGS_PER_SCENE, apply_scene_density_caps,
     detect_document_shape, pause_quietness_skip_reason,
 };
 use crate::reading::{AssembledReading, assemble_reading, count_words, format_words};
 use crate::review::{
-    DocumentBlock, ReviewAgentKind, ReviewPassageInput, ReviewRequest, ReviewResponse,
+    DocumentBlock, ReviewAgentKind, ReviewPassageInput, ReviewRequest,
     SCRIPTED_REVIEW_PROMPT_VERSION, deterministic_uuid_v5, parse_structured_findings,
     pause_findings_schema, resolve_quote_in_text, scripted_review, sha256_hex,
     split_document_blocks,
@@ -131,10 +131,6 @@ pub trait ModelProvider: Send + Sync {
         &self,
         request: ModelStructuredRequest,
     ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>>;
-
-    /// Runs a provisional pause-triggered background review.
-    fn review(&self, request: ReviewRequest)
-    -> AgentFuture<'_, Result<ReviewResponse, ReplyError>>;
 
     /// Whether this provider renders the product prompt template (true for
     /// Ollama and real LLM providers, false for scripted/unconfigured).
@@ -591,6 +587,7 @@ pub struct AgentCoordinator {
     pause_state: Arc<std::sync::RwLock<PauseState>>,
     rate_state: Arc<std::sync::Mutex<ReviewRateState>>,
     events_tx: broadcast::Sender<WorkspaceAgentEvent>,
+    shutdown_tx: watch::Sender<bool>,
 }
 
 impl AgentCoordinator {
@@ -604,6 +601,7 @@ impl AgentCoordinator {
         power_monitor: Arc<dyn PowerMonitor>,
     ) -> Self {
         let (events_tx, _) = broadcast::channel(64);
+        let (shutdown_tx, _) = watch::channel(false);
         Self {
             provider,
             prompts: Arc::new(prompts),
@@ -616,6 +614,7 @@ impl AgentCoordinator {
             pause_state: Arc::new(std::sync::RwLock::new(PauseState::default())),
             rate_state: Arc::new(std::sync::Mutex::new(ReviewRateState::default())),
             events_tx,
+            shutdown_tx,
         }
     }
 
@@ -676,16 +675,32 @@ impl AgentCoordinator {
         self.events_tx.subscribe()
     }
 
+    /// Signals long-lived workspace event streams and active reviews to close
+    /// cleanly during service shutdown.
+    pub fn shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+        self.cancel_active_review(ReviewCancelReason::Paused);
+    }
+
     /// Returns a pollable stream of asynchronous workspace events that cleans
-    /// up automatically when dropped.
+    /// up automatically when dropped or when the service shuts down.
     pub fn event_stream(&self) -> WorkspaceEventStream {
         let mut bcast = self.events_tx.subscribe();
+        let mut shutdown_rx = self.shutdown_tx.subscribe();
         let (tx, rx) = mpsc::channel(64);
         tokio::spawn(async move {
+            if *shutdown_rx.borrow() {
+                return;
+            }
             loop {
                 tokio::select! {
                     biased;
                     () = tx.closed() => break,
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
                     res = bcast.recv() => match res {
                         Ok(event) => {
                             if tx.send(event).await.is_err() {
@@ -920,14 +935,6 @@ impl AgentCoordinator {
         });
 
         Ok(ReplyStream::from_receiver(rx))
-    }
-
-    /// Runs the provisional pause-triggered review (backlog 62).
-    pub async fn provisional_review(
-        &self,
-        request: ReviewRequest,
-    ) -> Result<ReviewResponse, ReplyError> {
-        self.provider.review(request).await
     }
 
     /// Starts a persisted conversation turn in `request.thread_id` (ADR 0014).
@@ -1691,6 +1698,25 @@ async fn run_document_review_task(
 
     // 5. Build target passages (explicitly submitted or derived from document blocks).
     let doc_blocks = split_document_blocks(request.content.as_str());
+    let scene_for_passage =
+        |content_hash: &str, quote: Option<&str>, passage_index: Option<u32>| -> usize {
+            if let Some(block) = doc_blocks.iter().find(|b| b.content_hash == content_hash) {
+                return block.scene_index;
+            }
+            if let Some(q) = quote.filter(|q| !q.is_empty())
+                && let Some(block) = doc_blocks.iter().find(|b| b.plain_text.contains(q))
+            {
+                return block.scene_index;
+            }
+            if let Some(idx) = passage_index {
+                return doc_blocks
+                    .iter()
+                    .rev()
+                    .find(|b| b.index <= idx)
+                    .map_or(0, |b| b.scene_index);
+            }
+            0
+        };
     let passages: Vec<DocumentReviewPassageInput> = if request.passages.is_empty() {
         doc_blocks
             .iter()
@@ -2014,10 +2040,16 @@ async fn run_document_review_task(
                         snapshot_id: snapshot_id.clone(),
                     },
                 };
+                let scene_index = scene_for_passage(
+                    &live.anchor.content_hash,
+                    Some(&live.anchor.quote),
+                    Some(passage_index),
+                );
                 built.push(CapCandidate {
                     agent,
                     quote_sha256: quote_sha,
                     passage_key: item.anchor.passage_id,
+                    scene_index,
                     passage_index,
                     start_offset: live.anchor.start_offset,
                     end_offset: live.anchor.end_offset,
@@ -2206,10 +2238,16 @@ async fn run_document_review_task(
                         snapshot_id: snapshot_id.clone(),
                     },
                 };
+                let scene_index = scene_for_passage(
+                    &live.anchor.content_hash,
+                    Some(&live.anchor.quote),
+                    Some(resolved.passage_index),
+                );
                 built.push(CapCandidate {
                     agent: item.agent,
                     quote_sha256: quote_sha,
                     passage_key,
+                    scene_index,
                     passage_index: resolved.passage_index,
                     start_offset: live.anchor.start_offset,
                     end_offset: live.anchor.end_offset,
@@ -2243,7 +2281,6 @@ async fn run_document_review_task(
         .map(|d| (d.agent, d.quote_sha256))
         .collect();
 
-    let capped = apply_density_caps(candidates, &dismissed_set, MAX_PAUSE_FINDINGS_PER_SCENE);
     let existing_findings = tokio::select! {
         biased;
         () = tx.closed() => return,
@@ -2260,22 +2297,31 @@ async fn run_document_review_task(
         .iter()
         .map(|p| p.content_hash.clone())
         .collect();
-    let surviving_existing = existing_findings
-        .iter()
-        .filter(|f| {
-            let primary_hash = f
-                .passages
-                .first()
-                .map(|p| p.content_hash.as_str())
-                .unwrap_or_default();
-            active_passage_hashes.iter().any(|h| h == primary_hash)
-                && !(unreviewed_agents.contains(&f.agent)
-                    && replaced_hashes.iter().any(|h| h == primary_hash))
-        })
-        .count();
+    let mut existing_per_scene: HashMap<usize, usize> = HashMap::new();
+    let mut surviving_existing = 0usize;
+    for f in &existing_findings {
+        let primary_passage = f.passages.first();
+        let primary_hash = primary_passage
+            .map(|p| p.content_hash.as_str())
+            .unwrap_or_default();
+        let primary_quote = primary_passage.map(|p| p.quote.as_str());
+        let survives = active_passage_hashes.iter().any(|h| h == primary_hash)
+            && !(unreviewed_agents.contains(&f.agent)
+                && replaced_hashes.iter().any(|h| h == primary_hash));
+        if survives {
+            surviving_existing += 1;
+            let scene_idx = scene_for_passage(primary_hash, primary_quote, None);
+            *existing_per_scene.entry(scene_idx).or_insert(0) += 1;
+        }
+    }
     let remaining_chapter_budget = MAX_FINDINGS_PER_CHAPTER.saturating_sub(surviving_existing);
-    let final_pairs: Vec<(LiveReviewFinding, AuditRecord)> =
-        capped.into_iter().take(remaining_chapter_budget).collect();
+    let final_pairs: Vec<(LiveReviewFinding, AuditRecord)> = apply_scene_density_caps(
+        candidates,
+        &dismissed_set,
+        MAX_PAUSE_FINDINGS_PER_SCENE,
+        remaining_chapter_budget,
+        &existing_per_scene,
+    );
 
     // Final cancellation & document-deletion check immediately before committing
     // findings or snapshots to storage.
@@ -2734,18 +2780,6 @@ mod tests {
                 Ok(ModelReplyStream::from_receiver(rx))
             })
         }
-
-        fn review(
-            &self,
-            _request: ReviewRequest,
-        ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
-            Box::pin(async {
-                Err(ReplyError {
-                    kind: ReplyErrorKind::Unavailable,
-                    detail: "unused".to_owned(),
-                })
-            })
-        }
     }
 
     struct MemoryRepo {
@@ -3004,18 +3038,6 @@ mod tests {
                 })
             })
         }
-
-        fn review(
-            &self,
-            _request: ReviewRequest,
-        ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
-            Box::pin(async {
-                Err(ReplyError {
-                    kind: ReplyErrorKind::Unavailable,
-                    detail: "unused".to_owned(),
-                })
-            })
-        }
     }
 
     struct GatedFindingsRepo {
@@ -3197,5 +3219,181 @@ mod tests {
         assert!(!saw_finding);
         assert_eq!(done_status, Some(DocumentReviewDoneStatus::Paused));
         assert_eq!(replace_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn asterisk_scene_break_separates_scene_caps_for_existing_and_new_findings() {
+        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000012").unwrap();
+        let p0 = "Mara stood on the cold stone pier holding a very bright brass lantern while the winter tide slapped against the mossy pilings below the granite seawall and the harbor bell rang nine across the dark channel.";
+        let filler = "Salt fog drifted along the empty ferry slip while wooden dories knocked softly against the granite steps and the lighthouse beam swept across the outer breakwater toward the dark buoys beyond the harbor mouth.";
+        let p1 = "Down by the quay she kept a very loud whistle tucked in her wool coat while salt spray drifted over the mooring lines and empty fish crates leaned beneath the brick arches waiting for dawn.";
+        let p2 = "Far along the outer jetty the wind tore at the canvas tarps while a very steep swell rolled past the red marker buoy and rattled the iron chains anchored into wet mortar.";
+        let content =
+            format!("{p0}\n\n{filler}\n\n{filler}\n\n***\n\n## Second Scene\n\n> {p1}\n\n- {p2}\n");
+
+        let provider = Arc::new(GatedReviewProvider {
+            entered: None,
+            release: None,
+            response_json: serde_json::json!({
+                "findings": [
+                    {
+                        "kind": "weak-prose",
+                        "text": "Tighten the opening intensifier.",
+                        "passages": [{ "document": doc_id.as_str(), "quote": "a very bright brass lantern" }]
+                    },
+                    {
+                        "kind": "clarity",
+                        "text": "Clarify the whistle image.",
+                        "passages": [{ "document": doc_id.as_str(), "quote": "a very loud whistle" }]
+                    },
+                    {
+                        "kind": "repetition",
+                        "text": "Vary the phrasing on the swell.",
+                        "passages": [{ "document": doc_id.as_str(), "quote": "a very steep swell" }]
+                    }
+                ]
+            })
+            .to_string(),
+        });
+        let coordinator = AgentCoordinator::new(provider, PromptRegistry::embedded());
+
+        // Pre-seed 3 existing findings in scene 2 (on the heading, blockquote, and list
+        // blocks hashed without Markdown prefixes, matching the webapp). Without proper
+        // scene separation, those 3 findings would be miscounted into scene 0 and suppress
+        // the new finding in scene 0!
+        struct SeededFindingsRepo {
+            existing: Vec<Finding>,
+        }
+        impl FindingsRepository for SeededFindingsRepo {
+            fn put_snapshot(
+                &self,
+                _content: Markdown,
+            ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>> {
+                Box::pin(async { Err(RepositoryError::Internal) })
+            }
+            fn list_document_findings(
+                &self,
+                _document_id: ItemId,
+            ) -> AgentFuture<'_, Result<DocumentFindings, RepositoryError>> {
+                let items = self.existing.clone();
+                Box::pin(async move {
+                    Ok(DocumentFindings {
+                        items,
+                        reader_reaction: None,
+                    })
+                })
+            }
+            fn replace_document_findings(
+                &self,
+                update: FindingsUpdate,
+            ) -> AgentFuture<'_, Result<Vec<Finding>, RepositoryError>> {
+                Box::pin(
+                    async move { Ok(update.findings.into_iter().map(|f| f.finding).collect()) },
+                )
+            }
+            fn list_dismissals(
+                &self,
+                _document_id: ItemId,
+            ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+            fn reviewed_hashes(
+                &self,
+                _document_id: ItemId,
+            ) -> AgentFuture<'_, Result<Vec<ReviewedPassageHash>, RepositoryError>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+            fn record_reviewed_hashes(
+                &self,
+                _document_id: ItemId,
+                _hashes: Vec<ReviewedPassageHash>,
+                _active_passage_hashes: Option<Vec<String>>,
+            ) -> AgentFuture<'_, Result<(), RepositoryError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let snap = sha256_snapshot_id(content.as_bytes());
+        let make_existing = |id: &str, text: &str, kind: BlockKind, quote: &str| Finding {
+            id: FindingId::parse(id).unwrap(),
+            document_id: doc_id.clone(),
+            agent: BackgroundAgent::OpenQuestions,
+            category: BackgroundAgent::OpenQuestions.category(),
+            confidence: 0.9,
+            note: "Existing scene-2 finding.".to_owned(),
+            passages: vec![FindingPassage {
+                document_id: doc_id.clone(),
+                content_hash: sha256_hex(text.as_bytes()),
+                block_kind: kind,
+                quote: quote.to_owned(),
+                snapshot_id: snap.clone(),
+            }],
+            what_it_read: WhatItRead {
+                sources: vec![],
+                reason: "seed".to_owned(),
+                trigger: TriggerKind::TypingPause,
+                model: "test".to_owned(),
+                prompt_version: None,
+                total_words: 100,
+                dropped_history_turns: 0,
+            },
+            created_at: "2026-12-01T00:00:00Z".to_owned(),
+        };
+
+        let existing = vec![
+            make_existing(
+                "f0000000-0000-4000-8000-000000000101",
+                "Second Scene",
+                BlockKind::Heading,
+                "Second Scene",
+            ),
+            make_existing(
+                "f0000000-0000-4000-8000-000000000102",
+                p1,
+                BlockKind::Other,
+                "salt spray drifted",
+            ),
+            make_existing(
+                "f0000000-0000-4000-8000-000000000103",
+                p2,
+                BlockKind::Other,
+                "outer jetty",
+            ),
+        ];
+
+        let repo = Arc::new(SeededFindingsRepo { existing });
+        // Submit only p0 (scene 0) for review, keeping scene 2's blocks in active_passage_hashes
+        // so scene 2's 3 existing findings survive and fill scene 2's budget (3/3), leaving
+        // scene 0 with 0/3 used and chapter budget 3 remaining.
+        let mut stream = coordinator.start_document_review(
+            repo,
+            StartDocumentReviewRequest {
+                document_id: doc_id,
+                title: Title::parse("Harbor").unwrap(),
+                content: Markdown::parse(content).unwrap(),
+                passages: vec![DocumentReviewPassageInput {
+                    passage_id: "p-0".to_owned(),
+                    index: 0,
+                    block_kind: BlockKind::Paragraph,
+                    text: p0.to_owned(),
+                    content_hash: sha256_hex(p0.as_bytes()),
+                }],
+                active_passage_hashes: Some(vec![
+                    sha256_hex(p0.as_bytes()),
+                    sha256_hex(b"Second Scene"),
+                    sha256_hex(p1.as_bytes()),
+                    sha256_hex(p2.as_bytes()),
+                ]),
+                agents: Some(vec![BackgroundAgent::WeakProse]),
+            },
+        );
+
+        let mut quotes = Vec::new();
+        while let Some(ev) = stream.recv().await {
+            if let DocumentReviewEvent::Finding(live) = ev {
+                quotes.push(live.anchor.quote);
+            }
+        }
+        assert_eq!(quotes, vec!["a very bright brass lantern"]);
     }
 }

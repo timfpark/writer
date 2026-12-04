@@ -17,7 +17,6 @@ use crate::coordinator::{
 };
 use crate::power::RawPowerReading;
 use crate::prompt::PromptMessage;
-use crate::review::{ReviewRequest, ReviewResponse, scripted_review};
 use crate::{
     AgentFuture, ModeReadiness, PairWriterIssue, PairWriterModes, PairWriterStatus, ReplyError,
     ReplyErrorKind, ReplyMetrics,
@@ -655,31 +654,6 @@ impl ModelProvider for OllamaProvider {
                 kind: ReplyErrorKind::UpstreamFailed,
                 detail: "Ollama ended the stream before finishing the review.".to_owned(),
             })
-        })
-    }
-
-    fn review(
-        &self,
-        request: ReviewRequest,
-    ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
-        Box::pin(async move {
-            match self.check_tags().await {
-                TagsCheck::Installed { .. } => Ok(scripted_review(&request, "scripted-review")),
-                TagsCheck::ModelMissing => Err(ReplyError {
-                    kind: ReplyErrorKind::Unavailable,
-                    detail: format!(
-                        "Model '{}' is not installed in Ollama. Run: ollama pull {}",
-                        self.config.model, self.config.model
-                    ),
-                }),
-                TagsCheck::Unreachable => Err(ReplyError {
-                    kind: ReplyErrorKind::Unavailable,
-                    detail: format!(
-                        "Ollama is not reachable at {}. Start Ollama or check OLLAMA_HOST.",
-                        self.config.host
-                    ),
-                }),
-            }
         })
     }
 }

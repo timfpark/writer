@@ -5,7 +5,7 @@
 //! nonfiction documents stay silent without wasting GPU time, and caps visible
 //! findings at 3 per scene and 6 per chapter with no overlapping spans.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use writer_domain::BackgroundAgent;
 
@@ -168,6 +168,7 @@ pub struct CapCandidate<T> {
     pub agent: BackgroundAgent,
     pub quote_sha256: String,
     pub passage_key: String,
+    pub scene_index: usize,
     pub passage_index: u32,
     pub start_offset: u32,
     pub end_offset: u32,
@@ -183,6 +184,27 @@ pub fn apply_density_caps<T>(
     dismissed: &HashSet<(BackgroundAgent, String)>,
     max_findings: usize,
 ) -> Vec<T> {
+    apply_scene_density_caps(
+        candidates,
+        dismissed,
+        max_findings,
+        max_findings,
+        &HashMap::new(),
+    )
+}
+
+/// Enforces ADR 0011 and ADR 0013 density caps across scenes: drops dismissed
+/// quotes, ranks by confidence then position, rejects overlapping spans on the
+/// same passage, caps at `max_per_scene` per scene (accounting for
+/// `existing_per_scene`) and `max_total` overall, and returns surviving items
+/// in reading order `(passage_index, start_offset)`.
+pub fn apply_scene_density_caps<T>(
+    candidates: Vec<CapCandidate<T>>,
+    dismissed: &HashSet<(BackgroundAgent, String)>,
+    max_per_scene: usize,
+    max_total: usize,
+    existing_per_scene: &HashMap<usize, usize>,
+) -> Vec<T> {
     let mut ranked: Vec<CapCandidate<T>> = candidates
         .into_iter()
         .filter(|c| !dismissed.contains(&(c.agent, c.quote_sha256.clone())))
@@ -195,10 +217,15 @@ pub fn apply_density_caps<T>(
             .then_with(|| a.start_offset.cmp(&b.start_offset))
     });
 
+    let mut per_scene = existing_per_scene.clone();
     let mut accepted: Vec<CapCandidate<T>> = Vec::new();
     for candidate in ranked {
-        if accepted.len() >= max_findings {
+        if accepted.len() >= max_total {
             break;
+        }
+        let scene_count = per_scene.get(&candidate.scene_index).copied().unwrap_or(0);
+        if scene_count >= max_per_scene {
+            continue;
         }
         let overlaps = accepted.iter().any(|existing| {
             existing.passage_key == candidate.passage_key
@@ -206,6 +233,7 @@ pub fn apply_density_caps<T>(
                 && candidate.start_offset < existing.end_offset
         });
         if !overlaps {
+            *per_scene.entry(candidate.scene_index).or_insert(0) += 1;
             accepted.push(candidate);
         }
     }
@@ -277,6 +305,7 @@ mod tests {
                 agent: BackgroundAgent::WeakProse,
                 quote_sha256: "sha-dismissed".to_owned(),
                 passage_key: "p1".to_owned(),
+                scene_index: 0,
                 passage_index: 0,
                 start_offset: 0,
                 end_offset: 20,
@@ -287,6 +316,7 @@ mod tests {
                 agent: BackgroundAgent::Clarity,
                 quote_sha256: "sha-1".to_owned(),
                 passage_key: "p1".to_owned(),
+                scene_index: 0,
                 passage_index: 0,
                 start_offset: 10,
                 end_offset: 40,
@@ -297,6 +327,7 @@ mod tests {
                 agent: BackgroundAgent::Repetition,
                 quote_sha256: "sha-2".to_owned(),
                 passage_key: "p1".to_owned(),
+                scene_index: 0,
                 passage_index: 0,
                 start_offset: 20,
                 end_offset: 50,
@@ -307,6 +338,7 @@ mod tests {
                 agent: BackgroundAgent::OpenQuestions,
                 quote_sha256: "sha-3".to_owned(),
                 passage_key: "p2".to_owned(),
+                scene_index: 0,
                 passage_index: 1,
                 start_offset: 0,
                 end_offset: 30,
@@ -317,6 +349,7 @@ mod tests {
                 agent: BackgroundAgent::PovAndTense,
                 quote_sha256: "sha-4".to_owned(),
                 passage_key: "p3".to_owned(),
+                scene_index: 0,
                 passage_index: 2,
                 start_offset: 0,
                 end_offset: 30,
@@ -327,6 +360,7 @@ mod tests {
                 agent: BackgroundAgent::WeakProse,
                 quote_sha256: "sha-5".to_owned(),
                 passage_key: "p4".to_owned(),
+                scene_index: 0,
                 passage_index: 3,
                 start_offset: 0,
                 end_offset: 30,
@@ -337,5 +371,87 @@ mod tests {
 
         let kept = apply_density_caps(candidates, &dismissed, MAX_PAUSE_FINDINGS_PER_SCENE);
         assert_eq!(kept, vec!["high-overlap-winner", "second", "third"]);
+    }
+
+    #[test]
+    fn scene_density_caps_allow_up_to_three_per_scene_and_six_per_chapter() {
+        let dismissed = HashSet::new();
+        let candidates = vec![
+            CapCandidate {
+                agent: BackgroundAgent::WeakProse,
+                quote_sha256: "s0-1".to_owned(),
+                passage_key: "p0".to_owned(),
+                scene_index: 0,
+                passage_index: 0,
+                start_offset: 0,
+                end_offset: 10,
+                confidence: 0.95,
+                item: "s0-1",
+            },
+            CapCandidate {
+                agent: BackgroundAgent::Clarity,
+                quote_sha256: "s0-2".to_owned(),
+                passage_key: "p1".to_owned(),
+                scene_index: 0,
+                passage_index: 1,
+                start_offset: 0,
+                end_offset: 10,
+                confidence: 0.90,
+                item: "s0-2",
+            },
+            CapCandidate {
+                agent: BackgroundAgent::OpenQuestions,
+                quote_sha256: "s0-3".to_owned(),
+                passage_key: "p2".to_owned(),
+                scene_index: 0,
+                passage_index: 2,
+                start_offset: 0,
+                end_offset: 10,
+                confidence: 0.85,
+                item: "s0-3",
+            },
+            CapCandidate {
+                agent: BackgroundAgent::Repetition,
+                quote_sha256: "s0-4".to_owned(),
+                passage_key: "p3".to_owned(),
+                scene_index: 0,
+                passage_index: 3,
+                start_offset: 0,
+                end_offset: 10,
+                confidence: 0.80,
+                item: "s0-4-dropped",
+            },
+            CapCandidate {
+                agent: BackgroundAgent::PovAndTense,
+                quote_sha256: "s1-1".to_owned(),
+                passage_key: "p4".to_owned(),
+                scene_index: 1,
+                passage_index: 4,
+                start_offset: 0,
+                end_offset: 10,
+                confidence: 0.75,
+                item: "s1-1",
+            },
+            CapCandidate {
+                agent: BackgroundAgent::Repetition,
+                quote_sha256: "s1-2".to_owned(),
+                passage_key: "p5".to_owned(),
+                scene_index: 1,
+                passage_index: 5,
+                start_offset: 0,
+                end_offset: 10,
+                confidence: 0.70,
+                item: "s1-2",
+            },
+        ];
+
+        let kept = apply_scene_density_caps(
+            candidates,
+            &dismissed,
+            MAX_PAUSE_FINDINGS_PER_SCENE,
+            MAX_FINDINGS_PER_CHAPTER,
+            &HashMap::new(),
+        );
+        assert_eq!(kept, vec!["s0-1", "s0-2", "s0-3", "s1-1", "s1-2"]);
     }
 }

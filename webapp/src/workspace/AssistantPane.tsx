@@ -44,6 +44,7 @@ import {
 import {
   client,
   type PairWriterStatus,
+  type PowerPolicyStatus,
   type ReadSource,
   type ThreadExportFormat,
 } from "../api/client";
@@ -75,6 +76,7 @@ export type AssistantTab = "findings" | "chat";
 
 function statusLabel(
   reviewStatus: ReviewStatus,
+  power: PowerPolicyStatus,
   showSetupNotice: boolean,
   readinessStatus: PairWriterStatus | null,
 ): string {
@@ -95,12 +97,18 @@ function statusLabel(
   switch (reviewStatus) {
     case "paused":
       return "Paused by you";
+    case "autoPausedLowBattery":
+      return "Auto-paused on low battery";
     case "reviewing":
-      return "Reviewing prose";
+      return power.source === "battery"
+        ? "Reviewing prose · On battery"
+        : "Reviewing prose";
     case "waiting":
-      return "Waiting for pause";
+      return power.source === "battery"
+        ? "Waiting for pause · On battery"
+        : "Waiting for pause";
     default:
-      return "Idle";
+      return power.source === "battery" ? "Idle · On battery" : "Idle";
   }
 }
 
@@ -442,8 +450,31 @@ export function AssistantPane({
       agentLabel: finding.agentLabel,
       quote: finding.quote,
       note: finding.note,
+      passages: finding.passages.map((p) => ({
+        documentId: p.documentId,
+        contentHash: p.contentHash,
+        blockKind: p.blockKind,
+        quote: p.quote,
+        snapshotId: p.snapshotId,
+      })),
     });
     onTabChange("chat");
+  }
+
+  async function openFindingSource(
+    source: ReadSource,
+    finding: TrackedFinding,
+  ) {
+    if (!source.snapshotId) return;
+    const title = source.title ?? openDoc?.title ?? "Document";
+    const subtitle = `${scopeLabel(source.scope ?? "whole")} · ${formatWords(source.wordCount)} · as read`;
+    const opened = await store.openSnapshotSource({
+      snapshotId: source.snapshotId,
+      documentId: source.documentId ?? finding.documentId,
+      title,
+      subtitle,
+    });
+    if (opened) onRevealWriting?.();
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -1381,6 +1412,7 @@ export function AssistantPane({
 
   const paneStatus = statusLabel(
     findingsSnapshot.reviewStatus,
+    findingsSnapshot.power,
     showSetupNotice,
     snapshot.readiness.status,
   );
@@ -1401,9 +1433,20 @@ export function AssistantPane({
             <Button
               className={styles.pauseButton}
               aria-keyshortcuts={ariaKeys(pauseKeys)}
-              onPress={() => findingsStore.togglePaused()}
+              onPress={() => {
+                if (findingsSnapshot.autoPausedLowBattery) {
+                  findingsStore.resumeOnLowBattery();
+                } else {
+                  findingsStore.togglePaused();
+                }
+              }}
             >
-              {findingsSnapshot.paused ? (
+              {findingsSnapshot.autoPausedLowBattery ? (
+                <>
+                  <Play aria-hidden size={13} />
+                  <span>Resume anyway</span>
+                </>
+              ) : findingsSnapshot.paused ? (
                 <>
                   <Play aria-hidden size={13} />
                   <span>Resume</span>
@@ -1416,7 +1459,9 @@ export function AssistantPane({
               )}
             </Button>
             <Tooltip className={controls.tooltip} offset={6}>
-              {`${findingsSnapshot.paused ? "Resume" : "Pause"} background review (${keyLabel(pauseKeys)})`}
+              {findingsSnapshot.autoPausedLowBattery
+                ? `Resume background review for this session (${keyLabel(pauseKeys)})`
+                : `${findingsSnapshot.paused ? "Resume" : "Pause"} background review (${keyLabel(pauseKeys)})`}
             </Tooltip>
           </TooltipTrigger>
         ) : null}
@@ -1463,7 +1508,9 @@ export function AssistantPane({
             openDocumentId={openDocumentId}
             setupNotice={setupNotice}
             onDiscussFinding={handleDiscussFinding}
-            onOpenSource={(source) => store.openSource(source)}
+            onOpenSnapshotSource={(source, finding) =>
+              void openFindingSource(source, finding)
+            }
             {...(onRevealWriting ? { onRevealWriting } : {})}
           />
         </TabPanel>

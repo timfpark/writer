@@ -63,8 +63,8 @@ Run from `evals/`:
 ```bash
 python3 -m unittest discover --start-directory tests --top-level-directory .
 python3 -m writer_evals list
-python3 -m writer_evals run <config>... [--case <id>] [--task review|pause-agents|<agent>] [--split tune]
-python3 -m writer_evals continuity <config>... [--case <id>] [--split tune]
+python3 -m writer_evals run <config>... [--case <id>] [--task review|pause-agents|<agent>] [--split tune] [--trials <k>]
+python3 -m writer_evals continuity <config>... [--case <id>] [--split tune] [--trials <k>]
 python3 -m writer_evals judge <judge-config> <results...> [--force]
 python3 -m writer_evals calibrate export <results...> [--sample 8]
 python3 -m writer_evals calibrate score ../.local/evals/calibration/<id>-blind.md

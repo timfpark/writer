@@ -161,12 +161,19 @@ test("edits a 1 MiB document within the responsiveness targets", async ({
 
   const reviewResolvers: Array<() => void> = [];
   let reviewInFlight = false;
-  await page.route("**/api/v1/pair-writer/reviews", async (route) => {
+  await page.route("**/api/v1/documents/*/reviews", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    reviewResolvers.push(release);
     reviewInFlight = true;
     const response = await route.fetch();
-    await new Promise<void>((resolve) => {
-      reviewResolvers.push(resolve);
-    });
+    await gate;
     await route.fulfill({ response }).catch(() => {});
   });
 
@@ -213,7 +220,7 @@ test("edits a 1 MiB document within the responsiveness targets", async ({
     { delay: 30 },
   );
   reviewResolvers.shift()?.();
-  await page.unroute("**/api/v1/pair-writer/reviews");
+  await page.unroute("**/api/v1/documents/*/reviews");
 
   // Also start a pair-writer reply so typing latency is measured while a reply
   // streams from the real service, as ADR 0012 requires. Pause keystroke

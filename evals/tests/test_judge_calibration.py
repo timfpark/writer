@@ -389,6 +389,49 @@ class JudgeAndCalibrationTest(unittest.TestCase):
         self.assertEqual(self.cli("calibrate", "score", str(blind_md)), 0)
         self.assertIn("Human vs. judge agreement", self.lines[-1])
 
+    def test_multi_trial_continuity_judging_and_calibration_isolate_trials(self):
+        self.assertEqual(self.cli(
+            "continuity", "gemma-cand",
+            "--case", "continuity-bellfoundry",
+            "--trials", "2",
+            "--skip-incremental",
+        ), 0)
+        [path] = list(self.results.glob("*.json"))
+        self.assertEqual(self.cli("judge", "judge-qwen", str(path)), 0)
+        self.assertIn("judged 4 outputs", self.lines[-1])
+
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for trial in (1, 2):
+            self.assertTrue((
+                self.raw / data["id"] / f"trial-{trial}" / "continuity-bellfoundry.chain.judge.judge-qwen.json"
+            ).exists())
+        [cs] = data["caseSummaries"]
+        self.assertIn("judgeMean", cs["whole"])
+        self.assertIn("judgeMean", cs["chain"])
+
+        self.assertEqual(self.cli(
+            "calibrate", "export", str(path),
+            "--sample", "4", "--seed", "3",
+            "--out-dir", str(self.cal_dir), "--name", "mt-cont",
+        ), 0)
+        key_data = json.loads((self.cal_dir / "mt-cont-key.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(key_data["items"]), 4)
+        self.assertEqual({entry["trial"] for entry in key_data["items"]}, {1, 2})
+
+        blind_md = self.cal_dir / "mt-cont-blind.md"
+        blind_md.write_text(
+            blind_md.read_text(encoding="utf-8").replace("- coverage: ", "- coverage: 4"),
+            encoding="utf-8",
+        )
+        self.assertEqual(self.cli("calibrate", "score", str(blind_md)), 0)
+        self.assertIn("Human vs. judge agreement", self.lines[-1])
+
+        self.assertEqual(self.cli("report", "--task", "continuity", str(path)), 0)
+        out = self.lines[-1]
+        self.assertIn("pass@k %", out)
+        self.assertIn("Judge", out)
+        self.assertIn("continuity (chain)", out)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -115,8 +115,8 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding the
   passes, worked good and false-alarm examples, tighter finding caps and
   restraint wording, and brief reasoning (`think: true` on Gemma 4 and
   native `think: "low"` on `muse-glimmer:30b-mlx`), subject to multi-trial
-  confirmation in
-  [backlog 65](../backlog/0065-multi-trial-eval-reliability.md). Running all
+  confirmation using backlog 65's
+  [multi-trial harness](../../evals/README.md#multi-trial-runs-and-reliability). Running all
   five agents in one combined pass on `gemma4:31b-mlx` cut median full-pass
   fiction review time from 30.3 s to 8.3 s on tune and 6.8 s on unseen
   holdout (closing [ADR 0012](./0012-pair-writing-experience.md)'s 20 s AC
@@ -808,7 +808,7 @@ budgets in backlog 35 to finish inside 20 s):
 * `gemma4:31b-mlx` is provisionally selected for short-pause background
   review primarily for latency, energy, and single-model residency, subject
   to confirmation in backlog 35's
-  prompt sweep and [backlog 65](../backlog/0065-multi-trial-eval-reliability.md)'s
+  prompt sweep and backlog 65's
   multi-trial runs. On fiction, `gemma4:31b-mlx` ran 4.2x faster (30.3 s
   vs. 127.0 s) at 3.1x lower energy (0.550 Wh vs. 1.714 Wh) than
   `muse-glimmer:30b-mlx`, kept conversation and pause review on one resident
@@ -972,8 +972,7 @@ Decision from the sweep:
   finalists alongside item 48's baselines for future model comparisons.
 * None of the five agents is deferred; `Open questions` holdout recall
   (2/4 on the combined pass vs. 3/4 on the separate pass) remains the main
-  quality gap to re-measure under
-  [backlog 65](../backlog/0065-multi-trial-eval-reliability.md)'s
+  quality gap to re-measure under backlog 65's
   multi-trial runs and
   [backlog 68](../backlog/0068-capability-regression-eval-suites.md)'s
   harder capability cases.
@@ -1373,8 +1372,7 @@ Trade-offs and risks:
   `muse-glimmer:30b-mlx`, and `qwen3.8:27b-mlx`; confirmed all five are
   feasible with 0 false-alarm findings across 10 technical nonfiction cases
   and provisionally selected `gemma4:31b-mlx` for short-pause checks ahead
-  of backlog 35 and
-  [backlog 65](../backlog/0065-multi-trial-eval-reliability.md).
+  of backlog 35 and backlog 65.
 * Pause-agent prompt sweep (settled on 2026-12-03, item 35): swept combined
   versus separate passes, worked good and false-alarm examples, finding caps
   and restraint wording, and brief reasoning across `gemma4:31b-mlx` and

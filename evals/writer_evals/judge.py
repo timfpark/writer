@@ -9,8 +9,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from .cases import PAUSE_AGENTS, Case
 from .prompts import (JUDGE_CRITERIA, JUDGE_DIMENSION_SCHEMA, case_values, is_combined_pause_prompt,
                       judge_criteria_for_task, judge_template_name)
-from .runner import Config, Environment, context_for, resolve_think
-from .scoring import deduplicate_findings, parse_findings
+from .runner import Config, Environment, context_for, raw_judge_path, raw_output_path, resolve_think
+from .scoring import apply_review_pass, deduplicate_findings, parse_findings, summarize_case_trials
 
 CRITERIA = JUDGE_CRITERIA
 LEGACY_CRITERIA = ("usefulness", "grounding", "restraint")
@@ -184,6 +184,7 @@ def _rescore_continuity_item(case: Case, item: dict, raw_data: dict) -> int:
         chain_scores["validChapters"] = valid_chk
         chain_scores["totalChapters"] = len(case.documents)
         chain_scores["rawFindingsBeforeDedup"] = len(all_findings)
+        apply_review_pass(chain_scores)
         item["chain"]["scores"] = chain_scores
         count += 1
     if "incremental" in item and isinstance(raw_data.get("incremental"), dict):
@@ -199,8 +200,13 @@ def _rescore_continuity_item(case: Case, item: dict, raw_data: dict) -> int:
                     case, deduplicate_findings(parsed_f), stray_text=bool(f_note), expected_subset=targets
                 )
             else:
-                item["incremental"]["scores"] = {"valid": False, "findings": 0,
-                                                 "planted": {e.id: False for e in targets}}
+                inc_scores = {
+                    "valid": False, "findings": 0,
+                    "planted": {e.id: False for e in targets},
+                    "falseAlarms": {k: 0 for k in case.expect_none},
+                }
+                apply_review_pass(inc_scores)
+                item["incremental"]["scores"] = inc_scores
             count += 1
     return count
 
@@ -212,10 +218,13 @@ def rescore(env: Environment, paths: List[Path], cases: Dict[str, Case]) -> int:
     count = 0
     for path in paths:
         result = json.loads(path.read_text(encoding="utf-8"))
+        trials = int(result.get("trials") or 1)
         for item in result.get("items", []):
             case = cases.get(item.get("case"))
-            raw = env.raw_dir / result["id"] / f"{item.get('case')}.json"
-            if case is None or "error" in item or not raw.exists():
+            if case is None or "error" in item:
+                continue
+            raw = raw_output_path(env.raw_dir, result["id"], case.id, trial=item.get("trial"), trials=trials)
+            if not raw.exists():
                 continue
             raw_data = json.loads(raw.read_text(encoding="utf-8"))
             if result.get("kind") == "continuity":
@@ -229,6 +238,8 @@ def rescore(env: Environment, paths: List[Path], cases: Dict[str, Case]) -> int:
                     else score_review(case, text, combined=combined)
                 )
                 count += 1
+        if result.get("kind") in ("run", "continuity") and (trials > 1 or "caseSummaries" in result):
+            result["caseSummaries"] = summarize_case_trials(result.get("items", []), kind=result["kind"])
         result.setdefault("cases", {})["scoredWith"] = env.cases_digest
         path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return count
@@ -362,19 +373,22 @@ def _judge_target(
     rendered_output: str,
     run_id: str,
     raw_stem: str,
+    trial: Optional[int] = None,
+    trials: int = 1,
 ) -> Optional[Dict[str, Any]]:
     criteria = judge_criteria_for_task(task)
     values = dict(case_values(case), output=rendered_output)
     scores: Dict[str, ScoreValue] = {}
     prompts: Dict[str, str] = {}
     verdicts: Dict[str, Dict[str, Any]] = {}
+    trial_suffix = f" (trial {trial})" if trials > 1 and trial is not None else ""
     for criterion in criteria:
         try:
             score, rationale, digest = _judge_one_dimension(
                 env, judge, info, case, task, criterion, values
             )
         except RuntimeError as err:
-            env.log(f"  {run_id}/{raw_stem}: judge failed on {err}")
+            env.log(f"  {run_id}/{raw_stem}{trial_suffix}: judge failed on {err}")
             return None
         scores[criterion] = score
         prompts[criterion] = digest
@@ -389,7 +403,9 @@ def _judge_target(
         "prompts": prompts,
         "unknownCount": sum(1 for v in scores.values() if v == UNKNOWN),
     }
-    note_path = env.raw_dir / run_id / f"{raw_stem}.judge.{judge.name}.json"
+    note_path = raw_judge_path(
+        env.raw_dir, run_id, raw_stem, trial=trial, trials=trials, judge_name=judge.name
+    )
     note_path.parent.mkdir(parents=True, exist_ok=True)
     note_path.write_text(
         json.dumps(
@@ -432,35 +448,39 @@ def judge_results(env: Environment, judge: Config, paths: List[Path], cases: Dic
         if candidate_model and candidate_model == judge.model:
             env.log(f"  {result['id']}: skipped (judge model '{judge.model}' matches candidate model)")
             continue
+        trials = int(result.get("trials") or 1)
         changed = False
         for item in result.get("items", []):
             case = cases.get(item.get("case"))
             if case is None:
                 continue
-            raw = env.raw_dir / result["id"] / f"{case.id}.json"
+            trial = item.get("trial")
+            trial_suffix = f" (trial {trial})" if trials > 1 and trial is not None else ""
+            raw = raw_output_path(env.raw_dir, result["id"], case.id, trial=trial, trials=trials)
             if kind == "run":
                 if "error" in item or "outputDigest" not in item:
                     continue
                 if not force and _already_judged(item, judge):
                     continue
                 if not raw.exists():
-                    env.log(f"  {result['id']}/{case.id}: raw output missing, skipped")
+                    env.log(f"  {result['id']}/{case.id}{trial_suffix}: raw output missing, skipped")
                     continue
                 text = json.loads(raw.read_text(encoding="utf-8"))["text"]
                 combined = is_combined_pause_prompt(item.get("prompt"))
                 rendered = render_output(case, text, combined=combined)
                 record = _judge_target(
-                    env, judge, info, judge_family, case, case.task, rendered, result["id"], case.id
+                    env, judge, info, judge_family, case, case.task, rendered,
+                    result["id"], case.id, trial=trial, trials=trials,
                 )
                 if record is None:
                     continue
                 _store_judge_record(item, judge, record)
                 judged += 1
                 changed = True
-                env.log(f"  {result['id']}/{case.id} ({judge.name}): {record['scores']}")
+                env.log(f"  {result['id']}/{case.id}{trial_suffix} ({judge.name}): {record['scores']}")
             elif kind == "continuity":
                 if not raw.exists():
-                    env.log(f"  {result['id']}/{case.id}: raw output missing, skipped")
+                    env.log(f"  {result['id']}/{case.id}{trial_suffix}: raw output missing, skipped")
                     continue
                 raw_data = json.loads(raw.read_text(encoding="utf-8"))
                 for mode in ("whole", "chain"):
@@ -471,18 +491,20 @@ def judge_results(env: Environment, judge: Config, paths: List[Path], cases: Dic
                         continue
                     rendered = render_continuity_output(case, raw_data, mode)
                     if rendered is None:
-                        env.log(f"  {result['id']}/{case.id}/{mode}: raw output missing, skipped")
+                        env.log(f"  {result['id']}/{case.id}/{mode}{trial_suffix}: raw output missing, skipped")
                         continue
                     record = _judge_target(
                         env, judge, info, judge_family, case, "continuity", rendered,
-                        result["id"], f"{case.id}.{mode}",
+                        result["id"], f"{case.id}.{mode}", trial=trial, trials=trials,
                     )
                     if record is None:
                         continue
                     _store_judge_record(block, judge, record)
                     judged += 1
                     changed = True
-                    env.log(f"  {result['id']}/{case.id}/{mode} ({judge.name}): {record['scores']}")
+                    env.log(f"  {result['id']}/{case.id}/{mode}{trial_suffix} ({judge.name}): {record['scores']}")
         if changed:
+            if trials > 1 or "caseSummaries" in result:
+                result["caseSummaries"] = summarize_case_trials(result.get("items", []), kind=kind)
             path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return judged

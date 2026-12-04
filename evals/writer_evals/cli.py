@@ -12,8 +12,8 @@ from .calibration import CalibrationError, export_spot_check, score_spot_check
 from .judge import judge_results, rescore
 from .prompts import PromptError, load_templates
 from .report import report
-from .runner import (CONFIG_TASKS, ConfigError, Environment, load_configs, run_config,
-                     run_continuity, run_pair, run_sustained, validate_config_prompts)
+from .runner import (CONFIG_TASKS, ConfigError, Environment, load_configs, resolve_seed_offsets,
+                     run_config, run_continuity, run_pair, run_sustained, validate_config_prompts)
 from .runtimes import (GenerationFailed, OllamaRuntime, RuntimeUnavailable, ServiceRuntime,
                        ollama_url_from_env, service_url_from_env)
 
@@ -42,6 +42,12 @@ def _parser() -> argparse.ArgumentParser:
                      help="override a task prompt (NAME when running one task, or TASK=NAME)")
     run.add_argument("--think", choices=("lowest", "highest", "true", "false"), default=None,
                      help="override the think level for all tasks in this run")
+    run.add_argument("--trials", type=int, default=1,
+                     help="number of trials per case (default: 1)")
+    run.add_argument("--seed-step", type=int, default=None,
+                     help="deterministic seed increment between trials (default: 1)")
+    run.add_argument("--seed-offsets", default=None,
+                     help="comma-separated per-trial seed offsets from base seed (e.g. 0,17,42)")
 
     cont = sub.add_parser("continuity", help="compare whole-manuscript review with story-notes continuity chaining")
     cont.add_argument("config", nargs="+")
@@ -57,6 +63,12 @@ def _parser() -> argparse.ArgumentParser:
                       help="skip the whole-manuscript review baseline")
     cont.add_argument("--skip-incremental", action="store_true",
                       help="skip the one-chapter incremental update measurement")
+    cont.add_argument("--trials", type=int, default=1,
+                      help="number of trials per case (default: 1)")
+    cont.add_argument("--seed-step", type=int, default=None,
+                      help="deterministic seed increment between trials (default: 1)")
+    cont.add_argument("--seed-offsets", default=None,
+                      help="comma-separated per-trial seed offsets from base seed (e.g. 0,17,42)")
 
     pair = sub.add_parser("pair", help="keep a chat model and a reviewer loaded together")
     pair.add_argument("chat")
@@ -97,6 +109,23 @@ def _parser() -> argparse.ArgumentParser:
     cal_score.add_argument("--key", type=Path, default=None, help="companion *-key.json path (inferred by default)")
     cal_score.add_argument("--json-out", type=Path, default=None, help="optional path to write sanitized agreement JSON")
     return p
+
+
+def _parse_seed_args(trials: int, seed_step: Optional[int],
+                     seed_offsets_raw: Optional[str]) -> Optional[List[int]]:
+    if seed_step is not None and seed_offsets_raw is not None:
+        raise ConfigError("use either --seed-step or --seed-offsets, not both")
+    offsets: Optional[List[int]] = None
+    if seed_offsets_raw is not None:
+        parts = [p.strip() for p in seed_offsets_raw.split(",") if p.strip()]
+        if not parts:
+            raise ConfigError("--seed-offsets must be a comma-separated list of integers")
+        try:
+            offsets = [int(p) for p in parts]
+        except ValueError:
+            raise ConfigError(f"invalid --seed-offsets {seed_offsets_raw!r}: expected integers") from None
+    resolve_seed_offsets(trials, seed_step=1 if seed_step is None else seed_step, seed_offsets=offsets)
+    return offsets
 
 
 def _parse_prompt_overrides(specs: Optional[List[str]], chosen: List[cases_mod.Case],
@@ -215,10 +244,11 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
                 err("writer_evals: no cases match")
                 return 2
             overrides = _parse_prompt_overrides(args.prompts, chosen, args.task, templates)
+            seed_offsets = _parse_seed_args(args.trials, args.seed_step, args.seed_offsets)
             think_override = {"true": True, "false": False}.get(args.think, args.think)
             for name in args.config:
                 cfg = config(name).with_prompts(overrides, think_override=think_override)
-                out(f"wrote {run_config(make_env(cfg.runtime), cfg, chosen)}")
+                out(f"wrote {run_config(make_env(cfg.runtime), cfg, chosen, trials=args.trials, seed_step=args.seed_step, seed_offsets=seed_offsets)}")
         elif args.command == "continuity":
             chosen = cases_mod.select(all_cases, args.case_ids, "continuity", args.split)
             if not chosen:
@@ -236,9 +266,10 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
                             f"unknown prompt {prompt_name!r}; available: {', '.join(sorted(templates))}"
                         )
                     overrides[task_name] = prompt_name
+            seed_offsets = _parse_seed_args(args.trials, args.seed_step, args.seed_offsets)
             for name in args.config:
                 cfg = config(name).with_prompts(overrides)
-                out(f"wrote {run_continuity(make_env(cfg.runtime), cfg, chosen, include_whole=not args.skip_whole, include_incremental=not args.skip_incremental)}")
+                out(f"wrote {run_continuity(make_env(cfg.runtime), cfg, chosen, include_whole=not args.skip_whole, include_incremental=not args.skip_incremental, trials=args.trials, seed_step=args.seed_step, seed_offsets=seed_offsets)}")
         elif args.command == "pair":
             chat_cases = cases_mod.select(all_cases, task="conversation", split="tune")
             chat_cfg = config(args.chat)

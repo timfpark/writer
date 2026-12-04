@@ -361,7 +361,7 @@ test("creates, edits, and removes a link from the keyboard", async ({
     "href",
     "https://example.com/chart",
   );
-  await moveCaret(page, "End");
+  await moveCaret(page, "ControlOrMeta+End");
   await type(page, ".");
   await expect
     .poll(() => storedContent(page, documentId))

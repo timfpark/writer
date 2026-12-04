@@ -30,7 +30,7 @@ whole workspace at first; scoping them to folders and documents comes with
 [backlog 63](./0063-remaining-background-agent-evals.md) measures how reliably local
 models follow them. Background review from
 backlog 35 runs the checks, and
-[backlog 36](./0036-background-findings-view.md) shows the findings.
+backlog 36 shows the findings.
 
 ## Scope
 
@@ -63,5 +63,4 @@ backlog 35 runs the checks, and
 
 ## Prerequisites
 
-* [Show background findings in the webapp](./0036-background-findings-view.md)
 * [Measure the remaining background agents](./0063-remaining-background-agent-evals.md)

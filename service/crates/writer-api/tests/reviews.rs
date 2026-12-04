@@ -20,8 +20,8 @@ use tracing_subscriber::fmt::MakeWriter;
 use writer_agent::{
     AgentCoordinator, AgentFuture, FixedPowerMonitor, ModelChatRequest, ModelProvider,
     ModelReplyStream, ModelStreamEvent, ModelStructuredRequest, OllamaConfig, OllamaProvider,
-    PairWriterStatus, PowerSource, PromptRegistry, RawPowerReading, ReplyError, ReviewRequest,
-    ReviewResponse, ScriptedConfig, ScriptedProvider, StructuredCompletion, review::sha256_hex,
+    PairWriterStatus, PowerSource, PromptRegistry, RawPowerReading, ReplyError, ScriptedConfig,
+    ScriptedProvider, StructuredCompletion, review::sha256_hex,
 };
 use writer_api::{
     AuditRecord, Dismissal, DismissalList, Document, DocumentFindings, PairWriterPauseStatus,
@@ -228,19 +228,6 @@ impl ModelProvider for CountingProvider {
                 content,
                 model: "counting-model".to_owned(),
                 metrics: None,
-            })
-        })
-    }
-
-    fn review(
-        &self,
-        _request: ReviewRequest,
-    ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
-        Box::pin(async {
-            Ok(ReviewResponse {
-                items: vec![],
-                model: "counting-model".to_owned(),
-                prompt_version: None,
             })
         })
     }
@@ -923,23 +910,51 @@ async fn ollama_structured_review_anchors_quotes_and_never_logs_or_leaks_marker(
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let mut buf = vec![0u8; 32_768];
-            let n = stream.read(&mut buf).await.unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut expected_total: Option<usize> = None;
+            loop {
+                let n = stream.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+                if expected_total.is_none()
+                    && let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let headers = String::from_utf8_lossy(&raw[..header_end]);
+                    let content_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    expected_total = Some(header_end + 4 + content_len);
+                }
+                if let Some(total) = expected_total
+                    && raw.len() >= total
+                {
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&raw);
             if req.starts_with("GET /api/tags") {
                 let body = json!({
                     "models": [{ "name": "gemma4:31b-mlx", "digest": "abc123" }]
                 })
                 .to_string();
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(resp.as_bytes()).await;
             } else if req.starts_with("POST /api/show") {
                 let body = json!({ "capabilities": ["completion", "thinking"] }).to_string();
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(resp.as_bytes()).await;
@@ -959,7 +974,7 @@ async fn ollama_structured_review_anchors_quotes_and_never_logs_or_leaks_marker(
                 .to_string();
                 let body = format!("{chunk}\n");
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(resp.as_bytes()).await;
@@ -1347,4 +1362,64 @@ async fn failed_and_cancelled_reviews_count_toward_per_document_cap() {
     let done13: ReviewDoneEvent = serde_json::from_value(evs13.last().unwrap().1.clone()).unwrap();
     assert_eq!(done13.status, ReviewDoneStatus::Completed);
     assert_eq!(done13.findings_count, 0);
+}
+
+#[tokio::test]
+async fn two_scene_scripted_review_returns_all_five_pause_agents_under_chapter_cap() {
+    let dir = TempDir::new().unwrap();
+    let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let provider = Arc::new(ScriptedProvider::new(ScriptedConfig {
+        review_delay: Duration::ZERO,
+        ..ScriptedConfig::default()
+    }));
+    let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let app = router_with_agent(store.clone(), store, agent);
+
+    let doc_id = "99999999-9999-4999-8999-999999999999";
+    let p1 = "\"Keep the lantern low until the ferry clears,\" Mara said as she climbed the slate stairwell with a very bright brass lantern while salt fog curled beneath the timber beams of the watchtower and the iron bell struck nine across the quiet harbor channel.";
+    let p2 = "Mara paused beside the damp timber dock before she told her to wait near the granite pilings until the last ferry bell echoed across the misty harbor basin and the watchman swung the gate shut.";
+    let p3 = "She never told the keeper where the brass key lay hidden beneath the cedar drawer while the November tide rose slowly along the stone seawall and cold spray brushed the lower windowpanes.";
+    let p4 = "Tom walked along the narrow stone seawall and opens the rusted iron gate while the north wind rattled the timber shutters along the quiet harbor quay beside the empty boathouse.";
+    let p5 = "Cold lantern light spilled from the lantern along the quay as gulls wheeled over the dark breakwater stones, wet mooring ropes, and weathered pilings stretching toward the outer beacon.";
+    let content = format!("## Scene One\n\n{p1}\n\n{p2}\n\n{p3}\n\n## Scene Two\n\n{p4}\n\n{p5}\n");
+    let passages = [
+        ("p-1", 1u32, p1),
+        ("p-2", 2u32, p2),
+        ("p-3", 3u32, p3),
+        ("p-4", 5u32, p4),
+        ("p-5", 6u32, p5),
+    ];
+
+    let (status, body) = json_request(
+        &app,
+        "POST",
+        &format!("/api/v1/documents/{doc_id}/reviews"),
+        Some(json!({
+            "title": "Two Scenes",
+            "content": content,
+            "passages": passages.iter().map(|(id, idx, text)| json!({
+                "passageId": id,
+                "index": idx,
+                "blockKind": "paragraph",
+                "text": text,
+                "contentHash": sha256_hex(text.as_bytes()),
+            })).collect::<Vec<_>>()
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let events = parse_sse_events(&body);
+    let finding_events: Vec<ReviewFindingEvent> = events
+        .iter()
+        .filter(|(name, _)| name == "finding")
+        .map(|(_, data)| serde_json::from_value(data.clone()).unwrap())
+        .collect();
+    assert!(finding_events.len() >= 5 && finding_events.len() <= 6);
+    let agents: Vec<writer_api::BackgroundAgent> =
+        finding_events.iter().map(|e| e.finding.agent).collect();
+    assert!(agents.contains(&writer_api::BackgroundAgent::WeakProse));
+    assert!(agents.contains(&writer_api::BackgroundAgent::Clarity));
+    assert!(agents.contains(&writer_api::BackgroundAgent::OpenQuestions));
+    assert!(agents.contains(&writer_api::BackgroundAgent::PovAndTense));
+    assert!(agents.contains(&writer_api::BackgroundAgent::Repetition));
 }

@@ -15,6 +15,7 @@ from .cases import PAUSE_AGENTS, Case, request_text
 from .judge import (CRITERIA, UNKNOWN, item_judges, model_family, parse_dimension_score,
                     render_continuity_output, render_output)
 from .prompts import AGENT_META, is_combined_pause_prompt, judge_criteria_for_task
+from .runner import raw_output_path
 
 
 class CalibrationError(Exception):
@@ -287,6 +288,7 @@ def _collect_candidates(
         cand_model = str(model_meta.get("name") or "")
         cand_family = model_family(cand_model, str(model_meta.get("family") or ""))
         run_id = str(result.get("id") or "")
+        trials = int(result.get("trials") or 1)
         for item in result.get("items", []):
             case = cases.get(item.get("case"))
             if case is None:
@@ -295,7 +297,8 @@ def _collect_candidates(
                 continue
             if not _task_matches(case.task, task):
                 continue
-            raw_path = raw_dir / run_id / f"{case.id}.json"
+            trial = item.get("trial")
+            raw_path = raw_output_path(raw_dir, run_id, case.id, trial=trial, trials=trials)
             if not raw_path.exists():
                 continue
             raw_data = json.loads(raw_path.read_text(encoding="utf-8"))
@@ -312,6 +315,7 @@ def _collect_candidates(
                     "model": cand_model,
                     "family": cand_family,
                     "case": case.id,
+                    "trial": trial,
                     "task": case.task,
                     "split": case.split,
                     "mode": None,
@@ -335,6 +339,7 @@ def _collect_candidates(
                         "model": cand_model,
                         "family": cand_family,
                         "case": case.id,
+                        "trial": trial,
                         "task": "continuity",
                         "split": case.split,
                         "mode": mode,
@@ -472,7 +477,7 @@ def export_spot_check(
         md_lines.append("- note: ")
         md_lines.append("")
 
-        key_items.append({
+        key_item: Dict[str, Any] = {
             "blindId": blind_id,
             "resultPath": entry["resultPath"],
             "runId": entry["runId"],
@@ -487,7 +492,10 @@ def export_spot_check(
             "outputDigest": entry["outputDigest"],
             "criteria": list(criteria),
             "judges": entry["judges"],
-        })
+        }
+        if entry.get("trial") is not None:
+            key_item["trial"] = entry["trial"]
+        key_items.append(key_item)
 
     blind_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
     key_payload = {
@@ -632,6 +640,8 @@ def _refresh_item_judges(entry: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             result = json.loads(result_path.read_text(encoding="utf-8"))
             for item in result.get("items", []):
                 if item.get("case") != entry.get("case"):
+                    continue
+                if entry.get("trial") is not None and item.get("trial") != entry.get("trial"):
                     continue
                 if entry.get("kind") == "continuity" and entry.get("mode"):
                     block = item.get(entry["mode"])

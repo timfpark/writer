@@ -33,11 +33,9 @@ pub use folders::Folder;
 pub use health::{Health, HealthStatus};
 pub use pair_writer::{
     Agent, ChatContextDocument, ChatReadSource, ChatReplyDelta, ChatReplyMetrics,
-    ChatSelectionInput, ChatSourceKind, CreatePairWriterReviewRequest, FindingAnchor, FindingAudit,
-    FindingCategory, FindingsUpdatedEvent, ModeReadiness, PairWriterIssue, PairWriterModes,
-    PairWriterPauseStatus, PairWriterReviewResponse, PairWriterStatus, PauseChangedEvent,
-    PowerChangedEvent, PowerPolicy, PowerPolicyStatus, PowerSource, ReadingScope,
-    ReplacePairWriterPauseRequest, ReviewAgentKind, ReviewFinding, ReviewPassageInput,
+    ChatSelectionInput, ChatSourceKind, FindingsUpdatedEvent, ModeReadiness, PairWriterIssue,
+    PairWriterModes, PairWriterPauseStatus, PairWriterStatus, PauseChangedEvent, PowerChangedEvent,
+    PowerPolicy, PowerPolicyStatus, PowerSource, ReadingScope, ReplacePairWriterPauseRequest,
     ThreadActivityEvent,
 };
 pub use problem::{Problem, ProblemCode, ProblemFieldError};
@@ -101,7 +99,7 @@ impl FromRef<AppState> for Agent {
         (name = "workspace", description = "The whole tree of folders and documents"),
         (name = "folders", description = "Folders, which hold folders and documents"),
         (name = "documents", description = "Documents and their Markdown content"),
-        (name = "pair-writer", description = "Pair-writer readiness, pause control, workspace events, and provisional review endpoint"),
+        (name = "pair-writer", description = "Pair-writer readiness, pause control, and workspace events"),
         (name = "findings", description = "Background review finding audits and lifecycle"),
         (name = "threads", description = "Persisted pair-writer conversation threads, turns, audit records, and exports"),
         (name = "snapshots", description = "Immutable content-addressed text snapshots read by turns and findings")
@@ -169,10 +167,6 @@ fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(pair_writer::get_pair_writer))
         .routes(routes!(pair_writer::replace_pair_writer_pause))
         .routes(routes!(pair_writer::get_pair_writer_events))
-        .routes(
-            routes!(pair_writer::create_pair_writer_review)
-                .layer(DefaultBodyLimit::max(CONTENT_BODY_LIMIT)),
-        )
         .routes(routes!(threads::list_threads, threads::create_thread))
         .routes(routes!(threads::get_thread, threads::delete_thread))
         .routes(

@@ -1045,9 +1045,9 @@ also document `400`, `413`, `415`, and `422`.
     in backlog 34 once the webapp
     moves onto `threads`.
   * Backlog 62's `POST /api/v1/pair-writer/reviews` remains active through
-    backlog 35 and is removed
-    in [backlog 36](../backlog/0036-background-findings-view.md) once the
-    webapp moves onto `POST /api/v1/documents/{documentId}/reviews` and
+    backlog 35 and was removed
+    in backlog 36 once the
+    webapp moved onto `POST /api/v1/documents/{documentId}/reviews` and
     `GET /api/v1/pair-writer/events`.
 
 ### Deletion, retention, export, and privacy

@@ -72,4 +72,4 @@ diff against committed baselines.
 
 ## Prerequisites
 
-* [Run multi-trial evals and report pass@k and pass^k](./0065-multi-trial-eval-reliability.md)
+None.

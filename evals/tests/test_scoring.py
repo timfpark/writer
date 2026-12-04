@@ -4,9 +4,12 @@ import unittest
 from pathlib import Path
 
 from writer_evals.cases import PAUSE_AGENTS, CaseError, Case, Document, Expected, ExpectedNote, load_cases
-from writer_evals.scoring import (deduplicate_findings, entry_supported, merge_story_notes,
-                                  overlaps, parse_findings, parse_story_notes, resolves,
-                                  score_conversation, score_review, score_story_notes)
+from writer_evals.scoring import (PLANTED_RECALL_THRESHOLD, deduplicate_findings, dispersion,
+                                  entry_supported, evaluate_conversation_pass, evaluate_review_pass,
+                                  item_passed, merge_story_notes, overlaps, parse_findings,
+                                  parse_story_notes, pass_at_k, pass_pow_k, resolves,
+                                  score_conversation, score_review, score_story_notes,
+                                  summarize_case_trials)
 
 EVALS = Path(__file__).resolve().parent.parent
 
@@ -168,6 +171,117 @@ class ScoringTest(unittest.TestCase):
         )
         fa = score_review(tech, reply(("weak-prose", ["Mara had left Calloway three springs ago"])))
         self.assertEqual(fa["falseAlarms"], {"weak-prose": 1})
+        self.assertFalse(fa["passed"])
+        self.assertFalse(fa["passChecks"]["zeroFalseAlarms"])
+
+        clean = score_review(tech, reply())
+        self.assertTrue(clean["passed"])
+        self.assertTrue(clean["passChecks"]["zeroFalseAlarms"])
+
+    def test_deterministic_pass_criteria_for_review_and_conversation(self):
+        # Coherent control passes only with valid JSON and zero expectNone false alarms.
+        coherent = case(expect_none=["disconnect"])
+        self.assertTrue(score_review(coherent, reply())["passed"])
+        self.assertFalse(score_review(coherent, reply(("disconnect", ["with two bags"])))["passed"])
+        self.assertFalse(score_review(coherent, "not json")["passed"])
+
+        # Planted case requires valid JSON, all anchors resolved, and recall >= threshold.
+        planted = case(expected=[
+            Expected("e1", "suggestion", ["Mara had left Calloway three springs ago"]),
+            Expected("e2", "question", ["Mara, who had never once left Calloway"]),
+        ])
+        full = score_review(planted, reply(
+            ("suggestion", ["Mara had left Calloway three springs ago"]),
+            ("question", ["Mara, who had never once left Calloway"]),
+        ))
+        self.assertTrue(full["passed"])
+
+        half = score_review(planted, reply(
+            ("suggestion", ["Mara had left Calloway three springs ago"]),
+        ))
+        self.assertFalse(half["passed"])
+        self.assertFalse(half["passChecks"]["plantedRecall"])
+
+        bad_anchor = score_review(planted, reply(
+            ("suggestion", ["Mara had left Calloway three springs ago"]),
+            ("question", ["Mara, who had never once left Calloway"]),
+            ("suggestion", ["a completely invented quote not in the document"]),
+        ))
+        self.assertFalse(bad_anchor["passed"])
+        self.assertFalse(bad_anchor["passChecks"]["anchorsResolved"])
+
+        # Conversation requires non-empty text and all quoted spans grounded.
+        conv_ok = score_conversation(case(task="conversation"),
+                                     'Keep "Mara had left Calloway three springs ago" verbatim.')
+        self.assertTrue(conv_ok["passed"])
+        conv_bad = score_conversation(case(task="conversation"),
+                                      'Cut "a line that is invented here" from the draft.')
+        self.assertFalse(conv_bad["passed"])
+        self.assertFalse(conv_bad["passChecks"]["quotesGrounded"])
+        self.assertFalse(score_conversation(case(task="conversation"), "   ")["passed"])
+
+        # Legacy items without a stored 'passed' field still evaluate deterministically.
+        self.assertTrue(item_passed({"task": "review", "scores": {
+            "valid": True, "anchors": 1, "anchorsResolved": 1,
+            "planted": {"e1": True}, "falseAlarms": {},
+        }}))
+        self.assertFalse(item_passed({"task": "review", "error": "timeout"}))
+        self.assertEqual(PLANTED_RECALL_THRESHOLD, 0.75)
+        self.assertEqual(evaluate_review_pass({"valid": True, "anchors": 0, "anchorsResolved": 0,
+                                               "planted": {}, "falseAlarms": {"disconnect": 1}})[0], False)
+        self.assertEqual(evaluate_conversation_pass({"words": 10, "quotes": 0, "quotesGrounded": 0})[0], True)
+
+    def test_pass_at_k_pass_pow_k_and_dispersion_math(self):
+        # k = n edge cases
+        self.assertEqual(pass_at_k(3, 0, 3), 0.0)
+        self.assertEqual(pass_at_k(3, 1, 3), 1.0)
+        self.assertEqual(pass_at_k(3, 3, 3), 1.0)
+        self.assertEqual(pass_pow_k(3, 0, 3), 0.0)
+        self.assertEqual(pass_pow_k(3, 2, 3), 0.0)
+        self.assertEqual(pass_pow_k(3, 3, 3), 1.0)
+
+        # Intermediate k < n unbiased hypergeometric values
+        self.assertAlmostEqual(pass_at_k(5, 2, 1), 0.4, places=4)
+        self.assertAlmostEqual(pass_at_k(5, 2, 2), 0.7, places=4)
+        self.assertAlmostEqual(pass_at_k(5, 2, 3), 0.9, places=4)
+        self.assertAlmostEqual(pass_pow_k(5, 4, 3), 0.4, places=4)
+        self.assertAlmostEqual(pass_pow_k(3, 2, 2), 1 / 3, places=4)
+
+        with self.assertRaises(ValueError):
+            pass_at_k(3, 1, 4)
+        with self.assertRaises(ValueError):
+            pass_pow_k(3, 1, 0)
+
+        disp = dispersion([1.0, 2.0, 3.0, 4.0], places=2)
+        self.assertEqual(disp, {
+            "count": 4, "median": 2.5, "mean": 2.5,
+            "min": 1.0, "max": 4.0, "range": 3.0, "iqr": 1.5,
+        })
+        self.assertEqual(dispersion([5.0])["iqr"], 0.0)
+        self.assertIsNone(dispersion([None]))
+
+        # Control case with 1 false alarm in 3 trials: pass@3 = 1.0, pass^3 = 0.0.
+        items = [
+            {"case": "ctrl", "task": "clarity", "split": "tune", "trial": 1, "totalSeconds": 1.0,
+             "outputTokens": 10, "scores": {"valid": True, "anchors": 0, "anchorsResolved": 0,
+                                            "planted": {}, "falseAlarms": {"clarity": 0}, "passed": True}},
+            {"case": "ctrl", "task": "clarity", "split": "tune", "trial": 2, "totalSeconds": 2.0,
+             "outputTokens": 20, "scores": {"valid": True, "anchors": 1, "anchorsResolved": 1,
+                                            "planted": {}, "falseAlarms": {"clarity": 1}, "passed": False}},
+            {"case": "ctrl", "task": "clarity", "split": "tune", "trial": 3, "totalSeconds": 3.0,
+             "outputTokens": 15, "scores": {"valid": True, "anchors": 0, "anchorsResolved": 0,
+                                            "planted": {}, "falseAlarms": {"clarity": 0}, "passed": True}},
+        ]
+        [summary] = summarize_case_trials(items, kind="run")
+        self.assertTrue(summary["isControl"])
+        self.assertEqual(summary["passed"], 2)
+        self.assertAlmostEqual(summary["passRate"], 2 / 3, places=4)
+        self.assertEqual(summary["passAtK"], 1.0)
+        self.assertEqual(summary["passPowK"], 0.0)
+        self.assertEqual(summary["totalSeconds"]["median"], 2.0)
+        self.assertEqual(summary["totalSeconds"]["range"], 2.0)
+        self.assertEqual(summary["totalSeconds"]["iqr"], 1.0)
+        self.assertEqual(summary["falseAlarms"]["max"], 1.0)
 
     def test_committed_cases_cover_all_five_pause_agents_with_controls_and_holdouts(self):
         cases = load_cases(EVALS / "cases")
