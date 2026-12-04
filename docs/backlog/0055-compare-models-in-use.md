@@ -23,7 +23,7 @@ The [model ADR](../adrs/0010-pair-writing-models.md) chose the first models
 from synthetic cases, a judge model, and a small blind sheet. It is the
 first decision, not the last: open-weight models improve about every six
 months, and the `evals/` harness reruns the same cases on each new release
-to screen candidates. [Backlog 57](./0057-model-settings.md) lets the writer
+to screen candidates. Backlog 57 lets the writer
 switch models by hand. Synthetic cases cannot show how a model serves a
 writer's own work over weeks, and the maintainer's blind scores found that
 writers may value coverage more than the judge does.
@@ -73,4 +73,4 @@ or sends it.
 
 ## Prerequisites
 
-* [Choose the model for each mode in settings](./0057-model-settings.md)
+None.

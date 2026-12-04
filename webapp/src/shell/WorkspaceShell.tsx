@@ -56,6 +56,12 @@ const ShortcutsDialog = lazy(() =>
   })),
 );
 
+const ModelSettingsDialog = lazy(() =>
+  import("../workspace/ModelSettingsDialog").then((module) => ({
+    default: module.ModelSettingsDialog,
+  })),
+);
+
 // Announces finished pair-writer replies, finding count changes, deleted
 // passages, pause changes, and F8 findings politely without moving focus or
 // re-rendering the workspace shell on every streamed token.
@@ -225,6 +231,7 @@ export function WorkspaceShell() {
   }, [editorBridge, findings, showAssistant]);
 
   const [showingShortcuts, setShowingShortcuts] = useState(false);
+  const [showingModelSettings, setShowingModelSettings] = useState(false);
 
   const toggleNavigator = navigator.toggle;
   const toggleAssistant = assistant.toggle;
@@ -312,6 +319,7 @@ export function WorkspaceShell() {
           conversation={conversation}
           findings={findings}
           onShowShortcuts={() => setShowingShortcuts(true)}
+          onShowModelSettings={() => setShowingModelSettings(true)}
         />
         <div className={styles.body}>
           <Pane pane={navigator} label="Navigator" landmark="nav">
@@ -333,6 +341,7 @@ export function WorkspaceShell() {
                   findingsStore={findings}
                   activeTab={assistantTab}
                   onTabChange={setAssistantTab}
+                  onOpenModelSettings={() => setShowingModelSettings(true)}
                   onRevealWriting={() => {
                     if (!assistant.docked) assistant.close();
                   }}
@@ -355,6 +364,16 @@ export function WorkspaceShell() {
         {showingShortcuts ? (
           <Suspense fallback={null}>
             <ShortcutsDialog onClose={() => setShowingShortcuts(false)} />
+          </Suspense>
+        ) : null}
+        {showingModelSettings ? (
+          <Suspense fallback={null}>
+            <ModelSettingsDialog
+              onClose={() => setShowingModelSettings(false)}
+              onModelsUpdated={() => {
+                void conversation?.checkReadiness();
+              }}
+            />
           </Suspense>
         ) : null}
       </div>

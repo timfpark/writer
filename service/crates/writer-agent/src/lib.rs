@@ -7,6 +7,7 @@
 
 pub mod coordinator;
 pub mod diff;
+pub mod models;
 pub mod ollama;
 pub mod power;
 pub mod prompt;
@@ -31,9 +32,17 @@ pub use coordinator::{
     WorkspaceAgentEvent, WorkspaceEventStream,
 };
 pub use diff::{MAX_REVIVAL_DIFF_WORDS, compute_revival_diff};
+pub use models::{
+    AvailableModelInfo, FixedMemoryMonitor, HostMemoryMonitor, InstalledModel,
+    MeasuredModelMetrics, ModeModelInfo, ModeSettingsView, ModelMode, ModelSettings,
+    ModelSettingsUpdate, ModelUpdateError, OsMemoryMonitor, PairWriterModelsSnapshot,
+    available_model_memory_gb, estimate_model_memory_gb, lookup_measured_model,
+    normalize_requested_model, recommended_machine_gb_for,
+};
 pub use ollama::{
     DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, DEFAULT_PAUSE_REVIEW_MODEL,
     DEFAULT_REVIEW_MODEL, OllamaConfig, OllamaProvider, normalize_ollama_host,
+    ollama_host_is_loopback,
 };
 pub use power::{
     AC_PAUSE_WINDOW_MS, BATTERY_DUTY_BUDGET, BATTERY_DUTY_WINDOW, BATTERY_PAUSE_WINDOW_MS,

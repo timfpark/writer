@@ -10,6 +10,10 @@ registries:
     type: npm-registry
     url: https://packagefeedproxy.microsoft.io/npm/
     replaces-base: true
+  pypi-proxy:
+    type: python-index
+    url: https://packagefeedproxy.microsoft.io/pypi/simple/
+    replaces-base: true
 
 updates:
   # Actions in .github/workflows/, pinned to full commit SHAs.
@@ -75,3 +79,17 @@ updates:
     # An @playwright/test update needs new browsers, so its pull request must
     # also set the playwright feature's version in .devcontainer/devcontainer.json,
     # or the browser phase of tools/check exits 2.
+
+  # The local cloud model proxy's uv dependencies in proxy/pyproject.toml and proxy/uv.lock.
+  - package-ecosystem: uv
+    directory: /proxy
+    registries:
+      - pypi-proxy
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build(proxy)
+    # ADR 0016 enforces a 7-day release-age cooldown so short-lived compromised
+    # PyPI releases cannot enter proxy/uv.lock before advisories and yanks land.
+    cooldown:
+      default-days: 7

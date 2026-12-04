@@ -1,0 +1,50 @@
+[
+  {
+    "name": "gpt-6-luna",
+    "format": "OpenAI",
+    "modelName": "gpt-6-luna",
+    "version": "2026-09-22",
+    "sku": "DataZoneStandard",
+    "capacity": 100
+  },
+  {
+    "name": "gpt-5.4-nano",
+    "format": "OpenAI",
+    "modelName": "gpt-5.4-nano",
+    "version": "2026-03-17",
+    "sku": "DataZoneStandard",
+    "capacity": 100
+  },
+  {
+    "name": "DeepSeek-V4.1-Flash",
+    "format": "DeepSeek",
+    "modelName": "DeepSeek-V4.1-Flash",
+    "version": "2026-09-10",
+    "sku": "GlobalStandard",
+    "capacity": 100
+  },
+  {
+    "name": "DeepSeek-V3.2",
+    "format": "DeepSeek",
+    "modelName": "DeepSeek-V3.2",
+    "version": "1",
+    "sku": "GlobalStandard",
+    "capacity": 100
+  },
+  {
+    "name": "DeepSeek-V4-Pro",
+    "format": "DeepSeek",
+    "modelName": "DeepSeek-V4-Pro",
+    "version": "2026-04-23",
+    "sku": "DataZoneStandard",
+    "capacity": 100
+  },
+  {
+    "name": "gpt-5.5",
+    "format": "OpenAI",
+    "modelName": "gpt-5.5",
+    "version": "2026-04-24",
+    "sku": "DataZoneStandard",
+    "capacity": 100
+  }
+]

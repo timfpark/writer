@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot, watch};
 use writer_domain::{
-    AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent, BlockKind, Dismissal,
-    DocumentFindings, Finding, FindingId, FindingPassage, FindingWithAudit, FindingsUpdate, ItemId,
-    Markdown, NewTurn, Page, PageQuery, ReadSource as DomainReadSource,
+    AgentSettings, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent, BlockKind,
+    Dismissal, DocumentFindings, Finding, FindingId, FindingPassage, FindingWithAudit,
+    FindingsUpdate, ItemId, Markdown, NewTurn, Page, PageQuery, ReadSource as DomainReadSource,
     ReadSourceKind as DomainReadSourceKind, ReadingScope as DomainReadingScope,
     ReplyMetrics as DomainReplyMetrics, ReviewedPassageHash, SnapshotId, TextSnapshot, Thread,
     ThreadId, Title, TriggerKind, Turn, TurnAddedDocument, TurnCompletion, TurnId, TurnInitiator,
@@ -22,6 +22,12 @@ use writer_domain::{
 };
 
 use crate::diff::compute_revival_diff;
+use crate::models::{
+    FixedMemoryMonitor, HostMemoryMonitor, InstalledModel, ModelMode, ModelSettings,
+    ModelSettingsUpdate, ModelUpdateError, PairWriterModelsSnapshot, build_models_snapshot,
+    normalize_requested_model,
+};
+use crate::ollama::model_matches;
 use crate::power::{
     BATTERY_DUTY_BUDGET, BATTERY_DUTY_WINDOW, FixedPowerMonitor, PowerMonitor, PowerPolicyStatus,
     PowerSource,
@@ -58,6 +64,7 @@ pub struct ScriptedChatHint {
 /// [`ModelProvider`].
 #[derive(Debug, Clone)]
 pub struct ModelChatRequest {
+    pub model: Option<String>,
     pub messages: Vec<PromptMessage>,
     pub num_ctx: u32,
     pub scripted_hint: Option<ScriptedChatHint>,
@@ -111,11 +118,48 @@ pub struct StructuredCompletion {
 /// Low-level model runtime transport (ADR 0013), decoupled from prompt loading,
 /// reading assembly, GPU scheduling, and conversation storage.
 pub trait ModelProvider: Send + Sync {
+    /// Short provider identifier (`"ollama"`, `"scripted"`, or `None` when unconfigured).
+    fn provider_name(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Initial per-mode default model names for this provider.
+    fn default_models(&self) -> ModelSettings {
+        ModelSettings::default()
+    }
+
     /// Checks whether the provider can answer turns right now.
     fn status(&self) -> AgentFuture<'_, PairWriterStatus>;
 
+    /// Checks per-mode readiness against the active [`ModelSettings`].
+    fn status_for<'a>(&'a self, _models: &'a ModelSettings) -> AgentFuture<'a, PairWriterStatus> {
+        self.status()
+    }
+
     /// Lists models available on this runtime (for readiness and settings).
     fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>>;
+
+    /// Lists pulled models with runtime metadata (such as Ollama `/api/tags`
+    /// size and quantization details).
+    fn list_installed_models(&self) -> AgentFuture<'_, Result<Vec<InstalledModel>, ReplyError>> {
+        Box::pin(async move {
+            let names = self.list_models().await?;
+            Ok(names
+                .into_iter()
+                .map(|name| InstalledModel {
+                    name,
+                    size_bytes: None,
+                    family: None,
+                    parameter_size: None,
+                    quantization: None,
+                })
+                .collect())
+        })
+    }
+
+    /// Clears cached model capability/thinking metadata (such as Ollama
+    /// `/api/show`) when a mode's active model switches at runtime (ADR 0013).
+    fn clear_model_metadata_cache(&self, _models: &[&str]) {}
 
     /// Starts streaming a chat completion. Errors detected before the stream
     /// starts return `Err`. Dropping the returned [`ModelReplyStream`] cancels
@@ -295,6 +339,11 @@ pub enum WorkspaceAgentEvent {
         document_id: ItemId,
         unread: bool,
         status: TurnStatus,
+    },
+    ModelsChanged {
+        conversation: Option<String>,
+        pause_review: Option<String>,
+        review: Option<String>,
     },
 }
 
@@ -574,11 +623,16 @@ impl ReviewRateState {
 
 /// Application-level pair-writing engine (ADR 0013): owns prompt registry,
 /// reading assembly, single GPU permit, chat preemption, Pause, OS power
-/// policy, quietness gates, density caps, and workspace event broadcast.
+/// policy, per-mode [`ModelSettings`], quietness gates, density caps, and
+/// workspace event broadcast.
 pub struct AgentCoordinator {
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
     power_monitor: Arc<dyn PowerMonitor>,
+    memory_monitor: Arc<dyn HostMemoryMonitor>,
+    default_models: ModelSettings,
+    model_settings: Arc<std::sync::RwLock<ModelSettings>>,
+    settings_lock: tokio::sync::Mutex<()>,
     gpu_permit: Arc<Semaphore>,
     active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
     active_review: Arc<std::sync::Mutex<Option<ActiveReview>>>,
@@ -600,12 +654,32 @@ impl AgentCoordinator {
         prompts: PromptRegistry,
         power_monitor: Arc<dyn PowerMonitor>,
     ) -> Self {
+        Self::new_with_monitors(
+            provider,
+            prompts,
+            power_monitor,
+            Arc::new(FixedMemoryMonitor::new(None)),
+        )
+    }
+
+    pub fn new_with_monitors(
+        provider: Arc<dyn ModelProvider>,
+        prompts: PromptRegistry,
+        power_monitor: Arc<dyn PowerMonitor>,
+        memory_monitor: Arc<dyn HostMemoryMonitor>,
+    ) -> Self {
         let (events_tx, _) = broadcast::channel(64);
         let (shutdown_tx, _) = watch::channel(false);
+        let default_models = provider.default_models();
+        let model_settings = Arc::new(std::sync::RwLock::new(default_models.clone()));
         Self {
             provider,
             prompts: Arc::new(prompts),
             power_monitor,
+            memory_monitor,
+            default_models,
+            model_settings,
+            settings_lock: tokio::sync::Mutex::new(()),
             gpu_permit: Arc::new(Semaphore::new(1)),
             active_turn: Arc::new(std::sync::Mutex::new(None)),
             active_review: Arc::new(std::sync::Mutex::new(None)),
@@ -622,6 +696,18 @@ impl AgentCoordinator {
         Self::new(Arc::new(UnconfiguredProvider), PromptRegistry::embedded())
     }
 
+    /// Initializes Pause and per-mode [`ModelSettings`] from persisted
+    /// `AgentStore` settings on startup (ADR 0013 / ADR 0014).
+    pub fn initialize_settings(&self, settings: &AgentSettings) {
+        self.initialize_pause(settings.paused);
+        let resolved = self.default_models.with_persisted_overrides(settings);
+        let mut guard = self
+            .model_settings
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = resolved;
+    }
+
     /// Initializes the in-memory Pause flag from persisted `AgentStore` settings on startup.
     pub fn initialize_pause(&self, paused: bool) {
         let mut guard = self
@@ -629,6 +715,24 @@ impl AgentCoordinator {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.paused = paused;
+    }
+
+    pub fn model_settings(&self) -> ModelSettings {
+        self.model_settings
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn default_models(&self) -> &ModelSettings {
+        &self.default_models
+    }
+
+    /// Serializes read-modify-write persistence and in-memory application of
+    /// `AgentSettings` across concurrent Pause and model-switch requests so
+    /// neither overwrites the other on disk or diverges from memory.
+    pub async fn lock_settings(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.settings_lock.lock().await
     }
 
     pub fn prompts(&self) -> &PromptRegistry {
@@ -732,7 +836,8 @@ impl AgentCoordinator {
     }
 
     pub async fn status(&self) -> PairWriterStatus {
-        let mut status = self.provider.status().await;
+        let active_models = self.model_settings();
+        let mut status = self.provider.status_for(&active_models).await;
         let pause = self.pause_state();
         let power = self.power_status().await;
         status.paused = pause.paused;
@@ -743,6 +848,117 @@ impl AgentCoordinator {
 
     pub async fn list_models(&self) -> Result<Vec<String>, ReplyError> {
         self.provider.list_models().await
+    }
+
+    /// Returns pulled models enriched with ADR 0010 measurements, active per-mode
+    /// model choices, per-mode readiness, and host memory warnings.
+    pub async fn models_snapshot(&self) -> PairWriterModelsSnapshot {
+        let active = self.model_settings();
+        let status = self.provider.status_for(&active).await;
+        let installed = self.provider.list_installed_models().await.ok();
+        let machine_memory_gb = self.memory_monitor.total_memory_gb().await;
+        let (runtime_issue, runtime_detail) = if installed.is_some() {
+            (None, None)
+        } else {
+            (status.issue, status.detail)
+        };
+        build_models_snapshot(
+            status.provider,
+            &active,
+            &self.default_models,
+            status.modes.conversation,
+            status.modes.pause_review,
+            status.modes.review,
+            runtime_issue,
+            runtime_detail,
+            installed,
+            machine_memory_gb,
+        )
+    }
+
+    /// Validates a runtime model update against the provider's pulled model list
+    /// (`/api/tags`), returning normalized model names and the fresh installed list.
+    pub async fn validate_model_update(
+        &self,
+        update: &ModelSettingsUpdate,
+    ) -> Result<(ModelSettingsUpdate, Vec<InstalledModel>), ModelUpdateError> {
+        if update.is_empty() {
+            return Err(ModelUpdateError::EmptyUpdate);
+        }
+
+        let mut normalized = ModelSettingsUpdate::default();
+        for (mode, raw) in update.iter() {
+            let Some(clean) = normalize_requested_model(raw) else {
+                return Err(ModelUpdateError::InvalidModelName { mode });
+            };
+            match mode {
+                ModelMode::Conversation => normalized.conversation = Some(clean),
+                ModelMode::PauseReview => normalized.pause_review = Some(clean),
+                ModelMode::Review => normalized.review = Some(clean),
+            }
+        }
+
+        let installed = self
+            .provider
+            .list_installed_models()
+            .await
+            .map_err(|err| ModelUpdateError::Unavailable { detail: err.detail })?;
+
+        let provider_label = self
+            .provider
+            .provider_name()
+            .unwrap_or("the configured provider")
+            .to_owned();
+
+        for (mode, requested) in normalized.iter() {
+            if !installed
+                .iter()
+                .any(|entry| model_matches(&entry.name, requested))
+            {
+                return Err(ModelUpdateError::ModelNotPulled {
+                    mode,
+                    provider: provider_label,
+                });
+            }
+        }
+
+        Ok((normalized, installed))
+    }
+
+    /// Applies a previously validated model update to `Arc<RwLock<ModelSettings>>`,
+    /// clears cached `/api/show` thinking metadata for affected modes, and emits
+    /// a `modelsChanged` workspace event (ADR 0013).
+    pub fn apply_model_update(&self, update: &ModelSettingsUpdate) -> ModelSettings {
+        let mut to_clear: Vec<String> = Vec::new();
+        let updated = {
+            let mut guard = self
+                .model_settings
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (mode, next_model) in update.iter() {
+                if let Some(prev) = guard.for_mode(mode)
+                    && !to_clear.iter().any(|m| m == prev)
+                {
+                    to_clear.push(prev.to_owned());
+                }
+                if !to_clear.iter().any(|m| m == next_model) {
+                    to_clear.push(next_model.to_owned());
+                }
+                guard.set_mode(mode, Some(next_model.to_owned()));
+            }
+            guard.clone()
+        };
+
+        let clear_refs: Vec<&str> = to_clear.iter().map(String::as_str).collect();
+        self.provider.clear_model_metadata_cache(&clear_refs);
+
+        let _ = self.events_tx.send(WorkspaceAgentEvent::ModelsChanged {
+            conversation: updated.conversation.clone(),
+            pause_review: updated.pause_review.clone(),
+            review: updated.review.clone(),
+        });
+
+        updated
     }
 
     /// Notifies the coordinator that `document_id`'s content changed (ADR 0012):
@@ -881,9 +1097,11 @@ impl AgentCoordinator {
                 detail: "The pair writer is shutting down.".to_owned(),
             })?;
 
+        let active_model = self.model_settings().conversation;
         let mut model_stream = self
             .provider
             .stream_chat(ModelChatRequest {
+                model: active_model,
                 messages,
                 num_ctx,
                 scripted_hint: Some(ScriptedChatHint {
@@ -978,6 +1196,7 @@ impl AgentCoordinator {
         let (ready_tx, ready_rx) = oneshot::channel();
         let provider = Arc::clone(&self.provider);
         let prompts = Arc::clone(&self.prompts);
+        let model_settings = Arc::clone(&self.model_settings);
         let gpu_permit = Arc::clone(&self.gpu_permit);
         let events_tx = self.events_tx.clone();
 
@@ -985,6 +1204,7 @@ impl AgentCoordinator {
             run_thread_turn_task(
                 provider,
                 prompts,
+                model_settings,
                 gpu_permit,
                 events_tx,
                 repo,
@@ -1018,6 +1238,7 @@ impl AgentCoordinator {
             .unwrap_or(0);
         let provider = Arc::clone(&self.provider);
         let prompts = Arc::clone(&self.prompts);
+        let model_settings = Arc::clone(&self.model_settings);
         let power_monitor = Arc::clone(&self.power_monitor);
         let gpu_permit = Arc::clone(&self.gpu_permit);
         let active_turn = Arc::clone(&self.active_turn);
@@ -1033,6 +1254,7 @@ impl AgentCoordinator {
                 start_deletion_seq,
                 provider,
                 prompts,
+                model_settings,
                 power_monitor,
                 gpu_permit,
                 active_turn,
@@ -1123,6 +1345,7 @@ where
 async fn run_thread_turn_task(
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
+    model_settings: Arc<std::sync::RwLock<ModelSettings>>,
     gpu_permit: Arc<Semaphore>,
     events_tx: broadcast::Sender<WorkspaceAgentEvent>,
     repo: Arc<dyn ConversationRepository>,
@@ -1251,8 +1474,15 @@ async fn run_thread_turn_task(
     };
     active_guard.permit = Some(permit);
 
+    let active_conversation_model = model_settings
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .conversation
+        .clone();
+
     let Some(stream_res) = await_pre_begin(
         provider.stream_chat(ModelChatRequest {
+            model: active_conversation_model.clone(),
             messages,
             num_ctx,
             scripted_hint: Some(ScriptedChatHint {
@@ -1278,11 +1508,17 @@ async fn run_thread_turn_task(
     let uses_prompt = provider.uses_prompt_template();
     let prompt_version = uses_prompt.then(|| prompt.version());
     let prompt_digest = uses_prompt.then(|| prompt.full_digest.clone());
-    let Some(status) = await_pre_begin(provider.status(), &mut ready_tx, &mut cancel_rx).await
-    else {
-        return;
+    let initial_model = match active_conversation_model {
+        Some(model) => model,
+        None => {
+            let Some(status) =
+                await_pre_begin(provider.status(), &mut ready_tx, &mut cancel_rx).await
+            else {
+                return;
+            };
+            status.model.unwrap_or_else(|| "unknown".to_owned())
+        }
     };
-    let initial_model = status.model.unwrap_or_else(|| "unknown".to_owned());
 
     // Prepare content-addressed snapshot IDs and pass their Markdown contents
     // into `begin_turn` so writing and ref-claiming happen atomically under
@@ -1583,6 +1819,7 @@ async fn run_document_review_task(
     start_deletion_seq: u64,
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
+    model_settings: Arc<std::sync::RwLock<ModelSettings>>,
     power_monitor: Arc<dyn PowerMonitor>,
     gpu_permit: Arc<Semaphore>,
     active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
@@ -1895,10 +2132,15 @@ async fn run_document_review_task(
         format!("{} changed paragraphs", unreviewed_passages.len())
     };
 
+    let active_models_now = model_settings
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+
     type FindingCandidate = CapCandidate<(LiveReviewFinding, AuditRecord)>;
     let (candidates, metrics, model_name): (Vec<FindingCandidate>, Option<ReplyMetrics>, String) =
         if let Some(delay) = provider.scripted_review_delay() {
-            let status_info = provider.status().await;
+            let status_info = provider.status_for(&active_models_now).await;
             if !status_info.modes.pause_review.ready {
                 let _ = tx
                     .send(DocumentReviewEvent::Error(ReplyError {
@@ -2093,7 +2335,7 @@ async fn run_document_review_task(
             // Bounded JSON-parse retry (at most 1 retry per ADR 0013).
             for attempt in 0..2 {
                 let fut = provider.complete_structured(ModelStructuredRequest {
-                    model: None,
+                    model: active_models_now.pause_review.clone(),
                     messages: messages.clone(),
                     schema: schema.clone(),
                     num_ctx,

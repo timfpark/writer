@@ -9,6 +9,7 @@ subsystems:
   - repository
   - evals
   - service
+  - proxy
 keywords:
   - adr
   - proxy
@@ -23,9 +24,9 @@ estimated_reading_time: 14
 
 Accepted on 2026-11-29.
 
-This record amends [ADR 0001](./0001-monorepo-structure.md) by reserving a
-planned top-level developer subsystem, `proxy/`, to be created with its first
-deliverable in [backlog 45](../backlog/0045-cloud-model-proxy.md). It does
+This record amends [ADR 0001](./0001-monorepo-structure.md) by adding a
+top-level developer subsystem, [proxy/](../../proxy/README.md), delivered
+in item 45. It does
 not add cloud models to Writer's shipped pair writer; local models on Ollama
 remain the default under [ADR 0010](./0010-pair-writing-models.md), and any
 cloud fallback for writers waits on
@@ -435,9 +436,9 @@ packaging baseline (keeping `tools/` and `evals/` standard-library-only
 while allowing `uv`-pinned third-party Python packages exclusively in
 `proxy/`). Like `evals/`, `proxy/` is a host-side developer subsystem that
 ships nothing to writers, so it does not trigger ADR 0001's `apps/` and
-`packages/` layout change. Following ADR 0001, no empty `proxy/` folder is
-created by this ADR; [backlog 45](../backlog/0045-cloud-model-proxy.md)
-creates `proxy/` with its first deliverable and applies ADR 0001's
+`packages/` layout change. Following ADR 0001, no empty `proxy/` folder was
+created by this ADR; item 45 created [proxy/](../../proxy/README.md) with
+its first deliverable and applied ADR 0001's
 [Adding a subsystem](./0001-monorepo-structure.md#adding-a-subsystem)
 checklist, including updating root `AGENTS.md` (adding `proxy/` to the
 subsystem table and updating the model-runtime rule so `evals/` and
@@ -570,6 +571,44 @@ shaped this decision:
    did not complete, no request reached `azure_ai/` on `/anthropic`, leaving
    Claude routing and keyless `DefaultAzureCredential` (`az login`) token
    refresh unverified for backlog 45 to prove.
+
+## Delivery verification
+
+On 2026-12-04, item 45 verified the delivered [proxy/](../../proxy/README.md)
+subsystem on the host against LiteLLM `1.110.2` and live `eastus2` Foundry
+deployments (`disableLocalAuth: true`, keyless Entra ID via `az login`):
+
+1. Model set and container reachability: all six aliases
+   (`foundry-gpt-6-luna`, `foundry-gpt-5.4-nano`,
+   `foundry-deepseek-v4.1-flash`, `foundry-deepseek-v3.2`,
+   `foundry-deepseek-v4-pro`, `foundry-gpt-5.5`) answered live requests on
+   the host and from the development container via
+   `http://host.docker.internal:4100`, and `writer_evals run <alias> --case
+   review-harbor` recorded tokens, timings, and reported USD cost for each
+   model.
+2. Hardened routes rejected: `GET /ui`, `POST /mcp-rest/test/connection`,
+   `POST /mcp-rest/test/tools/list`, and unused model routes such as
+   `POST /v1beta/models/foundry-gpt-6-luna:generateContent` returned HTTP 404
+   via `harden_proxy_app`'s route stripping, lazy-feature filtering, and
+   blocking middleware; `async_pre_call_hook` also fails closed on any call
+   type lacking `X-Writer-Run-Id`.
+3. Missing run ID and budget caps: omitting `X-Writer-Run-Id` returned HTTP
+   400 (`missing_run_id`) before calling Foundry without appending ledger
+   noise. Exceeding `WRITER_PROXY_MAX_RUN_USD` returned HTTP 429
+   (`budget_exceeded`, `scope: "run"`) before calling Foundry without
+   appending ledger noise. Against a local fake upstream returning HTTP 500
+   then HTTP 200, the retried call recorded its billed `status: "ok"` spend
+   and tripped the run cap on the next request.
+4. Aborted-stream accounting: closing the client socket immediately after
+   receiving the first SSE chunk from `foundry-gpt-6-luna`
+   (`max_completion_tokens: 400`) wrote a single `status: "aborted"` ledger
+   entry charged at the conservative 400-token upper bound (`$0.0002222`),
+   tripping a `$0.0001` run cap on the next request.
+5. No-prose and metadata hygiene: synthetic prompt and completion canary
+   strings echoed by live `foundry-gpt-6-luna` produced zero matches in
+   both the proxy log and the JSONL usage ledger, and `/v1/responses` calls
+   against a capturing upstream carried no `writer_*` bookkeeping fields in
+   provider-visible `metadata`.
 
 ## Consequences
 

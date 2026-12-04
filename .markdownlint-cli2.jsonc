@@ -11,6 +11,7 @@
     "**/node_modules/**",
     "**/target/**",
     "**/test-results/**",
+    "**/.venv/**",
     "webapp/src/editor/markdown/corpus/**",
     "evals/cases/documents/**"
   ],

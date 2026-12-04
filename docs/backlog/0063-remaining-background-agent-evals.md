@@ -64,7 +64,7 @@ experience current at the time.
   output, chain them in the harness as backlog 56 does.
 * Measure each agent on ADR 0010's chosen model and its closest challengers,
   with the automatic scores and the judge.
-* Where [backlog 45](./0045-cloud-model-proxy.md)'s proxy runs, add one
+* Where [proxy/](../../proxy/README.md) runs, add one
   frontier cloud model as a ceiling, so an agent that fails everywhere is
   told apart from one only local models fail.
 * Measure each agent's time and energy at its trigger's scope, and state

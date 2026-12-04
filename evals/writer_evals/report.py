@@ -227,6 +227,11 @@ def summarize_run(result: Dict, split: Optional[str] = None,
                           if i["scores"].get("quotes")),
         "judgeConv": judged("conversation"), "judgeReview": judged("review"),
         "watts": _median((i.get("resources") or {}).get("meanWatts") for i in items),
+        "costUsd": (
+            round(sum(float(i["costUsd"]) for i in items if isinstance(i.get("costUsd"), (int, float))), 6)
+            if any(isinstance(i.get("costUsd"), (int, float)) for i in items)
+            else None
+        ),
         "errors": len(raw_items) - len(items),
         "hasReview": bool(review),
         "cases": cases_count,
@@ -744,9 +749,12 @@ def report(paths: List[Path], split: Optional[str] = None,
         if summaries:
             conv_only = all(not s["hasReview"] for s in summaries)
             multi_trial = any(int(s["trials"]) > 1 for s in summaries)
+            has_cost = any(s.get("costUsd") is not None for s in summaries)
             if conv_only:
                 header = ["Config", "Prompt", "Digest", "Quant", "Cases", "Peak GB", "TTFT s",
                           "Tok/s", "Tok/reply", "Quotes grounded %", "Judge chat"]
+                if has_cost:
+                    header.append("Cost $")
                 if multi_trial:
                     header.extend(["Trials", "Pass rate %", "pass@k %", "pass^k %", "TTFT IQR s"])
                 rows = []
@@ -758,6 +766,8 @@ def report(paths: List[Path], split: Optional[str] = None,
                         _fmt(s["grounded"] * 100 if s["grounded"] is not None else None, 0),
                         _fmt(s["judgeConv"]),
                     ]
+                    if has_cost:
+                        row.append(_fmt(s.get("costUsd"), 4))
                     if multi_trial:
                         row.extend([
                             str(s["trials"]),
@@ -773,6 +783,8 @@ def report(paths: List[Path], split: Optional[str] = None,
                           "Tok/reply", "Scene s", "Chapter s", "Manuscript s", "Valid", "Anchored %",
                           "Planted", "False alarms", "Quotes grounded %", "Judge chat", "Judge review",
                           "Watts"]
+                if has_cost:
+                    header.append("Cost $")
                 if multi_trial:
                     header.extend(["Trials", "Pass rate %", "pass@k %", "pass^k %", "IQR s"])
                 rows = []
@@ -787,6 +799,8 @@ def report(paths: List[Path], split: Optional[str] = None,
                         _fmt(s["grounded"] * 100 if s["grounded"] is not None else None, 0),
                         _fmt(s["judgeConv"]), _fmt(s["judgeReview"]), _fmt(s["watts"], 0),
                     ]
+                    if has_cost:
+                        row.append(_fmt(s.get("costUsd"), 4))
                     if multi_trial:
                         row.extend([
                             str(s["trials"]),

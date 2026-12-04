@@ -61,7 +61,8 @@ start with [README.md](./README.md).
   `listDocumentFindings`, `listDocumentDismissals`, `createDocumentDismissal`,
   `deleteDocumentDismissal`), `/api/v1/findings/{findingId}`
   (`getFindingAudit`, `deleteFinding`), and `/api/v1/snapshots/{snapshotId}`
-  (`getSnapshot`). Pair-writer readiness (`getPairWriter`), global Pause
+  (`getSnapshot`). * Pair-writer readiness (`getPairWriter`), per-mode model settings
+  (`listPairWriterModels`, `replacePairWriterModels`), global Pause
   (`replacePairWriterPause`), and workspace events (`getPairWriterEvents`)
   live under `/api/v1/pair-writer`. By default (`WRITER_PAIR_WRITER=ollama` or unset),
   `writer-server` uses `OllamaProvider` against `OLLAMA_HOST` (default

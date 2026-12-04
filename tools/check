@@ -13,8 +13,11 @@ Runs every validation phase from the repository root:
   docs     Markdown frontmatter, relative links, index coverage, and style lint
   service  formatting, lint, build, and tests of every service/ workspace member,
            including the service/openapi.json freshness test (cargo via rustup)
-  evals    unit tests of the evaluation harness in evals/ against a fake
-           runtime; needs no model runtime, model, or network access
+  proxy    offline standard-library unit tests of proxy/writer_proxy/core.py,
+           proxy/config.yaml, and proxy/infra/deployments.json; needs no
+           proxy/.venv/, Azure credentials, or network access
+  evals    unit tests of the evaluation harness in evals/ against fake
+           runtimes; needs no model runtime, proxy, model, or network access
   webapp   install, generated client freshness, formatting, lint, types, tests,
            build, and bundle budget of webapp/
   browser  Playwright browser and accessibility tests of webapp/e2e/, driving
@@ -133,6 +136,15 @@ run_webapp_phase() {
   )
 }
 
+# Tests the proxy's standard-library core and JSON-subset config.yaml offline;
+# installing proxy/.venv/ and running LiteLLM happen only on the host.
+run_proxy_phase() {
+  (
+    cd "$root/proxy" || exit 1
+    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover --start-directory tests --top-level-directory . --quiet
+  )
+}
+
 # Tests the harness only; running models against the cases is a manual step
 # that evals/README.md describes, never part of this gate.
 run_evals_phase() {
@@ -176,6 +188,7 @@ run_phase() {
 run_phase tools env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover --start-directory tools/tests --quiet
 run_phase docs run_docs_phase
 run_phase service run_service_phase
+run_phase proxy run_proxy_phase
 run_phase evals run_evals_phase
 run_phase webapp run_webapp_phase
 run_phase browser run_browser_phase

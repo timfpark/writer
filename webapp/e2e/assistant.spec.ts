@@ -747,3 +747,55 @@ test("shows setup notice until ready without reload, and retries a mid-stream fa
     timeout: 10_000,
   });
 });
+
+test("opens model settings across layouts, shows ADR 0010 measurements, and refuses unpulled models", async ({
+  page,
+  viewport,
+  hasTouch,
+}) => {
+  const title = unique("Model UI Draft");
+  const docId = await createDocument(
+    page,
+    title,
+    "The brass compass trembled beside the salt-stained chart.\n",
+  );
+  await page.goto(`/documents/${docId}`);
+  await expect(page.getByRole("textbox", { name: title })).toBeVisible();
+  await openAssistant(page, viewport, hasTouch);
+
+  await press(
+    assistantPane(page).getByRole("button", { name: "Model settings" }),
+    hasTouch,
+  );
+  const dialog = page.getByRole("dialog", { name: "Model settings" });
+  await expect(dialog).toBeVisible();
+  const convSection = dialog.getByRole("region", { name: "Conversation" });
+  const convSelect = convSection.getByRole("button", {
+    name: /Conversation model/i,
+  });
+  await expect(convSelect).toContainText("scripted-pair-writer");
+  await expectAccessible(page);
+
+  // Open the dropdown and verify ADR 0010 measured memory & speed appear.
+  await press(convSelect, hasTouch);
+  await expect(
+    page.getByRole("option", {
+      name: /gemma4:31b-mlx.*ADR 0010 measured.*18\.3 GB peak/i,
+    }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // Attempting to apply an unpulled model tag shows an accessible alert and
+  // keeps the current active model unchanged.
+  const tagInput = dialog.getByRole("textbox", { name: "Model tag" });
+  await tagInput.fill("unpulled-model:99b");
+  await press(dialog.getByRole("button", { name: "Apply" }), hasTouch);
+  const alert = dialog.getByRole("alert");
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText("unpulled-model:99b");
+  await expect(convSelect).toContainText("scripted-pair-writer");
+  await expectAccessible(page);
+
+  await press(dialog.getByRole("button", { name: "Close" }), hasTouch);
+  await expect(dialog).toBeHidden();
+});

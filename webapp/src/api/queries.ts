@@ -1,5 +1,10 @@
 import { QueryClient, queryOptions } from "@tanstack/react-query";
-import { client, type Problem } from "./client";
+import {
+  client,
+  type PairWriterModelsResponse,
+  type Problem,
+  type ReplacePairWriterModelsRequest,
+} from "./client";
 
 // A failed request. `problem` is set only when the service answered with a
 // problem details body; a proxy or network failure leaves it undefined, and
@@ -143,4 +148,29 @@ export function documentContentQueryOptions(documentId: string) {
         }),
       ),
   });
+}
+
+// Pulled models, active per-mode model choices, and machine memory sizing,
+// read fresh whenever the model settings dialog opens or refreshes.
+export const pairWriterModelsQueryOptions = queryOptions({
+  queryKey: ["pair-writer", "models"],
+  staleTime: 0,
+  gcTime: 0,
+  retry: false,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+  queryFn: ({ signal }) =>
+    read(client.GET("/api/v1/pair-writer/models", { signal })),
+});
+
+export function replacePairWriterModels(
+  body: ReplacePairWriterModelsRequest,
+  signal?: AbortSignal,
+): Promise<PairWriterModelsResponse> {
+  return read(
+    client.PUT("/api/v1/pair-writer/models", {
+      body,
+      ...(signal ? { signal } : {}),
+    }),
+  );
 }

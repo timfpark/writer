@@ -20,15 +20,19 @@ Writer is a local-first writing workspace and AI pair writer (see
 3. Follow the [Adding a subsystem](./docs/adrs/0001-monorepo-structure.md#adding-a-subsystem)
    checklist when creating any new subsystem.
 
-| Subsystem  | Responsibility                                               | Stack                   | Guide                                    | Status |
-|------------|--------------------------------------------------------------|-------------------------|------------------------------------------|--------|
-| `service/` | Workspace storage, domain rules, `/api/v1/` API, pair writer | Rust, Cargo             | [service/AGENTS.md](./service/AGENTS.md) | Active |
-| `webapp/`  | React editing workspace consuming the generated API client   | TypeScript, React, npm  | [webapp/AGENTS.md](./webapp/AGENTS.md)   | Active |
-| `evals/`   | Scores models and prompts on synthetic cases; ships nothing  | Python standard library | [evals/AGENTS.md](./evals/AGENTS.md)     | Active |
+| Subsystem  | Responsibility                                                        | Stack                   | Guide                                    | Status |
+|------------|-----------------------------------------------------------------------|-------------------------|------------------------------------------|--------|
+| `service/` | Workspace storage, domain rules, `/api/v1/` API, pair writer          | Rust, Cargo             | [service/AGENTS.md](./service/AGENTS.md) | Active |
+| `webapp/`  | React editing workspace consuming the generated API client            | TypeScript, React, npm  | [webapp/AGENTS.md](./webapp/AGENTS.md)   | Active |
+| `evals/`   | Scores models and prompts on synthetic cases; ships nothing           | Python standard library | [evals/AGENTS.md](./evals/AGENTS.md)     | Active |
+| `proxy/`   | Host-loopback LiteLLM proxy to Azure AI Foundry; ships nothing        | Python (`uv`, LiteLLM)  | [proxy/AGENTS.md](./proxy/AGENTS.md)     | Active |
 
 * Couple clients to `service/` only through its HTTP API and committed
   [service/openapi.json](./service/openapi.json) contract; never import across
-  subsystems. Only `service/` and `evals/` call model runtimes.
+  subsystems. Only `service/`, `evals/`, and `proxy/` call model runtimes:
+  `service/` and `evals/` call local Ollama directly and reach cloud models
+  only through `proxy/` over loopback HTTP; `proxy/` calls Azure AI Foundry
+  with keyless Entra ID.
 * Keep coding-agent files (`AGENTS.md` and `.github/`) separate from product
   pair-writer prompts ([service/prompts/](./service/prompts/)) and evaluations
   ([evals/](./evals/)). Commit evaluation run summaries, never raw model
@@ -39,8 +43,9 @@ Writer is a local-first writing workspace and AI pair writer (see
   [tools/implement-story](./tools/implement-story), and `tools/tests/` directly
   when inspecting repository tooling; avoid broad globs under `tools/` because
   `tools/node_modules/` holds installed lint packages. Skip `service/target/`,
-  which holds Cargo build output, and `webapp/node_modules/`, `webapp/dist/`,
-  and `webapp/test-results/`, which hold installed packages, build output, and
+  which holds Cargo build output, `proxy/.venv/`, which holds host-only
+  LiteLLM packages, and `webapp/node_modules/`, `webapp/dist/`, and
+  `webapp/test-results/`, which hold installed packages, build output, and
   browser test traces.
 * Treat [.devcontainer/](./.devcontainer/) as the canonical source of pinned
   toolchain versions and global registry proxies, and keep local scratch or
@@ -70,10 +75,12 @@ Writer is a local-first writing workspace and AI pair writer (see
   setup docs in [README.md](./README.md) and subsystem guides in the same
   change.
 * Install npm packages only via `https://packagefeedproxy.microsoft.io/npm/`,
-  configured in an `.npmrc` beside each `package.json`. Keep Python tooling on
-  the standard library only (or `uv` via
-  `https://packagefeedproxy.microsoft.io/pypi/simple/` if ever required).
-  Cargo uses crates.io directly; no registry proxy is required.
+  configured in an `.npmrc` beside each `package.json`. Keep `tools/` and
+  `evals/` on the Python standard library only; `proxy/` is the single
+  exception for third-party Python packages, installed on the host with
+  `uv sync --locked` via `https://packagefeedproxy.microsoft.io/pypi/simple/`
+  and a 7-day release-age cooldown. Cargo uses crates.io directly; no registry
+  proxy is required.
 * Keep the `overrides` entry in [tools/package.json](./tools/package.json)
   that pins `katex`, which `markdownlint` reaches through
   `micromark-extension-math`, to a release outside advisory
@@ -100,8 +107,8 @@ Writer is a local-first writing workspace and AI pair writer (see
   `CI result`'s `needs` list.
 * Work on a branch for a pull request to `main` using conventional commits
   (`feat`, `fix`, `docs`, `ci`, `build`, `refactor`, `test`, `chore`),
-  optionally scoped to `service`, `webapp`, `evals`, `devcontainer`, or `tools`, with an
-  imperative subject such as
+  optionally scoped to `service`, `webapp`, `evals`, `proxy`, `devcontainer`,
+  or `tools`, with an imperative subject such as
   `feat(webapp): add webapp foundation with generated API client`.
 
 ## Validation
@@ -111,7 +118,7 @@ Writer is a local-first writing workspace and AI pair writer (see
   subsystem's test runner, such as `cargo test --workspace` in `service/`,
   `npm run test` and `npm run e2e` in `webapp/`, or
   `python3 -m unittest discover --start-directory tests --top-level-directory .`
-  in `evals/`.
+  in `proxy/` or `evals/`.
 * Before every commit and before reporting work complete, run `tools/check`
   with no arguments from the repository root on the final contents of the
   change, and rerun it after any edit. If `tools/check` fails or cannot run,

@@ -107,7 +107,7 @@ class CheckDocsTest(unittest.TestCase):
         self.write("docs/adrs/0001-bad.md", "---\ntitle: T\ndescription: D\nsubsystems:\n  - backend\n---\n## Context\n")
         self.write("docs/adrs/0002-dup.md", "---\ntitle: T\ndescription: D\nsubsystems: [service, service]\n---\n## Context\n")
         self.assertEqual(self.problems(), [
-            "docs/adrs/0001-bad.md:1: frontmatter 'subsystems' entry 'backend' must be one of: repository, service, webapp, evals",
+            "docs/adrs/0001-bad.md:1: frontmatter 'subsystems' entry 'backend' must be one of: repository, service, webapp, evals, proxy",
             "docs/adrs/0002-dup.md:1: frontmatter 'subsystems' must not contain duplicates",
         ])
 
