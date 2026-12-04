@@ -13,11 +13,13 @@ from .judge import CRITERIA, UNKNOWN, item_judges, record_numeric_mean
 
 
 def _container_judge_mean(container: Dict) -> Optional[float]:
-    means = [
-        m for m in (record_numeric_mean(rec["scores"]) for rec in item_judges(container).values())
-        if m is not None
-    ]
-    return _mean(means)
+    judges = item_judges(container)
+    if not judges:
+        return None
+    # Use the primary (first recorded) judge so adding a cross-family audit judge
+    # does not shift headline judge columns; per-judge scores appear in the detail table.
+    primary = next(iter(judges.values()))
+    return record_numeric_mean(primary["scores"])
 
 
 def _median(values: Iterable[Optional[float]]) -> Optional[float]:
@@ -360,12 +362,13 @@ def _judge_sections(results: List[Dict], split: Optional[str] = None,
     grouped: Dict[tuple, List[Dict]] = {}
     for unit in units:
         for jkey, jrec in unit["judges"].items():
-            grouped.setdefault((unit["config"], unit["displayTask"], jkey), []).append({
+            mode = jrec.get("mode") or "per-dimension"
+            grouped.setdefault((unit["config"], unit["displayTask"], jkey, mode), []).append({
                 "candidateFamily": unit["candidateFamily"],
                 "record": jrec,
             })
     dim_rows: List[List[str]] = []
-    for (cfg_name, display_task, jkey), entries in sorted(grouped.items()):
+    for (cfg_name, display_task, jkey, mode), entries in sorted(grouped.items()):
         jrec0 = entries[0]["record"]
         j_family = jrec0["family"]
         same_family = any(
@@ -373,6 +376,7 @@ def _judge_sections(results: List[Dict], split: Optional[str] = None,
             for e in entries
         )
         fam_label = f"{j_family} (same)" if same_family else j_family
+        judge_label = f"{jkey} (legacy)" if mode == "legacy" else jkey
         dim_cells: List[str] = []
         unk_parts: List[str] = []
         unk_total = 0
@@ -387,7 +391,7 @@ def _judge_sections(results: List[Dict], split: Optional[str] = None,
         item_means = [record_numeric_mean(e["record"]["scores"]) for e in entries]
         unk_label = f"{unk_total} ({', '.join(unk_parts)})" if unk_total else "0"
         dim_rows.append([
-            cfg_name, display_task, jkey, fam_label, str(len(entries)),
+            cfg_name, display_task, judge_label, fam_label, str(len(entries)),
             *dim_cells, _fmt(_mean(item_means), 1), unk_label,
         ])
 

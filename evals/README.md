@@ -151,13 +151,21 @@ Judge rules and multi-judge checks:
 
 * Never score a candidate with its own model (`judge` automatically skips a
   summary whose candidate model matches the judge model).
+* `judge` skips outputs already scored by the same judge config or model,
+  including older summaries carrying a legacy combined-prompt `judge` block;
+  pass `--force` to replace existing or legacy scores with the current
+  per-dimension rubrics.
 * Run a second judge from a different model family alongside the primary
   Qwen-family judge (`judge-qwen3.8-flash-next`), such as a non-Qwen local
   judge (`judge-gpt-oss-120b` or `judge-mistral-medium-3.5`) or a cloud
-  frontier judge once the cloud proxy is active. `report` surfaces
-  per-dimension scores, `unknown` counts, same-family markers, and pairwise
-  inter-judge agreement (exact, adjacent +/-1, Spearman rank correlation,
-  MAE, and family-split bias) whenever more than one judge has scored a run.
+  frontier judge once the cloud proxy is active. Headline `Judge`,
+  `Judge chat`, and `Judge review` columns report the primary (first
+  recorded) judge's mean so adding a cross-family audit judge does not shift
+  headline numbers, while `report`'s per-dimension table breaks down every
+  judge (marking legacy combined-prompt rows with `(legacy)`), `unknown`
+  counts, same-family markers, and pairwise inter-judge agreement (exact,
+  adjacent +/-1, Spearman rank correlation, MAE, and family-split bias)
+  across per-dimension judges.
 
 ## Calibration cadence
 

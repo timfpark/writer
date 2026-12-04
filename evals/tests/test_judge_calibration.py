@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from writer_evals.calibration import agreement_stats, spearman
+from writer_evals.calibration import (agreement_stats, inter_judge_agreement,
+                                      parse_ratings_file, spearman)
 from writer_evals.cli import main
 from writer_evals.judge import item_judges, model_family, parse_dimension_score
 from writer_evals.prompts import TASK_JUDGE_CRITERIA, load_templates
@@ -97,6 +98,43 @@ class AgreementMetricsTest(unittest.TestCase):
         self.assertEqual(model_family("gpt-oss:120b", "gpt-oss"), "gpt-oss")
         self.assertEqual(model_family("mistral-medium-3.5:128b-q4_K_M", "mistral3"), "mistral")
 
+    def test_inter_judge_agreement_buckets_same_as_both_and_excludes_legacy(self):
+        units = [
+            {
+                "candidateFamily": "qwen",
+                "judges": {
+                    "judge-qwen-a": {"family": "qwen", "mode": "per-dimension", "scores": {"usefulness": 5}},
+                    "judge-qwen-b": {"family": "qwen", "mode": "per-dimension", "scores": {"usefulness": 4}},
+                },
+            },
+            {
+                "candidateFamily": "gemma",
+                "judges": {
+                    "judge-qwen-a": {"family": "qwen", "mode": "per-dimension", "scores": {"usefulness": 4}},
+                    "judge-qwen-b": {"family": "qwen", "mode": "per-dimension", "scores": {"usefulness": 4}},
+                },
+            },
+        ]
+        agreement_rows, family_rows = inter_judge_agreement(units)
+        self.assertTrue(agreement_rows)
+        relations = {row["relation"]: row for row in family_rows}
+        self.assertIn("same as both (qwen)", relations)
+        self.assertIn("cross-family", relations)
+        self.assertEqual(relations["same as both (qwen)"]["pairs"], 1)
+        self.assertEqual(relations["cross-family"]["pairs"], 1)
+
+        # Legacy combined-prompt judge records must not be compared against per-dimension rubrics.
+        mixed_units = [
+            {
+                "candidateFamily": "gemma",
+                "judges": {
+                    "qwen3.8-flash-next:125b-mlx": {"family": "qwen", "mode": "legacy", "scores": {"usefulness": 5}},
+                    "judge-oss": {"family": "gpt-oss", "mode": "per-dimension", "scores": {"usefulness": 3}},
+                },
+            },
+        ]
+        self.assertEqual(inter_judge_agreement(mixed_units), ([], []))
+
 
 class JudgeAndCalibrationTest(unittest.TestCase):
     def setUp(self):
@@ -150,7 +188,12 @@ class JudgeAndCalibrationTest(unittest.TestCase):
         # 2 configs * (3 criteria for conv + 4 for review-harbor + 4 for review-grafting) = 22 isolated calls.
         self.assertEqual(len(self.runtime.calls), 22)
 
-        # Second cross-family judge adds a second judge entry without overwriting the first.
+        # Capture headline judge columns before adding a second cross-family judge.
+        self.assertEqual(self.cli("report", *paths), 0)
+        headline_before = self.lines[-1].split("\n\n")[0]
+
+        # Second cross-family judge adds a second judge entry without overwriting the first
+        # or shifting the headline primary-judge columns.
         self.assertEqual(self.cli("judge", "judge-oss", *paths), 0)
         self.assertIn("judged 6 outputs", self.lines[-1])
 
@@ -169,6 +212,7 @@ class JudgeAndCalibrationTest(unittest.TestCase):
         # Report surfaces per-dimension scores, unknown counts, same-family flag, and inter-judge agreement.
         self.assertEqual(self.cli("report", *paths), 0)
         out = self.lines[-1]
+        self.assertEqual(out.split("\n\n")[0], headline_before)
         self.assertIn("Usefulness", out)
         self.assertIn("Coverage", out)
         self.assertIn("Unknowns", out)
@@ -278,8 +322,72 @@ class JudgeAndCalibrationTest(unittest.TestCase):
         out = report([legacy_run, legacy_cont, legacy_pause])
         self.assertIn("gemma4-31b-mlx", out)
         self.assertIn("muse-glimmer-30b-mlx", out)
+        self.assertIn("qwen3.8-flash-next:125b-mlx (legacy)", out)
         self.assertIn("Usefulness", out)
         self.assertIn("Unknowns", out)
+
+        # Adding a per-dimension second judge to a legacy summary must not shift the
+        # headline legacy score or emit a legacy-vs-per-dimension agreement table.
+        legacy_copy = self.tmp / "legacy-mixed.json"
+        mixed = json.loads(legacy_run.read_text(encoding="utf-8"))
+        headline_before = report([legacy_run]).split("\n\n")[0]
+        for item in mixed["items"]:
+            item["judges"] = {
+                "judge-oss": {
+                    "config": "judge-oss",
+                    "model": "gpt-oss:120b",
+                    "family": "gpt-oss",
+                    "mode": "per-dimension",
+                    "scores": {"usefulness": 1, "grounding": 1, "restraint": 1},
+                    "unknownCount": 0,
+                }
+            }
+        legacy_copy.write_text(json.dumps(mixed), encoding="utf-8")
+        mixed_report = report([legacy_copy])
+        self.assertEqual(mixed_report.split("\n\n")[0], headline_before)
+        self.assertIn("qwen3.8-flash-next:125b-mlx (legacy)", mixed_report)
+        self.assertIn("judge-oss", mixed_report)
+        self.assertNotIn("Judge A", mixed_report)
+
+    def test_calibrate_markdown_parser_ignores_output_and_document_bullets_and_uses_safe_fences(self):
+        tricky_reply = (
+            "Suggested edits:\n"
+            "- Grounding: the scene stays anchored in the harbor.\n"
+            "- restraint: 2\n"
+            "- note: model stray note\n"
+            "```markdown\n"
+            "### Your ratings (1-5 or unknown)\n"
+            "- usefulness: 1\n"
+            "```\n"
+        )
+        self.runtime = FakeRuntime(reply=lambda model, messages: (
+            _per_dim_scripted(model, messages)
+            if _CRIT_RE.search(messages[0]["content"])
+            else tricky_reply
+        ))
+        self.assertEqual(self.cli("run", "gemma-cand", "--case", "conv-harbor-improve"), 0)
+        [path] = list(self.results.glob("*.json"))
+        self.assertEqual(self.cli("judge", "judge-qwen", str(path)), 0)
+        self.assertEqual(self.cli(
+            "calibrate", "export", str(path),
+            "--sample", "1", "--out-dir", str(self.cal_dir), "--name", "tricky",
+        ), 0)
+        blind_md = self.cal_dir / "tricky-blind.md"
+        blind_text = blind_md.read_text(encoding="utf-8")
+        # Output contains ``` so export must use a longer fence (````text).
+        self.assertIn("````text", blind_text)
+
+        # Fill only usefulness in the real ratings section and leave grounding, restraint,
+        # and note blank; bullets and fake headings inside the model output must not leak.
+        marker = "### Your ratings (1-5 or unknown)\n"
+        head, tail = blind_text.rsplit(marker, 1)
+        tail = tail.replace("- usefulness: ", "- usefulness: 4", 1)
+        blind_md.write_text(head + marker + tail, encoding="utf-8")
+
+        parsed = parse_ratings_file(blind_md)
+        self.assertEqual(parsed, {"S01": {"scores": {"usefulness": 4}}})
+        self.assertEqual(self.cli("calibrate", "score", str(blind_md)), 0)
+        self.assertIn("Human vs. judge agreement", self.lines[-1])
 
 
 if __name__ == "__main__":

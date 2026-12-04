@@ -179,16 +179,26 @@ def iter_judged_units(
 def inter_judge_agreement(units: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Compute pairwise inter-judge agreement and family self-preference splits.
 
+    Legacy combined-prompt judge records are excluded so agreement compares only
+    judges scored under the per-dimension rubrics.
     Returns (agreement_rows, family_bias_rows).
     """
-    all_judges = sorted({j for u in units for j in u["judges"]})
+    filtered_units: List[Dict[str, Any]] = []
+    for u in units:
+        per_dim = {
+            jkey: jrec for jkey, jrec in u["judges"].items()
+            if jrec.get("mode") != "legacy"
+        }
+        if len(per_dim) >= 2:
+            filtered_units.append({**u, "judges": per_dim})
+    all_judges = sorted({j for u in filtered_units for j in u["judges"]})
     if len(all_judges) < 2:
         return [], []
     agreement_rows: List[Dict[str, Any]] = []
     family_rows: List[Dict[str, Any]] = []
     for idx, judge_a in enumerate(all_judges):
         for judge_b in all_judges[idx + 1:]:
-            shared = [u for u in units if judge_a in u["judges"] and judge_b in u["judges"]]
+            shared = [u for u in filtered_units if judge_a in u["judges"] and judge_b in u["judges"]]
             if not shared:
                 continue
             all_pairs: List[Tuple[Any, Any]] = []
@@ -212,9 +222,14 @@ def inter_judge_agreement(units: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[st
                 fa = u["judges"][judge_a]["family"]
                 fb = u["judges"][judge_b]["family"]
                 cf = u["candidateFamily"]
-                if fa == cf and fb != cf:
+                known_cf = cf not in ("", "unknown")
+                same_a = known_cf and fa == cf
+                same_b = known_cf and fb == cf
+                if same_a and same_b:
+                    bucket = f"same as both ({cf})"
+                elif same_a:
                     bucket = f"same as {judge_a} ({cf})"
-                elif fb == cf and fa != cf:
+                elif same_b:
                     bucket = f"same as {judge_b} ({cf})"
                 else:
                     bucket = "cross-family"
@@ -436,15 +451,11 @@ def export_spot_check(
         if case.selection:
             md_lines.append("")
             md_lines.append("Selection:")
-            md_lines.append("```text")
-            md_lines.append(case.selection.strip())
-            md_lines.append("```")
+            _append_fenced(md_lines, case.selection.strip())
         if case.changed_paragraph:
             md_lines.append("")
             md_lines.append("Changed paragraph:")
-            md_lines.append("```text")
-            md_lines.append(case.changed_paragraph.strip())
-            md_lines.append("```")
+            _append_fenced(md_lines, case.changed_paragraph.strip())
         md_lines.append("")
         for doc in case.documents:
             md_lines.append(f"### Document: {doc.title} (`{doc.id}`)")
@@ -453,9 +464,7 @@ def export_spot_check(
             md_lines.append("")
         md_lines.append("### Model output")
         md_lines.append("")
-        md_lines.append("```text")
-        md_lines.append(entry["rendered"].strip() or "(empty)")
-        md_lines.append("```")
+        _append_fenced(md_lines, entry["rendered"].strip() or "(empty)")
         md_lines.append("")
         md_lines.append("### Your ratings (1-5 or unknown)")
         for criterion in criteria:
@@ -492,8 +501,24 @@ def export_spot_check(
     return blind_path, key_path
 
 
+_BACKTICK_RUN_RE = re.compile(r"`+")
 _HEADING_RE = re.compile(r"^##\s+(S\d+)\b")
+_ANY_HEADING_RE = re.compile(r"^#{1,6}\s+")
+_RATINGS_HEADING_RE = re.compile(r"^###\s+your ratings\b", re.IGNORECASE)
+_FENCE_OPEN_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 _RATING_LINE_RE = re.compile(r"^\s*[-*]\s*([a-zA-Z0-9_-]+)\s*:\s*(.*)$")
+
+
+def _fence_for(content: str) -> str:
+    longest = max((len(m.group(0)) for m in _BACKTICK_RUN_RE.finditer(content)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def _append_fenced(lines: List[str], content: str, info: str = "text") -> None:
+    fence = _fence_for(content)
+    lines.append(f"{fence}{info}")
+    lines.append(content)
+    lines.append(fence)
 
 
 def parse_ratings_file(path: Path) -> Dict[str, Dict[str, Any]]:
@@ -529,13 +554,42 @@ def parse_ratings_file(path: Path) -> Dict[str, Dict[str, Any]]:
 
     parsed = {}
     current_id: Optional[str] = None
+    in_ratings = False
+    fence_char: Optional[str] = None
+    fence_len = 0
     for lineno, line in enumerate(text.splitlines(), 1):
+        if fence_char is not None:
+            stripped = line.lstrip(" ")
+            leading_spaces = len(line) - len(stripped)
+            if leading_spaces <= 3 and stripped.startswith(fence_char * fence_len):
+                rest = stripped.lstrip(fence_char)
+                if not rest.strip():
+                    fence_char = None
+                    fence_len = 0
+            continue
+        fence_open = _FENCE_OPEN_RE.match(line)
+        if fence_open:
+            marker = fence_open.group(1)
+            info = line[fence_open.end():]
+            if marker[0] == "~" or "`" not in info:
+                fence_char = marker[0]
+                fence_len = len(marker)
+                continue
         heading = _HEADING_RE.match(line)
         if heading:
             current_id = heading.group(1)
+            in_ratings = False
             parsed.setdefault(current_id, {"scores": {}})
             continue
         if current_id is None:
+            continue
+        if _RATINGS_HEADING_RE.match(line):
+            in_ratings = True
+            continue
+        if _ANY_HEADING_RE.match(line):
+            in_ratings = False
+            continue
+        if not in_ratings:
             continue
         match = _RATING_LINE_RE.match(line)
         if not match:
@@ -626,6 +680,14 @@ def score_spot_check(
     if not resolved_items:
         raise CalibrationError("none of the rated blind IDs matched the key file")
     judge_names.sort()
+    judge_labels: Dict[str, str] = {}
+    for jname in judge_names:
+        modes = {
+            item["judges"][jname].get("mode") or "per-dimension"
+            for item in resolved_items
+            if jname in item["judges"]
+        }
+        judge_labels[jname] = f"{jname} (legacy)" if modes == {"legacy"} else jname
 
     sections: List[str] = []
     summary_json: Dict[str, Any] = {
@@ -638,6 +700,7 @@ def score_spot_check(
     if judge_names:
         agg_rows: List[List[str]] = []
         for jname in judge_names:
+            jlabel = judge_labels[jname]
             j_summary: Dict[str, Any] = {}
             all_pairs: List[Tuple[Any, Any]] = []
             for criterion in CRITERIA:
@@ -656,7 +719,7 @@ def score_spot_check(
                 j_summary[criterion] = stats
                 all_pairs.extend(pairs)
                 agg_rows.append([
-                    jname, criterion, str(stats["pairs"]),
+                    jlabel, criterion, str(stats["pairs"]),
                     str(stats["unknownB"]), str(stats["unknownA"]),
                     _fmt_pct(stats["exact"]), _fmt_pct(stats["adjacent"]),
                     _fmt_num(stats["spearman"]), _fmt_num(stats["mae"]),
@@ -666,7 +729,7 @@ def score_spot_check(
                 stats = agreement_stats(all_pairs)
                 j_summary["all"] = stats
                 agg_rows.append([
-                    jname, "all", str(stats["pairs"]),
+                    jlabel, "all", str(stats["pairs"]),
                     str(stats["unknownB"]), str(stats["unknownA"]),
                     _fmt_pct(stats["exact"]), _fmt_pct(stats["adjacent"]),
                     _fmt_num(stats["spearman"]), _fmt_num(stats["mae"]),
@@ -708,7 +771,7 @@ def score_spot_check(
             j_cov = _dim_mean([g["judges"].get(jname, {}).get("scores", {}).get("coverage") for g in group])
             j_res = _dim_mean([g["judges"].get(jname, {}).get("scores", {}).get("restraint") for g in group])
             cmp_rows.append([
-                cfg_name, task_label, str(len(group)), jname,
+                cfg_name, task_label, str(len(group)), judge_labels[jname],
                 _fmt_num(h_use, 1), _fmt_num(j_use, 1),
                 _fmt_num(h_cov, 1), _fmt_num(j_cov, 1),
                 _fmt_num(h_res, 1), _fmt_num(j_res, 1),
@@ -750,7 +813,7 @@ def score_spot_check(
                 }
                 summary_json["disagreements"].append(rec)
                 dis_rows.append([
-                    item["blindId"], item["config"], item["case"], jname,
+                    item["blindId"], item["config"], item["case"], judge_labels[jname],
                     criterion, str(h_val), str(j_val), delta_str,
                 ])
     if dis_rows:

@@ -114,6 +114,7 @@ def item_judges(container: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """Return all normalized judge records attached to an item or continuity mode block."""
     found: Dict[str, Dict[str, Any]] = {}
     seen_models = set()
+    new_records: List[Dict[str, Any]] = []
     raw_judges = container.get("judges")
     if isinstance(raw_judges, dict):
         for key, rec in raw_judges.items():
@@ -121,7 +122,7 @@ def item_judges(container: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
                 continue
             norm = normalize_judge_record(rec, fallback_key=str(key))
             if norm["scores"]:
-                found[norm["key"]] = norm
+                new_records.append(norm)
                 if norm["model"]:
                     seen_models.add(norm["model"])
     legacy = container.get("judge")
@@ -129,6 +130,8 @@ def item_judges(container: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         norm = normalize_judge_record(legacy, fallback_key=str(legacy.get("config") or legacy.get("model") or "judge"))
         if norm["scores"] and (not norm["model"] or norm["model"] not in seen_models):
             found[norm["key"]] = norm
+    for norm in new_records:
+        found[norm["key"]] = norm
     return found
 
 
@@ -483,4 +486,3 @@ def judge_results(env: Environment, judge: Config, paths: List[Path], cases: Dic
         if changed:
             path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return judged
-
