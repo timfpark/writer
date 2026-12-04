@@ -693,7 +693,10 @@ class FakeRuntime:
         self.calls.append({"model": model, "messages": messages, "options": options,
                            "think": think, "format": fmt})
         self._loaded[model] = 1_000_000
-        text = self.reply(model, messages)
+        result = self.reply(model, messages)
+        if isinstance(result, Generation):
+            return result
+        text = result
         words = len(text.split())
         return Generation(text=text, ttft_s=0.1, first_token_s=0.1, total_s=1.0,
                           prompt_tokens=100, prompt_s=0.2, output_tokens=words,

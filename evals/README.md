@@ -50,8 +50,8 @@ python3 -m writer_evals list
 python3 -m writer_evals run qwen3.8-27b-q4 gemma4-26b-a4b-q4
 python3 -m writer_evals run muse-glimmer-30b-q8 --task review --split tune
 python3 -m writer_evals run gemma4-31b-mlx --task conversation --split tune --prompt conversation-grounded
-python3 -m writer_evals run gemma4-31b-mlx muse-glimmer-30b-mlx --task pause-agents
-python3 -m writer_evals continuity gemma4-31b-mlx muse-glimmer-30b-mlx
+python3 -m writer_evals run gemma4-31b-mlx muse-glimmer-30b-mlx --task pause-agents --trials 3
+python3 -m writer_evals continuity gemma4-31b-mlx muse-glimmer-30b-mlx --trials 3 --seed-step 10
 python3 -m writer_evals pair gemma4-26b-a4b-q4 muse-glimmer-30b-q8 --review-case review-saltworks
 python3 -m writer_evals sustained muse-glimmer-30b-q4 --case review-saltworks --minutes 30
 python3 -m writer_evals judge judge-qwen3.8-flash-next results/2026-11-22-*.json
@@ -129,6 +129,20 @@ The harness scores what a machine can check:
   and the share whose quoted passage supports the stated fact
 * For conversation, the share of quoted passages that appear in the text
 
+Each trial also receives a deterministic pass/fail verdict alongside those
+partial-credit metrics:
+
+* Review, pause-agent, and continuity trials pass only when the JSON is valid
+  (across every chapter in continuity chaining), every cited anchor resolves
+  in the documents, zero false alarms appear for kinds listed in `expectNone`,
+  and planted-issue recall meets the 0.75 threshold whenever the case plants
+  issues.
+* Coherent control cases fail a trial on any `expectNone` false alarm, so
+  `pass^k` directly measures zero-false-alarm consistency across repeated
+  runs.
+* Conversation trials pass deterministically when the reply is non-empty and
+  every quoted passage resolves in the text.
+
 Usefulness needs judgment. A judge model scores each output from 1 to 5 on
 three criteria:
 
@@ -143,6 +157,45 @@ output. Human judgment on synthetic cases is hard to differentiate from prose
 a writer did not write, so offline sweeps use automatic scores and the judge
 model, while human feedback is deferred to in-app comparisons on writers'
 own work in [backlog 55](../docs/backlog/0055-compare-models-in-use.md).
+
+## Multi-trial runs and reliability
+
+Both `run` and `continuity` accept `--trials <k>` (default `1`), plus
+`--seed-step <n>` (default `1`, must be `>= 1`) or `--seed-offsets <a,b,c>`
+(distinct integer offsets) to vary seeds deterministically from each
+configuration's base `seed` (or `seedStep` and `seedOffsets` in
+[configs.json](./configs.json)), rejecting negative resulting seeds. Each
+trial sweeps all selected cases in order before the next trial starts, so
+repeated trials of a case do not run back-to-back against a warm KV cache.
+`ServiceRuntime` configurations (such as `service-gemma4-31b-mlx`) repeat the
+service HTTP request for each trial without sending or recording a seed,
+because Writer's service API owns sampling parameters; passing `--seed-step`
+or `--seed-offsets` with a `service` configuration logs a warning and is
+ignored. Single-trial runs (`k=1`) write raw outputs to
+`.local/evals/raw/<run-id>/<case-id>.json`, while multi-trial runs (`k>1`)
+isolate each trial under `.local/evals/raw/<run-id>/trial-<n>/<case-id>.json`
+so `judge` and `rescore` score every trial without overwriting earlier ones.
+
+For every case, result summaries record `caseSummaries` with trial pass rate,
+the unbiased `pass@k` estimator (probability at least one of `k` trials
+passes, measuring capability), the unbiased `pass^k` estimator (probability
+all `k` trials pass, measuring consistency), and dispersion (median, mean,
+min, max, range, and interquartile range) for latency and automatic scores.
+`report` adds `pass@k`, `pass^k`, and dispersion columns plus a per-case
+reliability table whenever any included run has `k>1`, normalizing multi-trial
+count columns (such as `Valid`, `Planted`, `False alarms`, and `Notes`) to
+per-trial means across cases so `k=1` and `k>1` rows compare directly in one
+table while keeping existing single-trial summaries readable unchanged.
+
+Choose `k` by stage of work:
+
+* Use `k=1` (the default) for fast exploratory prompt iteration on
+  `--split tune`, where quick turnaround matters more than tight variance
+  bounds and obvious regressions show up immediately.
+* Use `k>=3` (for example `--trials 3` or `--trials 5`) for finalist
+  comparisons, `--split holdout` checks, and any decision recorded in an ADR,
+  especially for background agents where a single false alarm on a coherent
+  draft erodes writer trust.
 
 ## Results
 

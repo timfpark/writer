@@ -8,8 +8,8 @@ from typing import Dict, List
 
 from .cases import PAUSE_AGENTS, Case
 from .prompts import JUDGE_SCHEMA, case_values, is_combined_pause_prompt
-from .runner import Config, Environment, context_for, resolve_think
-from .scoring import parse_findings
+from .runner import Config, Environment, context_for, raw_judge_path, raw_output_path, resolve_think
+from .scoring import apply_review_pass, parse_findings, summarize_case_trials
 
 CRITERIA = ("usefulness", "grounding", "restraint")
 
@@ -56,6 +56,7 @@ def _rescore_continuity_item(case: Case, item: dict, raw_data: dict) -> int:
         chain_scores["validChapters"] = valid_chk
         chain_scores["totalChapters"] = len(case.documents)
         chain_scores["rawFindingsBeforeDedup"] = len(all_findings)
+        apply_review_pass(chain_scores)
         item["chain"]["scores"] = chain_scores
         count += 1
     if "incremental" in item and isinstance(raw_data.get("incremental"), dict):
@@ -71,8 +72,13 @@ def _rescore_continuity_item(case: Case, item: dict, raw_data: dict) -> int:
                     case, deduplicate_findings(parsed_f), stray_text=bool(f_note), expected_subset=targets
                 )
             else:
-                item["incremental"]["scores"] = {"valid": False, "findings": 0,
-                                                 "planted": {e.id: False for e in targets}}
+                inc_scores = {
+                    "valid": False, "findings": 0,
+                    "planted": {e.id: False for e in targets},
+                    "falseAlarms": {k: 0 for k in case.expect_none},
+                }
+                apply_review_pass(inc_scores)
+                item["incremental"]["scores"] = inc_scores
             count += 1
     return count
 
@@ -84,10 +90,13 @@ def rescore(env: Environment, paths: List[Path], cases: Dict[str, Case]) -> int:
     count = 0
     for path in paths:
         result = json.loads(path.read_text(encoding="utf-8"))
+        trials = int(result.get("trials") or 1)
         for item in result.get("items", []):
             case = cases.get(item.get("case"))
-            raw = env.raw_dir / result["id"] / f"{item.get('case')}.json"
-            if case is None or "error" in item or not raw.exists():
+            if case is None or "error" in item:
+                continue
+            raw = raw_output_path(env.raw_dir, result["id"], case.id, trial=item.get("trial"), trials=trials)
+            if not raw.exists():
                 continue
             raw_data = json.loads(raw.read_text(encoding="utf-8"))
             if result.get("kind") == "continuity":
@@ -101,6 +110,8 @@ def rescore(env: Environment, paths: List[Path], cases: Dict[str, Case]) -> int:
                     else score_conversation(case, text)
                 )
                 count += 1
+        if result.get("kind") in ("run", "continuity") and (trials > 1 or "caseSummaries" in result):
+            result["caseSummaries"] = summarize_case_trials(result.get("items", []), kind=result["kind"])
         result.setdefault("cases", {})["scoredWith"] = env.cases_digest
         path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return count
@@ -137,6 +148,7 @@ def judge_results(env: Environment, judge: Config, paths: List[Path], cases: Dic
         result = json.loads(path.read_text(encoding="utf-8"))
         if result.get("kind") != "run":
             continue
+        trials = int(result.get("trials") or 1)
         changed = False
         for item in result.get("items", []):
             case = cases.get(item.get("case"))
@@ -144,9 +156,11 @@ def judge_results(env: Environment, judge: Config, paths: List[Path], cases: Dic
                 continue
             if not force and item.get("judge", {}).get("model") == judge.model:
                 continue
-            raw = env.raw_dir / result["id"] / f"{case.id}.json"
+            trial = item.get("trial")
+            label = f"{result['id']}/{case.id}" + (f" (trial {trial})" if trials > 1 and trial is not None else "")
+            raw = raw_output_path(env.raw_dir, result["id"], case.id, trial=trial, trials=trials)
             if not raw.exists():
-                env.log(f"  {result['id']}/{case.id}: raw output missing, skipped")
+                env.log(f"  {label}: raw output missing, skipped")
                 continue
             text = json.loads(raw.read_text(encoding="utf-8"))["text"]
             template = env.templates["judge-agent" if case.task in PAUSE_AGENTS else f"judge-{case.task}"]
@@ -170,15 +184,18 @@ def judge_results(env: Environment, judge: Config, paths: List[Path], cases: Dic
                 except Exception as err:  # retried once; a second failure leaves the item unjudged
                     verdict, error = None, str(err)[:120]
             if verdict is None:
-                env.log(f"  {result['id']}/{case.id}: judge failed: {error}")
+                env.log(f"  {label}: judge failed: {error}")
                 continue
             item["judge"] = dict(scores, model=judge.model, digest=info.digest[:12],
                                  prompt=template.digest)
-            note = env.raw_dir / result["id"] / f"{case.id}.judge.json"
+            note = raw_judge_path(env.raw_dir, result["id"], case.id, trial=trial, trials=trials)
+            note.parent.mkdir(parents=True, exist_ok=True)
             note.write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")
             judged += 1
             changed = True
-            env.log(f"  {result['id']}/{case.id}: {scores}")
+            env.log(f"  {label}: {scores}")
         if changed:
+            if trials > 1 or "caseSummaries" in result:
+                result["caseSummaries"] = summarize_case_trials(result.get("items", []), kind="run")
             path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return judged

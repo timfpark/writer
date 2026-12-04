@@ -9,6 +9,7 @@ from typing import Dict, Iterable, List, Optional
 
 from .cases import BASE_RUN_TASKS, PAUSE_AGENTS
 from .judge import CRITERIA
+from .scoring import summarize_case_trials
 
 
 def _median(values: Iterable[Optional[float]]) -> Optional[float]:
@@ -23,6 +24,92 @@ def _mean(values: Iterable[Optional[float]]) -> Optional[float]:
 
 def _fmt(value: Optional[float], places: int = 1) -> str:
     return "n/a" if value is None else f"{value:.{places}f}"
+
+
+def _pct(value: Optional[float], places: int = 0) -> str:
+    return _fmt(value * 100 if value is not None else None, places)
+
+
+def _group_by_case(records: List[Dict], case_key: str = "case") -> List[List[Dict]]:
+    grouped: Dict[str, List[Dict]] = {}
+    for rec in records:
+        cid = str(rec.get(case_key) or "")
+        if cid:
+            grouped.setdefault(cid, []).append(rec)
+    return list(grouped.values())
+
+
+def _per_case_mean_sum(groups: List[List[Dict]], fn) -> float:
+    total = 0.0
+    for grp in groups:
+        vals = [fn(r) for r in grp]
+        vals = [v for v in vals if v is not None]
+        if vals:
+            total += statistics.mean(vals)
+    return total
+
+
+def _fmt_ratio_count(hits: float, total: int, trials: int) -> str:
+    if trials > 1:
+        return f"{hits:.1f}/{total}"
+    return f"{int(round(hits))}/{total}"
+
+
+def _fmt_count(value: float, trials: int, places: int = 2) -> str:
+    if trials > 1:
+        return f"{value:.{places}f}"
+    return str(int(round(value)))
+
+
+def _result_trials(result: Dict, items: List[Dict]) -> int:
+    declared = result.get("trials")
+    if isinstance(declared, int) and not isinstance(declared, bool) and declared >= 1:
+        return declared
+    counts: Dict[str, int] = {}
+    for item in items:
+        cid = str(item.get("case") or "")
+        if cid:
+            counts[cid] = counts.get(cid, 0) + 1
+    return max(counts.values()) if counts else 1
+
+
+def _primary_score_metric(summary: Dict) -> tuple:
+    for key, label in (
+        ("plantedRecall", "recall"),
+        ("falseAlarms", "falseAlarms"),
+        ("quoteGroundedRate", "grounded"),
+        ("anchorRate", "anchored"),
+        ("judgeMean", "judge"),
+    ):
+        disp = summary.get(key)
+        if isinstance(disp, dict):
+            return label, disp
+    return "n/a", None
+
+
+def _case_reliability_rows(cfg_name: str, case_summaries: List[Dict],
+                           mode: Optional[str] = None) -> List[List[str]]:
+    rows: List[List[str]] = []
+    for cs in case_summaries:
+        block = cs.get(mode) if mode else cs
+        if not isinstance(block, dict):
+            continue
+        lat = block.get("totalSeconds") or {}
+        metric, score_disp = _primary_score_metric(block)
+        prefix = [cfg_name, mode, str(cs["case"])] if mode else [cfg_name, str(cs["case"]), str(cs.get("task") or "")]
+        rows.append(prefix + [
+            str(block.get("trials", cs.get("trials", 1))),
+            _pct(block.get("passRate"), 0),
+            _pct(block.get("passAtK"), 0),
+            _pct(block.get("passPowK"), 0),
+            _fmt(lat.get("median"), 2),
+            _fmt(lat.get("range"), 2),
+            _fmt(lat.get("iqr"), 2),
+            metric,
+            _fmt(score_disp.get("median") if score_disp else None, 2),
+            _fmt(score_disp.get("iqr") if score_disp else None, 2),
+        ])
+    return rows
 
 
 def _table(header: List[str], rows: List[List[str]]) -> str:
@@ -68,13 +155,33 @@ def summarize_run(result: Dict, split: Optional[str] = None,
     review = [i for i in items if i["task"] == "review"]
     scored = [i["scores"] for i in review]
     valid = [s for s in scored if s.get("valid")]
-    planted_total = sum(len(s.get("planted", {})) for s in scored)
-    planted_hits = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
-    false_alarms = sum(sum(s.get("falseAlarms", {}).values()) for s in valid)
     anchors = sum(s.get("anchors", 0) for s in valid)
     resolved = sum(s.get("anchorsResolved", 0) for s in valid)
     prompts = sorted({_item_prompt(result, i) for i in raw_items})
     prompt_digests = sorted({d for d in (_item_prompt_digest(result, i) for i in raw_items) if d})
+    trials = _result_trials(result, raw_items)
+    case_summaries = summarize_case_trials(raw_items, kind="run")
+    if trials > 1:
+        review_groups = _group_by_case(review)
+        valid_hits = _per_case_mean_sum(review_groups, lambda i: 1.0 if i["scores"].get("valid") else 0.0)
+        valid_str = _fmt_ratio_count(valid_hits, len(review_groups), trials)
+        planted_hits = _per_case_mean_sum(
+            review_groups, lambda i: sum(1 for v in i["scores"].get("planted", {}).values() if v)
+        )
+        planted_total = sum(max(len(i["scores"].get("planted", {})) for i in grp) for grp in review_groups)
+        planted_str = _fmt_ratio_count(planted_hits, planted_total, trials)
+        valid_review_groups = _group_by_case([i for i in review if i["scores"].get("valid")])
+        false_alarms: float = _per_case_mean_sum(
+            valid_review_groups, lambda i: sum(i["scores"].get("falseAlarms", {}).values())
+        )
+        cases_count = len({i["case"] for i in items})
+    else:
+        valid_str = f"{len(valid)}/{len(scored)}"
+        planted_total = sum(len(s.get("planted", {})) for s in scored)
+        planted_hits = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
+        planted_str = f"{planted_hits}/{planted_total}"
+        false_alarms = sum(sum(s.get("falseAlarms", {}).values()) for s in valid)
+        cases_count = len(items)
 
     def by_length(length: str) -> Optional[float]:
         return _median(i.get("totalSeconds") for i in review if i["length"] == length)
@@ -93,13 +200,14 @@ def summarize_run(result: Dict, split: Optional[str] = None,
         "load": result.get("coldLoadSeconds"),
         "runnerGb": max(((i.get("resources") or {}).get("maxRunnerGb") or 0 for i in items), default=None) or None,
         "ttft": _median(i.get("ttftSeconds") for i in conv),
+        "ttftIqr": _median((cs.get("ttftSeconds") or {}).get("iqr") for cs in case_summaries),
         "tps": _median(i.get("tokensPerSecond") for i in items),
         "tokensPerReply": _median(i.get("outputTokens") for i in conv),
         "wordsPerReply": _median((i.get("scores") or {}).get("words") for i in conv),
         "scene": by_length("scene"), "chapter": by_length("chapter"), "manuscript": by_length("manuscript"),
-        "valid": f"{len(valid)}/{len(scored)}",
+        "valid": valid_str,
         "anchored": (resolved / anchors) if anchors else None,
-        "planted": f"{planted_hits}/{planted_total}",
+        "planted": planted_str,
         "falseAlarms": false_alarms,
         "grounded": _mean((i["scores"]["quotesGrounded"] / i["scores"]["quotes"]) for i in conv
                           if i["scores"].get("quotes")),
@@ -107,7 +215,13 @@ def summarize_run(result: Dict, split: Optional[str] = None,
         "watts": _median((i.get("resources") or {}).get("meanWatts") for i in items),
         "errors": len(raw_items) - len(items),
         "hasReview": bool(review),
-        "cases": len(items),
+        "cases": cases_count,
+        "trials": trials,
+        "passRate": _mean(cs.get("passRate") for cs in case_summaries),
+        "passAtK": _mean(cs.get("passAtK") for cs in case_summaries),
+        "passPowK": _mean(cs.get("passPowK") for cs in case_summaries),
+        "totalSecondsIqr": _median((cs.get("totalSeconds") or {}).get("iqr") for cs in case_summaries),
+        "caseSummaries": case_summaries,
     }
 
 
@@ -123,80 +237,183 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> Li
     comp_rows: List[List[str]] = []
     notes_rows: List[List[str]] = []
     inc_rows: List[List[str]] = []
+    reliability_rows: List[List[str]] = []
 
+    filtered = []
     for result in results:
         items = [i for i in result.get("items", []) if split is None or i.get("split") == split]
-        if not items:
-            continue
-        cfg_name = result["config"]["name"]
+        if items:
+            filtered.append((result, items, _result_trials(result, items)))
+    if not filtered:
+        return []
+    multi_trial = any(t > 1 for _, _, t in filtered)
 
-        def mode_row(label: str, blocks: List[Dict], time_key: str, tok_fn, energy_fn) -> List[str]:
+    def _per_case_median_sum(grouped_blocks: List[List[Dict]], fn) -> Optional[float]:
+        medians = []
+        for grp in grouped_blocks:
+            vals = [fn(b) for b in grp if fn(b) is not None]
+            if vals:
+                medians.append(statistics.median(vals))
+        return sum(medians) if medians else None
+
+    for result, items, trials in filtered:
+        cfg_name = result["config"]["name"]
+        case_summaries = summarize_case_trials(items, kind="continuity")
+
+        def mode_row(label: str, phase: str, time_key: str, tok_fn, energy_fn) -> Optional[List[str]]:
+            blocks = [i[phase] for i in items if isinstance(i.get(phase), dict) and "error" not in i[phase]]
+            if not blocks:
+                return None
+            grouped: Dict[str, List[Dict]] = {}
+            for i in items:
+                if isinstance(i.get(phase), dict) and "error" not in i[phase]:
+                    grouped.setdefault(str(i["case"]), []).append(i[phase])
             scored = [b["scores"] for b in blocks if "scores" in b]
-            planted_hits = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
-            planted_tot = sum(len(s.get("planted", {})) for s in scored)
-            within_h = sum((s.get("byScope") or {}).get("within-chapter", {}).get("found", 0) for s in scored)
-            within_t = sum((s.get("byScope") or {}).get("within-chapter", {}).get("total", 0) for s in scored)
-            cross_h = sum((s.get("byScope") or {}).get("cross-chapter", {}).get("found", 0) for s in scored)
-            cross_t = sum((s.get("byScope") or {}).get("cross-chapter", {}).get("total", 0) for s in scored)
-            false_alarms = sum(sum((s.get("falseAlarms") or {}).values()) for s in scored)
             anchors = sum(s.get("anchors", 0) for s in scored)
             resolved = sum(s.get("anchorsResolved", 0) for s in scored)
-            times = [b.get(time_key) for b in blocks if isinstance(b.get(time_key), (int, float))]
-            toks = [tok_fn(b) for b in blocks if tok_fn(b) is not None]
-            energies = [energy_fn(b) for b in blocks if energy_fn(b) is not None]
-            return [
-                cfg_name, label, str(len(blocks)),
-                f"{planted_hits}/{planted_tot}",
-                f"{within_h}/{within_t}" if within_t else "n/a",
-                f"{cross_h}/{cross_t}" if cross_t else "n/a",
-                str(false_alarms),
+            if trials > 1:
+                scored_groups = [
+                    [b["scores"] for b in grp if "scores" in b]
+                    for grp in grouped.values()
+                ]
+                scored_groups = [g for g in scored_groups if g]
+                planted_hits = _per_case_mean_sum(
+                    scored_groups, lambda s: sum(1 for v in s.get("planted", {}).values() if v)
+                )
+                planted_tot = sum(max(len(s.get("planted", {})) for s in g) for g in scored_groups)
+                within_h = _per_case_mean_sum(
+                    scored_groups, lambda s: (s.get("byScope") or {}).get("within-chapter", {}).get("found", 0)
+                )
+                within_t = sum(
+                    max((s.get("byScope") or {}).get("within-chapter", {}).get("total", 0) for s in g)
+                    for g in scored_groups
+                )
+                cross_h = _per_case_mean_sum(
+                    scored_groups, lambda s: (s.get("byScope") or {}).get("cross-chapter", {}).get("found", 0)
+                )
+                cross_t = sum(
+                    max((s.get("byScope") or {}).get("cross-chapter", {}).get("total", 0) for s in g)
+                    for g in scored_groups
+                )
+                false_alarms = _per_case_mean_sum(
+                    scored_groups, lambda s: sum((s.get("falseAlarms") or {}).values())
+                )
+                tot_time = _per_case_median_sum(list(grouped.values()), lambda b: b.get(time_key))
+                tot_tok = _per_case_median_sum(list(grouped.values()), tok_fn)
+                tot_energy = _per_case_median_sum(list(grouped.values()), energy_fn)
+                case_count = len(grouped)
+            else:
+                planted_hits = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
+                planted_tot = sum(len(s.get("planted", {})) for s in scored)
+                within_h = sum((s.get("byScope") or {}).get("within-chapter", {}).get("found", 0) for s in scored)
+                within_t = sum((s.get("byScope") or {}).get("within-chapter", {}).get("total", 0) for s in scored)
+                cross_h = sum((s.get("byScope") or {}).get("cross-chapter", {}).get("found", 0) for s in scored)
+                cross_t = sum((s.get("byScope") or {}).get("cross-chapter", {}).get("total", 0) for s in scored)
+                false_alarms = sum(sum((s.get("falseAlarms") or {}).values()) for s in scored)
+                times = [b.get(time_key) for b in blocks if isinstance(b.get(time_key), (int, float))]
+                toks = [tok_fn(b) for b in blocks if tok_fn(b) is not None]
+                energies = [energy_fn(b) for b in blocks if energy_fn(b) is not None]
+                tot_time = sum(times) if times else None
+                tot_tok = sum(toks) if toks else None
+                tot_energy = sum(energies) if energies else None
+                case_count = len(blocks)
+            row = [
+                cfg_name, label, str(case_count),
+                _fmt_ratio_count(planted_hits, planted_tot, trials),
+                _fmt_ratio_count(within_h, within_t, trials) if within_t else "n/a",
+                _fmt_ratio_count(cross_h, cross_t, trials) if cross_t else "n/a",
+                _fmt_count(false_alarms, trials, places=2),
                 _fmt((resolved / anchors) * 100 if anchors else None, 0),
-                _fmt(sum(times) if times else None, 1),
-                str(sum(toks)) if toks else "n/a",
-                _fmt(sum(energies) if energies else None, 3),
+                _fmt(tot_time, 1),
+                str(int(round(tot_tok))) if tot_tok is not None else "n/a",
+                _fmt(tot_energy, 3),
             ]
+            if multi_trial:
+                phase_summaries = [cs[phase] for cs in case_summaries if isinstance(cs.get(phase), dict)]
+                row.extend([
+                    str(trials),
+                    _pct(_mean(ps.get("passRate") for ps in phase_summaries), 0),
+                    _pct(_mean(ps.get("passAtK") for ps in phase_summaries), 0),
+                    _pct(_mean(ps.get("passPowK") for ps in phase_summaries), 0),
+                    _fmt(_median((ps.get("totalSeconds") or {}).get("iqr") for ps in phase_summaries), 2),
+                ])
+            return row
 
-        wholes = [i["whole"] for i in items if isinstance(i.get("whole"), dict) and "error" not in i["whole"]]
-        if wholes:
-            comp_rows.append(mode_row(
-                "whole", wholes, "totalSeconds",
-                lambda b: (b.get("promptTokens") or 0) + (b.get("outputTokens") or 0)
-                if b.get("promptTokens") is not None or b.get("outputTokens") is not None else None,
-                lambda b: (b.get("resources") or {}).get("energyWh"),
-            ))
-        chains = [i["chain"] for i in items if isinstance(i.get("chain"), dict)]
-        if chains:
-            comp_rows.append(mode_row(
-                "chain", chains, "totalSeconds",
-                lambda b: b.get("totalTokens"),
-                lambda b: b.get("totalEnergyWh"),
-            ))
+        whole_row = mode_row(
+            "whole", "whole", "totalSeconds",
+            lambda b: (b.get("promptTokens") or 0) + (b.get("outputTokens") or 0)
+            if b.get("promptTokens") is not None or b.get("outputTokens") is not None else None,
+            lambda b: (b.get("resources") or {}).get("energyWh"),
+        )
+        if whole_row is not None:
+            comp_rows.append(whole_row)
+            if trials > 1:
+                reliability_rows.extend(_case_reliability_rows(cfg_name, case_summaries, mode="whole"))
+
+        chain_row = mode_row(
+            "chain", "chain", "totalSeconds",
+            lambda b: b.get("totalTokens"),
+            lambda b: b.get("totalEnergyWh"),
+        )
+        if chain_row is not None:
+            comp_rows.append(chain_row)
+            if trials > 1:
+                reliability_rows.extend(_case_reliability_rows(cfg_name, case_summaries, mode="chain"))
+            chains = [i["chain"] for i in items if isinstance(i.get("chain"), dict)]
             notes = [c["storyNotes"] for c in chains if "storyNotes" in c]
             entries = sum(n.get("entries", 0) for n in notes)
             exp_tot = sum(n.get("expectedTotal", 0) for n in notes)
             exp_hit = sum(n.get("expectedMatched", 0) for n in notes)
             anc = sum(n.get("anchored", 0) for n in notes)
             sup = sum(n.get("supported", 0) for n in notes)
+            if trials > 1:
+                notes_by_case: Dict[str, List[Dict]] = {}
+                for i in items:
+                    if isinstance(i.get("chain"), dict) and "storyNotes" in i["chain"]:
+                        notes_by_case.setdefault(str(i["case"]), []).append(i["chain"]["storyNotes"])
+                notes_case_count = len(notes_by_case)
+                entries_str = _fmt_count(
+                    _per_case_mean_sum(list(notes_by_case.values()), lambda n: n.get("entries", 0)),
+                    trials, places=1,
+                )
+            else:
+                notes_case_count = len(notes)
+                entries_str = str(entries)
             notes_rows.append([
-                cfg_name, str(len(notes)), str(entries),
+                cfg_name, str(notes_case_count), entries_str,
                 _fmt((exp_hit / exp_tot) * 100 if exp_tot else None, 0),
                 _fmt((exp_hit / entries) * 100 if entries and exp_tot else None, 0),
                 _fmt((anc / entries) * 100 if entries else None, 0),
                 _fmt((sup / entries) * 100 if entries else None, 0),
             ])
-        incs = [(i["chain"], i["incremental"]) for i in items
+        incs = [(i["case"], i["chain"], i["incremental"]) for i in items
                 if isinstance(i.get("chain"), dict) and isinstance(i.get("incremental"), dict)]
         if incs:
-            reb_s = sum(c["totalSeconds"] for c, _ in incs if isinstance(c.get("totalSeconds"), (int, float)))
-            inc_s = sum(n["totalSeconds"] for _, n in incs if isinstance(n.get("totalSeconds"), (int, float)))
-            reb_tok = sum(c.get("totalTokens") or 0 for c, _ in incs)
-            inc_tok = sum(n.get("totalTokens") or 0 for _, n in incs)
-            reb_wh_vals = [c.get("totalEnergyWh") for c, _ in incs if isinstance(c.get("totalEnergyWh"), (int, float))]
-            inc_wh_vals = [n.get("totalEnergyWh") for _, n in incs if isinstance(n.get("totalEnergyWh"), (int, float))]
-            reb_wh = sum(reb_wh_vals) if reb_wh_vals else None
-            inc_wh = sum(inc_wh_vals) if inc_wh_vals else None
+            if trials > 1:
+                by_case_c: Dict[str, List[Dict]] = {}
+                by_case_n: Dict[str, List[Dict]] = {}
+                for cid, c, n in incs:
+                    by_case_c.setdefault(str(cid), []).append(c)
+                    by_case_n.setdefault(str(cid), []).append(n)
+                reb_s = _per_case_median_sum(list(by_case_c.values()), lambda b: b.get("totalSeconds")) or 0.0
+                inc_s = _per_case_median_sum(list(by_case_n.values()), lambda b: b.get("totalSeconds")) or 0.0
+                reb_tok = int(round(_per_case_median_sum(list(by_case_c.values()), lambda b: b.get("totalTokens")) or 0))
+                inc_tok = int(round(_per_case_median_sum(list(by_case_n.values()), lambda b: b.get("totalTokens")) or 0))
+                reb_wh = _per_case_median_sum(list(by_case_c.values()), lambda b: b.get("totalEnergyWh"))
+                inc_wh = _per_case_median_sum(list(by_case_n.values()), lambda b: b.get("totalEnergyWh"))
+                inc_case_count = len(by_case_c)
+            else:
+                reb_s = sum(c["totalSeconds"] for _, c, _ in incs if isinstance(c.get("totalSeconds"), (int, float)))
+                inc_s = sum(n["totalSeconds"] for _, _, n in incs if isinstance(n.get("totalSeconds"), (int, float)))
+                reb_tok = sum(c.get("totalTokens") or 0 for _, c, _ in incs)
+                inc_tok = sum(n.get("totalTokens") or 0 for _, _, n in incs)
+                reb_wh_vals = [c.get("totalEnergyWh") for _, c, _ in incs if isinstance(c.get("totalEnergyWh"), (int, float))]
+                inc_wh_vals = [n.get("totalEnergyWh") for _, _, n in incs if isinstance(n.get("totalEnergyWh"), (int, float))]
+                reb_wh = sum(reb_wh_vals) if reb_wh_vals else None
+                inc_wh = sum(inc_wh_vals) if inc_wh_vals else None
+                inc_case_count = len(incs)
             inc_rows.append([
-                cfg_name, str(len(incs)),
+                cfg_name, str(inc_case_count),
                 _fmt(reb_s, 1), _fmt(inc_s, 1),
                 _fmt((inc_s / reb_s) * 100 if reb_s else None, 0),
                 str(reb_tok), str(inc_tok),
@@ -207,9 +424,11 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> Li
 
     sections: List[str] = []
     if comp_rows:
-        sections.append(_table(
-            ["Config", "Mode", "Cases", "Disconnects", "Within-ch", "Cross-ch", "False alarms",
-             "Anchored %", "Total s", "Tokens", "Energy Wh"], comp_rows))
+        header = ["Config", "Mode", "Cases", "Disconnects", "Within-ch", "Cross-ch", "False alarms",
+                  "Anchored %", "Total s", "Tokens", "Energy Wh"]
+        if multi_trial:
+            header.extend(["Trials", "Pass rate %", "pass@k %", "pass^k %", "IQR s"])
+        sections.append(_table(header, comp_rows))
     if notes_rows:
         sections.append(_table(
             ["Config", "Cases", "Notes", "Recall %", "Precision %", "Quoted %", "Supported %"],
@@ -218,6 +437,11 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> Li
         sections.append(_table(
             ["Config", "Cases", "Rebuild s", "Inc s", "Time %", "Rebuild tok", "Inc tok", "Tok %",
              "Rebuild Wh", "Inc Wh", "Energy %"], inc_rows))
+    if reliability_rows:
+        sections.append(_table(
+            ["Config", "Mode", "Case", "Trials", "Pass rate %", "pass@k %", "pass^k %",
+             "Med s", "Range s", "IQR s", "Metric", "Score med", "Score IQR"],
+            reliability_rows))
     return sections
 
 
@@ -226,27 +450,58 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
     target_agents = [task] if task in PAUSE_AGENTS else list(PAUSE_AGENTS)
     agent_rows: List[List[str]] = []
     rollup_rows: List[List[str]] = []
+    reliability_rows: List[List[str]] = []
 
+    filtered = []
     for result in runs:
-        cfg_name = result["config"]["name"]
         cfg_items = [
             i for i in result.get("items", [])
             if i.get("task") in target_agents
             and (split is None or i.get("split") == split)
         ]
-        if not cfg_items:
-            continue
-        present_agents = [a for a in target_agents if any(i.get("task") == a for i in cfg_items)]
-        per_agent_med_s: List[float] = []
-        per_agent_med_wh: List[float] = []
+        if cfg_items:
+            filtered.append((result, cfg_items, _result_trials(result, cfg_items)))
+    if not filtered:
+        return []
+    multi_trial = any(t > 1 for _, _, t in filtered)
 
-        for agent in present_agents:
-            raw_items = [i for i in cfg_items if i.get("task") == agent]
-            items = [i for i in raw_items if "error" not in i]
-            scored = [i["scores"] for i in items if "scores" in i]
-            valid = [s for s in scored if s.get("valid")]
+    def _pause_counts(items: List[Dict], trials: int) -> tuple:
+        scored = [i["scores"] for i in items if "scores" in i]
+        valid = [s for s in scored if s.get("valid")]
+        anchors = sum(s.get("anchors", 0) for s in valid)
+        resolved = sum(s.get("anchorsResolved", 0) for s in valid)
+        if trials > 1:
+            case_count = len({i["case"] for i in items})
+            scored_groups = _group_by_case([i for i in items if "scores" in i])
+            valid_hits = _per_case_mean_sum(scored_groups, lambda i: 1.0 if i["scores"].get("valid") else 0.0)
+            valid_str = _fmt_ratio_count(valid_hits, len(scored_groups), trials)
+            planted_hit = _per_case_mean_sum(
+                scored_groups, lambda i: sum(1 for v in i["scores"].get("planted", {}).values() if v)
+            )
+            planted_tot = sum(max(len(i["scores"].get("planted", {})) for i in grp) for grp in scored_groups)
+            planted_str = _fmt_ratio_count(planted_hit, planted_tot, trials)
+            fiction_groups = _group_by_case([
+                i for i in items
+                if i.get("domain", "fiction") == "fiction" and i.get("scores", {}).get("valid")
+            ])
+            tech_groups = _group_by_case([
+                i for i in items
+                if i.get("domain") == "technical-nonfiction" and i.get("scores", {}).get("valid")
+            ])
+            coherent_fa_str = _fmt_count(
+                _per_case_mean_sum(fiction_groups, lambda i: sum((i["scores"].get("falseAlarms") or {}).values())),
+                trials, places=2,
+            )
+            tech_fa_str = _fmt_count(
+                _per_case_mean_sum(tech_groups, lambda i: sum((i["scores"].get("falseAlarms") or {}).values())),
+                trials, places=2,
+            )
+        else:
+            case_count = len(items)
+            valid_str = f"{len(valid)}/{len(scored)}"
             planted_tot = sum(len(s.get("planted", {})) for s in scored)
             planted_hit = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
+            planted_str = f"{planted_hit}/{planted_tot}"
             coherent_fa = sum(
                 sum((i["scores"].get("falseAlarms") or {}).values())
                 for i in items
@@ -257,8 +512,23 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
                 for i in items
                 if i.get("domain") == "technical-nonfiction" and i.get("scores", {}).get("valid")
             )
-            anchors = sum(s.get("anchors", 0) for s in valid)
-            resolved = sum(s.get("anchorsResolved", 0) for s in valid)
+            coherent_fa_str = str(coherent_fa)
+            tech_fa_str = str(tech_fa)
+        return case_count, valid_str, anchors, resolved, planted_str, coherent_fa_str, tech_fa_str
+
+    for result, cfg_items, trials in filtered:
+        cfg_name = result["config"]["name"]
+        present_agents = [a for a in target_agents if any(i.get("task") == a for i in cfg_items)]
+        per_agent_med_s: List[float] = []
+        per_agent_med_wh: List[float] = []
+
+        for agent in present_agents:
+            raw_items = [i for i in cfg_items if i.get("task") == agent]
+            items = [i for i in raw_items if "error" not in i]
+            case_summaries = summarize_case_trials(raw_items, kind="run")
+            case_count, valid_str, anchors, resolved, planted_str, coherent_fa_str, tech_fa_str = (
+                _pause_counts(items, trials)
+            )
             med_s = _median(i.get("totalSeconds") for i in items)
             med_tok = _median(i.get("outputTokens") for i in items)
             mean_w = _mean((i.get("resources") or {}).get("meanWatts") for i in items)
@@ -272,64 +542,83 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
                 for i in items if "judge" in i
             ]
             prompts = sorted({_item_prompt(result, i) for i in raw_items})
-            agent_rows.append([
-                cfg_name, agent, ", ".join(prompts), str(len(items)),
-                f"{len(valid)}/{len(scored)}",
+            row = [
+                cfg_name, agent, ", ".join(prompts),
+                str(case_count),
+                valid_str,
                 _fmt((resolved / anchors) * 100 if anchors else None, 0),
-                f"{planted_hit}/{planted_tot}",
-                str(coherent_fa), str(tech_fa),
+                planted_str,
+                coherent_fa_str, tech_fa_str,
                 _fmt(med_s, 1), _fmt(med_tok, 0), _fmt(mean_w, 1), _fmt(med_wh, 4),
                 _fmt(_mean(judge_scores), 1),
-            ])
+            ]
+            if multi_trial:
+                controls = [cs for cs in case_summaries if cs.get("isControl")]
+                row.extend([
+                    str(trials),
+                    _pct(_mean(cs.get("passRate") for cs in case_summaries), 0),
+                    _pct(_mean(cs.get("passAtK") for cs in case_summaries), 0),
+                    _pct(_mean(cs.get("passPowK") for cs in case_summaries), 0),
+                    _pct(_mean(cs.get("passPowK") for cs in controls), 0),
+                    _fmt(_median((cs.get("totalSeconds") or {}).get("iqr") for cs in case_summaries), 2),
+                ])
+            agent_rows.append(row)
+            if trials > 1:
+                reliability_rows.extend(_case_reliability_rows(cfg_name, case_summaries))
 
         if len(present_agents) > 1:
             items = [i for i in cfg_items if "error" not in i]
-            scored = [i["scores"] for i in items if "scores" in i]
-            valid = [s for s in scored if s.get("valid")]
-            planted_tot = sum(len(s.get("planted", {})) for s in scored)
-            planted_hit = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
-            coherent_fa = sum(
-                sum((i["scores"].get("falseAlarms") or {}).values())
-                for i in items
-                if i.get("domain", "fiction") == "fiction" and i.get("scores", {}).get("valid")
+            all_case_summaries = summarize_case_trials(cfg_items, kind="run")
+            case_count, valid_str, anchors, resolved, planted_str, coherent_fa_str, tech_fa_str = (
+                _pause_counts(items, trials)
             )
-            tech_fa = sum(
-                sum((i["scores"].get("falseAlarms") or {}).values())
-                for i in items
-                if i.get("domain") == "technical-nonfiction" and i.get("scores", {}).get("valid")
-            )
-            anchors = sum(s.get("anchors", 0) for s in valid)
-            resolved = sum(s.get("anchorsResolved", 0) for s in valid)
             mean_w = _mean((i.get("resources") or {}).get("meanWatts") for i in items)
             judge_scores = [
                 statistics.mean(i["judge"][c] for c in CRITERIA)
                 for i in items if "judge" in i
             ]
-            rollup_rows.append([
-                cfg_name, str(len(present_agents)), str(len(items)),
-                f"{len(valid)}/{len(scored)}",
+            row = [
+                cfg_name, str(len(present_agents)),
+                str(case_count),
+                valid_str,
                 _fmt((resolved / anchors) * 100 if anchors else None, 0),
-                f"{planted_hit}/{planted_tot}",
-                str(coherent_fa), str(tech_fa),
+                planted_str,
+                coherent_fa_str, tech_fa_str,
                 _fmt(sum(per_agent_med_s) if per_agent_med_s else None, 1),
                 _fmt(mean_w, 1),
                 _fmt(sum(per_agent_med_wh) if per_agent_med_wh else None, 4),
                 _fmt(_mean(judge_scores), 1),
-            ])
+            ]
+            if multi_trial:
+                controls = [cs for cs in all_case_summaries if cs.get("isControl")]
+                row.extend([
+                    str(trials),
+                    _pct(_mean(cs.get("passRate") for cs in all_case_summaries), 0),
+                    _pct(_mean(cs.get("passAtK") for cs in all_case_summaries), 0),
+                    _pct(_mean(cs.get("passPowK") for cs in all_case_summaries), 0),
+                    _pct(_mean(cs.get("passPowK") for cs in controls), 0),
+                    _fmt(_median((cs.get("totalSeconds") or {}).get("iqr") for cs in all_case_summaries), 2),
+                ])
+            rollup_rows.append(row)
 
     sections: List[str] = []
     if agent_rows:
-        sections.append(_table(
-            ["Config", "Agent", "Prompt", "Cases", "Valid", "Anchored %", "Planted",
-             "Coherent FA findings", "Tech NF FA findings", "Med s", "Med tok", "Mean W", "Med Wh", "Judge"],
-            agent_rows,
-        ))
+        header = ["Config", "Agent", "Prompt", "Cases", "Valid", "Anchored %", "Planted",
+                  "Coherent FA findings", "Tech NF FA findings", "Med s", "Med tok", "Mean W", "Med Wh", "Judge"]
+        if multi_trial:
+            header.extend(["Trials", "Pass rate %", "pass@k %", "pass^k %", "Control pass^k %", "IQR s"])
+        sections.append(_table(header, agent_rows))
     if rollup_rows:
+        header = ["Config", "Agents", "Cases", "Valid", "Anchored %", "Planted",
+                  "Coherent FA findings", "Tech NF FA findings", "Pause s", "Mean W", "Pause Wh", "Judge"]
+        if multi_trial:
+            header.extend(["Trials", "Pass rate %", "pass@k %", "pass^k %", "Control pass^k %", "IQR s"])
+        sections.append(_table(header, rollup_rows))
+    if reliability_rows:
         sections.append(_table(
-            ["Config", "Agents", "Cases", "Valid", "Anchored %", "Planted",
-             "Coherent FA findings", "Tech NF FA findings", "Pause s", "Mean W", "Pause Wh", "Judge"],
-            rollup_rows,
-        ))
+            ["Config", "Case", "Task", "Trials", "Pass rate %", "pass@k %", "pass^k %",
+             "Med s", "Range s", "IQR s", "Metric", "Score med", "Score IQR"],
+            reliability_rows))
     return sections
 
 
@@ -345,39 +634,70 @@ def report(paths: List[Path], split: Optional[str] = None,
         summaries = [s for s in (summarize_run(r, split=split, task=task) for r in runs) if s is not None]
         if summaries:
             conv_only = all(not s["hasReview"] for s in summaries)
+            multi_trial = any(int(s["trials"]) > 1 for s in summaries)
             if conv_only:
-                rows = [
-                    [
+                header = ["Config", "Prompt", "Digest", "Quant", "Cases", "Peak GB", "TTFT s",
+                          "Tok/s", "Tok/reply", "Quotes grounded %", "Judge chat"]
+                if multi_trial:
+                    header.extend(["Trials", "Pass rate %", "pass@k %", "pass^k %", "TTFT IQR s"])
+                rows = []
+                for s in summaries:
+                    row = [
                         str(s["config"]), str(s["prompt"]), str(s["promptDigest"]),
                         str(s["quant"]), str(s["cases"]), _fmt(s["runnerGb"]),
                         _fmt(s["ttft"]), _fmt(s["tps"]), _fmt(s["tokensPerReply"], 0),
                         _fmt(s["grounded"] * 100 if s["grounded"] is not None else None, 0),
                         _fmt(s["judgeConv"]),
                     ]
-                    for s in summaries
-                ]
-                sections.append(_table(
-                    ["Config", "Prompt", "Digest", "Quant", "Cases", "Peak GB", "TTFT s",
-                     "Tok/s", "Tok/reply", "Quotes grounded %", "Judge chat"], rows))
+                    if multi_trial:
+                        row.extend([
+                            str(s["trials"]),
+                            _pct(s["passRate"], 0),
+                            _pct(s["passAtK"], 0),
+                            _pct(s["passPowK"], 0),
+                            _fmt(s["ttftIqr"], 2),
+                        ])
+                    rows.append(row)
+                sections.append(_table(header, rows))
             else:
-                rows = [
-                    [
+                header = ["Config", "Prompt", "Quant", "Load s", "Peak GB", "TTFT s", "Tok/s",
+                          "Tok/reply", "Scene s", "Chapter s", "Manuscript s", "Valid", "Anchored %",
+                          "Planted", "False alarms", "Quotes grounded %", "Judge chat", "Judge review",
+                          "Watts"]
+                if multi_trial:
+                    header.extend(["Trials", "Pass rate %", "pass@k %", "pass^k %", "IQR s"])
+                rows = []
+                for s in summaries:
+                    row = [
                         str(s["config"]), str(s["prompt"]), str(s["quant"]),
                         _fmt(s["load"]), _fmt(s["runnerGb"]), _fmt(s["ttft"]),
                         _fmt(s["tps"]), _fmt(s["tokensPerReply"], 0),
                         _fmt(s["scene"], 0), _fmt(s["chapter"], 0), _fmt(s["manuscript"], 0),
                         str(s["valid"]), _fmt(s["anchored"] * 100 if s["anchored"] is not None else None, 0),
-                        str(s["planted"]), str(s["falseAlarms"]),
+                        str(s["planted"]), _fmt_count(float(s["falseAlarms"]), int(s["trials"]), places=2),
                         _fmt(s["grounded"] * 100 if s["grounded"] is not None else None, 0),
                         _fmt(s["judgeConv"]), _fmt(s["judgeReview"]), _fmt(s["watts"], 0),
                     ]
-                    for s in summaries
-                ]
-                sections.append(_table(
-                    ["Config", "Prompt", "Quant", "Load s", "Peak GB", "TTFT s", "Tok/s",
-                     "Tok/reply", "Scene s", "Chapter s", "Manuscript s", "Valid", "Anchored %",
-                     "Planted", "False alarms", "Quotes grounded %", "Judge chat", "Judge review",
-                     "Watts"], rows))
+                    if multi_trial:
+                        row.extend([
+                            str(s["trials"]),
+                            _pct(s["passRate"], 0),
+                            _pct(s["passAtK"], 0),
+                            _pct(s["passPowK"], 0),
+                            _fmt(s["totalSecondsIqr"], 2),
+                        ])
+                    rows.append(row)
+                sections.append(_table(header, rows))
+            if multi_trial:
+                rel_rows: List[List[str]] = []
+                for s in summaries:
+                    if int(s["trials"]) > 1:
+                        rel_rows.extend(_case_reliability_rows(str(s["config"]), s["caseSummaries"]))
+                if rel_rows:
+                    sections.append(_table(
+                        ["Config", "Case", "Task", "Trials", "Pass rate %", "pass@k %", "pass^k %",
+                         "Med s", "Range s", "IQR s", "Metric", "Score med", "Score IQR"],
+                        rel_rows))
     if runs and (task is None or task == "pause-agents" or task in PAUSE_AGENTS):
         sections.extend(_pause_agent_sections(runs, split=split, task=task))
     if pairs and split is None and task is None:
