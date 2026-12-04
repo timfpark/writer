@@ -281,6 +281,9 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result["seedOffsets"], [0, 10, 20])
         self.assertEqual(len(result["items"]), 6)
 
+        # Cases sweep per trial so repeated trials of one case do not run back-to-back.
+        self.assertEqual([i["trial"] for i in result["items"]], [1, 1, 2, 2, 3, 3])
+
         # Base seed in test configs is 1 -> trial seeds must be 1, 11, 21.
         ctrl_items = [i for i in result["items"] if i["case"] == "cl-grafting-coherent"]
         self.assertEqual([i["trial"] for i in ctrl_items], [1, 2, 3])
@@ -335,7 +338,7 @@ class CliTest(unittest.TestCase):
         judged_ctrl = next(cs for cs in judged["caseSummaries"] if cs["case"] == "cl-grafting-coherent")
         self.assertIn("judgeMean", judged_ctrl)
 
-        # Report displays pass@k, pass^k, control pass^k, and dispersion.
+        # Report displays pass@k, pass^k, control pass^k, dispersion, and per-trial normalized counts.
         self.assertEqual(self.cli("report", "--task", "clarity", str(path)), 0)
         table = self.lines[-1]
         self.assertIn("pass@k %", table)
@@ -344,6 +347,11 @@ class CliTest(unittest.TestCase):
         self.assertIn("Range s", table)
         self.assertIn("IQR s", table)
         self.assertIn("cl-grafting-coherent", table)
+        # 2/2 planted per trial and 1 coherent false alarm over 3 trials -> 2.0/2 and 0.33 (not 6/6 and 1).
+        agent_row = next(line for line in table.splitlines() if line.startswith("| fake-a | clarity "))
+        self.assertIn("| 2.0/2 ", agent_row)
+        self.assertIn("| 0.33 ", agent_row)
+        self.assertIn("| 0.00 ", agent_row)
 
     def test_multi_trial_continuity_varies_seeds_rescores_and_reports(self):
         def cont_reply(model, messages):
@@ -401,19 +409,108 @@ class CliTest(unittest.TestCase):
         self.assertIn("pass^k %", table)
         self.assertIn("Range s", table)
         self.assertIn("continuity-orchard-coherent", table)
+        chain_row = next(line for line in table.splitlines() if line.startswith("| fake-a | chain "))
+        self.assertIn("| 0.33 ", chain_row)
 
     def test_invalid_trial_and_seed_flags_exit_2(self):
         self.assertEqual(self.cli("run", "fake-a", "--case", "review-harbor", "--trials", "0"), 2)
         self.assertIn("--trials", self.errors[-1])
         self.assertEqual(self.cli("run", "fake-a", "--case", "review-harbor",
+                                  "--trials", "3", "--seed-step", "0"), 2)
+        self.assertIn("--seed-step", self.errors[-1])
+        self.assertEqual(self.cli("run", "fake-a", "--case", "review-harbor",
+                                  "--trials", "3", "--seed-step", "-1"), 2)
+        self.assertIn("--seed-step", self.errors[-1])
+        self.assertEqual(self.cli("run", "fake-a", "--case", "review-harbor",
                                   "--trials", "3", "--seed-offsets", "0,1"), 2)
         self.assertIn("--seed-offsets", self.errors[-1])
+        self.assertEqual(self.cli("run", "fake-a", "--case", "review-harbor",
+                                  "--trials", "3", "--seed-offsets", "5,5,5"), 2)
+        self.assertIn("distinct", self.errors[-1])
+        self.assertEqual(self.cli("run", "fake-a", "--case", "review-harbor",
+                                  "--trials", "2", "--seed-offsets", "0,-5"), 2)
+        self.assertIn(">= 0", self.errors[-1])
         self.assertEqual(self.cli("run", "fake-a", "--case", "review-harbor",
                                   "--trials", "2", "--seed-step", "2", "--seed-offsets", "0,2"), 2)
         self.assertIn("not both", self.errors[-1])
         self.assertEqual(self.cli("run", "fake-a", "--case", "review-harbor",
                                   "--trials", "2", "--seed-offsets", "0,abc"), 2)
         self.assertIn("expected integers", self.errors[-1])
+
+    def test_multi_trial_report_excludes_fully_errored_case_and_records_per_task_continuity_seeds(self):
+        # Continuity config with per-task seeds records per-task 'seeds' rather than a single 'seed'.
+        self.configs.write_text(json.dumps({
+            "defaults": {"options": {"seed": 10}},
+            "configs": [{
+                "name": "split-seeds", "runtime": "fake", "model": "fake:a",
+                "review": {"options": {"seed": 20}},
+                "continuity": {"options": {"seed": 30}},
+            }],
+        }))
+        rc = self.cli(
+            "continuity", "split-seeds",
+            "--case", "continuity-bellfoundry",
+            "--case", "continuity-observatory",
+            "--trials", "2", "--skip-incremental",
+        )
+        self.assertEqual(rc, 0)
+        [cont_path] = self.results.glob("*continuity*.json")
+        cont_res = json.loads(cont_path.read_text())
+        self.assertEqual([i["trial"] for i in cont_res["items"]], [1, 1, 2, 2])
+        self.assertNotIn("seed", cont_res["items"][0])
+        self.assertEqual(cont_res["items"][0]["seeds"], {"review": 20, "story-notes": 10, "continuity": 30})
+        self.assertEqual(cont_res["items"][2]["seeds"], {"review": 21, "story-notes": 11, "continuity": 31})
+
+        # Multi-trial run table excludes cases whose trials all errored from Cases count
+        # and normalizes review counts per trial.
+        synth = {
+            "schema": 1, "kind": "run", "id": "2026-12-04-err-case", "trials": 2,
+            "config": {"name": "err-cfg", "model": {"quantization": "Q4"}, "review": {"prompt": "review"}},
+            "items": [
+                {"case": "r1", "task": "review", "split": "tune", "length": "scene", "trial": 1,
+                 "totalSeconds": 2.0, "tokensPerSecond": 50.0,
+                 "scores": {"valid": True, "anchors": 1, "anchorsResolved": 1,
+                            "planted": {"p1": True}, "falseAlarms": {"disconnect": 1}, "passed": False}},
+                {"case": "r1", "task": "review", "split": "tune", "length": "scene", "trial": 2,
+                 "totalSeconds": 3.0, "tokensPerSecond": 50.0,
+                 "scores": {"valid": True, "anchors": 1, "anchorsResolved": 1,
+                            "planted": {"p1": True}, "falseAlarms": {"disconnect": 0}, "passed": True}},
+                {"case": "r-err", "task": "review", "split": "tune", "length": "scene", "trial": 1,
+                 "error": "timeout"},
+                {"case": "r-err", "task": "review", "split": "tune", "length": "scene", "trial": 2,
+                 "error": "timeout"},
+            ],
+        }
+        from writer_evals.report import summarize_run
+        summary = summarize_run(synth)
+        self.assertEqual(summary["cases"], 1)
+        self.assertEqual(summary["errors"], 2)
+        self.assertEqual(summary["valid"], "1.0/1")
+        self.assertEqual(summary["planted"], "1.0/1")
+        self.assertAlmostEqual(summary["falseAlarms"], 0.5)
+
+    def test_service_runtime_warns_when_seed_flags_passed_and_omits_seed_offsets(self):
+        class StubServiceRuntime(FakeRuntime):
+            name = "service"
+
+            def chat_case(self, case):
+                return Generation(text='Keep "Her heart was pounding like a drum."',
+                                  ttft_s=0.1, first_token_s=0.1, total_s=0.5,
+                                  prompt_tokens=50, prompt_s=0.1, output_tokens=10, output_s=0.2)
+
+        self.runtime = StubServiceRuntime(reply=scripted, name="service")
+        rc = self.cli(
+            "run", "fake-a",
+            "--case", "conv-harbor-improve",
+            "--trials", "2",
+            "--seed-step", "5",
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(any("service runtime does not accept per-trial seeds" in line for line in self.lines))
+        [path] = self.results.glob("*.json")
+        result = json.loads(path.read_text())
+        self.assertEqual(result["trials"], 2)
+        self.assertNotIn("seedOffsets", result)
 
     def test_report_renders_all_committed_single_trial_summaries_without_error(self):
         committed = sorted((EVALS / "results").glob("*.json"))

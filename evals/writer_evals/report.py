@@ -30,6 +30,37 @@ def _pct(value: Optional[float], places: int = 0) -> str:
     return _fmt(value * 100 if value is not None else None, places)
 
 
+def _group_by_case(records: List[Dict], case_key: str = "case") -> List[List[Dict]]:
+    grouped: Dict[str, List[Dict]] = {}
+    for rec in records:
+        cid = str(rec.get(case_key) or "")
+        if cid:
+            grouped.setdefault(cid, []).append(rec)
+    return list(grouped.values())
+
+
+def _per_case_mean_sum(groups: List[List[Dict]], fn) -> float:
+    total = 0.0
+    for grp in groups:
+        vals = [fn(r) for r in grp]
+        vals = [v for v in vals if v is not None]
+        if vals:
+            total += statistics.mean(vals)
+    return total
+
+
+def _fmt_ratio_count(hits: float, total: int, trials: int) -> str:
+    if trials > 1:
+        return f"{hits:.1f}/{total}"
+    return f"{int(round(hits))}/{total}"
+
+
+def _fmt_count(value: float, trials: int, places: int = 2) -> str:
+    if trials > 1:
+        return f"{value:.{places}f}"
+    return str(int(round(value)))
+
+
 def _result_trials(result: Dict, items: List[Dict]) -> int:
     declared = result.get("trials")
     if isinstance(declared, int) and not isinstance(declared, bool) and declared >= 1:
@@ -124,15 +155,33 @@ def summarize_run(result: Dict, split: Optional[str] = None,
     review = [i for i in items if i["task"] == "review"]
     scored = [i["scores"] for i in review]
     valid = [s for s in scored if s.get("valid")]
-    planted_total = sum(len(s.get("planted", {})) for s in scored)
-    planted_hits = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
-    false_alarms = sum(sum(s.get("falseAlarms", {}).values()) for s in valid)
     anchors = sum(s.get("anchors", 0) for s in valid)
     resolved = sum(s.get("anchorsResolved", 0) for s in valid)
     prompts = sorted({_item_prompt(result, i) for i in raw_items})
     prompt_digests = sorted({d for d in (_item_prompt_digest(result, i) for i in raw_items) if d})
     trials = _result_trials(result, raw_items)
     case_summaries = summarize_case_trials(raw_items, kind="run")
+    if trials > 1:
+        review_groups = _group_by_case(review)
+        valid_hits = _per_case_mean_sum(review_groups, lambda i: 1.0 if i["scores"].get("valid") else 0.0)
+        valid_str = _fmt_ratio_count(valid_hits, len(review_groups), trials)
+        planted_hits = _per_case_mean_sum(
+            review_groups, lambda i: sum(1 for v in i["scores"].get("planted", {}).values() if v)
+        )
+        planted_total = sum(max(len(i["scores"].get("planted", {})) for i in grp) for grp in review_groups)
+        planted_str = _fmt_ratio_count(planted_hits, planted_total, trials)
+        valid_review_groups = _group_by_case([i for i in review if i["scores"].get("valid")])
+        false_alarms: float = _per_case_mean_sum(
+            valid_review_groups, lambda i: sum(i["scores"].get("falseAlarms", {}).values())
+        )
+        cases_count = len({i["case"] for i in items})
+    else:
+        valid_str = f"{len(valid)}/{len(scored)}"
+        planted_total = sum(len(s.get("planted", {})) for s in scored)
+        planted_hits = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
+        planted_str = f"{planted_hits}/{planted_total}"
+        false_alarms = sum(sum(s.get("falseAlarms", {}).values()) for s in valid)
+        cases_count = len(items)
 
     def by_length(length: str) -> Optional[float]:
         return _median(i.get("totalSeconds") for i in review if i["length"] == length)
@@ -156,9 +205,9 @@ def summarize_run(result: Dict, split: Optional[str] = None,
         "tokensPerReply": _median(i.get("outputTokens") for i in conv),
         "wordsPerReply": _median((i.get("scores") or {}).get("words") for i in conv),
         "scene": by_length("scene"), "chapter": by_length("chapter"), "manuscript": by_length("manuscript"),
-        "valid": f"{len(valid)}/{len(scored)}",
+        "valid": valid_str,
         "anchored": (resolved / anchors) if anchors else None,
-        "planted": f"{planted_hits}/{planted_total}",
+        "planted": planted_str,
         "falseAlarms": false_alarms,
         "grounded": _mean((i["scores"]["quotesGrounded"] / i["scores"]["quotes"]) for i in conv
                           if i["scores"].get("quotes")),
@@ -166,7 +215,7 @@ def summarize_run(result: Dict, split: Optional[str] = None,
         "watts": _median((i.get("resources") or {}).get("meanWatts") for i in items),
         "errors": len(raw_items) - len(items),
         "hasReview": bool(review),
-        "cases": len(case_summaries) if trials > 1 else len(items),
+        "cases": cases_count,
         "trials": trials,
         "passRate": _mean(cs.get("passRate") for cs in case_summaries),
         "passAtK": _mean(cs.get("passAtK") for cs in case_summaries),
@@ -220,21 +269,47 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> Li
                 if isinstance(i.get(phase), dict) and "error" not in i[phase]:
                     grouped.setdefault(str(i["case"]), []).append(i[phase])
             scored = [b["scores"] for b in blocks if "scores" in b]
-            planted_hits = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
-            planted_tot = sum(len(s.get("planted", {})) for s in scored)
-            within_h = sum((s.get("byScope") or {}).get("within-chapter", {}).get("found", 0) for s in scored)
-            within_t = sum((s.get("byScope") or {}).get("within-chapter", {}).get("total", 0) for s in scored)
-            cross_h = sum((s.get("byScope") or {}).get("cross-chapter", {}).get("found", 0) for s in scored)
-            cross_t = sum((s.get("byScope") or {}).get("cross-chapter", {}).get("total", 0) for s in scored)
-            false_alarms = sum(sum((s.get("falseAlarms") or {}).values()) for s in scored)
             anchors = sum(s.get("anchors", 0) for s in scored)
             resolved = sum(s.get("anchorsResolved", 0) for s in scored)
             if trials > 1:
+                scored_groups = [
+                    [b["scores"] for b in grp if "scores" in b]
+                    for grp in grouped.values()
+                ]
+                scored_groups = [g for g in scored_groups if g]
+                planted_hits = _per_case_mean_sum(
+                    scored_groups, lambda s: sum(1 for v in s.get("planted", {}).values() if v)
+                )
+                planted_tot = sum(max(len(s.get("planted", {})) for s in g) for g in scored_groups)
+                within_h = _per_case_mean_sum(
+                    scored_groups, lambda s: (s.get("byScope") or {}).get("within-chapter", {}).get("found", 0)
+                )
+                within_t = sum(
+                    max((s.get("byScope") or {}).get("within-chapter", {}).get("total", 0) for s in g)
+                    for g in scored_groups
+                )
+                cross_h = _per_case_mean_sum(
+                    scored_groups, lambda s: (s.get("byScope") or {}).get("cross-chapter", {}).get("found", 0)
+                )
+                cross_t = sum(
+                    max((s.get("byScope") or {}).get("cross-chapter", {}).get("total", 0) for s in g)
+                    for g in scored_groups
+                )
+                false_alarms = _per_case_mean_sum(
+                    scored_groups, lambda s: sum((s.get("falseAlarms") or {}).values())
+                )
                 tot_time = _per_case_median_sum(list(grouped.values()), lambda b: b.get(time_key))
                 tot_tok = _per_case_median_sum(list(grouped.values()), tok_fn)
                 tot_energy = _per_case_median_sum(list(grouped.values()), energy_fn)
                 case_count = len(grouped)
             else:
+                planted_hits = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
+                planted_tot = sum(len(s.get("planted", {})) for s in scored)
+                within_h = sum((s.get("byScope") or {}).get("within-chapter", {}).get("found", 0) for s in scored)
+                within_t = sum((s.get("byScope") or {}).get("within-chapter", {}).get("total", 0) for s in scored)
+                cross_h = sum((s.get("byScope") or {}).get("cross-chapter", {}).get("found", 0) for s in scored)
+                cross_t = sum((s.get("byScope") or {}).get("cross-chapter", {}).get("total", 0) for s in scored)
+                false_alarms = sum(sum((s.get("falseAlarms") or {}).values()) for s in scored)
                 times = [b.get(time_key) for b in blocks if isinstance(b.get(time_key), (int, float))]
                 toks = [tok_fn(b) for b in blocks if tok_fn(b) is not None]
                 energies = [energy_fn(b) for b in blocks if energy_fn(b) is not None]
@@ -244,10 +319,10 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> Li
                 case_count = len(blocks)
             row = [
                 cfg_name, label, str(case_count),
-                f"{planted_hits}/{planted_tot}",
-                f"{within_h}/{within_t}" if within_t else "n/a",
-                f"{cross_h}/{cross_t}" if cross_t else "n/a",
-                str(false_alarms),
+                _fmt_ratio_count(planted_hits, planted_tot, trials),
+                _fmt_ratio_count(within_h, within_t, trials) if within_t else "n/a",
+                _fmt_ratio_count(cross_h, cross_t, trials) if cross_t else "n/a",
+                _fmt_count(false_alarms, trials, places=2),
                 _fmt((resolved / anchors) * 100 if anchors else None, 0),
                 _fmt(tot_time, 1),
                 str(int(round(tot_tok))) if tot_tok is not None else "n/a",
@@ -291,9 +366,21 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> Li
             exp_hit = sum(n.get("expectedMatched", 0) for n in notes)
             anc = sum(n.get("anchored", 0) for n in notes)
             sup = sum(n.get("supported", 0) for n in notes)
-            notes_case_count = len({i["case"] for i in items if isinstance(i.get("chain"), dict)}) if trials > 1 else len(notes)
+            if trials > 1:
+                notes_by_case: Dict[str, List[Dict]] = {}
+                for i in items:
+                    if isinstance(i.get("chain"), dict) and "storyNotes" in i["chain"]:
+                        notes_by_case.setdefault(str(i["case"]), []).append(i["chain"]["storyNotes"])
+                notes_case_count = len(notes_by_case)
+                entries_str = _fmt_count(
+                    _per_case_mean_sum(list(notes_by_case.values()), lambda n: n.get("entries", 0)),
+                    trials, places=1,
+                )
+            else:
+                notes_case_count = len(notes)
+                entries_str = str(entries)
             notes_rows.append([
-                cfg_name, str(notes_case_count), str(entries),
+                cfg_name, str(notes_case_count), entries_str,
                 _fmt((exp_hit / exp_tot) * 100 if exp_tot else None, 0),
                 _fmt((exp_hit / entries) * 100 if entries and exp_tot else None, 0),
                 _fmt((anc / entries) * 100 if entries else None, 0),
@@ -378,20 +465,43 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
         return []
     multi_trial = any(t > 1 for _, _, t in filtered)
 
-    for result, cfg_items, trials in filtered:
-        cfg_name = result["config"]["name"]
-        present_agents = [a for a in target_agents if any(i.get("task") == a for i in cfg_items)]
-        per_agent_med_s: List[float] = []
-        per_agent_med_wh: List[float] = []
-
-        for agent in present_agents:
-            raw_items = [i for i in cfg_items if i.get("task") == agent]
-            items = [i for i in raw_items if "error" not in i]
-            case_summaries = summarize_case_trials(raw_items, kind="run")
-            scored = [i["scores"] for i in items if "scores" in i]
-            valid = [s for s in scored if s.get("valid")]
+    def _pause_counts(items: List[Dict], trials: int) -> tuple:
+        scored = [i["scores"] for i in items if "scores" in i]
+        valid = [s for s in scored if s.get("valid")]
+        anchors = sum(s.get("anchors", 0) for s in valid)
+        resolved = sum(s.get("anchorsResolved", 0) for s in valid)
+        if trials > 1:
+            case_count = len({i["case"] for i in items})
+            scored_groups = _group_by_case([i for i in items if "scores" in i])
+            valid_hits = _per_case_mean_sum(scored_groups, lambda i: 1.0 if i["scores"].get("valid") else 0.0)
+            valid_str = _fmt_ratio_count(valid_hits, len(scored_groups), trials)
+            planted_hit = _per_case_mean_sum(
+                scored_groups, lambda i: sum(1 for v in i["scores"].get("planted", {}).values() if v)
+            )
+            planted_tot = sum(max(len(i["scores"].get("planted", {})) for i in grp) for grp in scored_groups)
+            planted_str = _fmt_ratio_count(planted_hit, planted_tot, trials)
+            fiction_groups = _group_by_case([
+                i for i in items
+                if i.get("domain", "fiction") == "fiction" and i.get("scores", {}).get("valid")
+            ])
+            tech_groups = _group_by_case([
+                i for i in items
+                if i.get("domain") == "technical-nonfiction" and i.get("scores", {}).get("valid")
+            ])
+            coherent_fa_str = _fmt_count(
+                _per_case_mean_sum(fiction_groups, lambda i: sum((i["scores"].get("falseAlarms") or {}).values())),
+                trials, places=2,
+            )
+            tech_fa_str = _fmt_count(
+                _per_case_mean_sum(tech_groups, lambda i: sum((i["scores"].get("falseAlarms") or {}).values())),
+                trials, places=2,
+            )
+        else:
+            case_count = len(items)
+            valid_str = f"{len(valid)}/{len(scored)}"
             planted_tot = sum(len(s.get("planted", {})) for s in scored)
             planted_hit = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
+            planted_str = f"{planted_hit}/{planted_tot}"
             coherent_fa = sum(
                 sum((i["scores"].get("falseAlarms") or {}).values())
                 for i in items
@@ -402,8 +512,23 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
                 for i in items
                 if i.get("domain") == "technical-nonfiction" and i.get("scores", {}).get("valid")
             )
-            anchors = sum(s.get("anchors", 0) for s in valid)
-            resolved = sum(s.get("anchorsResolved", 0) for s in valid)
+            coherent_fa_str = str(coherent_fa)
+            tech_fa_str = str(tech_fa)
+        return case_count, valid_str, anchors, resolved, planted_str, coherent_fa_str, tech_fa_str
+
+    for result, cfg_items, trials in filtered:
+        cfg_name = result["config"]["name"]
+        present_agents = [a for a in target_agents if any(i.get("task") == a for i in cfg_items)]
+        per_agent_med_s: List[float] = []
+        per_agent_med_wh: List[float] = []
+
+        for agent in present_agents:
+            raw_items = [i for i in cfg_items if i.get("task") == agent]
+            items = [i for i in raw_items if "error" not in i]
+            case_summaries = summarize_case_trials(raw_items, kind="run")
+            case_count, valid_str, anchors, resolved, planted_str, coherent_fa_str, tech_fa_str = (
+                _pause_counts(items, trials)
+            )
             med_s = _median(i.get("totalSeconds") for i in items)
             med_tok = _median(i.get("outputTokens") for i in items)
             mean_w = _mean((i.get("resources") or {}).get("meanWatts") for i in items)
@@ -419,11 +544,11 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
             prompts = sorted({_item_prompt(result, i) for i in raw_items})
             row = [
                 cfg_name, agent, ", ".join(prompts),
-                str(len(case_summaries) if trials > 1 else len(items)),
-                f"{len(valid)}/{len(scored)}",
+                str(case_count),
+                valid_str,
                 _fmt((resolved / anchors) * 100 if anchors else None, 0),
-                f"{planted_hit}/{planted_tot}",
-                str(coherent_fa), str(tech_fa),
+                planted_str,
+                coherent_fa_str, tech_fa_str,
                 _fmt(med_s, 1), _fmt(med_tok, 0), _fmt(mean_w, 1), _fmt(med_wh, 4),
                 _fmt(_mean(judge_scores), 1),
             ]
@@ -444,22 +569,9 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
         if len(present_agents) > 1:
             items = [i for i in cfg_items if "error" not in i]
             all_case_summaries = summarize_case_trials(cfg_items, kind="run")
-            scored = [i["scores"] for i in items if "scores" in i]
-            valid = [s for s in scored if s.get("valid")]
-            planted_tot = sum(len(s.get("planted", {})) for s in scored)
-            planted_hit = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
-            coherent_fa = sum(
-                sum((i["scores"].get("falseAlarms") or {}).values())
-                for i in items
-                if i.get("domain", "fiction") == "fiction" and i.get("scores", {}).get("valid")
+            case_count, valid_str, anchors, resolved, planted_str, coherent_fa_str, tech_fa_str = (
+                _pause_counts(items, trials)
             )
-            tech_fa = sum(
-                sum((i["scores"].get("falseAlarms") or {}).values())
-                for i in items
-                if i.get("domain") == "technical-nonfiction" and i.get("scores", {}).get("valid")
-            )
-            anchors = sum(s.get("anchors", 0) for s in valid)
-            resolved = sum(s.get("anchorsResolved", 0) for s in valid)
             mean_w = _mean((i.get("resources") or {}).get("meanWatts") for i in items)
             judge_scores = [
                 statistics.mean(i["judge"][c] for c in CRITERIA)
@@ -467,11 +579,11 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
             ]
             row = [
                 cfg_name, str(len(present_agents)),
-                str(len(all_case_summaries) if trials > 1 else len(items)),
-                f"{len(valid)}/{len(scored)}",
+                str(case_count),
+                valid_str,
                 _fmt((resolved / anchors) * 100 if anchors else None, 0),
-                f"{planted_hit}/{planted_tot}",
-                str(coherent_fa), str(tech_fa),
+                planted_str,
+                coherent_fa_str, tech_fa_str,
                 _fmt(sum(per_agent_med_s) if per_agent_med_s else None, 1),
                 _fmt(mean_w, 1),
                 _fmt(sum(per_agent_med_wh) if per_agent_med_wh else None, 4),
@@ -562,7 +674,7 @@ def report(paths: List[Path], split: Optional[str] = None,
                         _fmt(s["tps"]), _fmt(s["tokensPerReply"], 0),
                         _fmt(s["scene"], 0), _fmt(s["chapter"], 0), _fmt(s["manuscript"], 0),
                         str(s["valid"]), _fmt(s["anchored"] * 100 if s["anchored"] is not None else None, 0),
-                        str(s["planted"]), str(s["falseAlarms"]),
+                        str(s["planted"]), _fmt_count(float(s["falseAlarms"]), int(s["trials"]), places=2),
                         _fmt(s["grounded"] * 100 if s["grounded"] is not None else None, 0),
                         _fmt(s["judgeConv"]), _fmt(s["judgeReview"]), _fmt(s["watts"], 0),
                     ]

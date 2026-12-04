@@ -161,13 +161,20 @@ own work in [backlog 55](../docs/backlog/0055-compare-models-in-use.md).
 ## Multi-trial runs and reliability
 
 Both `run` and `continuity` accept `--trials <k>` (default `1`), plus
-`--seed-step <n>` (default `1`) or `--seed-offsets <a,b,c>` to vary seeds
-deterministically from each configuration's base `seed` (or `seedStep` and
-`seedOffsets` in [configs.json](./configs.json)). Single-trial runs (`k=1`)
-write raw outputs to `.local/evals/raw/<run-id>/<case-id>.json`, while
-multi-trial runs (`k>1`) isolate each trial under
-`.local/evals/raw/<run-id>/trial-<n>/<case-id>.json` so `judge` and `rescore`
-score every trial without overwriting earlier ones.
+`--seed-step <n>` (default `1`, must be `>= 1`) or `--seed-offsets <a,b,c>`
+(distinct integer offsets) to vary seeds deterministically from each
+configuration's base `seed` (or `seedStep` and `seedOffsets` in
+[configs.json](./configs.json)), rejecting negative resulting seeds. Each
+trial sweeps all selected cases in order before the next trial starts, so
+repeated trials of a case do not run back-to-back against a warm KV cache.
+`ServiceRuntime` configurations (such as `service-gemma4-31b-mlx`) repeat the
+service HTTP request for each trial without sending or recording a seed,
+because Writer's service API owns sampling parameters; passing `--seed-step`
+or `--seed-offsets` with a `service` configuration logs a warning and is
+ignored. Single-trial runs (`k=1`) write raw outputs to
+`.local/evals/raw/<run-id>/<case-id>.json`, while multi-trial runs (`k>1`)
+isolate each trial under `.local/evals/raw/<run-id>/trial-<n>/<case-id>.json`
+so `judge` and `rescore` score every trial without overwriting earlier ones.
 
 For every case, result summaries record `caseSummaries` with trial pass rate,
 the unbiased `pass@k` estimator (probability at least one of `k` trials
@@ -175,8 +182,10 @@ passes, measuring capability), the unbiased `pass^k` estimator (probability
 all `k` trials pass, measuring consistency), and dispersion (median, mean,
 min, max, range, and interquartile range) for latency and automatic scores.
 `report` adds `pass@k`, `pass^k`, and dispersion columns plus a per-case
-reliability table whenever any included run has `k>1`, while keeping existing
-single-trial summaries readable unchanged.
+reliability table whenever any included run has `k>1`, normalizing multi-trial
+count columns (such as `Valid`, `Planted`, `False alarms`, and `Notes`) to
+per-trial means across cases so `k=1` and `k>1` rows compare directly in one
+table while keeping existing single-trial summaries readable unchanged.
 
 Choose `k` by stage of work:
 

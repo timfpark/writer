@@ -119,14 +119,16 @@ def load_configs(path: Path) -> Dict[str, Config]:
         if not merged.get("model") or merged.get("runtime") not in ("ollama", "service", "fake"):
             raise ConfigError(f"{path}: config '{name}' needs a 'model' and runtime 'ollama' or 'service'")
         raw_step = merged.get("seedStep", 1)
-        if not isinstance(raw_step, int) or isinstance(raw_step, bool):
-            raise ConfigError(f"{path}: config '{name}' seedStep must be an integer")
+        if not isinstance(raw_step, int) or isinstance(raw_step, bool) or raw_step < 1:
+            raise ConfigError(f"{path}: config '{name}' seedStep must be an integer >= 1")
         raw_offsets = merged.get("seedOffsets")
         seed_offsets: Optional[List[int]] = None
         if raw_offsets is not None:
             if (not isinstance(raw_offsets, list) or not raw_offsets
                     or any(not isinstance(v, int) or isinstance(v, bool) for v in raw_offsets)):
                 raise ConfigError(f"{path}: config '{name}' seedOffsets must be a non-empty list of integers")
+            if len(set(raw_offsets)) != len(raw_offsets):
+                raise ConfigError(f"{path}: config '{name}' seedOffsets must contain distinct integers")
             seed_offsets = list(raw_offsets)
         configs[name] = Config(
             name=name, runtime=merged["runtime"], model=merged["model"],
@@ -150,9 +152,12 @@ def resolve_seed_offsets(
             raise ConfigError(
                 f"--seed-offsets needs at least {trials} values (got {len(seed_offsets)})"
             )
-        return [int(v) for v in seed_offsets[:trials]]
-    if not isinstance(seed_step, int) or isinstance(seed_step, bool):
-        raise ConfigError("--seed-step must be an integer")
+        selected = [int(v) for v in seed_offsets[:trials]]
+        if len(set(selected)) != len(selected):
+            raise ConfigError("--seed-offsets must contain distinct values for the requested trials")
+        return selected
+    if not isinstance(seed_step, int) or isinstance(seed_step, bool) or seed_step < 1:
+        raise ConfigError("--seed-step must be an integer >= 1")
     return [i * seed_step for i in range(trials)]
 
 
@@ -160,12 +165,23 @@ def _apply_seed_offset(options: Dict[str, Any], seed_offset: int, multi_trial: b
     base_seed = options.get("seed")
     if isinstance(base_seed, int) and not isinstance(base_seed, bool):
         seed = base_seed + seed_offset
+        if seed < 0:
+            raise ConfigError(f"trial seed must be >= 0 (got {seed} from base seed {base_seed} + offset {seed_offset})")
         options["seed"] = seed
         return seed
     if multi_trial or seed_offset != 0:
+        if seed_offset < 0:
+            raise ConfigError(f"trial seed must be >= 0 (got {seed_offset})")
         options["seed"] = seed_offset
         return seed_offset
     return None
+
+
+def _validate_trial_seeds(config: Config, tasks: List[str], offsets: List[int], multi_trial: bool) -> None:
+    for task in tasks:
+        base_options = config.task(task)["options"]
+        for offset in offsets:
+            _apply_seed_offset(dict(base_options), offset, multi_trial=multi_trial)
 
 
 def raw_output_path(
@@ -436,10 +452,20 @@ def run_config(env: Environment, config: Config, cases: List[Case],
         seed_step=config.seed_step if seed_step is None else seed_step,
         seed_offsets=effective_offsets,
     )
+    is_service = env.runtime.name == "service"
+    if is_service:
+        if seed_step is not None or seed_offsets is not None:
+            env.log(
+                f"{config.name}: warning: service runtime does not accept per-trial seeds; "
+                f"ignoring --seed-step/--seed-offsets"
+            )
+    else:
+        _validate_trial_seeds(config, sorted({c.task for c in cases}), offsets, multi_trial=trials > 1)
     info = env.runtime.info(config.model)
     result = _header(env, "run", _run_slug(config, cases))
     result["trials"] = trials
-    result["seedOffsets"] = offsets
+    if not is_service:
+        result["seedOffsets"] = offsets
     cfg_block: Dict[str, Any] = {
         "name": config.name, "model": asdict(info), "hypothesis": config.hypothesis,
         "conversation": _task_summary(config, "conversation", env.templates),
@@ -455,8 +481,9 @@ def run_config(env: Environment, config: Config, cases: List[Case],
     result["coldLoadSeconds"] = _round(env.runtime.load(config.model, {"num_ctx": first_ctx}))
     ordered = sorted(cases, key=lambda c: (context_for(c, 2048, info.context_length), c.task, c.id))
     items: List[Dict[str, Any]] = []
-    for case in ordered:
-        for trial_idx, offset in enumerate(offsets, 1):
+    # Sweep all cases per trial so repeated trials of a case do not hit a warm KV cache back-to-back.
+    for trial_idx, offset in enumerate(offsets, 1):
+        for case in ordered:
             items.append(generate(
                 env, config, case, info, result["id"],
                 trial=trial_idx, trials=trials, seed_offset=offset,
@@ -578,7 +605,10 @@ def _call_step(env: Environment, config: Config, task: str, messages: List[dict]
                multi_trial: bool = False) -> Dict[str, Any]:
     settings = config.task(task)
     options = dict(settings["options"])
-    trial_seed = _apply_seed_offset(options, seed_offset, multi_trial=multi_trial)
+    trial_seed = (
+        None if env.runtime.name == "service"
+        else _apply_seed_offset(options, seed_offset, multi_trial=multi_trial)
+    )
     options["num_ctx"] = context_for_words(words, int(options.get("num_predict", 4000)), info.context_length)
     think = resolve_think(settings.get("think"), info)
     with env.sampler() as sampler:
@@ -641,13 +671,24 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
         seed_step=config.seed_step if seed_step is None else seed_step,
         seed_offsets=effective_offsets,
     )
+    active_tasks = (("review",) if include_whole else ()) + ("story-notes", "continuity")
+    is_service = env.runtime.name == "service"
+    if is_service:
+        if seed_step is not None or seed_offsets is not None:
+            env.log(
+                f"{config.name}: warning: service runtime does not accept per-trial seeds; "
+                f"ignoring --seed-step/--seed-offsets"
+            )
+    else:
+        _validate_trial_seeds(config, list(active_tasks), offsets, multi_trial=trials > 1)
     info = env.runtime.info(config.model)
     review_tpl = prompt_for(config, "review", env.templates)
     extract_tpl = prompt_for(config, "story-notes", env.templates)
     check_tpl = prompt_for(config, "continuity", env.templates)
     result = _header(env, "continuity", _continuity_slug(config))
     result["trials"] = trials
-    result["seedOffsets"] = offsets
+    if not is_service:
+        result["seedOffsets"] = offsets
     result["config"] = {
         "name": config.name,
         "model": asdict(info),
@@ -662,12 +703,21 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
                               info.context_length) for c in cases)
     result["coldLoadSeconds"] = _round(env.runtime.load(config.model, {"num_ctx": max_ctx}))
 
+    ordered = sorted(cases, key=lambda c: (c.split, c.id))
     items: List[Dict[str, Any]] = []
-    for case in sorted(cases, key=lambda c: (c.split, c.id)):
-        for trial_idx, offset in enumerate(offsets, 1):
+    # Sweep all cases per trial so repeated trials of a case do not share back-to-back KV cache state.
+    for trial_idx, offset in enumerate(offsets, 1):
+        task_seeds: Dict[str, Optional[int]] = {}
+        if not is_service:
+            task_seeds = {
+                t: _apply_seed_offset(dict(config.task(t)["options"]), offset, multi_trial=trials > 1)
+                for t in active_tasks
+            }
+        resolved_seeds = {t: s for t, s in task_seeds.items() if s is not None}
+        unique_seeds = set(resolved_seeds.values())
+        for case in ordered:
             trial_label = f", trial {trial_idx}/{trials}" if trials > 1 else ""
             env.log(f"  case {case.id} ({case.split}, {len(case.documents)} chapters, {case.words} words{trial_label})")
-            trial_seed = _apply_seed_offset(dict(config.task("continuity")["options"]), offset, multi_trial=trials > 1)
             item: Dict[str, Any] = {
                 "case": case.id,
                 "task": case.task,
@@ -678,11 +728,14 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
                 "incrementalChapter": case.incremental_chapter,
                 "trial": trial_idx,
             }
-            if trial_seed is not None:
-                item["seed"] = trial_seed
             raw_case: Dict[str, Any] = {"case": case.id, "model": config.model, "trial": trial_idx}
-            if trial_seed is not None:
-                raw_case["seed"] = trial_seed
+            if len(unique_seeds) == 1 and len(resolved_seeds) == len(active_tasks):
+                single_seed = next(iter(unique_seeds))
+                item["seed"] = single_seed
+                raw_case["seed"] = single_seed
+            elif resolved_seeds:
+                item["seeds"] = resolved_seeds
+                raw_case["seeds"] = resolved_seeds
 
             if include_whole:
                 whole_msgs = review_tpl.render(case_values(case))
