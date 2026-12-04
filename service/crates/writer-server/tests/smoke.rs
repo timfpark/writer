@@ -340,6 +340,22 @@ fn defaults_to_ollama_and_supports_none_and_scripted_pair_writer_settings() {
     assert_eq!(exit.code(), Some(2));
     assert!(stderr.contains("OLLAMA_HOST"), "{stderr}");
 
+    // Invalid WRITER_HOST_MEMORY_GB -> exit 2 naming the variable.
+    let invalid_mem = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", unused_port().to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env_remove("WRITER_PAIR_WRITER")
+        .env("WRITER_HOST_MEMORY_GB", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("writer-server starts");
+    let mut invalid_mem = Server(invalid_mem);
+    let (exit, stderr) = invalid_mem.wait();
+    assert_eq!(exit.code(), Some(2));
+    assert!(stderr.contains("WRITER_HOST_MEMORY_GB"), "{stderr}");
+
     // Invalid WRITER_PROMPTS_DIR -> exit 2 naming the variable.
     let invalid_prompts = Command::new(env!("CARGO_BIN_EXE_writer-server"))
         .env("WRITER_PORT", unused_port().to_string())
@@ -494,4 +510,8 @@ fn model_settings_survive_a_service_restart() {
 
     let (exit, stderr) = terminate(&mut restarted);
     assert_eq!(exit.code(), Some(0), "writer-server stderr: {stderr}");
+    assert!(
+        stderr.contains("qwen3.8:27b-mlx"),
+        "startup log should report effective persisted model: {stderr}"
+    );
 }

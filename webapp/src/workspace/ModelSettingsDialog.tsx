@@ -1,5 +1,6 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Check, ChevronDown, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import {
   Button,
   Dialog,
@@ -21,11 +22,13 @@ import {
 import type {
   AvailableModel,
   ModeModelSetting,
-  PairWriterModelsResponse,
   ReplacePairWriterModelsRequest,
 } from "../api/client";
-import { ServiceError } from "../api/queries";
-import { serviceAssistant } from "./conversation";
+import {
+  pairWriterModelsQueryOptions,
+  replacePairWriterModels,
+  ServiceError,
+} from "../api/queries";
 import styles from "./ModelSettingsDialog.module.css";
 
 type ModeKey = "conversation" | "pauseReview" | "review";
@@ -109,6 +112,34 @@ function modeStatusText(mode: ModeModelSetting): string {
   }
 }
 
+const MAX_MODEL_TAG_BYTES = 256;
+
+// Matches Rust's normalize_requested_model: no whitespace or C0/DEL/C1 control chars.
+function hasInvalidModelTagChar(value: string): boolean {
+  if (/\s/.test(value)) return true;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateModelTag(raw: string, modeLabel: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return `Enter a model tag for ${modeLabel} before applying.`;
+  }
+  if (hasInvalidModelTagChar(trimmed)) {
+    return `Cannot choose that tag for ${modeLabel}: model names cannot contain spaces or control characters.`;
+  }
+  if (new TextEncoder().encode(trimmed).length > MAX_MODEL_TAG_BYTES) {
+    return `Cannot choose that tag for ${modeLabel}: model names must be ${MAX_MODEL_TAG_BYTES} bytes or fewer.`;
+  }
+  return null;
+}
+
 function describeSwitchError(
   error: unknown,
   modeLabel: string,
@@ -117,7 +148,14 @@ function describeSwitchError(
 ): string {
   if (error instanceof ServiceError && error.problem) {
     if (error.problem.code === "validationFailed") {
-      if (provider === "ollama") {
+      const hasModePointer = error.problem.errors.some(
+        (field) => field.pointer.length > 0,
+      );
+      if (
+        provider === "ollama" &&
+        hasModePointer &&
+        validateModelTag(modelName, modeLabel) === null
+      ) {
         return `Cannot choose “${modelName}” for ${modeLabel}: it has not been pulled in Ollama. Run \`ollama pull ${modelName}\` first, then refresh.`;
       }
       return `Cannot choose “${modelName}” for ${modeLabel}: ${error.problem.errors[0]?.detail ?? error.problem.detail}`;
@@ -130,31 +168,9 @@ function describeSwitchError(
   return `Could not reach the Writer service to switch ${modeLabel}.`;
 }
 
-export interface ModelSettingsApi {
-  listPairWriterModels: (
-    signal?: AbortSignal,
-  ) => Promise<PairWriterModelsResponse>;
-  replacePairWriterModels: (
-    request: ReplacePairWriterModelsRequest,
-    signal?: AbortSignal,
-  ) => Promise<PairWriterModelsResponse>;
-}
-
-const defaultApi: ModelSettingsApi = {
-  listPairWriterModels: (signal) =>
-    serviceAssistant.listPairWriterModels
-      ? serviceAssistant.listPairWriterModels(signal)
-      : Promise.reject(new Error("Model listing is not available.")),
-  replacePairWriterModels: (request, signal) =>
-    serviceAssistant.replacePairWriterModels
-      ? serviceAssistant.replacePairWriterModels(request, signal)
-      : Promise.reject(new Error("Model switching is not available.")),
-};
-
 export interface ModelSettingsDialogProps {
   onClose: () => void;
   onModelsUpdated?: () => void;
-  api?: ModelSettingsApi;
 }
 
 // Keyboard-operable modal for viewing pulled local models (with ADR 0010
@@ -162,11 +178,13 @@ export interface ModelSettingsDialogProps {
 export function ModelSettingsDialog({
   onClose,
   onModelsUpdated,
-  api = defaultApi,
 }: ModelSettingsDialogProps) {
-  const [data, setData] = useState<PairWriterModelsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const modelsQuery = useQuery(pairWriterModelsQueryOptions);
+  const switchMutation = useMutation({
+    mutationFn: (body: ReplacePairWriterModelsRequest) =>
+      replacePairWriterModels(body),
+  });
   const [savingMode, setSavingMode] = useState<ModeKey | null>(null);
   const [switchError, setSwitchError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState<string>("");
@@ -174,48 +192,23 @@ export function ModelSettingsDialog({
   const [customTag, setCustomTag] = useState<string>("");
   const customModeLabelId = useId();
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void api
-      .listPairWriterModels(controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) return;
-        setData(result);
-        setLoadError(null);
-      })
-      .catch(() => {
-        if (controller.signal.aborted) return;
-        setLoadError("Could not load model settings from the Writer service.");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => {
-      controller.abort();
-    };
-  }, [api]);
+  const data = modelsQuery.data ?? null;
+  const loading = modelsQuery.isPending || modelsQuery.isFetching;
+  const loadError = modelsQuery.isError
+    ? "Could not load model settings from the Writer service."
+    : null;
 
-  const handleRefresh = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const result = await api.listPairWriterModels();
-      setData(result);
-    } catch {
-      setLoadError("Could not load model settings from the Writer service.");
-    } finally {
-      setLoading(false);
-    }
-  }, [api]);
+  function handleRefresh() {
+    void modelsQuery.refetch();
+  }
 
   async function applyModeChange(mode: ModeKey, nextModel: string) {
     const trimmed = nextModel.trim();
     const descriptor = MODES.find((m) => m.key === mode) ?? MODES[0];
     if (!descriptor) return;
-    if (!trimmed) {
-      setSwitchError(
-        `Enter a model tag for ${descriptor.label} before applying.`,
-      );
+    const tagError = validateModelTag(trimmed, descriptor.label);
+    if (tagError !== null) {
+      setSwitchError(tagError);
       return;
     }
 
@@ -229,8 +222,8 @@ export function ModelSettingsDialog({
           : { review: trimmed };
 
     try {
-      const updated = await api.replacePairWriterModels(body);
-      setData(updated);
+      const updated = await switchMutation.mutateAsync(body);
+      queryClient.setQueryData(pairWriterModelsQueryOptions.queryKey, updated);
       setAnnouncement(
         `Switched ${descriptor.label} model to ${trimmed}. Takes effect on the next request.`,
       );
@@ -287,7 +280,7 @@ export function ModelSettingsDialog({
             <Button
               className={styles.refreshButton}
               isDisabled={loading || savingMode !== null}
-              onPress={() => void handleRefresh()}
+              onPress={handleRefresh}
             >
               <RefreshCw aria-hidden size={14} />
               <span>{loading ? "Checking…" : "Refresh"}</span>

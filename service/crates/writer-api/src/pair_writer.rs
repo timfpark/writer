@@ -649,11 +649,13 @@ pub(crate) async fn replace_pair_writer_pause(
     State(agent_store): State<AgentStoreHandle>,
     Json(body): Json<ReplacePairWriterPauseRequest>,
 ) -> Result<AxumJson<PairWriterPauseStatus>, Problem> {
-    let mut settings = agent_store.get_settings().await?;
-    settings.paused = body.paused;
-    agent_store.replace_settings(settings).await?;
-
-    let state = agent.set_pause_state(body.paused, body.resume_anyway);
+    let state = {
+        let _guard = agent.lock_settings().await;
+        let mut settings = agent_store.get_settings().await?;
+        settings.paused = body.paused;
+        agent_store.replace_settings(settings).await?;
+        agent.set_pause_state(body.paused, body.resume_anyway)
+    };
     let power = agent.power_status().await.into();
     Ok(AxumJson(PairWriterPauseStatus {
         paused: state.paused,
@@ -762,18 +764,15 @@ pub(crate) async fn replace_pair_writer_models(
         }
     })?;
 
-    let mut persisted = agent_store.get_settings().await?;
-    if let Some(ref model) = normalized.conversation {
-        persisted.conversation_model = Some(model.clone());
+    {
+        let _guard = agent.lock_settings().await;
+        let mut persisted = agent_store.get_settings().await?;
+        agent
+            .default_models()
+            .apply_persisted_update(&mut persisted, &normalized);
+        agent_store.replace_settings(persisted).await?;
+        agent.apply_model_update(&normalized);
     }
-    if let Some(ref model) = normalized.pause_review {
-        persisted.pause_review_model = Some(model.clone());
-    }
-    if let Some(ref model) = normalized.review {
-        persisted.review_model = Some(model.clone());
-    }
-    agent_store.replace_settings(persisted).await?;
-    agent.apply_model_update(&normalized);
 
     Ok(AxumJson(agent.models_snapshot().await.into()))
 }

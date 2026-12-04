@@ -107,6 +107,31 @@ pub fn normalize_ollama_host(raw: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
+/// Returns `true` when a normalized `OLLAMA_HOST` URL targets the local
+/// machine's loopback interface (`127.0.0.0/8`, `::1`, or `localhost`).
+///
+/// Used so host OS memory detection only runs when Ollama shares the same
+/// machine as `writer-server` (for example, not when `OLLAMA_HOST` points to
+/// `host.docker.internal` from a development container).
+pub fn ollama_host_is_loopback(host: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(host) else {
+        return false;
+    };
+    let Some(host_str) = url.host_str() else {
+        return false;
+    };
+    if host_str.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let unbracketed = host_str
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host_str);
+    unbracketed
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// Configuration for [`OllamaProvider`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OllamaConfig {
@@ -1240,6 +1265,20 @@ mod tests {
 
     fn coordinator_for(provider: OllamaProvider) -> AgentCoordinator {
         AgentCoordinator::new(Arc::new(provider), PromptRegistry::embedded())
+    }
+
+    #[test]
+    fn detects_loopback_ollama_hosts() {
+        assert!(ollama_host_is_loopback("http://127.0.0.1:11434"));
+        assert!(ollama_host_is_loopback("http://127.0.0.2:11434"));
+        assert!(ollama_host_is_loopback("http://localhost:11434"));
+        assert!(ollama_host_is_loopback("http://LOCALHOST:11434"));
+        assert!(ollama_host_is_loopback("http://[::1]:11434"));
+        assert!(!ollama_host_is_loopback(
+            "http://host.docker.internal:11434"
+        ));
+        assert!(!ollama_host_is_loopback("http://192.168.1.50:11434"));
+        assert!(!ollama_host_is_loopback("not-a-url"));
     }
 
     #[test]

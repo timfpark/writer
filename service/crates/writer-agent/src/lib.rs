@@ -42,6 +42,7 @@ pub use models::{
 pub use ollama::{
     DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, DEFAULT_PAUSE_REVIEW_MODEL,
     DEFAULT_REVIEW_MODEL, OllamaConfig, OllamaProvider, normalize_ollama_host,
+    ollama_host_is_loopback,
 };
 pub use power::{
     AC_PAUSE_WINDOW_MS, BATTERY_DUTY_BUDGET, BATTERY_DUTY_WINDOW, BATTERY_PAUSE_WINDOW_MS,

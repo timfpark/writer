@@ -16,7 +16,7 @@ use writer_agent::{
     DEFAULT_REVIEW_MODEL, FixedMemoryMonitor, FixedPowerMonitor, HostMemoryMonitor, ModelProvider,
     OllamaConfig, OllamaProvider, OsMemoryMonitor, OsPowerMonitor, PowerMonitor, PromptRegistry,
     RawPowerReading, ScriptedConfig, ScriptedMode, ScriptedProvider, UnconfiguredProvider,
-    normalize_ollama_host,
+    normalize_ollama_host, ollama_host_is_loopback,
 };
 use writer_storage::{AgentStore, FilesystemStore};
 
@@ -29,6 +29,10 @@ const DATA_DIR_VAR: &str = "WRITER_DATA_DIR";
 const PAIR_WRITER_VAR: &str = "WRITER_PAIR_WRITER";
 /// Ollama server address, matching Ollama's own convention and ADR 0010.
 const OLLAMA_HOST_VAR: &str = "OLLAMA_HOST";
+/// Optional host physical memory in GiB for Ollama memory warnings (useful when
+/// `OLLAMA_HOST` points to another host, such as `host.docker.internal` in a
+/// development container).
+const HOST_MEMORY_GB_VAR: &str = "WRITER_HOST_MEMORY_GB";
 /// Conversation model name for the Ollama provider.
 const CONVERSATION_MODEL_VAR: &str = "WRITER_CONVERSATION_MODEL";
 /// Short-pause background-review model name for the Ollama provider (ADR 0013).
@@ -202,9 +206,9 @@ fn scripted_models_from_env(default: Vec<String>) -> Result<Vec<String>, String>
     }
 }
 
-fn scripted_memory_gb_from_env() -> Result<Option<u32>, String> {
-    let invalid = || format!("{SCRIPTED_MEMORY_GB_VAR} must be a positive integer in GiB");
-    match std::env::var(SCRIPTED_MEMORY_GB_VAR) {
+fn optional_positive_u32_env(var: &str) -> Result<Option<u32>, String> {
+    let invalid = || format!("{var} must be a positive integer in GiB");
+    match std::env::var(var) {
         Err(std::env::VarError::NotPresent) => Ok(None),
         Ok(value) if value.trim().is_empty() => Ok(None),
         Ok(value) => match value.trim().parse::<u32>() {
@@ -212,6 +216,17 @@ fn scripted_memory_gb_from_env() -> Result<Option<u32>, String> {
             _ => Err(invalid()),
         },
         Err(std::env::VarError::NotUnicode(_)) => Err(invalid()),
+    }
+}
+
+fn ollama_memory_monitor(host: &str, override_gb: Option<u32>) -> Arc<dyn HostMemoryMonitor> {
+    if let Some(gb) = override_gb {
+        return Arc::new(FixedMemoryMonitor::new(Some(gb)));
+    }
+    if ollama_host_is_loopback(host) {
+        Arc::new(OsMemoryMonitor::new())
+    } else {
+        Arc::new(FixedMemoryMonitor::new(None))
     }
 }
 
@@ -226,7 +241,34 @@ fn prompts_from_env() -> Result<PromptRegistry, String> {
     }
 }
 
-fn agent_from_env() -> Result<(Arc<AgentCoordinator>, String), String> {
+enum AgentLogKind {
+    None,
+    Ollama { host: String },
+    Scripted,
+}
+
+impl AgentLogKind {
+    fn format_effective(&self, agent: &AgentCoordinator) -> String {
+        let active = agent.model_settings();
+        match self {
+            Self::None => "none".to_owned(),
+            Self::Ollama { host } => format!(
+                "ollama ({host}, chat {}, pause {}, review {})",
+                active.conversation.as_deref().unwrap_or("none"),
+                active.pause_review.as_deref().unwrap_or("none"),
+                active.review.as_deref().unwrap_or("none"),
+            ),
+            Self::Scripted => format!(
+                "scripted (chat {}, pause {}, review {})",
+                active.conversation.as_deref().unwrap_or("none"),
+                active.pause_review.as_deref().unwrap_or("none"),
+                active.review.as_deref().unwrap_or("none"),
+            ),
+        }
+    }
+}
+
+fn agent_from_env() -> Result<(Arc<AgentCoordinator>, AgentLogKind), String> {
     let prompts = prompts_from_env()?;
     let invalid = || format!("{PAIR_WRITER_VAR} must be 'ollama', 'scripted', 'none', or unset");
     let provider_kind = match std::env::var(PAIR_WRITER_VAR) {
@@ -240,7 +282,7 @@ fn agent_from_env() -> Result<(Arc<AgentCoordinator>, String), String> {
         provider: Arc<dyn ModelProvider>,
         power: Arc<dyn PowerMonitor>,
         memory: Arc<dyn HostMemoryMonitor>,
-        label: String,
+        log_kind: AgentLogKind,
     }
 
     let components = match provider_kind.as_str() {
@@ -248,26 +290,28 @@ fn agent_from_env() -> Result<(Arc<AgentCoordinator>, String), String> {
             provider: Arc::new(UnconfiguredProvider),
             power: Arc::new(FixedPowerMonitor::ac()),
             memory: Arc::new(FixedMemoryMonitor::new(None)),
-            label: "none".to_owned(),
+            log_kind: AgentLogKind::None,
         },
         "ollama" => {
             let host = ollama_host_from_env()?;
+            let host_memory_gb = optional_positive_u32_env(HOST_MEMORY_GB_VAR)?;
             let model = model_from_env(CONVERSATION_MODEL_VAR, DEFAULT_CONVERSATION_MODEL)?;
             let pause_model = model_from_env(PAUSE_REVIEW_MODEL_VAR, DEFAULT_PAUSE_REVIEW_MODEL)?;
             let review_model = model_from_env(REVIEW_MODEL_VAR, DEFAULT_REVIEW_MODEL)?;
             let config = OllamaConfig {
                 host: host.clone(),
-                model: model.clone(),
-                pause_review_model: Some(pause_model.clone()),
+                model,
+                pause_review_model: Some(pause_model),
                 review_model: Some(review_model),
                 ..OllamaConfig::default()
             };
             let provider = OllamaProvider::new(config)?;
+            let memory = ollama_memory_monitor(&host, host_memory_gb);
             AgentComponents {
                 provider: Arc::new(provider),
                 power: Arc::new(OsPowerMonitor::new()),
-                memory: Arc::new(OsMemoryMonitor::new()),
-                label: format!("ollama ({host}, chat {model}, pause {pause_model})"),
+                memory,
+                log_kind: AgentLogKind::Ollama { host },
             }
         }
         "scripted" => {
@@ -298,13 +342,13 @@ fn agent_from_env() -> Result<(Arc<AgentCoordinator>, String), String> {
                 available_models: scripted_models_from_env(defaults.available_models)?,
             };
             let power_reading = scripted_power_from_env()?;
-            let memory_gb = scripted_memory_gb_from_env()?;
+            let memory_gb = optional_positive_u32_env(SCRIPTED_MEMORY_GB_VAR)?;
 
             AgentComponents {
                 provider: Arc::new(ScriptedProvider::new(config)),
                 power: Arc::new(FixedPowerMonitor::new(power_reading)),
                 memory: Arc::new(FixedMemoryMonitor::new(memory_gb)),
-                label: "scripted".to_owned(),
+                log_kind: AgentLogKind::Scripted,
             }
         }
         _ => return Err(invalid()),
@@ -317,7 +361,7 @@ fn agent_from_env() -> Result<(Arc<AgentCoordinator>, String), String> {
             components.power,
             components.memory,
         )),
-        components.label,
+        components.log_kind,
     ))
 }
 
@@ -328,7 +372,7 @@ async fn main() -> ExitCode {
         .with_target(false)
         .init();
 
-    let (port, data_dir, (agent, agent_label)) = match port_from_env()
+    let (port, data_dir, (agent, agent_log_kind)) = match port_from_env()
         .and_then(|port| Ok((port, data_dir_from_env()?)))
         .and_then(|(port, data_dir)| Ok((port, data_dir, agent_from_env()?)))
     {
@@ -363,6 +407,7 @@ async fn main() -> ExitCode {
         Ok(settings) => agent.initialize_settings(&settings),
         Err(error) => tracing::warn!(%error, "could not load persisted agent settings"),
     }
+    let agent_label = agent_log_kind.format_effective(&agent);
     tracing::info!("data folder: {}", data_dir.display());
     tracing::info!("pair writer: {agent_label}");
 
@@ -440,7 +485,19 @@ mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
 
-    use super::platform_data_dir;
+    use super::{ollama_memory_monitor, platform_data_dir};
+
+    #[tokio::test]
+    async fn ollama_memory_monitor_skips_os_detection_for_non_loopback_hosts() {
+        let remote = ollama_memory_monitor("http://host.docker.internal:11434", None);
+        assert_eq!(remote.total_memory_gb().await, None);
+
+        let remote_override = ollama_memory_monitor("http://host.docker.internal:11434", Some(64));
+        assert_eq!(remote_override.total_memory_gb().await, Some(64));
+
+        let local_override = ollama_memory_monitor("http://127.0.0.1:11434", Some(32));
+        assert_eq!(local_override.total_memory_gb().await, Some(32));
+    }
 
     fn lookup(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
         move |name| {

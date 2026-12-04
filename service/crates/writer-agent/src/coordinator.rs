@@ -632,6 +632,7 @@ pub struct AgentCoordinator {
     memory_monitor: Arc<dyn HostMemoryMonitor>,
     default_models: ModelSettings,
     model_settings: Arc<std::sync::RwLock<ModelSettings>>,
+    settings_lock: tokio::sync::Mutex<()>,
     gpu_permit: Arc<Semaphore>,
     active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
     active_review: Arc<std::sync::Mutex<Option<ActiveReview>>>,
@@ -678,6 +679,7 @@ impl AgentCoordinator {
             memory_monitor,
             default_models,
             model_settings,
+            settings_lock: tokio::sync::Mutex::new(()),
             gpu_permit: Arc::new(Semaphore::new(1)),
             active_turn: Arc::new(std::sync::Mutex::new(None)),
             active_review: Arc::new(std::sync::Mutex::new(None)),
@@ -724,6 +726,13 @@ impl AgentCoordinator {
 
     pub fn default_models(&self) -> &ModelSettings {
         &self.default_models
+    }
+
+    /// Serializes read-modify-write persistence and in-memory application of
+    /// `AgentSettings` across concurrent Pause and model-switch requests so
+    /// neither overwrites the other on disk or diverges from memory.
+    pub async fn lock_settings(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.settings_lock.lock().await
     }
 
     pub fn prompts(&self) -> &PromptRegistry {

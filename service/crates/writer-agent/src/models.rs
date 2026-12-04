@@ -81,6 +81,34 @@ impl ModelSettings {
             review: pick(&persisted.review_model, &self.review),
         }
     }
+
+    /// Updates persisted [`AgentSettings`] from a validated runtime model
+    /// update, clearing a mode's override back to `None` whenever the writer
+    /// chooses the startup default so future environment changes take effect.
+    pub fn apply_persisted_update(
+        &self,
+        persisted: &mut AgentSettings,
+        update: &ModelSettingsUpdate,
+    ) {
+        let override_value = |requested: &str, default: Option<&str>| -> Option<String> {
+            let matches_default =
+                default.is_some_and(|d| model_matches(requested, d) || model_matches(d, requested));
+            if matches_default {
+                None
+            } else {
+                Some(requested.to_owned())
+            }
+        };
+        if let Some(ref model) = update.conversation {
+            persisted.conversation_model = override_value(model, self.conversation.as_deref());
+        }
+        if let Some(ref model) = update.pause_review {
+            persisted.pause_review_model = override_value(model, self.pause_review.as_deref());
+        }
+        if let Some(ref model) = update.review {
+            persisted.review_model = override_value(model, self.review.as_deref());
+        }
+    }
 }
 
 /// Partial runtime update for one or more pair-writer modes.
@@ -136,8 +164,13 @@ pub struct MeasuredModelMetrics {
     pub recommended_machine_gb: u32,
 }
 
-/// Canonical ADR 0010 measurements from `evals/results/` (2026-11-22 to
-/// 2026-11-24 survey runs, matching ADR 0010's Quality and speed table).
+/// Canonical ADR 0010 measurements compiled from `docs/adrs/0010-pair-writing-models.md`
+/// ("Quality and speed") and the committed survey summaries under
+/// `evals/results/2026-11-2{2,3,4}-*.json` (`gemma4-12b-q4`, `gemma4-26b-a4b-q4`,
+/// `gemma4-31b-{mlx,q4,q8}`, `gpt-oss-120b`, `mistral-medium-3.5-q4`,
+/// `muse-glimmer-30b-{bf16,mlx,q4,q4-dflash,q8,q8-dflash}`, `qwen3.5-{9b,122b-a10b}-q4`,
+/// `qwen3.6-35b-a3b-q4`, and `qwen3.8-27b-{mlx,q4,q8}`). Update this table when
+/// ADR 0010's Quality and speed measurements change.
 const ADR_0010_MEASURED: &[(&str, MeasuredModelMetrics)] = &[
     (
         "gemma4:12b-it-q4_K_M",
@@ -498,7 +531,7 @@ pub fn build_models_snapshot(
                       readiness: ModeReadiness|
      -> ModeModelInfo {
         let customized = match (active_model, default_model) {
-            (Some(a), Some(d)) => a != d,
+            (Some(a), Some(d)) => !model_matches(a, d) && !model_matches(d, a),
             _ => false,
         };
         let memory_warning = match (active_model, machine_memory_gb, budget_gb) {
@@ -742,6 +775,17 @@ fn parse_proc_meminfo_gb(content: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adr_0010_measured_recommended_tiers_match_formula() {
+        for (name, metrics) in ADR_0010_MEASURED {
+            assert_eq!(
+                metrics.recommended_machine_gb,
+                recommended_machine_gb_for(metrics.peak_memory_gb),
+                "recommended tier mismatch for {name}"
+            );
+        }
+    }
 
     #[test]
     fn adr_0010_memory_tiers_match_budget_formula() {

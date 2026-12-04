@@ -1,3 +1,4 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
   fireEvent,
@@ -7,15 +8,47 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PairWriterModelsResponse } from "../api/client";
-import { ServiceError } from "../api/queries";
-import {
-  ModelSettingsDialog,
-  type ModelSettingsApi,
-} from "./ModelSettingsDialog";
+import { createQueryClient } from "../api/queries";
+import { ModelSettingsDialog } from "./ModelSettingsDialog";
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function problemResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/problem+json" },
+  });
+}
+
+function stubFetch(respond: (request: Request) => Promise<Response>) {
+  const fetchMock = vi.fn<(request: Request) => Promise<Response>>(respond);
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+function renderDialog(props?: { onModelsUpdated?: () => void }) {
+  const queryClient = createQueryClient();
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ModelSettingsDialog
+        onClose={() => {}}
+        {...(props?.onModelsUpdated
+          ? { onModelsUpdated: props.onModelsUpdated }
+          : {})}
+      />
+    </QueryClientProvider>,
+  );
+}
 
 function sampleResponse(
   overrides: Partial<PairWriterModelsResponse> = {},
@@ -109,23 +142,20 @@ describe("ModelSettingsDialog", () => {
       },
     });
 
-    const api: ModelSettingsApi = {
-      listPairWriterModels: vi
-        .fn<ModelSettingsApi["listPairWriterModels"]>()
-        .mockResolvedValue(initial),
-      replacePairWriterModels: vi
-        .fn<ModelSettingsApi["replacePairWriterModels"]>()
-        .mockResolvedValue(switched),
-    };
+    const putBodies: unknown[] = [];
+    stubFetch(async (request) => {
+      if (request.method === "GET") {
+        return jsonResponse(initial);
+      }
+      if (request.method === "PUT") {
+        putBodies.push(await request.json());
+        return jsonResponse(switched);
+      }
+      return new Response(null, { status: 404 });
+    });
     const onModelsUpdated = vi.fn<() => void>();
 
-    render(
-      <ModelSettingsDialog
-        onClose={() => {}}
-        onModelsUpdated={onModelsUpdated}
-        api={api}
-      />,
-    );
+    renderDialog({ onModelsUpdated });
 
     expect(await screen.findByText(/Machine memory: 32 GB/i)).toBeTruthy();
     expect(
@@ -150,9 +180,7 @@ describe("ModelSettingsDialog", () => {
     fireEvent.click(qwenOption);
 
     await waitFor(() => {
-      expect(api.replacePairWriterModels).toHaveBeenCalledWith({
-        conversation: "qwen3.8:27b-mlx",
-      });
+      expect(putBodies).toEqual([{ conversation: "qwen3.8:27b-mlx" }]);
     });
     expect(onModelsUpdated).toHaveBeenCalledTimes(1);
     expect(
@@ -164,34 +192,27 @@ describe("ModelSettingsDialog", () => {
 
   it("refuses an unpulled model tag and explains why", async () => {
     const initial = sampleResponse();
-    const api: ModelSettingsApi = {
-      listPairWriterModels: vi
-        .fn<ModelSettingsApi["listPairWriterModels"]>()
-        .mockResolvedValue(initial),
-      replacePairWriterModels: vi
-        .fn<ModelSettingsApi["replacePairWriterModels"]>()
-        .mockRejectedValue(
-          new ServiceError(
-            {
-              type: "about:blank",
-              title: "Unprocessable Entity",
-              status: 422,
-              detail: "The request body is invalid.",
-              code: "validationFailed",
-              errors: [
-                {
-                  pointer: "/conversation",
-                  detail:
-                    "The selected model is not pulled in Ollama. Pull it with `ollama pull` first.",
-                },
-              ],
-            },
-            422,
-          ),
-        ),
-    };
+    stubFetch(async (request) => {
+      if (request.method === "GET") {
+        return jsonResponse(initial);
+      }
+      return problemResponse(422, {
+        type: "about:blank",
+        title: "Unprocessable Entity",
+        status: 422,
+        detail: "The request body is invalid.",
+        code: "validationFailed",
+        errors: [
+          {
+            pointer: "/conversation",
+            detail:
+              "The selected model is not pulled in Ollama. Pull it with `ollama pull` first.",
+          },
+        ],
+      });
+    });
 
-    render(<ModelSettingsDialog onClose={() => {}} api={api} />);
+    renderDialog();
     await screen.findByText(/Machine memory: 32 GB/i);
 
     const input = screen.getByRole("textbox", { name: "Model tag" });
@@ -203,6 +224,28 @@ describe("ModelSettingsDialog", () => {
     expect(alert.textContent).toMatch(/ollama pull llama3:99b-missing/);
   });
 
+  it("rejects malformed model tags without suggesting ollama pull", async () => {
+    const initial = sampleResponse();
+    const fetchMock = stubFetch(async (request) => {
+      if (request.method === "GET") {
+        return jsonResponse(initial);
+      }
+      return new Response(null, { status: 500 });
+    });
+
+    renderDialog();
+    await screen.findByText(/Machine memory: 32 GB/i);
+
+    const input = screen.getByRole("textbox", { name: "Model tag" });
+    fireEvent.change(input, { target: { value: "gemma4 31b" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/spaces or control characters/i);
+    expect(alert.textContent).not.toMatch(/ollama pull/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("warns when Ollama is unreachable and disables switching", async () => {
     const unreachable = sampleResponse({
       runtimeReachable: false,
@@ -212,15 +255,9 @@ describe("ModelSettingsDialog", () => {
       items: [],
       combinedMemoryWarning: null,
     });
-    const api: ModelSettingsApi = {
-      listPairWriterModels: vi
-        .fn<ModelSettingsApi["listPairWriterModels"]>()
-        .mockResolvedValue(unreachable),
-      replacePairWriterModels:
-        vi.fn<ModelSettingsApi["replacePairWriterModels"]>(),
-    };
+    stubFetch(async () => jsonResponse(unreachable));
 
-    render(<ModelSettingsDialog onClose={() => {}} api={api} />);
+    renderDialog();
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toMatch(/Ollama is not reachable/i);

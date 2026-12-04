@@ -1254,8 +1254,86 @@ async fn put_pair_writer_models_returns_503_when_provider_is_unconfigured_or_unr
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let problem: Problem =
-        serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let (exit_code, problem) = (
+        res.status(),
+        serde_json::from_slice::<Problem>(&to_bytes(res.into_body(), usize::MAX).await.unwrap())
+            .unwrap(),
+    );
+    assert_eq!(exit_code, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(problem.code, ProblemCode::Unavailable);
+}
+
+#[tokio::test]
+async fn concurrent_pause_and_model_updates_preserve_all_persisted_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let coordinator = Arc::new(AgentCoordinator::new(
+        fast_scripted(ScriptedMode::Ready),
+        PromptRegistry::embedded(),
+    ));
+    let router = writer_api::router_with_agent(store.clone(), store.clone(), coordinator.clone());
+
+    let (pause_res, conv_res, review_res) = tokio::join!(
+        router.clone().oneshot(
+            Request::put("/api/v1/pair-writer/pause")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "paused": true }).to_string()))
+                .unwrap(),
+        ),
+        router.clone().oneshot(
+            Request::put("/api/v1/pair-writer/models")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "conversation": "qwen3.8:27b-mlx" }).to_string(),
+                ))
+                .unwrap(),
+        ),
+        router.clone().oneshot(
+            Request::put("/api/v1/pair-writer/models")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "review": "gemma4:31b-mlx" }).to_string(),
+                ))
+                .unwrap(),
+        ),
+    );
+    assert_eq!(pause_res.unwrap().status(), StatusCode::OK);
+    assert_eq!(conv_res.unwrap().status(), StatusCode::OK);
+    assert_eq!(review_res.unwrap().status(), StatusCode::OK);
+
+    // Disk and memory both preserve Pause plus both independent mode changes.
+    let persisted = store.get_settings().await.unwrap();
+    assert!(persisted.paused);
+    assert_eq!(
+        persisted.conversation_model.as_deref(),
+        Some("qwen3.8:27b-mlx")
+    );
+    assert_eq!(persisted.review_model.as_deref(), Some("gemma4:31b-mlx"));
+    assert!(coordinator.pause_state().paused);
+    assert_eq!(
+        coordinator.model_settings().conversation.as_deref(),
+        Some("qwen3.8:27b-mlx")
+    );
+    assert_eq!(
+        coordinator.model_settings().review.as_deref(),
+        Some("gemma4:31b-mlx")
+    );
+
+    // Selecting the startup default clears the persisted override back to None.
+    let reset_res = router
+        .oneshot(
+            Request::put("/api/v1/pair-writer/models")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "conversation": "scripted-pair-writer" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reset_res.status(), StatusCode::OK);
+    let after_reset = store.get_settings().await.unwrap();
+    assert!(after_reset.paused);
+    assert_eq!(after_reset.conversation_model, None);
+    assert_eq!(after_reset.review_model.as_deref(), Some("gemma4:31b-mlx"));
 }

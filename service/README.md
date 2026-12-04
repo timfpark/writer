@@ -87,6 +87,7 @@ The service reads settings from its process environment and does not load
 | `WRITER_DATA_DIR`                         | Per build, as [Data](#data) says | Folder holding Writer's data. A relative path resolves against the working directory.                                      |
 | `WRITER_PAIR_WRITER`                      | `ollama`                         | Pair-writer provider: `ollama`, `scripted` (deterministic replies), or `none` (disabled).                                  |
 | `OLLAMA_HOST`                             | `http://127.0.0.1:11434`         | Local Ollama server URL when using `ollama`. Use `http://host.docker.internal:11434` from the dev container.               |
+| `WRITER_HOST_MEMORY_GB`                   | Loopback OS RAM, else unset      | Optional Ollama host RAM in GiB for ADR 0010 memory warnings; auto-detected only when `OLLAMA_HOST` is loopback.           |
 | `WRITER_CONVERSATION_MODEL`               | `gemma4:31b-mlx`                 | Conversation model requested from Ollama, defaulting to [ADR 0010](../docs/adrs/0010-pair-writing-models.md)'s choice.     |
 | `WRITER_PAUSE_REVIEW_MODEL`               | `gemma4:31b-mlx`                 | Tier 1 short-pause background-review model requested from Ollama (ADR 0010 / ADR 0013).                                    |
 | `WRITER_REVIEW_MODEL`                     | `muse-glimmer:30b-mlx`           | Tier 2/3 chapter-settled background-review model requested from Ollama (ADR 0010 / ADR 0013).                              |

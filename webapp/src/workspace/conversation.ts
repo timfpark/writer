@@ -16,7 +16,6 @@ import {
   type FindingsUpdatedEvent,
   type LiveFindingAnchor,
   type ModelsChangedEvent,
-  type PairWriterModelsResponse,
   type PairWriterPauseStatus,
   type PairWriterStatus,
   type PauseChangedEvent,
@@ -29,7 +28,6 @@ import {
   type Problem,
   type ReadingScope,
   type ReadSource,
-  type ReplacePairWriterModelsRequest,
   type ReplacePairWriterPauseRequest,
   type ReviewDoneEvent,
   type ReviewDoneStatus,
@@ -98,13 +96,6 @@ export interface PairWriterEventHandlers {
 // behind this interface confines endpoint details to this module.
 export interface Assistant {
   checkReadiness(signal?: AbortSignal): Promise<PairWriterStatus>;
-  listPairWriterModels?(
-    signal?: AbortSignal,
-  ): Promise<PairWriterModelsResponse>;
-  replacePairWriterModels?(
-    request: ReplacePairWriterModelsRequest,
-    signal?: AbortSignal,
-  ): Promise<PairWriterModelsResponse>;
   listThreads(
     params?: { documentId?: string; cursor?: string; limit?: number },
     signal?: AbortSignal,
@@ -1124,28 +1115,6 @@ export const serviceAssistant: Assistant = {
     return read(
       client.POST("/api/v1/documents/{documentId}/dismissals", {
         params: { path: { documentId } },
-        body: request,
-        ...(signal ? { signal } : {}),
-      }),
-    );
-  },
-
-  listPairWriterModels(
-    signal?: AbortSignal,
-  ): Promise<PairWriterModelsResponse> {
-    return read(
-      client.GET("/api/v1/pair-writer/models", {
-        ...(signal ? { signal } : {}),
-      }),
-    );
-  },
-
-  replacePairWriterModels(
-    request: ReplacePairWriterModelsRequest,
-    signal?: AbortSignal,
-  ): Promise<PairWriterModelsResponse> {
-    return read(
-      client.PUT("/api/v1/pair-writer/models", {
         body: request,
         ...(signal ? { signal } : {}),
       }),
