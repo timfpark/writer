@@ -72,6 +72,7 @@ fn fast_scripted(mode: ScriptedMode) -> Arc<dyn ModelProvider> {
         review_delay: Duration::from_millis(1),
         mode,
         model: DEFAULT_SCRIPTED_MODEL.to_owned(),
+        ..ScriptedConfig::default()
     }))
 }
 

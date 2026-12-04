@@ -8,6 +8,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  SlidersHorizontal,
   Square,
   Trash2,
   X,
@@ -144,12 +145,14 @@ export function AssistantPane({
   findingsStore,
   activeTab,
   onTabChange,
+  onOpenModelSettings,
   onRevealWriting,
 }: {
   store: ConversationStore;
   findingsStore: FindingsStore;
   activeTab: AssistantTab;
   onTabChange: (tab: AssistantTab) => void;
+  onOpenModelSettings?: () => void;
   onRevealWriting?: () => void;
 }) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -1428,43 +1431,59 @@ export function AssistantPane({
         >
           {paneStatus}
         </span>
-        {!showSetupNotice ? (
-          <TooltipTrigger delay={600}>
-            <Button
-              className={styles.pauseButton}
-              aria-keyshortcuts={ariaKeys(pauseKeys)}
-              onPress={() => {
-                if (findingsSnapshot.autoPausedLowBattery) {
-                  findingsStore.resumeOnLowBattery();
-                } else {
-                  findingsStore.togglePaused();
-                }
-              }}
-            >
-              {findingsSnapshot.autoPausedLowBattery ? (
-                <>
-                  <Play aria-hidden size={13} />
-                  <span>Resume anyway</span>
-                </>
-              ) : findingsSnapshot.paused ? (
-                <>
-                  <Play aria-hidden size={13} />
-                  <span>Resume</span>
-                </>
-              ) : (
-                <>
-                  <Pause aria-hidden size={13} />
-                  <span>Pause</span>
-                </>
-              )}
-            </Button>
-            <Tooltip className={controls.tooltip} offset={6}>
-              {findingsSnapshot.autoPausedLowBattery
-                ? `Resume background review for this session (${keyLabel(pauseKeys)})`
-                : `${findingsSnapshot.paused ? "Resume" : "Pause"} background review (${keyLabel(pauseKeys)})`}
-            </Tooltip>
-          </TooltipTrigger>
-        ) : null}
+        <div className={styles.statusActions}>
+          {!showSetupNotice ? (
+            <TooltipTrigger delay={600}>
+              <Button
+                className={styles.pauseButton}
+                aria-keyshortcuts={ariaKeys(pauseKeys)}
+                onPress={() => {
+                  if (findingsSnapshot.autoPausedLowBattery) {
+                    findingsStore.resumeOnLowBattery();
+                  } else {
+                    findingsStore.togglePaused();
+                  }
+                }}
+              >
+                {findingsSnapshot.autoPausedLowBattery ? (
+                  <>
+                    <Play aria-hidden size={13} />
+                    <span>Resume anyway</span>
+                  </>
+                ) : findingsSnapshot.paused ? (
+                  <>
+                    <Play aria-hidden size={13} />
+                    <span>Resume</span>
+                  </>
+                ) : (
+                  <>
+                    <Pause aria-hidden size={13} />
+                    <span>Pause</span>
+                  </>
+                )}
+              </Button>
+              <Tooltip className={controls.tooltip} offset={6}>
+                {findingsSnapshot.autoPausedLowBattery
+                  ? `Resume background review for this session (${keyLabel(pauseKeys)})`
+                  : `${findingsSnapshot.paused ? "Resume" : "Pause"} background review (${keyLabel(pauseKeys)})`}
+              </Tooltip>
+            </TooltipTrigger>
+          ) : null}
+          {onOpenModelSettings ? (
+            <TooltipTrigger delay={600}>
+              <Button
+                className={styles.settingsButton}
+                aria-label="Model settings"
+                onPress={onOpenModelSettings}
+              >
+                <SlidersHorizontal aria-hidden size={14} />
+              </Button>
+              <Tooltip className={controls.tooltip} offset={6}>
+                Model settings
+              </Tooltip>
+            </TooltipTrigger>
+          ) : null}
+        </div>
       </div>
 
       <Tabs

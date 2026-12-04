@@ -23,7 +23,7 @@ use writer_agent::{
 
 use crate::AgentStoreHandle;
 use crate::extract::Json;
-use crate::problem::{BodyProblems, Problem, ProblemCode};
+use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 use crate::threads::TurnStatus;
 
 /// The pair-writer coordinator shared across handlers.
@@ -257,6 +257,185 @@ pub struct ThreadActivityEvent {
     pub status: TurnStatus,
 }
 
+/// Payload of a `modelsChanged` event on `GET /api/v1/pair-writer/events`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelsChangedEvent {
+    #[schema(required = true)]
+    pub conversation: Option<String>,
+    #[schema(required = true)]
+    pub pause_review: Option<String>,
+    #[schema(required = true)]
+    pub review: Option<String>,
+}
+
+/// ADR 0010 measured memory and speed for a model from `evals/results/`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MeasuredModelInfo {
+    /// Peak runner resident memory in GB measured in ADR 0010.
+    pub peak_memory_gb: f64,
+    /// Median time to first visible conversation token in seconds, or `null`.
+    #[schema(required = true)]
+    pub ttft_seconds: Option<f64>,
+    /// Median generation throughput in tokens per second.
+    pub tokens_per_second: u32,
+    /// Minimum recommended machine memory tier in GB per ADR 0010.
+    pub recommended_machine_gb: u32,
+}
+
+impl From<agent::MeasuredModelMetrics> for MeasuredModelInfo {
+    fn from(m: agent::MeasuredModelMetrics) -> Self {
+        Self {
+            peak_memory_gb: m.peak_memory_gb,
+            ttft_seconds: m.ttft_seconds,
+            tokens_per_second: m.tokens_per_second,
+            recommended_machine_gb: m.recommended_machine_gb,
+        }
+    }
+}
+
+/// One model pulled in the active provider, enriched with ADR 0010 measurements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailableModel {
+    pub name: String,
+    #[schema(required = true)]
+    pub size_bytes: Option<u64>,
+    #[schema(required = true)]
+    pub family: Option<String>,
+    #[schema(required = true)]
+    pub parameter_size: Option<String>,
+    #[schema(required = true)]
+    pub quantization: Option<String>,
+    #[schema(required = true)]
+    pub measured: Option<MeasuredModelInfo>,
+    #[schema(required = true)]
+    pub estimated_memory_gb: Option<f64>,
+    pub exceeds_machine_memory: bool,
+}
+
+impl From<agent::AvailableModelInfo> for AvailableModel {
+    fn from(m: agent::AvailableModelInfo) -> Self {
+        Self {
+            name: m.name,
+            size_bytes: m.size_bytes,
+            family: m.family,
+            parameter_size: m.parameter_size,
+            quantization: m.quantization,
+            measured: m.measured.map(Into::into),
+            estimated_memory_gb: m.estimated_memory_gb,
+            exceeds_machine_memory: m.exceeds_machine_memory,
+        }
+    }
+}
+
+/// Active model choice, default, readiness, and memory warning for one mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeModelSetting {
+    #[schema(required = true)]
+    pub model: Option<String>,
+    #[schema(required = true)]
+    pub default_model: Option<String>,
+    pub customized: bool,
+    pub ready: bool,
+    #[schema(required = true)]
+    pub issue: Option<PairWriterIssue>,
+    #[schema(required = true)]
+    pub detail: Option<String>,
+    #[schema(required = true)]
+    pub memory_warning: Option<String>,
+}
+
+impl From<agent::ModeModelInfo> for ModeModelSetting {
+    fn from(m: agent::ModeModelInfo) -> Self {
+        Self {
+            model: m.model,
+            default_model: m.default_model,
+            customized: m.customized,
+            ready: m.ready,
+            issue: m.issue.map(Into::into),
+            detail: m.detail,
+            memory_warning: m.memory_warning,
+        }
+    }
+}
+
+/// Per-mode model settings for conversation, short-pause review, and chapter review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairWriterModelSettings {
+    pub conversation: ModeModelSetting,
+    pub pause_review: ModeModelSetting,
+    pub review: ModeModelSetting,
+}
+
+impl From<agent::ModeSettingsView> for PairWriterModelSettings {
+    fn from(s: agent::ModeSettingsView) -> Self {
+        Self {
+            conversation: s.conversation.into(),
+            pause_review: s.pause_review.into(),
+            review: s.review.into(),
+        }
+    }
+}
+
+/// Response returned by `GET /api/v1/pair-writer/models` and `PUT /api/v1/pair-writer/models`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairWriterModelsResponse {
+    #[schema(required = true)]
+    pub provider: Option<String>,
+    pub runtime_reachable: bool,
+    #[schema(required = true)]
+    pub runtime_issue: Option<PairWriterIssue>,
+    #[schema(required = true)]
+    pub runtime_detail: Option<String>,
+    #[schema(required = true)]
+    pub machine_memory_gb: Option<u32>,
+    #[schema(required = true)]
+    pub available_model_memory_gb: Option<f64>,
+    pub settings: PairWriterModelSettings,
+    #[schema(required = true)]
+    pub combined_memory_warning: Option<String>,
+    pub items: Vec<AvailableModel>,
+}
+
+impl From<agent::PairWriterModelsSnapshot> for PairWriterModelsResponse {
+    fn from(s: agent::PairWriterModelsSnapshot) -> Self {
+        Self {
+            provider: s.provider,
+            runtime_reachable: s.runtime_reachable,
+            runtime_issue: s.runtime_issue.map(Into::into),
+            runtime_detail: s.runtime_detail,
+            machine_memory_gb: s.machine_memory_gb,
+            available_model_memory_gb: s.available_model_memory_gb,
+            settings: s.settings.into(),
+            combined_memory_warning: s.combined_memory_warning,
+            items: s.items.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Request body for `PUT /api/v1/pair-writer/models`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReplacePairWriterModelsRequest {
+    /// Pulled model tag to activate for conversation.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub conversation: Option<String>,
+    /// Pulled model tag to activate for short-pause background review.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub pause_review: Option<String>,
+    /// Pulled model tag to activate for chapter-settled background review.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub review: Option<String>,
+}
+
 /// How much of the open document a turn reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -470,11 +649,13 @@ pub(crate) async fn replace_pair_writer_pause(
     State(agent_store): State<AgentStoreHandle>,
     Json(body): Json<ReplacePairWriterPauseRequest>,
 ) -> Result<AxumJson<PairWriterPauseStatus>, Problem> {
-    let mut settings = agent_store.get_settings().await?;
-    settings.paused = body.paused;
-    agent_store.replace_settings(settings).await?;
-
-    let state = agent.set_pause_state(body.paused, body.resume_anyway);
+    let state = {
+        let _guard = agent.lock_settings().await;
+        let mut settings = agent_store.get_settings().await?;
+        settings.paused = body.paused;
+        agent_store.replace_settings(settings).await?;
+        agent.set_pause_state(body.paused, body.resume_anyway)
+    };
     let power = agent.power_status().await.into();
     Ok(AxumJson(PairWriterPauseStatus {
         paused: state.paused,
@@ -483,8 +664,121 @@ pub(crate) async fn replace_pair_writer_pause(
     }))
 }
 
+/// List pulled models from the active runtime, ADR 0010 measurements, current
+/// per-mode model choices, and machine memory warnings (ADR 0010 / ADR 0013).
+#[utoipa::path(
+    get,
+    path = "/pair-writer/models",
+    operation_id = "listPairWriterModels",
+    tag = "pair-writer",
+    responses(
+        (
+            status = 200,
+            description = "Pulled models, active per-mode model settings, and memory sizing.",
+            body = PairWriterModelsResponse
+        ),
+        (
+            status = 500,
+            description = "The service failed unexpectedly.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+    )
+)]
+pub(crate) async fn list_pair_writer_models(
+    State(agent): State<Agent>,
+) -> AxumJson<PairWriterModelsResponse> {
+    AxumJson(agent.models_snapshot().await.into())
+}
+
+/// Switch the active model for one or more pair-writer modes at run time,
+/// validating against the runtime's pulled models, persisting to workspace
+/// settings, and clearing cached `/api/show` thinking metadata (ADR 0013 / ADR 0014).
+#[utoipa::path(
+    put,
+    path = "/pair-writer/models",
+    operation_id = "replacePairWriterModels",
+    tag = "pair-writer",
+    request_body = ReplacePairWriterModelsRequest,
+    responses(
+        (
+            status = 200,
+            description = "Updated per-mode model settings and pulled models.",
+            body = PairWriterModelsResponse
+        ),
+        (
+            status = 503,
+            description = "The model runtime is unconfigured or unreachable.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
+            status = 500,
+            description = "The service failed unexpectedly.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        BodyProblems,
+    )
+)]
+pub(crate) async fn replace_pair_writer_models(
+    State(agent): State<Agent>,
+    State(agent_store): State<AgentStoreHandle>,
+    Json(body): Json<ReplacePairWriterModelsRequest>,
+) -> Result<AxumJson<PairWriterModelsResponse>, Problem> {
+    let update = agent::ModelSettingsUpdate {
+        conversation: body.conversation,
+        pause_review: body.pause_review,
+        review: body.review,
+    };
+
+    let (normalized, _installed) = agent.validate_model_update(&update).await.map_err(|err| {
+        match err {
+            agent::ModelUpdateError::EmptyUpdate => {
+                Problem::validation_failed(vec![ProblemFieldError {
+                    pointer: String::new(),
+                    detail: "Specify at least one mode model to update.".to_owned(),
+                }])
+            }
+            agent::ModelUpdateError::InvalidModelName { mode } => {
+                Problem::validation_failed(vec![ProblemFieldError {
+                    pointer: mode.json_pointer().to_owned(),
+                    detail: "Model name must be a non-empty tag without whitespace.".to_owned(),
+                }])
+            }
+            agent::ModelUpdateError::ModelNotPulled { mode, provider } => {
+                let detail = if provider == "ollama" {
+                    "The selected model is not pulled in Ollama. Pull it with `ollama pull` first."
+                        .to_owned()
+                } else {
+                    "The selected model is not available in the active provider.".to_owned()
+                };
+                Problem::validation_failed(vec![ProblemFieldError {
+                    pointer: mode.json_pointer().to_owned(),
+                    detail,
+                }])
+            }
+            agent::ModelUpdateError::Unavailable { detail } => {
+                Problem::new(ProblemCode::Unavailable, detail)
+            }
+        }
+    })?;
+
+    {
+        let _guard = agent.lock_settings().await;
+        let mut persisted = agent_store.get_settings().await?;
+        agent
+            .default_models()
+            .apply_persisted_update(&mut persisted, &normalized);
+        agent_store.replace_settings(persisted).await?;
+        agent.apply_model_update(&normalized);
+    }
+
+    Ok(AxumJson(agent.models_snapshot().await.into()))
+}
+
 /// Workspace-wide SSE event stream for background findings updates, Pause
-/// changes, OS power state transitions, and chat thread activity (ADR 0013).
+/// changes, OS power state transitions, model switches, and chat thread activity (ADR 0013).
 #[utoipa::path(
     get,
     path = "/pair-writer/events",
@@ -493,7 +787,7 @@ pub(crate) async fn replace_pair_writer_pause(
     responses(
         (
             status = 200,
-            description = "Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`).",
+            description = "Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`, `modelsChanged`).",
             content_type = "text/event-stream",
             body = String
         ),
@@ -571,6 +865,20 @@ impl Stream for WorkspaceEventsSseStream {
                         };
                         Event::default()
                             .event("threadActivity")
+                            .data(serde_json::to_string(&payload).unwrap_or_default())
+                    }
+                    WorkspaceAgentEvent::ModelsChanged {
+                        conversation,
+                        pause_review,
+                        review,
+                    } => {
+                        let payload = ModelsChangedEvent {
+                            conversation,
+                            pause_review,
+                            review,
+                        };
+                        Event::default()
+                            .event("modelsChanged")
                             .data(serde_json::to_string(&payload).unwrap_or_default())
                     }
                 };

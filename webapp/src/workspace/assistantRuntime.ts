@@ -105,6 +105,11 @@ export function createAssistantRuntime(
             hasConnectedOnce = true;
             conversation.handleThreadActivity(ev);
           },
+          onModelsChanged: () => {
+            reconnectAttempt = 0;
+            hasConnectedOnce = true;
+            void conversation.checkReadiness();
+          },
         },
         eventsController.signal,
       );

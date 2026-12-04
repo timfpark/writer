@@ -1229,7 +1229,7 @@ Trade-offs and risks:
 
 ## Follow-ups
 
-* [Backlog 57](../backlog/0057-model-settings.md) and
+* Backlog 57 and
   [backlog 55](../backlog/0055-compare-models-in-use.md): switch models,
   then trial new releases side by side in real use. This record is the first
   model decision; the harness screens each new release and trials confirm

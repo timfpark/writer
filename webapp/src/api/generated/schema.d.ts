@@ -347,10 +347,35 @@ export interface paths {
         };
         /**
          * Workspace-wide SSE event stream for background findings updates, Pause
-         *     changes, OS power state transitions, and chat thread activity (ADR 0013).
+         *     changes, OS power state transitions, model switches, and chat thread activity (ADR 0013).
          */
         get: operations["getPairWriterEvents"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pair-writer/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List pulled models from the active runtime, ADR 0010 measurements, current
+         *     per-mode model choices, and machine memory warnings (ADR 0010 / ADR 0013).
+         */
+        get: operations["listPairWriterModels"];
+        /**
+         * Switch the active model for one or more pair-writer modes at run time,
+         *     validating against the runtime's pulled models, persisting to workspace
+         *     settings, and clearing cached `/api/show` thinking metadata (ADR 0013 / ADR 0014).
+         */
+        put: operations["replacePairWriterModels"];
         post?: never;
         delete?: never;
         options?: never;
@@ -578,6 +603,19 @@ export interface components {
             promptDigest: string | null;
             startedAt: string;
             whatItRead: components["schemas"]["WhatItRead"];
+        };
+        /** @description One model pulled in the active provider, enriched with ADR 0010 measurements. */
+        AvailableModel: {
+            /** Format: double */
+            estimatedMemoryGb: number | null;
+            exceedsMachineMemory: boolean;
+            family: string | null;
+            measured: components["schemas"]["MeasuredModelInfo"] | null;
+            name: string;
+            parameterSize: string | null;
+            quantization: string | null;
+            /** Format: int64 */
+            sizeBytes: number | null;
         };
         /**
          * @description Background agent identifier (ADR 0014).
@@ -847,6 +885,39 @@ export interface components {
             /** Format: int32 */
             startOffset: number;
         };
+        /** @description ADR 0010 measured memory and speed for a model from `evals/results/`. */
+        MeasuredModelInfo: {
+            /**
+             * Format: double
+             * @description Peak runner resident memory in GB measured in ADR 0010.
+             */
+            peakMemoryGb: number;
+            /**
+             * Format: int32
+             * @description Minimum recommended machine memory tier in GB per ADR 0010.
+             */
+            recommendedMachineGb: number;
+            /**
+             * Format: int32
+             * @description Median generation throughput in tokens per second.
+             */
+            tokensPerSecond: number;
+            /**
+             * Format: double
+             * @description Median time to first visible conversation token in seconds, or `null`.
+             */
+            ttftSeconds: number | null;
+        };
+        /** @description Active model choice, default, readiness, and memory warning for one mode. */
+        ModeModelSetting: {
+            customized: boolean;
+            defaultModel: string | null;
+            detail: string | null;
+            issue: components["schemas"]["PairWriterIssue"] | null;
+            memoryWarning: string | null;
+            model: string | null;
+            ready: boolean;
+        };
         /** @description Per-mode readiness for conversation, pause review, and chapter-settled review. */
         ModeReadiness: {
             detail: string | null;
@@ -854,11 +925,37 @@ export interface components {
             model: string | null;
             ready: boolean;
         };
+        /** @description Payload of a `modelsChanged` event on `GET /api/v1/pair-writer/events`. */
+        ModelsChangedEvent: {
+            conversation: string | null;
+            pauseReview: string | null;
+            review: string | null;
+        };
         /**
          * @description Why the pair writer is not ready to answer.
          * @enum {string}
          */
         PairWriterIssue: "notConfigured" | "runtimeUnreachable" | "modelMissing";
+        /** @description Per-mode model settings for conversation, short-pause review, and chapter review. */
+        PairWriterModelSettings: {
+            conversation: components["schemas"]["ModeModelSetting"];
+            pauseReview: components["schemas"]["ModeModelSetting"];
+            review: components["schemas"]["ModeModelSetting"];
+        };
+        /** @description Response returned by `GET /api/v1/pair-writer/models` and `PUT /api/v1/pair-writer/models`. */
+        PairWriterModelsResponse: {
+            /** Format: double */
+            availableModelMemoryGb: number | null;
+            combinedMemoryWarning: string | null;
+            items: components["schemas"]["AvailableModel"][];
+            /** Format: int32 */
+            machineMemoryGb: number | null;
+            provider: string | null;
+            runtimeDetail: string | null;
+            runtimeIssue: components["schemas"]["PairWriterIssue"] | null;
+            runtimeReachable: boolean;
+            settings: components["schemas"]["PairWriterModelSettings"];
+        };
         /** @description Per-mode readiness map exposed on `GET /api/v1/pair-writer` (ADR 0013). */
         PairWriterModes: {
             conversation: components["schemas"]["ModeReadiness"];
@@ -1045,6 +1142,15 @@ export interface components {
         ReplaceLanguageRequest: {
             /** @description A supported BCP 47 language tag (`en` or `es`). */
             language: string;
+        };
+        /** @description Request body for `PUT /api/v1/pair-writer/models`. */
+        ReplacePairWriterModelsRequest: {
+            /** @description Pulled model tag to activate for conversation. */
+            conversation?: string;
+            /** @description Pulled model tag to activate for short-pause background review. */
+            pauseReview?: string;
+            /** @description Pulled model tag to activate for chapter-settled background review. */
+            review?: string;
         };
         /** @description Request body for `PUT /api/v1/pair-writer/pause`. */
         ReplacePairWriterPauseRequest: {
@@ -2615,7 +2721,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`). */
+            /** @description Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`, `modelsChanged`). */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2626,6 +2732,113 @@ export interface operations {
             };
             /** @description The service failed unexpectedly. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listPairWriterModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pulled models, active per-mode model settings, and memory sizing. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairWriterModelsResponse"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replacePairWriterModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplacePairWriterModelsRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated per-mode model settings and pulled models. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairWriterModelsResponse"];
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The model runtime is unconfigured or unreachable. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

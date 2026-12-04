@@ -97,7 +97,7 @@ Persistence schemas and conversation resources are settled in
 * Configure per-mode models from the environment (`WRITER_PAIR_WRITER`,
   `OLLAMA_HOST`, `WRITER_CONVERSATION_MODEL`, `WRITER_PAUSE_REVIEW_MODEL`,
   `WRITER_REVIEW_MODEL`) with
-  runtime switching in [backlog 57](../backlog/0057-model-settings.md), report
+  runtime switching in backlog 57, report
   per-mode readiness and OS power state (`/usr/bin/pmset` on macOS via Tokio's
   `process` feature, `/sys/class/power_supply/` on Linux, zero `unsafe` code)
   from `GET /api/v1/pair-writer`, and map failures to
@@ -408,7 +408,7 @@ honoring every rule of [ADR 0002](./0002-service-architecture.md#crate-layout):
     local development; validated eagerly at startup and rejected if invalid.
   * `WRITER_SCRIPTED_*`: deterministic mode, pacing, and simulated power-state
     overrides when `WRITER_PAIR_WRITER=scripted`.
-* Runtime model switching ([backlog 57](../backlog/0057-model-settings.md)):
+* Runtime model switching (backlog 57):
   `AgentCoordinator` holds the active per-mode model map (`conversation`,
   `pauseReview`, `review`) behind an `Arc<RwLock<ModelSettings>>` initialized
   from persisted
