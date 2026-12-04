@@ -10,6 +10,7 @@ subsystems:
   - service
   - webapp
   - evals
+  - proxy
 keywords:
   - adr
   - monorepo
@@ -37,11 +38,10 @@ summaries that score models and prompts. Evaluations move there from the
 planned `service/evals/`, and the validation gate gains an `evals` phase.
 
 Amended on 2026-11-29 by [ADR 0016](./0016-cloud-model-proxy.md), which
-reserves a planned top-level developer subsystem, `proxy/`, for the local
+adds a top-level developer subsystem, `proxy/`, for the local
 LiteLLM proxy to Azure AI Foundry, its `uv` lockfile, its budget and audit
-hook, and its Foundry provisioning templates. `proxy/` will be created with
-its first deliverable in [backlog 45](../backlog/0045-cloud-model-proxy.md)
-and, like `evals/`, ships nothing to writers.
+hook, and its Foundry provisioning templates. `proxy/` was created with
+its first deliverable in item 45 and, like `evals/`, ships nothing to writers.
 
 ## Decision summary
 
@@ -148,7 +148,7 @@ writer/
     prompts/                   candidate and judge prompts
     results/                   committed run summaries
     .env.example
-  proxy/                       planned (ADR 0016, backlog 45)
+  proxy/                       developer subsystem (ADR 0016, item 45)
     AGENTS.md, README.md
     pyproject.toml, uv.lock, .python-version
     config.yaml, .env.example, start

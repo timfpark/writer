@@ -22,6 +22,7 @@ from .cases import request_text
 NS = 1_000_000_000
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_SERVICE_URL = "http://127.0.0.1:8888"
+DEFAULT_PROXY_URL = "http://127.0.0.1:4100"
 
 
 class RuntimeUnavailable(Exception):
@@ -48,6 +49,7 @@ class Generation:
     model: Optional[str] = None
     prompt_version: Optional[str] = None
     prompt_digest: Optional[str] = None
+    cost_usd: Optional[float] = None
 
     @property
     def tokens_per_s(self) -> Optional[float]:
@@ -654,6 +656,261 @@ def collect_sse_review(
         done_reason=str(done_payload.get("status") or "completed"),
     )
     return gen, finding_ids, wire_findings
+
+
+def proxy_url_from_env(env: Optional[Dict[str, str]] = None) -> str:
+    """Read WRITER_PROXY_URL, defaulting to http://127.0.0.1:4100."""
+    value = (env if env is not None else os.environ).get("WRITER_PROXY_URL", "").strip()
+    if not value:
+        return DEFAULT_PROXY_URL
+    if "://" not in value:
+        value = "http://" + value
+    return value.rstrip("/")
+
+
+def proxy_api_key_from_env(env: Optional[Dict[str, str]] = None) -> str:
+    """Read WRITER_PROXY_API_KEY from the environment (never hardcoded)."""
+    return (env if env is not None else os.environ).get("WRITER_PROXY_API_KEY", "").strip()
+
+
+class ProxyRuntime:
+    """OpenAI-compatible HTTP/SSE adapter for Writer's local cloud model proxy (ADR 0016)."""
+
+    name = "proxy"
+
+    def __init__(
+        self,
+        base_url: str = DEFAULT_PROXY_URL,
+        api_key: str = "",
+        run_id: Optional[str] = None,
+        timeout_s: float = 600.0,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key.strip()
+        self.run_id: Optional[str] = run_id if run_id is not None else f"evals-{uuid.uuid4().hex[:12]}"
+        self.timeout_s = timeout_s
+        self.clock = clock
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def set_run_id(self, run_id: Optional[str]) -> None:
+        self.run_id = run_id
+
+    def _headers(self, accept: str = "application/json", include_run_id: bool = False) -> Dict[str, str]:
+        headers = {"Accept": accept}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        if include_run_id and self.run_id:
+            headers["X-Writer-Run-Id"] = self.run_id
+        return headers
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: Optional[dict] = None,
+        accept: str = "application/json",
+        include_run_id: bool = False,
+    ):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = self._headers(accept=accept, include_run_id=include_run_id)
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(
+            self.base_url + path, data=data, method=method, headers=headers,
+        )
+        try:
+            return self._opener.open(req, timeout=self.timeout_s)
+        except urllib.error.HTTPError as err:
+            try:
+                detail = err.read().decode("utf-8", "replace")[:300]
+            finally:
+                err.close()
+            if err.code in (401, 403):
+                raise RuntimeUnavailable(
+                    f"proxy at {self.base_url} rejected credentials ({err.code}); "
+                    f"check WRITER_PROXY_API_KEY: {detail}"
+                ) from None
+            if err.code == 400:
+                raise GenerationFailed(f"proxy {path} returned 400: {detail}") from None
+            if err.code == 429:
+                raise GenerationFailed(f"proxy {path} returned 429 (budget cap): {detail}") from None
+            if err.code == 503:
+                raise RuntimeUnavailable(f"proxy at {self.base_url}: {detail}") from None
+            raise GenerationFailed(f"proxy {path} returned {err.code}: {detail}") from None
+        except (urllib.error.URLError, OSError) as err:
+            raise RuntimeUnavailable(
+                f"proxy is not reachable at {self.base_url}: {err}"
+            ) from None
+
+    def _json(self, method: str, path: str, body: Optional[dict] = None) -> Any:
+        with self._request(method, path, body) as resp:
+            raw = resp.read()
+            return json.loads(raw.decode("utf-8")) if raw else None
+
+    def version(self) -> str:
+        with self._request("GET", "/health/liveliness", accept="*/*") as resp:
+            raw = resp.read().decode("utf-8", "replace").strip()
+            if not raw:
+                raise RuntimeUnavailable(f"proxy at {self.base_url} returned empty liveliness response")
+            return "litellm-proxy"
+
+    def info(self, model: str) -> ModelInfo:
+        payload = self._json("GET", "/v1/models") or {}
+        entries = payload.get("data") or []
+        ids = [str(m.get("id", "")) for m in entries if isinstance(m, dict)]
+        if model not in ids:
+            available = ", ".join(sorted(ids)) or "none"
+            raise RuntimeUnavailable(
+                f"model alias '{model}' is not served by proxy at {self.base_url} "
+                f"(available: {available})"
+            )
+        return ModelInfo(name=model, runner="proxy")
+
+    def loaded(self) -> List[LoadedModel]:
+        return []
+
+    def unload(self, model: str) -> None:
+        return None
+
+    def unload_all(self) -> None:
+        return None
+
+    def load(self, model: str, options: Optional[dict] = None, keep_alive: str = "30m") -> float:
+        return 0.0
+
+    def chat(
+        self,
+        model: str,
+        messages: List[dict],
+        options: Optional[dict] = None,
+        think: Any = None,
+        fmt: Any = None,
+        keep_alive: str = "30m",
+    ) -> Generation:
+        body: Dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        opts = options or {}
+        num_predict = opts.get("num_predict")
+        if isinstance(num_predict, int) and num_predict > 0:
+            body["max_completion_tokens"] = num_predict
+        seed = opts.get("seed")
+        if isinstance(seed, int) and not isinstance(seed, bool):
+            body["seed"] = seed
+        if fmt is not None:
+            body["response_format"] = {"type": "json_object"}
+        start = self.clock()
+        with self._request(
+            "POST",
+            "/v1/chat/completions",
+            body,
+            accept="text/event-stream",
+            include_run_id=True,
+        ) as resp:
+            header_cost = resp.headers.get("x-litellm-response-cost")
+            return collect_openai_sse(resp, start, self.clock, header_cost=header_cost)
+
+
+def collect_openai_sse(
+    resp,
+    start: float,
+    clock: Callable[[], float],
+    header_cost: Optional[str] = None,
+) -> Generation:
+    """Fold an OpenAI-compatible Chat Completions SSE stream with LiteLLM usage.cost."""
+    text: List[str] = []
+    thinking: List[str] = []
+    ttft: Optional[float] = None
+    first: Optional[float] = None
+    done_reason = ""
+    prompt_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    cost_usd: Optional[float] = None
+    saw_event = False
+    model_seen: Optional[str] = None
+
+    for raw_line in resp:
+        line = raw_line.decode("utf-8", "replace").strip()
+        if not line or line.startswith(":"):
+            continue
+        if not line.startswith("data:"):
+            continue
+        payload_text = line[5:].strip()
+        if payload_text == "[DONE]":
+            saw_event = True
+            break
+        try:
+            chunk = json.loads(payload_text)
+        except json.JSONDecodeError as exc:
+            raise GenerationFailed(f"invalid SSE JSON chunk: {exc}") from None
+        saw_event = True
+        if "error" in chunk:
+            err = chunk["error"]
+            detail = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+            raise GenerationFailed(str(detail)[:300])
+        if isinstance(chunk.get("model"), str) and chunk["model"]:
+            model_seen = chunk["model"]
+        for choice in chunk.get("choices") or []:
+            if not isinstance(choice, dict):
+                continue
+            delta = choice.get("delta") or {}
+            content = delta.get("content") or ""
+            thought = delta.get("reasoning_content") or delta.get("reasoning") or ""
+            now = clock()
+            if (content or thought) and first is None:
+                first = now - start
+            if content and ttft is None:
+                ttft = now - start
+            if content:
+                text.append(content)
+            if thought:
+                thinking.append(thought)
+            finish = choice.get("finish_reason")
+            if isinstance(finish, str) and finish:
+                done_reason = finish
+        usage = chunk.get("usage")
+        if isinstance(usage, dict):
+            if isinstance(usage.get("prompt_tokens"), int):
+                prompt_tokens = usage["prompt_tokens"]
+            if isinstance(usage.get("completion_tokens"), int):
+                output_tokens = usage["completion_tokens"]
+            raw_cost = usage.get("cost")
+            if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool):
+                cost_usd = float(raw_cost)
+
+    if not saw_event:
+        raise GenerationFailed("SSE stream ended without any data events")
+
+    if cost_usd is None and header_cost:
+        try:
+            cost_usd = float(header_cost)
+        except ValueError:
+            pass
+
+    total = clock() - start
+    output_s: Optional[float] = None
+    if first is not None and total > first:
+        output_s = total - first
+    elif total > 0:
+        output_s = total
+
+    return Generation(
+        text="".join(text),
+        thinking="".join(thinking),
+        ttft_s=ttft,
+        first_token_s=first,
+        total_s=total,
+        prompt_tokens=prompt_tokens,
+        output_tokens=output_tokens,
+        output_s=output_s,
+        done_reason=done_reason or "stop",
+        model=model_seen,
+        cost_usd=cost_usd,
+    )
 
 
 @dataclass

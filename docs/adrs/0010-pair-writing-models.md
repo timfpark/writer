@@ -556,7 +556,7 @@ Summaries are committed in
 [2026-11-28-gemma4-31b-mlx-continuity-ce2e.json](../../evals/results/2026-11-28-gemma4-31b-mlx-continuity-ce2e.json)
 and
 [2026-11-28-muse-glimmer-30b-mlx-continuity-c5e9.json](../../evals/results/2026-11-28-muse-glimmer-30b-mlx-continuity-c5e9.json).
-Because [backlog 45](../backlog/0045-cloud-model-proxy.md)'s cloud proxy is
+Because item 45's cloud proxy was
 not yet running, no frontier cloud ceiling ran here. The `gemma4-31b-mlx` run
 executed directly on macOS and sampled system energy via `ioreg`; the
 `muse-glimmer-30b-mlx` run executed against the same host Ollama instance
@@ -709,8 +709,8 @@ power and energy via `ioreg`) on ADR 0010's review model
 [2026-12-02-muse-glimmer-30b-mlx-pause-agents-7810.json](../../evals/results/2026-12-02-muse-glimmer-30b-mlx-pause-agents-7810.json),
 and
 [2026-12-02-qwen3.8-27b-mlx-pause-agents-8713.json](../../evals/results/2026-12-02-qwen3.8-27b-mlx-pause-agents-8713.json).
-Because [backlog 45](../backlog/0045-cloud-model-proxy.md)'s cloud model
-proxy is not yet running, no frontier cloud ceiling ran here; none of the
+Because item 45's cloud model
+proxy was not yet running, no frontier cloud ceiling ran here; none of the
 five agents failed on local models. In the tables below, `Coherent FA
 findings` and `Tech NF FA findings` count individual false-alarm findings
 (up to 3 per control case under the prompt cap), not cases.

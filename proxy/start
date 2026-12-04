@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Start Writer's local LiteLLM proxy to Azure AI Foundry on host loopback
+# (127.0.0.1:4100 by default). Runs in the foreground; Ctrl-C stops it cleanly.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: proxy/start
+
+Starts LiteLLM Proxy on 127.0.0.1:${WRITER_PROXY_PORT:-4100} using the
+committed proxy/config.yaml and host-local settings from .local/proxy/.env.
+
+Prerequisites:
+  * Host Azure CLI signed in (`az login`)
+  * Host dependencies installed with `cd proxy && uv sync --locked`
+  * Host-local settings copied from proxy/.env.example to .local/proxy/.env
+
+Exit codes: 0 clean shutdown, 1 runtime failure, 2 usage or missing prerequisite.
+USAGE
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+  "") ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+proxy_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "$proxy_dir/.." && pwd)"
+env_file="${WRITER_PROXY_ENV_FILE:-$repo_root/.local/proxy/.env}"
+config_file="$proxy_dir/config.yaml"
+venv_litellm="$proxy_dir/.venv/bin/litellm"
+
+if [[ ! -f "$config_file" ]]; then
+  echo "proxy/start: missing config file: $config_file" >&2
+  exit 2
+fi
+
+if [[ ! -x "$venv_litellm" ]]; then
+  echo "proxy/start: proxy/.venv is not installed; run: cd proxy && uv sync --locked" >&2
+  exit 2
+fi
+
+if [[ ! -f "$env_file" ]]; then
+  echo "proxy/start: missing local settings file: $env_file (copy proxy/.env.example and fill placeholders)" >&2
+  exit 2
+fi
+
+if ! command -v az >/dev/null 2>&1; then
+  echo "proxy/start: prerequisite missing: Azure CLI (az) must be on PATH" >&2
+  exit 2
+fi
+
+if ! az account show >/dev/null 2>&1; then
+  echo "proxy/start: Azure CLI is not signed in; run: az login" >&2
+  exit 2
+fi
+
+set -a
+# shellcheck source=/dev/null
+source "$env_file"
+set +a
+
+if [[ -z "${LITELLM_MASTER_KEY:-}" || "${LITELLM_MASTER_KEY}" == *"replace-with"* ]]; then
+  echo "proxy/start: LITELLM_MASTER_KEY must be set to a locally generated secret in $env_file" >&2
+  exit 2
+fi
+
+if [[ -z "${FOUNDRY_OPENAI_V1_BASE:-}" || "${FOUNDRY_OPENAI_V1_BASE}" == *"replace-unique"* ]]; then
+  echo "proxy/start: FOUNDRY_OPENAI_V1_BASE must point to your Foundry /openai/v1 endpoint in $env_file" >&2
+  exit 2
+fi
+
+port="${WRITER_PROXY_PORT:-4100}"
+if [[ ! "$port" =~ ^[0-9]+$ ]] || ((port < 1 || port > 65535)); then
+  echo "proxy/start: invalid WRITER_PROXY_PORT: $port" >&2
+  exit 2
+fi
+
+# Resolve relative WRITER_PROXY_LEDGER paths against proxy/ so cwd never changes where spend is logged.
+ledger_path="${WRITER_PROXY_LEDGER:-$repo_root/.local/proxy/usage.jsonl}"
+if [[ "$ledger_path" != /* ]]; then
+  ledger_path="$proxy_dir/$ledger_path"
+fi
+mkdir -p "$(dirname "$ledger_path")"
+
+# Hardening settings for LiteLLM 1.110.2 (ADR 0016):
+# - No database or Prisma tables
+# - Admin UI, Swagger/ReDoc, and MCP stdio/REST routes disabled
+# - Worker startup hook strips UI/MCP routes and blocks lazy MCP registration
+unset DATABASE_URL
+unset LITELLM_ENABLE_MCP_STDIO
+export DISABLE_ADMIN_UI="true"
+export NO_DOCS="true"
+export NO_REDOC="true"
+export LITELLM_LOG="WARNING"
+export LITELLM_WORKER_STARTUP_HOOKS="writer_proxy.budget_guard:harden_proxy_app"
+export WRITER_PROXY_CONFIG="$config_file"
+export WRITER_PROXY_LEDGER="$ledger_path"
+export PYTHONPATH="$proxy_dir${PYTHONPATH:+:$PYTHONPATH}"
+
+echo "proxy/start: starting LiteLLM Proxy on http://127.0.0.1:${port} (ledger: ${ledger_path})"
+exec "$venv_litellm" \
+  --config "$config_file" \
+  --host 127.0.0.1 \
+  --port "$port" \
+  --num_workers 1

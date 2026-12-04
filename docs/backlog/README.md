@@ -26,9 +26,9 @@ Every subsystem shares one backlog of delivery stories and open decisions.
   views, together with their prerequisites, before new capabilities.
 * Item numbers are stable identities. Give a new item the next unused number.
 * A work item's `subsystems` frontmatter lists the folders it changes or the
-  decision it governs (`service`, `webapp`, `evals`, or `repository` for
-  repository-wide tooling and process), and the Subsystems column repeats that
-  list.
+  decision it governs (`service`, `webapp`, `evals`, `proxy`, or `repository`
+  for repository-wide tooling and process), and the Subsystems column repeats
+  that list.
 * When a work item is finished, delete its row and its document, update the
   prerequisites of the items that waited on it, and reorder the backlog.
 
@@ -52,8 +52,7 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 | 57 | [Choose the model for each mode in settings](./0057-model-settings.md)                                            | `service`, `webapp`              | Writers switch the model behind each mode at run time from the models Ollama has pulled.     | None               |
 | 58 | [Check technical nonfiction](./0058-nonfiction-agents.md)                                                         | `service`, `webapp`, `evals`     | Technical books get terminology, concept order, code, and cross-reference checks.            | 54                 |
 | 55 | [Compare models while writing](./0055-compare-models-in-use.md)                                                   | `service`, `webapp`, `evals`     | Writers trial new models side by side on their own work and adopt the better one.            | 57                 |
-| 45 | [Run the cloud model proxy with a first set of Foundry models](./0045-cloud-model-proxy.md)                       | `repository`, `evals`            | The proxy runs with cheap and frontier Foundry models, and the harness calls it.             | None               |
-| 43 | [Measure cloud models for pair writing](./0043-cloud-model-evals.md)                                              | `evals`                          | Cheap and frontier cloud models are measured beside local ones for quality and price.        | 45                 |
+| 43 | [Measure cloud models for pair writing](./0043-cloud-model-evals.md)                                              | `evals`                          | Cheap and frontier cloud models are measured beside local ones for quality and price.        | None               |
 | 40 | [Record the cloud model fallback ADR](./0040-cloud-model-fallback-adr.md)                                         | `service`, `webapp`              | An accepted ADR decides whether and where a cloud model backs up the local one.              | 43                 |
 | 28 | [Build the SQLite backend and copy command](./0028-sqlite-backend.md)                                             | `service`                        | The workspace persists in SQLite and copies between backends intact.                         | None               |
 | 29 | [Record and restore commits in the service](./0029-service-history.md)                                            | `service`                        | The contract records commits, reads earlier versions, and restores them.                     | 28                 |
@@ -231,9 +230,12 @@ Cloud models follow only after writers have used the local pair writer. They
 are hosted in Azure AI Foundry and reached only through a host-loopback
 proxy that holds the credentials and caps spending.
 [ADR 0016](../adrs/0016-cloud-model-proxy.md) (item 44) chooses LiteLLM
-Proxy in a planned `proxy/` subsystem while keeping local Ollama direct;
-item 45 runs it with a first set of models (which item 63 can also use as a
-ceiling if the proxy is already running). Item 43 measures inexpensive and
+Proxy in a `proxy/` subsystem while keeping local Ollama direct; item 45
+created [proxy/](../../proxy/README.md), added the `proxy` validation phase
+and `ProxyRuntime` in `evals/`, and deployed six OpenAI and DeepSeek models
+in Azure AI Foundry (`gpt-6-luna`, `gpt-5.4-nano`, `DeepSeek-V4.1-Flash`,
+`DeepSeek-V3.2`, `DeepSeek-V4-Pro`, and `gpt-5.5`) that item 63 can use as a
+frontier ceiling. Item 43 measures inexpensive and
 frontier cloud models on the prompts the service ships, and item 40 decides,
 from those measurements and the gaps writers felt, whether a cloud model
 should stand in where local models fall short, and how writers consent before

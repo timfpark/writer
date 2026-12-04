@@ -16,21 +16,25 @@ Writer is a writing application where an AI agent is always there with you,
 pairing on the writing. It asks questions, suggests other ideas, and checks
 prose for quality and consistency.
 
-| Subsystem                      | Purpose                                                          | Status |
-|--------------------------------|------------------------------------------------------------------|--------|
-| [Service](./service/README.md) | Text storage, HTTP API, and the AI pair writer                   | Active |
-| [Webapp](./webapp/README.md)   | The first client for the system                                  | Active |
-| [Evals](./evals/README.md)     | Scores models and prompts for the pair writer on synthetic cases | Active |
+| Subsystem                      | Purpose                                                                      | Status |
+|--------------------------------|------------------------------------------------------------------------------|--------|
+| [Service](./service/README.md) | Text storage, HTTP API, and the AI pair writer                               | Active |
+| [Webapp](./webapp/README.md)   | The first client for the system                                              | Active |
+| [Evals](./evals/README.md)     | Scores models and prompts for the pair writer on synthetic cases             | Active |
+| [Proxy](./proxy/README.md)     | Host-loopback LiteLLM proxy to Azure AI Foundry with keyless Entra ID auth   | Active |
 
 The service stores the workspace of folders and documents in a data folder
 and serves it, with a health endpoint, behind a verified API contract. The
 webapp shows the workspace shell, a header above collapsible side panes and
 a writing region where documents are edited and save themselves, and
 reaches the service through a client generated from the
-contract. The evaluation harness measures which local models can serve as
-the pair writer and keeps a committed record of every run. Each guide, for
-the [service](./service/README.md), the [webapp](./webapp/README.md), and
-the [evaluations](./evals/README.md), covers its setup and commands. The repository
+contract. The evaluation harness measures which local and cloud models can
+serve as the pair writer and keeps a committed record of every run, reaching
+Azure AI Foundry models through the host-loopback proxy so neither `evals/`
+nor the development container holds Azure credentials. Each guide, for
+the [service](./service/README.md), the [webapp](./webapp/README.md),
+the [evaluations](./evals/README.md), and the [proxy](./proxy/README.md),
+covers its setup and commands. The repository
 also holds its architecture decisions, backlog, validation gate, and
 development container.
 
@@ -82,8 +86,9 @@ deliver the workspace, followed by the pair-writing agent.
 
 * [AGENTS.md](./AGENTS.md) holds repository-wide rules for contributors and
   coding agents. [service/AGENTS.md](./service/AGENTS.md),
-  [webapp/AGENTS.md](./webapp/AGENTS.md), and
-  [evals/AGENTS.md](./evals/AGENTS.md) hold each subsystem's rules.
+  [webapp/AGENTS.md](./webapp/AGENTS.md),
+  [evals/AGENTS.md](./evals/AGENTS.md), and
+  [proxy/AGENTS.md](./proxy/AGENTS.md) hold each subsystem's rules.
 * [ADR 0001](./docs/adrs/0001-monorepo-structure.md) records the repository
   layout, subsystem boundaries, and tooling baseline. The
   [ADR index](./docs/adrs/README.md) lists every decision.
@@ -264,11 +269,13 @@ Without them, `tools/check` reports the `browser` phase's prerequisite as
 missing, names the fix, and exits 2.
 
 The [service guide](./service/README.md), the
-[webapp guide](./webapp/README.md), and the
-[evaluations guide](./evals/README.md) cover running and configuring each
-subsystem. Running models for evaluations also needs
-[Ollama](https://ollama.com) on a host with a capable GPU; `tools/check`
-never does.
+[webapp guide](./webapp/README.md), the
+[evaluations guide](./evals/README.md), and the
+[proxy guide](./proxy/README.md) cover running and configuring each
+subsystem. Running local models for evaluations needs
+[Ollama](https://ollama.com) on a host with a capable GPU, and running cloud
+models in Azure AI Foundry needs `uv`, Python 3.14, and the Azure CLI on the
+host for `proxy/`; `tools/check` never needs any of them.
 
 ### Continuous integration
 
@@ -297,8 +304,10 @@ decides.
 * [dependabot.yml](./.github/dependabot.yml) opens weekly update pull requests
   for GitHub Actions, the development container features, the container's
   digest-pinned base image, the npm tooling manifest in `tools/`, the
-  service's Cargo workspace, and the webapp's npm manifest. Each subsystem adds its ecosystem when its
-  manifest lands, and npm entries use the registry proxy.
+  service's Cargo workspace, the webapp's npm manifest, and the proxy's `uv`
+  manifest (with a 7-day release-age cooldown). Each subsystem adds its
+  ecosystem when its manifest lands, and npm and `uv` entries use the
+  Microsoft registry proxies.
 * The [pull request template](./.github/pull_request_template.md) asks for the
   backlog item, the governing ADRs, and the `tools/check` result. GitHub
   inserts it verbatim, so it is the one Markdown file without frontmatter.

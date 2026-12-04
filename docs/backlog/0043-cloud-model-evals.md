@@ -34,7 +34,7 @@ show what local models give up.
 
 Cloud models are deployed in Azure AI Foundry and reached through the local
 proxy that [ADR 0016](../adrs/0016-cloud-model-proxy.md) chooses and
-[backlog 45](./0045-cloud-model-proxy.md) runs with a first set of models. The
+[proxy/](../../proxy/README.md) runs with a first set of models (item 45). The
 harness calls the proxy and never holds Azure credentials.
 
 Cloud prices and models change faster than local ones, so the measurement
@@ -86,4 +86,4 @@ must rerun cheaply and record the prices it used.
 
 ## Prerequisites
 
-* [Run the cloud model proxy with a first set of Foundry models](./0045-cloud-model-proxy.md)
+None.

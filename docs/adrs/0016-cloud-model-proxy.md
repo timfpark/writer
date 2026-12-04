@@ -9,6 +9,7 @@ subsystems:
   - repository
   - evals
   - service
+  - proxy
 keywords:
   - adr
   - proxy
@@ -23,9 +24,9 @@ estimated_reading_time: 14
 
 Accepted on 2026-11-29.
 
-This record amends [ADR 0001](./0001-monorepo-structure.md) by reserving a
-planned top-level developer subsystem, `proxy/`, to be created with its first
-deliverable in [backlog 45](../backlog/0045-cloud-model-proxy.md). It does
+This record amends [ADR 0001](./0001-monorepo-structure.md) by adding a
+top-level developer subsystem, [proxy/](../../proxy/README.md), delivered
+in item 45. It does
 not add cloud models to Writer's shipped pair writer; local models on Ollama
 remain the default under [ADR 0010](./0010-pair-writing-models.md), and any
 cloud fallback for writers waits on
@@ -435,9 +436,9 @@ packaging baseline (keeping `tools/` and `evals/` standard-library-only
 while allowing `uv`-pinned third-party Python packages exclusively in
 `proxy/`). Like `evals/`, `proxy/` is a host-side developer subsystem that
 ships nothing to writers, so it does not trigger ADR 0001's `apps/` and
-`packages/` layout change. Following ADR 0001, no empty `proxy/` folder is
-created by this ADR; [backlog 45](../backlog/0045-cloud-model-proxy.md)
-creates `proxy/` with its first deliverable and applies ADR 0001's
+`packages/` layout change. Following ADR 0001, no empty `proxy/` folder was
+created by this ADR; item 45 created [proxy/](../../proxy/README.md) with
+its first deliverable and applied ADR 0001's
 [Adding a subsystem](./0001-monorepo-structure.md#adding-a-subsystem)
 checklist, including updating root `AGENTS.md` (adding `proxy/` to the
 subsystem table and updating the model-runtime rule so `evals/` and

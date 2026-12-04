@@ -27,18 +27,26 @@ the first measurements with it. Nothing here ships to writers, and
   no `sudo`. Other systems record them as unavailable.
 
 The harness reads Ollama's address from `OLLAMA_HOST`, as Ollama does, and
-defaults to `http://127.0.0.1:11434`, and reads the Writer service address
+defaults to `http://127.0.0.1:11434`, reads the Writer service address
 for `ServiceRuntime` configurations (such as `service-gemma4-31b-mlx`) from
-`WRITER_SERVICE_URL` (default `http://127.0.0.1:8888`, or `--service-url`).
-Keep Ollama bound to loopback, its default. From the development container,
-which has no access to the Mac's GPU, reach the host's Ollama through Docker
+`WRITER_SERVICE_URL` (default `http://127.0.0.1:8888`, or `--service-url`),
+and reads the local cloud model proxy's address and bearer key for
+`ProxyRuntime` configurations (such as `foundry-gpt-6-luna` or
+`foundry-deepseek-v4.1-flash`) from `WRITER_PROXY_URL` (default
+`http://127.0.0.1:4100`, or `--proxy-url`) and `WRITER_PROXY_API_KEY`
+(matching `LITELLM_MASTER_KEY` in `.local/proxy/.env`, see
+[proxy/README.md](../proxy/README.md)). Keep Ollama and the proxy bound to
+loopback, their defaults. From the development container, which has neither
+GPU access nor Azure credentials, reach both host services through Docker
 Desktop:
 
 ```bash
 export OLLAMA_HOST=http://host.docker.internal:11434
+export WRITER_PROXY_URL=http://host.docker.internal:4100
+export WRITER_PROXY_API_KEY=<value of LITELLM_MASTER_KEY from .local/proxy/.env>
 ```
 
-[.env.example](./.env.example) lists the setting.
+[.env.example](./.env.example) lists every setting with placeholders.
 
 ## Running
 
@@ -48,6 +56,7 @@ Run every command from `evals/`:
 cd evals
 python3 -m writer_evals list
 python3 -m writer_evals run qwen3.8-27b-q4 gemma4-26b-a4b-q4
+python3 -m writer_evals run foundry-gpt-6-luna --case review-harbor
 python3 -m writer_evals run muse-glimmer-30b-q8 --task review --split tune
 python3 -m writer_evals run gemma4-31b-mlx --task conversation --split tune --prompt conversation-grounded
 python3 -m writer_evals run gemma4-31b-mlx muse-glimmer-30b-mlx --task pause-agents --trials 3

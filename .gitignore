@@ -12,6 +12,7 @@ node_modules/
 dist/
 coverage/
 __pycache__/
+.venv/
 
 # Browser test traces and failure output that Playwright writes in webapp/
 test-results/

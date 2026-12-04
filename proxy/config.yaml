@@ -1,0 +1,147 @@
+{
+  "model_list": [
+    {
+      "model_name": "foundry-gpt-6-luna",
+      "litellm_params": {
+        "model": "azure/gpt-6-luna",
+        "api_base": "os.environ/FOUNDRY_OPENAI_V1_BASE",
+        "api_version": "v1"
+      },
+      "model_info": {
+        "input_cost_per_token": 0.00000011,
+        "output_cost_per_token": 0.00000055,
+        "writer_tier": "inexpensive",
+        "provider": "OpenAI",
+        "deployment": "gpt-6-luna",
+        "model_version": "2026-09-22",
+        "region": "eastus2",
+        "sku": "DataZoneStandard",
+        "pricing_date": "2026-12-04",
+        "pricing_source": "Azure Retail Prices API (eastus2, Azure OpenAI GPT6 ShortCo DataZoneStandard: $0.11/1M input, $0.55/1M output)",
+        "data_terms": "US data boundary (DataZoneStandard); Microsoft Azure AI Foundry data privacy terms (customer prompts and completions are not used to train foundation models)."
+      }
+    },
+    {
+      "model_name": "foundry-gpt-5.4-nano",
+      "litellm_params": {
+        "model": "azure/gpt-5.4-nano",
+        "api_base": "os.environ/FOUNDRY_OPENAI_V1_BASE",
+        "api_version": "v1"
+      },
+      "model_info": {
+        "input_cost_per_token": 0.00000022,
+        "output_cost_per_token": 0.000001375,
+        "writer_tier": "inexpensive",
+        "provider": "OpenAI",
+        "deployment": "gpt-5.4-nano",
+        "model_version": "2026-03-17",
+        "region": "eastus2",
+        "sku": "DataZoneStandard",
+        "pricing_date": "2026-12-04",
+        "pricing_source": "Azure Retail Prices API (eastus2, Azure OpenAI GPT5 DataZoneStandard: $0.22/1M input, $1.375/1M output)",
+        "data_terms": "US data boundary (DataZoneStandard); Microsoft Azure AI Foundry data privacy terms (customer prompts and completions are not used to train foundation models)."
+      }
+    },
+    {
+      "model_name": "foundry-deepseek-v4.1-flash",
+      "litellm_params": {
+        "model": "azure/DeepSeek-V4.1-Flash",
+        "api_base": "os.environ/FOUNDRY_OPENAI_V1_BASE",
+        "api_version": "v1"
+      },
+      "model_info": {
+        "input_cost_per_token": 0.000000375,
+        "output_cost_per_token": 0.0000015,
+        "writer_tier": "inexpensive",
+        "provider": "DeepSeek",
+        "deployment": "DeepSeek-V4.1-Flash",
+        "model_version": "2026-09-10",
+        "region": "eastus2",
+        "sku": "GlobalStandard",
+        "pricing_date": "2026-12-04",
+        "pricing_source": "Azure Retail Prices API (eastus2, Azure Fireworks Models GlobalStandard: $0.375/1M input, $1.50/1M output)",
+        "data_terms": "GlobalStandard (may process in any Azure region); hosted on Azure AI Foundry infrastructure under Microsoft Azure data privacy terms (prompts and completions are not shared with DeepSeek or used to train foundation models)."
+      }
+    },
+    {
+      "model_name": "foundry-deepseek-v3.2",
+      "litellm_params": {
+        "model": "azure/DeepSeek-V3.2",
+        "api_base": "os.environ/FOUNDRY_OPENAI_V1_BASE",
+        "api_version": "v1"
+      },
+      "model_info": {
+        "input_cost_per_token": 0.00000062,
+        "output_cost_per_token": 0.00000185,
+        "writer_tier": "inexpensive",
+        "provider": "DeepSeek",
+        "deployment": "DeepSeek-V3.2",
+        "model_version": "1",
+        "region": "eastus2",
+        "sku": "GlobalStandard",
+        "pricing_date": "2026-12-04",
+        "pricing_source": "Azure Retail Prices API (eastus2, Azure Fireworks Models DZ meter as conservative bound: $0.62/1M input, $1.85/1M output)",
+        "data_terms": "GlobalStandard (may process in any Azure region); hosted on Azure AI Foundry infrastructure under Microsoft Azure data privacy terms (prompts and completions are not shared with DeepSeek or used to train foundation models)."
+      }
+    },
+    {
+      "model_name": "foundry-deepseek-v4-pro",
+      "litellm_params": {
+        "model": "azure/DeepSeek-V4-Pro",
+        "api_base": "os.environ/FOUNDRY_OPENAI_V1_BASE",
+        "api_version": "v1"
+      },
+      "model_info": {
+        "input_cost_per_token": 0.000001925,
+        "output_cost_per_token": 0.000003828,
+        "writer_tier": "frontier",
+        "provider": "DeepSeek",
+        "deployment": "DeepSeek-V4-Pro",
+        "model_version": "2026-04-23",
+        "region": "eastus2",
+        "sku": "DataZoneStandard",
+        "pricing_date": "2026-12-04",
+        "pricing_source": "Azure Retail Prices API (eastus2, Azure Fireworks Models DataZoneStandard: $1.925/1M input, $3.828/1M output)",
+        "data_terms": "US data boundary (DataZoneStandard); hosted on Azure AI Foundry infrastructure under Microsoft Azure data privacy terms (prompts and completions are not shared with DeepSeek or used to train foundation models)."
+      }
+    },
+    {
+      "model_name": "foundry-gpt-5.5",
+      "litellm_params": {
+        "model": "azure/gpt-5.5",
+        "api_base": "os.environ/FOUNDRY_OPENAI_V1_BASE",
+        "api_version": "v1"
+      },
+      "model_info": {
+        "input_cost_per_token": 0.0000055,
+        "output_cost_per_token": 0.000033,
+        "writer_tier": "frontier",
+        "provider": "OpenAI",
+        "deployment": "gpt-5.5",
+        "model_version": "2026-04-24",
+        "region": "eastus2",
+        "sku": "DataZoneStandard",
+        "pricing_date": "2026-12-04",
+        "pricing_source": "Azure Retail Prices API (eastus2, Azure OpenAI GPT5 ShortCo DataZoneStandard: $5.50/1M input, $33.00/1M output)",
+        "data_terms": "US data boundary (DataZoneStandard); Microsoft Azure AI Foundry data privacy terms (customer prompts and completions are not used to train foundation models)."
+      }
+    }
+  ],
+  "litellm_settings": {
+    "enable_azure_ad_token_refresh": true,
+    "include_cost_in_streaming_usage": true,
+    "turn_off_message_logging": true,
+    "set_verbose": false,
+    "drop_params": true,
+    "callbacks": [
+      "writer_proxy.budget_guard.budget_guard"
+    ]
+  },
+  "general_settings": {
+    "master_key": "os.environ/LITELLM_MASTER_KEY",
+    "store_model_in_db": false,
+    "disable_spend_logs": true,
+    "disable_error_logs": true,
+    "ui_access_mode": "admin_only"
+  }
+}
