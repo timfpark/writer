@@ -7,14 +7,17 @@ are scored by a judge model.
 from __future__ import annotations
 
 import json
+import math
 import re
-from typing import Dict, List, Optional, Tuple
+import statistics
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from .cases import ALL_KINDS, KINDS, NOTE_CATEGORIES, PAUSE_AGENTS, Case, Document
 
 # Every quoted span, short ones included, so pairs of quote marks stay aligned.
 QUOTE_SPAN = re.compile(r'"([^"]*)"')
 MIN_SHARED_WORDS = 5
+PLANTED_RECALL_THRESHOLD = 0.75
 TRANSLATE = str.maketrans({
     "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
     "\u2013": "-", "\u2014": "-", "\u00a0": " ",
@@ -409,6 +412,7 @@ def score_findings_list(case: Case, findings: List[dict], stray_text: bool = Fal
             bucket["total"] += 1
             bucket["found"] += int(bool(matched[expected.id]))
         result["byCategory"] = by_cat
+    apply_review_pass(result)
     return result
 
 
@@ -416,8 +420,13 @@ def score_review(case: Case, text: str, combined: bool = False) -> Dict[str, obj
     if combined and case.task in PAUSE_AGENTS:
         findings, note = parse_findings(text, allowed_kinds=PAUSE_AGENTS)
         if findings is None:
-            return {"valid": False, "error": note, "findings": 0,
-                    "planted": {e.id: False for e in case.expected}}
+            result: Dict[str, object] = {
+                "valid": False, "error": note, "findings": 0,
+                "planted": {e.id: False for e in case.expected},
+                "falseAlarms": {k: 0 for k in case.expect_none},
+            }
+            apply_review_pass(result)
+            return result
         scoped = [f for f in findings if f["kind"] == case.task]
         result = score_findings_list(case, scoped, stray_text=bool(note), allowed_kinds=(case.task,))
         result["allFindings"] = len(findings)
@@ -428,8 +437,13 @@ def score_review(case: Case, text: str, combined: bool = False) -> Dict[str, obj
     allowed = (case.task,) if case.task in PAUSE_AGENTS else KINDS
     findings, note = parse_findings(text, allowed_kinds=allowed)
     if findings is None:
-        return {"valid": False, "error": note, "findings": 0,
-                "planted": {e.id: False for e in case.expected}}
+        result = {
+            "valid": False, "error": note, "findings": 0,
+            "planted": {e.id: False for e in case.expected},
+            "falseAlarms": {k: 0 for k in case.expect_none},
+        }
+        apply_review_pass(result)
+        return result
     return score_findings_list(case, findings, stray_text=bool(note), allowed_kinds=allowed)
 
 
@@ -448,4 +462,313 @@ def score_conversation(case: Case, text: str) -> Dict[str, object]:
     quotes = [q.strip() for q in QUOTE_SPAN.findall(text.translate(TRANSLATE))
               if len(q.split()) >= 3 and len(q) <= 400]
     grounded = sum(1 for q in quotes if resolves(q, all_text))
-    return {"words": len(text.split()), "quotes": len(quotes), "quotesGrounded": grounded}
+    result: Dict[str, object] = {"words": len(text.split()), "quotes": len(quotes), "quotesGrounded": grounded}
+    apply_conversation_pass(result)
+    return result
+
+
+def planted_recall(scores: Dict[str, object]) -> Optional[float]:
+    """Fraction of planted issues found in one review/agent/continuity score block."""
+    planted = scores.get("planted")
+    if not isinstance(planted, dict) or not planted:
+        return None
+    hits = sum(1 for v in planted.values() if v)
+    return hits / len(planted)
+
+
+def evaluate_review_pass(
+    scores: Dict[str, object],
+    recall_threshold: float = PLANTED_RECALL_THRESHOLD,
+) -> Tuple[bool, Dict[str, bool]]:
+    """Deterministic pass criteria for review, pause-agent, and continuity findings."""
+    valid = bool(scores.get("valid"))
+    anchors = int(scores.get("anchors") or 0)
+    resolved = int(scores.get("anchorsResolved") or 0)
+    false_alarms = scores.get("falseAlarms") or {}
+    fa_count = sum(int(v) for v in false_alarms.values()) if isinstance(false_alarms, dict) else 0
+    checks: Dict[str, bool] = {
+        "valid": valid,
+        "anchorsResolved": valid and (anchors == resolved),
+        "zeroFalseAlarms": valid and (fa_count == 0),
+    }
+    recall = planted_recall(scores)
+    if recall is not None:
+        checks["plantedRecall"] = valid and (recall >= recall_threshold)
+    if "validChapters" in scores and "totalChapters" in scores:
+        checks["allChaptersValid"] = valid and (
+            int(scores.get("validChapters") or 0) == int(scores.get("totalChapters") or 0)
+        )
+    return all(checks.values()), checks
+
+
+def apply_review_pass(
+    scores: Dict[str, object],
+    recall_threshold: float = PLANTED_RECALL_THRESHOLD,
+) -> Dict[str, object]:
+    """Attach deterministic pass/fail fields onto a findings score dictionary."""
+    passed, checks = evaluate_review_pass(scores, recall_threshold=recall_threshold)
+    scores["passed"] = passed
+    scores["passChecks"] = checks
+    return scores
+
+
+def evaluate_conversation_pass(scores: Dict[str, object]) -> Tuple[bool, Dict[str, bool]]:
+    """Deterministic pass criteria for conversation replies."""
+    words = int(scores.get("words") or 0)
+    quotes = int(scores.get("quotes") or 0)
+    grounded = int(scores.get("quotesGrounded") or 0)
+    checks: Dict[str, bool] = {
+        "nonEmpty": words > 0,
+        "quotesGrounded": quotes == 0 or grounded == quotes,
+    }
+    return all(checks.values()), checks
+
+
+def apply_conversation_pass(scores: Dict[str, object]) -> Dict[str, object]:
+    """Attach deterministic pass/fail fields onto a conversation score dictionary."""
+    passed, checks = evaluate_conversation_pass(scores)
+    scores["passed"] = passed
+    scores["passChecks"] = checks
+    return scores
+
+
+def item_passed(item: Dict[str, object], recall_threshold: float = PLANTED_RECALL_THRESHOLD) -> bool:
+    """Whether a single run item passed, working on both new and legacy result summaries."""
+    if "error" in item:
+        return False
+    scores = item.get("scores")
+    if not isinstance(scores, dict):
+        return False
+    if "passed" in scores:
+        return bool(scores["passed"])
+    if item.get("task") == "conversation":
+        return evaluate_conversation_pass(scores)[0]
+    return evaluate_review_pass(scores, recall_threshold=recall_threshold)[0]
+
+
+def block_passed(block: Dict[str, object], recall_threshold: float = PLANTED_RECALL_THRESHOLD) -> bool:
+    """Whether one continuity phase block (whole, chain, or incremental) passed."""
+    if not isinstance(block, dict) or "error" in block:
+        return False
+    scores = block.get("scores")
+    if not isinstance(scores, dict):
+        return False
+    if "passed" in scores:
+        passed = bool(scores["passed"])
+    else:
+        passed = evaluate_review_pass(scores, recall_threshold=recall_threshold)[0]
+    if not passed:
+        return False
+    story_notes = block.get("storyNotes")
+    if isinstance(story_notes, dict) and "validChapters" in story_notes and "totalChapters" in story_notes:
+        if int(story_notes.get("validChapters") or 0) != int(story_notes.get("totalChapters") or 0):
+            return False
+    return True
+
+
+def pass_at_k(n: int, c: int, k: Optional[int] = None) -> Optional[float]:
+    """Unbiased pass@k estimator: probability at least 1 of k trials succeeds."""
+    if n <= 0:
+        return None
+    k_val = n if k is None else k
+    if k_val < 1 or k_val > n:
+        raise ValueError(f"k must satisfy 1 <= k <= n (got k={k_val}, n={n})")
+    c_clamped = max(0, min(c, n))
+    if n - c_clamped < k_val:
+        return 1.0
+    return round(1.0 - math.comb(n - c_clamped, k_val) / math.comb(n, k_val), 4)
+
+
+def pass_pow_k(n: int, c: int, k: Optional[int] = None) -> Optional[float]:
+    """Unbiased pass^k estimator: probability all k trials succeed."""
+    if n <= 0:
+        return None
+    k_val = n if k is None else k
+    if k_val < 1 or k_val > n:
+        raise ValueError(f"k must satisfy 1 <= k <= n (got k={k_val}, n={n})")
+    c_clamped = max(0, min(c, n))
+    if c_clamped < k_val:
+        return 0.0
+    return round(math.comb(c_clamped, k_val) / math.comb(n, k_val), 4)
+
+
+def dispersion(values: Iterable[Optional[float]], places: int = 2) -> Optional[Dict[str, object]]:
+    """Compute median, mean, min, max, range, and IQR over numeric observations."""
+    clean = sorted(
+        float(v) for v in values
+        if isinstance(v, (int, float)) and not isinstance(v, bool)
+    )
+    if not clean:
+        return None
+    med = statistics.median(clean)
+    mean = statistics.mean(clean)
+    lo, hi = clean[0], clean[-1]
+    if len(clean) >= 2:
+        q1, _, q3 = statistics.quantiles(clean, n=4, method="inclusive")
+        iqr = q3 - q1
+    else:
+        iqr = 0.0
+    return {
+        "count": len(clean),
+        "median": round(med, places),
+        "mean": round(mean, places),
+        "min": round(lo, places),
+        "max": round(hi, places),
+        "range": round(hi - lo, places),
+        "iqr": round(iqr, places),
+    }
+
+
+def _summarize_findings_blocks(
+    blocks: List[Dict[str, object]],
+    recall_threshold: float = PLANTED_RECALL_THRESHOLD,
+) -> Dict[str, object]:
+    n = len(blocks)
+    ok = [b for b in blocks if isinstance(b, dict) and "error" not in b]
+    c = sum(1 for b in blocks if block_passed(b, recall_threshold=recall_threshold))
+    scored = [b["scores"] for b in ok if isinstance(b.get("scores"), dict)]
+    valid = [s for s in scored if s.get("valid")]
+    summary: Dict[str, object] = {
+        "trials": n,
+        "completed": len(ok),
+        "passed": c,
+        "passRate": round(c / n, 4) if n else None,
+        "passAtK": pass_at_k(n, c, n),
+        "passPowK": pass_pow_k(n, c, n),
+    }
+    lat = dispersion([b.get("totalSeconds") for b in ok], places=2)
+    if lat is not None:
+        summary["totalSeconds"] = lat
+    recalls = [planted_recall(s) for s in scored]
+    recall_disp = dispersion(recalls, places=4)
+    if recall_disp is not None:
+        summary["plantedRecall"] = recall_disp
+    anchor_rates = [
+        s["anchorsResolved"] / s["anchors"]
+        for s in valid if s.get("anchors")
+    ]
+    anchor_disp = dispersion(anchor_rates, places=4)
+    if anchor_disp is not None:
+        summary["anchorRate"] = anchor_disp
+    fa_values = [
+        sum(int(v) for v in (s.get("falseAlarms") or {}).values())
+        for s in valid if isinstance(s.get("falseAlarms"), dict) and s.get("falseAlarms")
+    ]
+    fa_disp = dispersion(fa_values, places=2)
+    if fa_disp is not None:
+        summary["falseAlarms"] = fa_disp
+    notes_recalls = [
+        b["storyNotes"].get("recall")
+        for b in ok if isinstance(b.get("storyNotes"), dict)
+    ]
+    notes_disp = dispersion(notes_recalls, places=4)
+    if notes_disp is not None:
+        summary["storyNotesRecall"] = notes_disp
+    return summary
+
+
+def summarize_case_trials(
+    items: List[Dict[str, object]],
+    kind: str = "run",
+    recall_threshold: float = PLANTED_RECALL_THRESHOLD,
+) -> List[Dict[str, object]]:
+    """Aggregate per-case reliability (pass@k, pass^k, passRate) and dispersion across trials."""
+    grouped: Dict[str, List[Dict[str, object]]] = {}
+    order: List[str] = []
+    for item in items:
+        cid = str(item.get("case") or "")
+        if not cid:
+            continue
+        if cid not in grouped:
+            grouped[cid] = []
+            order.append(cid)
+        grouped[cid].append(item)
+
+    summaries: List[Dict[str, object]] = []
+    for cid in order:
+        group = grouped[cid]
+        first = group[0]
+        entry: Dict[str, object] = {
+            "case": cid,
+            "task": first.get("task"),
+            "split": first.get("split"),
+            "trials": len(group),
+        }
+        if first.get("domain") and first.get("domain") != "fiction":
+            entry["domain"] = first["domain"]
+
+        if kind == "continuity":
+            for phase in ("whole", "chain", "incremental"):
+                phase_blocks = [i[phase] for i in group if isinstance(i.get(phase), dict)]
+                if phase_blocks:
+                    entry[phase] = _summarize_findings_blocks(
+                        phase_blocks, recall_threshold=recall_threshold
+                    )
+            summaries.append(entry)
+            continue
+
+        n = len(group)
+        ok = [i for i in group if "error" not in i]
+        c = sum(1 for i in group if item_passed(i, recall_threshold=recall_threshold))
+        entry.update({
+            "completed": len(ok),
+            "passed": c,
+            "passRate": round(c / n, 4) if n else None,
+            "passAtK": pass_at_k(n, c, n),
+            "passPowK": pass_pow_k(n, c, n),
+        })
+        lat = dispersion([i.get("totalSeconds") for i in ok], places=2)
+        if lat is not None:
+            entry["totalSeconds"] = lat
+        tok = dispersion([i.get("outputTokens") for i in ok], places=1)
+        if tok is not None:
+            entry["outputTokens"] = tok
+
+        scored = [i["scores"] for i in ok if isinstance(i.get("scores"), dict)]
+        if first.get("task") == "conversation":
+            ttft = dispersion([i.get("ttftSeconds") for i in ok], places=2)
+            if ttft is not None:
+                entry["ttftSeconds"] = ttft
+            grounded_rates = [
+                s["quotesGrounded"] / s["quotes"]
+                for s in scored if s.get("quotes")
+            ]
+            grounded_disp = dispersion(grounded_rates, places=4)
+            if grounded_disp is not None:
+                entry["quoteGroundedRate"] = grounded_disp
+        else:
+            valid = [s for s in scored if s.get("valid")]
+            is_control = any(
+                isinstance(s.get("falseAlarms"), dict) and bool(s.get("falseAlarms"))
+                and not s.get("planted")
+                for s in scored
+            )
+            if is_control:
+                entry["isControl"] = True
+            recall_disp = dispersion([planted_recall(s) for s in scored], places=4)
+            if recall_disp is not None:
+                entry["plantedRecall"] = recall_disp
+            anchor_disp = dispersion(
+                [s["anchorsResolved"] / s["anchors"] for s in valid if s.get("anchors")],
+                places=4,
+            )
+            if anchor_disp is not None:
+                entry["anchorRate"] = anchor_disp
+            fa_disp = dispersion(
+                [sum(int(v) for v in (s.get("falseAlarms") or {}).values())
+                 for s in valid if isinstance(s.get("falseAlarms"), dict) and s.get("falseAlarms")],
+                places=2,
+            )
+            if fa_disp is not None:
+                entry["falseAlarms"] = fa_disp
+
+        judge_means = [
+            statistics.mean(i["judge"][k] for k in ("usefulness", "grounding", "restraint"))
+            for i in ok if isinstance(i.get("judge"), dict)
+            and all(k in i["judge"] for k in ("usefulness", "grounding", "restraint"))
+        ]
+        judge_disp = dispersion(judge_means, places=2)
+        if judge_disp is not None:
+            entry["judgeMean"] = judge_disp
+        summaries.append(entry)
+    return summaries

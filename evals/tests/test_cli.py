@@ -5,7 +5,7 @@ from pathlib import Path
 
 from writer_evals.cli import main
 from writer_evals.runner import resolve_think
-from writer_evals.runtimes import FakeRuntime, ModelInfo
+from writer_evals.runtimes import FakeRuntime, Generation, ModelInfo
 
 EVALS = Path(__file__).resolve().parent.parent
 
@@ -232,6 +232,212 @@ class CliTest(unittest.TestCase):
         judge_calls = [c for c in self.runtime.calls if "judging" in c["messages"][0]["content"]]
         self.assertTrue(any("Weak prose" in c["messages"][0]["content"] for c in judge_calls))
         self.assertTrue(any("technical nonfiction" in c["messages"][0]["content"] for c in judge_calls))
+
+    def test_multi_trial_run_varies_seeds_isolates_raw_outputs_and_reports_pass_metrics(self):
+        def flaky_reply(model, messages):
+            system = messages[0]["content"]
+            user = messages[1]["content"]
+            if "judging" in system:
+                return json.dumps({"usefulness": 4, "grounding": 5, "restraint": 4, "rationale": "Solid."})
+            seed = self.runtime.calls[-1]["options"]["seed"]
+            # Make latency vary deterministically with seed to verify dispersion metrics.
+            latency = 1.0 + (seed - 1) * 0.5
+            if "Clarity background agent" in system:
+                if "grafting" in user:
+                    # Coherent control: emit one anchored false alarm on trial 2 (seed=11) only.
+                    if seed == 11:
+                        text = json.dumps({"findings": [{"kind": "clarity", "text": "Spurious.", "passages": [
+                            {"document": "grafting",
+                             "quote": "The rootstock trees stood in a crooked line along the fence"}]}]})
+                    else:
+                        text = json.dumps({"findings": []})
+                    return Generation(text=text, ttft_s=0.2, first_token_s=0.2, total_s=latency,
+                                      prompt_tokens=100, prompt_s=0.2, output_tokens=12, output_s=0.5)
+                # Planted case cl-bridge-survey: pass on all 3 trials (both planted passages).
+                text = json.dumps({"findings": [
+                    {"kind": "clarity", "text": "Clarify pronouns.", "passages": [
+                        {"document": "cl-bridge-survey",
+                         "quote": "Martin handed Devon his notebook before he climbed down to check his harness"}]},
+                    {"kind": "clarity", "text": "Fix spatial blocking.", "passages": [
+                        {"document": "cl-bridge-survey",
+                         "quote": "Standing beneath the steel railing on the dry bank while still leaning over the mid-span guardrail above the current"}]},
+                ]})
+                return Generation(text=text, ttft_s=0.2, first_token_s=0.2, total_s=latency,
+                                  prompt_tokens=100, prompt_s=0.2, output_tokens=40, output_s=0.5)
+            return scripted(model, messages)
+
+        self.runtime = FakeRuntime(reply=flaky_reply)
+        rc = self.cli(
+            "run", "fake-a",
+            "--case", "cl-bridge-survey",
+            "--case", "cl-grafting-coherent",
+            "--trials", "3",
+            "--seed-offsets", "0,10,20",
+        )
+        self.assertEqual(rc, 0)
+        [path] = self.results.glob("*.json")
+        result = json.loads(path.read_text())
+        self.assertEqual(result["trials"], 3)
+        self.assertEqual(result["seedOffsets"], [0, 10, 20])
+        self.assertEqual(len(result["items"]), 6)
+
+        # Base seed in test configs is 1 -> trial seeds must be 1, 11, 21.
+        ctrl_items = [i for i in result["items"] if i["case"] == "cl-grafting-coherent"]
+        self.assertEqual([i["trial"] for i in ctrl_items], [1, 2, 3])
+        self.assertEqual([i["seed"] for i in ctrl_items], [1, 11, 21])
+        self.assertEqual([i["scores"]["passed"] for i in ctrl_items], [True, False, True])
+        # Trial 2 failed strictly on zeroFalseAlarms (its anchor resolved cleanly).
+        self.assertTrue(ctrl_items[1]["scores"]["passChecks"]["anchorsResolved"])
+        self.assertFalse(ctrl_items[1]["scores"]["passChecks"]["zeroFalseAlarms"])
+
+        # Raw outputs are isolated per trial with zero collisions.
+        for trial in (1, 2, 3):
+            for cid in ("cl-bridge-survey", "cl-grafting-coherent"):
+                raw_file = self.raw / result["id"] / f"trial-{trial}" / f"{cid}.json"
+                self.assertTrue(raw_file.exists(), str(raw_file))
+                raw_payload = json.loads(raw_file.read_text())
+                self.assertEqual(raw_payload["trial"], trial)
+                self.assertEqual(raw_payload["seed"], 1 + (trial - 1) * 10)
+
+        # Per-case summaries capture pass@k, pass^k, passRate, and dispersion.
+        by_case = {cs["case"]: cs for cs in result["caseSummaries"]}
+        ctrl_sum = by_case["cl-grafting-coherent"]
+        self.assertTrue(ctrl_sum["isControl"])
+        self.assertEqual((ctrl_sum["trials"], ctrl_sum["passed"]), (3, 2))
+        self.assertAlmostEqual(ctrl_sum["passRate"], 2 / 3, places=4)
+        self.assertEqual(ctrl_sum["passAtK"], 1.0)
+        self.assertEqual(ctrl_sum["passPowK"], 0.0)
+        self.assertEqual(ctrl_sum["totalSeconds"]["median"], 6.0)
+        self.assertEqual(ctrl_sum["totalSeconds"]["range"], 10.0)
+        self.assertEqual(ctrl_sum["totalSeconds"]["iqr"], 5.0)
+
+        planted_sum = by_case["cl-bridge-survey"]
+        self.assertEqual((planted_sum["passAtK"], planted_sum["passPowK"]), (1.0, 1.0))
+
+        # Rescore recomputes every trial cleanly from isolated raw files and refreshes caseSummaries.
+        result["caseSummaries"] = []
+        for item in result["items"]:
+            item["scores"] = {"valid": False}
+        path.write_text(json.dumps(result, indent=2) + "\n")
+        self.assertEqual(self.cli("rescore", str(path)), 0)
+        self.assertIn("rescored 6 outputs", self.lines[-1])
+        rescored = json.loads(path.read_text())
+        rescored_ctrl = next(cs for cs in rescored["caseSummaries"] if cs["case"] == "cl-grafting-coherent")
+        self.assertEqual((rescored_ctrl["passed"], rescored_ctrl["passAtK"], rescored_ctrl["passPowK"]),
+                         (2, 1.0, 0.0))
+
+        # Judge scores every trial separately and stores per-trial judge verdicts.
+        self.assertEqual(self.cli("judge", "judge", str(path)), 0)
+        self.assertIn("judged 6 outputs", self.lines[-1])
+        for trial in (1, 2, 3):
+            self.assertTrue((self.raw / result["id"] / f"trial-{trial}" / "cl-grafting-coherent.judge.json").exists())
+        judged = json.loads(path.read_text())
+        judged_ctrl = next(cs for cs in judged["caseSummaries"] if cs["case"] == "cl-grafting-coherent")
+        self.assertIn("judgeMean", judged_ctrl)
+
+        # Report displays pass@k, pass^k, control pass^k, and dispersion.
+        self.assertEqual(self.cli("report", "--task", "clarity", str(path)), 0)
+        table = self.lines[-1]
+        self.assertIn("pass@k %", table)
+        self.assertIn("pass^k %", table)
+        self.assertIn("Control pass^k %", table)
+        self.assertIn("Range s", table)
+        self.assertIn("IQR s", table)
+        self.assertIn("cl-grafting-coherent", table)
+
+    def test_multi_trial_continuity_varies_seeds_rescores_and_reports(self):
+        def cont_reply(model, messages):
+            seed = self.runtime.calls[-1]["options"]["seed"]
+            latency = 1.0 + (seed - 1) * 0.25
+            system = messages[0]["content"]
+            user = messages[1]["content"]
+            if "living Story Notes" in system:
+                text = json.dumps({"entries": []})
+            elif "merged Story Notes" in system:
+                # Coherent control continuity-orchard-coherent: false alarm on trial 2 (seed=6) only.
+                if "orchard-ch2" in user and seed == 6:
+                    text = json.dumps({"findings": [{"kind": "disconnect", "text": "Spurious.", "passages": [
+                        {"document": "orchard-ch1",
+                         "quote": "Vance Family Orchard sat on a limestone ridge four miles east of the river"},
+                        {"document": "orchard-ch1",
+                         "quote": "Clara Vance pulled on her canvas jacket and checked the wooden picking crates"},
+                    ]}]})
+                else:
+                    text = json.dumps({"findings": []})
+            else:
+                # Whole review: clean on all trials.
+                text = json.dumps({"findings": []})
+            return Generation(text=text, ttft_s=0.1, first_token_s=0.1, total_s=latency,
+                              prompt_tokens=100, prompt_s=0.2, output_tokens=10, output_s=0.5)
+
+        self.runtime = FakeRuntime(reply=cont_reply)
+        rc = self.cli(
+            "continuity", "fake-a",
+            "--case", "continuity-orchard-coherent",
+            "--trials", "3",
+            "--seed-step", "5",
+            "--skip-incremental",
+        )
+        self.assertEqual(rc, 0)
+        [path] = self.results.glob("*.json")
+        result = json.loads(path.read_text())
+        self.assertEqual(result["trials"], 3)
+        self.assertEqual(result["seedOffsets"], [0, 5, 10])
+        self.assertEqual(len(result["items"]), 3)
+        self.assertEqual([i["seed"] for i in result["items"]], [1, 6, 11])
+        for trial in (1, 2, 3):
+            self.assertTrue((self.raw / result["id"] / f"trial-{trial}" / "continuity-orchard-coherent.json").exists())
+
+        [cs] = result["caseSummaries"]
+        self.assertEqual((cs["whole"]["passAtK"], cs["whole"]["passPowK"]), (1.0, 1.0))
+        self.assertEqual((cs["chain"]["passed"], cs["chain"]["passAtK"], cs["chain"]["passPowK"]),
+                         (2, 1.0, 0.0))
+        self.assertGreater(cs["chain"]["totalSeconds"]["range"], 0)
+
+        self.assertEqual(self.cli("rescore", str(path)), 0)
+        self.assertEqual(self.cli("report", "--task", "continuity", str(path)), 0)
+        table = self.lines[-1]
+        self.assertIn("pass@k %", table)
+        self.assertIn("pass^k %", table)
+        self.assertIn("Range s", table)
+        self.assertIn("continuity-orchard-coherent", table)
+
+    def test_invalid_trial_and_seed_flags_exit_2(self):
+        self.assertEqual(self.cli("run", "fake-a", "--case", "review-harbor", "--trials", "0"), 2)
+        self.assertIn("--trials", self.errors[-1])
+        self.assertEqual(self.cli("run", "fake-a", "--case", "review-harbor",
+                                  "--trials", "3", "--seed-offsets", "0,1"), 2)
+        self.assertIn("--seed-offsets", self.errors[-1])
+        self.assertEqual(self.cli("run", "fake-a", "--case", "review-harbor",
+                                  "--trials", "2", "--seed-step", "2", "--seed-offsets", "0,2"), 2)
+        self.assertIn("not both", self.errors[-1])
+        self.assertEqual(self.cli("run", "fake-a", "--case", "review-harbor",
+                                  "--trials", "2", "--seed-offsets", "0,abc"), 2)
+        self.assertIn("expected integers", self.errors[-1])
+
+    def test_report_renders_all_committed_single_trial_summaries_without_error(self):
+        committed = sorted((EVALS / "results").glob("*.json"))
+        self.assertTrue(committed)
+        for extra in ([], ["--split", "tune"], ["--split", "holdout"],
+                      ["--task", "pause-agents"], ["--task", "continuity"]):
+            rc = main(["--results-dir", str(EVALS / "results"), "report", *extra],
+                      out=self.lines.append, err=self.errors.append)
+            self.assertEqual(rc, 0, f"report failed for {extra}: {self.errors}")
+            self.assertTrue(self.lines[-1].startswith("| "))
+
+    def test_report_mixes_legacy_single_trial_and_multi_trial_conversation_runs(self):
+        rc = self.cli("run", "fake-a", "--case", "conv-harbor-improve", "--trials", "3")
+        self.assertEqual(rc, 0)
+        [multi_path] = self.results.glob("*.json")
+        # Pair with a legacy committed single-trial conversation summary lacking 'trials' and 'passed'.
+        legacy = EVALS / "results" / "2026-11-26-gemma4-31b-mlx-conversation-grounded-254b.json"
+        self.assertEqual(self.cli("report", "--task", "conversation", str(legacy), str(multi_path)), 0)
+        table = self.lines[-1]
+        self.assertIn("TTFT IQR s", table)
+        self.assertIn("pass@k %", table)
+        self.assertIn("pass^k %", table)
+        self.assertIn("| fake-a ", table)
+        self.assertIn("| gemma4-31b-mlx ", table)
 
 
 class ThinkTest(unittest.TestCase):
