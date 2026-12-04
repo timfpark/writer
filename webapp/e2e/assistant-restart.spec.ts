@@ -455,6 +455,7 @@ test("paginates This document and All chats with real service cursors", async ({
 test("auto-pauses on low battery from the real service, sends no reviews while keeping Chat available, and resumes via Resume anyway", async ({
   page,
 }) => {
+  test.setTimeout(90_000);
   const title = unique("Battery Draft");
   const docId = crypto.randomUUID();
   const prose = [
@@ -515,11 +516,11 @@ test("auto-pauses on low battery from the real service, sends no reviews while k
     await expect(resumeAnyway).toBeVisible();
     await expectAccessible(page);
 
-    // Edit the document and wait past the AC pause window: zero reviews leave!
+    // Edit the document and wait past the 12 s battery pause window: zero reviews leave!
     await editor.locator("p").first().click();
     await page.keyboard.press("End");
     await page.keyboard.type(" Still dark.");
-    await page.waitForTimeout(3_200);
+    await page.waitForTimeout(13_000);
     expect(reviewRequests).toBe(0);
 
     // Chat remains available while auto-paused on low battery.
@@ -532,14 +533,19 @@ test("auto-pauses on low battery from the real service, sends no reviews while k
     });
     expect(reviewRequests).toBe(0);
 
-    // Activate Resume anyway from the keyboard -> status clears auto-pause and
-    // persists resumeAnyway=true to the service.
+    // Activate Resume anyway from the keyboard -> status clears auto-pause,
+    // keeps the battery indicator, persists resumeAnyway=true, and sends the
+    // queued review once the 12 s battery cadence elapses.
     await resumeAnyway.focus();
     await page.keyboard.press("Enter");
     await expect(
       assistantPane(page).getByRole("button", { name: "Pause" }),
     ).toBeVisible({ timeout: 5_000 });
+    await expect(assistantPane(page).getByText(/On battery/)).toBeVisible();
     await expectAccessible(page);
+    await expect
+      .poll(() => reviewRequests, { timeout: 18_000 })
+      .toBeGreaterThanOrEqual(1);
   } finally {
     await page.request
       .put("/api/v1/pair-writer/pause", {

@@ -12,7 +12,7 @@ import type {
   ReviewFindingEvent,
   WhatItRead,
 } from "../api/client";
-import { isDocumentId, isNotFound } from "../api/queries";
+import { isDocumentId } from "../api/queries";
 import type { Assistant } from "./conversation";
 import type {
   EditorBridge,
@@ -256,8 +256,6 @@ export class FindingsStore {
   } | null = null;
   private lastHandle: EditorHandle | null = null;
   private pendingServerSync = false;
-  private lastLocalReviewAppliedAt = 0;
-
   private announcement: { id: number; text: string } | null = null;
   private nextAnnouncementId = 1;
   private cachedSnapshot: FindingsSnapshot | null = null;
@@ -452,8 +450,6 @@ export class FindingsStore {
       this.pendingServerSync = true;
       return;
     }
-    // Skip immediate self-echo right after applying our own completed stream.
-    if (Date.now() - this.lastLocalReviewAppliedAt < 300) return;
     void this.loadDocumentFindings(event.documentId, true);
   }
 
@@ -766,12 +762,15 @@ export class FindingsStore {
         orphanedIds.push(item.id);
         continue;
       }
+      if (resolved.contentHash === passage.contentHash) {
+        this.reviewedHashes.set(resolved.passageId, resolved.contentHash);
+      }
       restored.push({
         findingId: item.id,
         documentId,
         passageId: resolved.passageId,
         blockKind: resolved.blockKind,
-        contentHash: resolved.contentHash,
+        contentHash: passage.contentHash,
         sceneIndex: resolved.sceneIndex,
         agent: item.agent,
         agentLabel: item.agentLabel,
@@ -816,10 +815,8 @@ export class FindingsStore {
   }
 
   private deletePersistedFinding(findingId: string): void {
-    void this.assistant.deleteFinding(findingId).catch((err: unknown) => {
-      if (!isNotFound(err)) {
-        // Ignore transient network errors; reload reconciles.
-      }
+    void this.assistant.deleteFinding(findingId).catch(() => {
+      // Ignore 404 or transient network errors; reload reconciles.
     });
   }
 
@@ -1032,12 +1029,52 @@ export class FindingsStore {
     }
 
     // Only send passages whose content hash changed since the last review.
-    const changedPassages: HashedPassage[] = descriptors
-      .map((p) => ({
-        ...p,
-        contentHash: this.hashBlock(p.blockKind, p.text),
-      }))
-      .filter((p) => this.reviewedHashes.get(p.passageId) !== p.contentHash);
+    const hashedDescriptors: HashedPassage[] = descriptors.map((p) => ({
+      ...p,
+      contentHash: this.hashBlock(p.blockKind, p.text),
+    }));
+    const unchangedById = new Map<string, HashedPassage>();
+    const changedPassages: HashedPassage[] = [];
+    for (const p of hashedDescriptors) {
+      if (this.reviewedHashes.get(p.passageId) === p.contentHash) {
+        unchangedById.set(p.passageId, p);
+      } else {
+        changedPassages.push(p);
+      }
+    }
+
+    // If a writer edited inside a quote and reverted back to the already-reviewed
+    // block text before pausing, re-activate its card without a review call.
+    if (unchangedById.size > 0) {
+      let reactivated = false;
+      const next = this.findings.map((f) => {
+        if (f.status !== "changed") return f;
+        const p = unchangedById.get(f.passageId);
+        if (!p || p.contentHash !== f.contentHash) return f;
+        const idx = p.text.indexOf(f.quote);
+        if (idx === -1) return f;
+        const resolved = this.bridge.resolveAnchor(documentId, {
+          passageId: p.passageId,
+          startOffset: idx,
+          endOffset: idx + f.quote.length,
+          quote: f.quote,
+        });
+        if (!resolved) return f;
+        reactivated = true;
+        return {
+          ...f,
+          status: "active" as const,
+          from: resolved.from,
+          to: resolved.to,
+          sceneIndex: resolved.sceneIndex,
+        };
+      });
+      if (reactivated) {
+        this.findings = applyDensityCaps(next);
+        this.syncDecorations();
+      }
+    }
+
     if (changedPassages.length === 0) {
       this.emit();
       return;
@@ -1381,10 +1418,18 @@ export class FindingsStore {
     const incomingIds = new Set(batch.events.map((e) => e.finding.id));
     const preserved = batch.partial
       ? this.findings.filter((f) => !incomingIds.has(f.findingId))
-      : this.findings.filter(
-          (f) =>
-            !batch.passageIds.has(f.passageId) && !incomingIds.has(f.findingId),
-        );
+      : this.findings.filter((f) => {
+          if (incomingIds.has(f.findingId)) return false;
+          if (!batch.passageIds.has(f.passageId)) return true;
+          const sent = batch.passagesById.get(f.passageId);
+          // The service skips passages whose contentHash was already reviewed
+          // without re-emitting their persisted findings on the SSE stream.
+          return (
+            f.status === "active" &&
+            sent !== undefined &&
+            f.contentHash === sent.contentHash
+          );
+        });
 
     // Re-check current passage hashes before applying anchors so stale results
     // from an edited passage are never applied.
@@ -1410,7 +1455,6 @@ export class FindingsStore {
       this.selectedFindingId = null;
     }
 
-    this.lastLocalReviewAppliedAt = Date.now();
     this.syncDecorations();
 
     const nextActiveCount = this.findings.filter(

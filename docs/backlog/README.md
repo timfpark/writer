@@ -193,18 +193,11 @@ preemption, and `GET /api/v1/pair-writer/events`, and extended
 `ServiceRuntime` in `evals/` to score all five agents against the live
 service.
 
-Item 36 moved the webapp onto ADR 0013 and ADR 0014's SSE pause-review
-stream (`POST /api/v1/documents/{documentId}/reviews`) and workspace event
-stream (`GET /api/v1/pair-writer/events` with REST resync on load and
-reconnect), removed item 62's provisional `POST /api/v1/pair-writer/reviews`
-endpoint, restored persisted findings on document open strictly by exact
-verbatim quote (preferring matching `contentHash` on repeated quotes and
-clearing orphaned or deleted findings via `DELETE /api/v1/findings/{findingId}`),
-persisted dismissals and global Pause, opened finding `What it read`
-sources verbatim through `GET /api/v1/snapshots/{snapshotId}`, kept Chat
-handoffs resuming across reloads, and wired ADR 0011's battery cadence and
-low-battery auto-pause with `Resume anyway`, verified with browser,
-accessibility, and 1 MiB responsiveness tests.
+Item 36 moved the webapp onto ADR 0013 and ADR 0014's SSE pause-review and
+workspace event streams, removed item 62's provisional review endpoint,
+restored persisted findings by exact quote with persisted dismissals,
+global Pause, snapshot source views, and resumable Chat handoffs, and wired
+ADR 0011's battery cadence and low-battery auto-pause with `Resume anyway`.
 
 Alongside and immediately following the first five agents, items 65 through
 70 strengthen the `evals/` harness before scaling up to the remaining ten

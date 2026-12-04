@@ -1698,21 +1698,25 @@ async fn run_document_review_task(
 
     // 5. Build target passages (explicitly submitted or derived from document blocks).
     let doc_blocks = split_document_blocks(request.content.as_str());
-    let doc_block_scenes = block_scene_indices(&doc_blocks);
-    let scene_for_passage = |content_hash: &str, passage_index: u32| -> usize {
-        if let Some(pos) = doc_blocks
-            .iter()
-            .position(|b| b.content_hash == content_hash)
-        {
-            return doc_block_scenes[pos];
-        }
-        doc_blocks
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, b)| b.index <= passage_index)
-            .map_or(0, |(pos, _)| doc_block_scenes[pos])
-    };
+    let scene_for_passage =
+        |content_hash: &str, quote: Option<&str>, passage_index: Option<u32>| -> usize {
+            if let Some(block) = doc_blocks.iter().find(|b| b.content_hash == content_hash) {
+                return block.scene_index;
+            }
+            if let Some(q) = quote.filter(|q| !q.is_empty())
+                && let Some(block) = doc_blocks.iter().find(|b| b.plain_text.contains(q))
+            {
+                return block.scene_index;
+            }
+            if let Some(idx) = passage_index {
+                return doc_blocks
+                    .iter()
+                    .rev()
+                    .find(|b| b.index <= idx)
+                    .map_or(0, |b| b.scene_index);
+            }
+            0
+        };
     let passages: Vec<DocumentReviewPassageInput> = if request.passages.is_empty() {
         doc_blocks
             .iter()
@@ -2036,7 +2040,11 @@ async fn run_document_review_task(
                         snapshot_id: snapshot_id.clone(),
                     },
                 };
-                let scene_index = scene_for_passage(&live.anchor.content_hash, passage_index);
+                let scene_index = scene_for_passage(
+                    &live.anchor.content_hash,
+                    Some(&live.anchor.quote),
+                    Some(passage_index),
+                );
                 built.push(CapCandidate {
                     agent,
                     quote_sha256: quote_sha,
@@ -2230,8 +2238,11 @@ async fn run_document_review_task(
                         snapshot_id: snapshot_id.clone(),
                     },
                 };
-                let scene_index =
-                    scene_for_passage(&live.anchor.content_hash, resolved.passage_index);
+                let scene_index = scene_for_passage(
+                    &live.anchor.content_hash,
+                    Some(&live.anchor.quote),
+                    Some(resolved.passage_index),
+                );
                 built.push(CapCandidate {
                     agent: item.agent,
                     quote_sha256: quote_sha,
@@ -2289,17 +2300,17 @@ async fn run_document_review_task(
     let mut existing_per_scene: HashMap<usize, usize> = HashMap::new();
     let mut surviving_existing = 0usize;
     for f in &existing_findings {
-        let primary_hash = f
-            .passages
-            .first()
+        let primary_passage = f.passages.first();
+        let primary_hash = primary_passage
             .map(|p| p.content_hash.as_str())
             .unwrap_or_default();
+        let primary_quote = primary_passage.map(|p| p.quote.as_str());
         let survives = active_passage_hashes.iter().any(|h| h == primary_hash)
             && !(unreviewed_agents.contains(&f.agent)
                 && replaced_hashes.iter().any(|h| h == primary_hash));
         if survives {
             surviving_existing += 1;
-            let scene_idx = scene_for_passage(primary_hash, 0);
+            let scene_idx = scene_for_passage(primary_hash, primary_quote, None);
             *existing_per_scene.entry(scene_idx).or_insert(0) += 1;
         }
     }
@@ -2420,37 +2431,6 @@ async fn run_document_review_task(
         count,
     });
     send_done(&tx, DocumentReviewDoneStatus::Completed, count).await;
-}
-
-fn block_scene_indices(doc_blocks: &[DocumentBlock]) -> Vec<usize> {
-    let mut scenes = Vec::with_capacity(doc_blocks.len());
-    let mut scene = 0usize;
-    for (idx, block) in doc_blocks.iter().enumerate() {
-        if idx > 0 && is_scene_break_block(block) {
-            scene += 1;
-        }
-        scenes.push(scene);
-    }
-    scenes
-}
-
-fn is_scene_break_block(block: &DocumentBlock) -> bool {
-    if block.block_kind == BlockKind::Heading {
-        return true;
-    }
-    let trimmed = block.plain_text.trim();
-    if trimmed.len() >= 3 {
-        let mut chars = trimmed.chars().filter(|c| !c.is_whitespace());
-        if let Some(first) = chars.next()
-            && matches!(first, '-' | '*' | '_')
-        {
-            let rest_count = chars.clone().count();
-            if rest_count >= 2 && chars.all(|c| c == first) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn reviewed_block_requirements(
@@ -3239,5 +3219,181 @@ mod tests {
         assert!(!saw_finding);
         assert_eq!(done_status, Some(DocumentReviewDoneStatus::Paused));
         assert_eq!(replace_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn asterisk_scene_break_separates_scene_caps_for_existing_and_new_findings() {
+        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000012").unwrap();
+        let p0 = "Mara stood on the cold stone pier holding a very bright brass lantern while the winter tide slapped against the mossy pilings below the granite seawall and the harbor bell rang nine across the dark channel.";
+        let filler = "Salt fog drifted along the empty ferry slip while wooden dories knocked softly against the granite steps and the lighthouse beam swept across the outer breakwater toward the dark buoys beyond the harbor mouth.";
+        let p1 = "Down by the quay she kept a very loud whistle tucked in her wool coat while salt spray drifted over the mooring lines and empty fish crates leaned beneath the brick arches waiting for dawn.";
+        let p2 = "Far along the outer jetty the wind tore at the canvas tarps while a very steep swell rolled past the red marker buoy and rattled the iron chains anchored into wet mortar.";
+        let content =
+            format!("{p0}\n\n{filler}\n\n{filler}\n\n***\n\n## Second Scene\n\n> {p1}\n\n- {p2}\n");
+
+        let provider = Arc::new(GatedReviewProvider {
+            entered: None,
+            release: None,
+            response_json: serde_json::json!({
+                "findings": [
+                    {
+                        "kind": "weak-prose",
+                        "text": "Tighten the opening intensifier.",
+                        "passages": [{ "document": doc_id.as_str(), "quote": "a very bright brass lantern" }]
+                    },
+                    {
+                        "kind": "clarity",
+                        "text": "Clarify the whistle image.",
+                        "passages": [{ "document": doc_id.as_str(), "quote": "a very loud whistle" }]
+                    },
+                    {
+                        "kind": "repetition",
+                        "text": "Vary the phrasing on the swell.",
+                        "passages": [{ "document": doc_id.as_str(), "quote": "a very steep swell" }]
+                    }
+                ]
+            })
+            .to_string(),
+        });
+        let coordinator = AgentCoordinator::new(provider, PromptRegistry::embedded());
+
+        // Pre-seed 3 existing findings in scene 2 (on the heading, blockquote, and list
+        // blocks hashed without Markdown prefixes, matching the webapp). Without proper
+        // scene separation, those 3 findings would be miscounted into scene 0 and suppress
+        // the new finding in scene 0!
+        struct SeededFindingsRepo {
+            existing: Vec<Finding>,
+        }
+        impl FindingsRepository for SeededFindingsRepo {
+            fn put_snapshot(
+                &self,
+                _content: Markdown,
+            ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>> {
+                Box::pin(async { Err(RepositoryError::Internal) })
+            }
+            fn list_document_findings(
+                &self,
+                _document_id: ItemId,
+            ) -> AgentFuture<'_, Result<DocumentFindings, RepositoryError>> {
+                let items = self.existing.clone();
+                Box::pin(async move {
+                    Ok(DocumentFindings {
+                        items,
+                        reader_reaction: None,
+                    })
+                })
+            }
+            fn replace_document_findings(
+                &self,
+                update: FindingsUpdate,
+            ) -> AgentFuture<'_, Result<Vec<Finding>, RepositoryError>> {
+                Box::pin(
+                    async move { Ok(update.findings.into_iter().map(|f| f.finding).collect()) },
+                )
+            }
+            fn list_dismissals(
+                &self,
+                _document_id: ItemId,
+            ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+            fn reviewed_hashes(
+                &self,
+                _document_id: ItemId,
+            ) -> AgentFuture<'_, Result<Vec<ReviewedPassageHash>, RepositoryError>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+            fn record_reviewed_hashes(
+                &self,
+                _document_id: ItemId,
+                _hashes: Vec<ReviewedPassageHash>,
+                _active_passage_hashes: Option<Vec<String>>,
+            ) -> AgentFuture<'_, Result<(), RepositoryError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let snap = sha256_snapshot_id(content.as_bytes());
+        let make_existing = |id: &str, text: &str, kind: BlockKind, quote: &str| Finding {
+            id: FindingId::parse(id).unwrap(),
+            document_id: doc_id.clone(),
+            agent: BackgroundAgent::OpenQuestions,
+            category: BackgroundAgent::OpenQuestions.category(),
+            confidence: 0.9,
+            note: "Existing scene-2 finding.".to_owned(),
+            passages: vec![FindingPassage {
+                document_id: doc_id.clone(),
+                content_hash: sha256_hex(text.as_bytes()),
+                block_kind: kind,
+                quote: quote.to_owned(),
+                snapshot_id: snap.clone(),
+            }],
+            what_it_read: WhatItRead {
+                sources: vec![],
+                reason: "seed".to_owned(),
+                trigger: TriggerKind::TypingPause,
+                model: "test".to_owned(),
+                prompt_version: None,
+                total_words: 100,
+                dropped_history_turns: 0,
+            },
+            created_at: "2026-12-01T00:00:00Z".to_owned(),
+        };
+
+        let existing = vec![
+            make_existing(
+                "f0000000-0000-4000-8000-000000000101",
+                "Second Scene",
+                BlockKind::Heading,
+                "Second Scene",
+            ),
+            make_existing(
+                "f0000000-0000-4000-8000-000000000102",
+                p1,
+                BlockKind::Other,
+                "salt spray drifted",
+            ),
+            make_existing(
+                "f0000000-0000-4000-8000-000000000103",
+                p2,
+                BlockKind::Other,
+                "outer jetty",
+            ),
+        ];
+
+        let repo = Arc::new(SeededFindingsRepo { existing });
+        // Submit only p0 (scene 0) for review, keeping scene 2's blocks in active_passage_hashes
+        // so scene 2's 3 existing findings survive and fill scene 2's budget (3/3), leaving
+        // scene 0 with 0/3 used and chapter budget 3 remaining.
+        let mut stream = coordinator.start_document_review(
+            repo,
+            StartDocumentReviewRequest {
+                document_id: doc_id,
+                title: Title::parse("Harbor").unwrap(),
+                content: Markdown::parse(content).unwrap(),
+                passages: vec![DocumentReviewPassageInput {
+                    passage_id: "p-0".to_owned(),
+                    index: 0,
+                    block_kind: BlockKind::Paragraph,
+                    text: p0.to_owned(),
+                    content_hash: sha256_hex(p0.as_bytes()),
+                }],
+                active_passage_hashes: Some(vec![
+                    sha256_hex(p0.as_bytes()),
+                    sha256_hex(b"Second Scene"),
+                    sha256_hex(p1.as_bytes()),
+                    sha256_hex(p2.as_bytes()),
+                ]),
+                agents: Some(vec![BackgroundAgent::WeakProse]),
+            },
+        );
+
+        let mut quotes = Vec::new();
+        while let Some(ev) = stream.recv().await {
+            if let DocumentReviewEvent::Finding(live) = ev {
+                quotes.push(live.anchor.quote);
+            }
+        }
+        assert_eq!(quotes, vec!["a very bright brass lantern"]);
     }
 }

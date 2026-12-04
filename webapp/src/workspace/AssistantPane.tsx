@@ -100,15 +100,15 @@ function statusLabel(
     case "autoPausedLowBattery":
       return "Auto-paused on low battery";
     case "reviewing":
-      return power.policy === "battery"
+      return power.source === "battery"
         ? "Reviewing prose · On battery"
         : "Reviewing prose";
     case "waiting":
-      return power.policy === "battery"
+      return power.source === "battery"
         ? "Waiting for pause · On battery"
         : "Waiting for pause";
     default:
-      return power.policy === "battery" ? "Idle · On battery" : "Idle";
+      return power.source === "battery" ? "Idle · On battery" : "Idle";
   }
 }
 

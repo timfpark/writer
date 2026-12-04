@@ -764,4 +764,164 @@ describe("FindingsStore", () => {
     expect(bridge.hasExactQuote(DOC_ID, "harbor felt")).toBe(false);
     expect(hasExactQuote).toHaveBeenCalledTimes(2);
   });
+
+  it("preserves a restored finding when the writer edits and reverts to the same text before pausing", async () => {
+    const bridge = new EditorBridge();
+    const original = "The harbor felt very dark at dusk.";
+    const p1 = makePassage("p-1", 0, original);
+    const passages = new Map<string, PassageDescriptor>([["p-1", p1]]);
+    createFakeEditor(bridge, passages);
+
+    const restoredFinding: Finding = {
+      ...makeReviewEvent(p1, "very dark", "f-restored").finding,
+    };
+    const streamMock = vi.fn<FindingsAssistant["streamDocumentReview"]>(
+      async (_docId, _req, handlers) => {
+        handlers.onDone({ status: "completed", findingsCount: 0 });
+      },
+    );
+    const assistant = makeFindingsAssistant({
+      listDocumentFindings: vi
+        .fn<FindingsAssistant["listDocumentFindings"]>()
+        .mockResolvedValue({
+          items: [restoredFinding],
+          readerReaction: null,
+        }),
+      streamDocumentReview: streamMock,
+    });
+
+    const store = new FindingsStore(assistant, bridge, { pauseWindowMs: 2600 });
+    store.setOpenDocument(DOC_ID, "Chapter 1");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getSnapshot().activeCount).toBe(1);
+
+    // Edit outside the quote then revert back to the original text before pausing.
+    passages.set("p-1", makePassage("p-1", 0, `${original} `));
+    bridge.reportTransaction({
+      documentId: DOC_ID,
+      editedPassageIds: ["p-1"],
+      findingUpdates: [],
+    });
+    passages.set("p-1", makePassage("p-1", 0, original));
+    bridge.reportTransaction({
+      documentId: DOC_ID,
+      editedPassageIds: ["p-1"],
+      findingUpdates: [],
+    });
+
+    await vi.advanceTimersByTimeAsync(2_600);
+    expect(streamMock).not.toHaveBeenCalled();
+    expect(store.getSnapshot().activeCount).toBe(1);
+    expect(store.getSnapshot().findings[0]?.findingId).toBe("f-restored");
+
+    // Edit inside the quote (marking it changed), then undo back to original text before pausing.
+    passages.set(
+      "p-1",
+      makePassage("p-1", 0, "The harbor felt very dark! at dusk."),
+    );
+    bridge.reportTransaction({
+      documentId: DOC_ID,
+      editedPassageIds: ["p-1"],
+      findingUpdates: [
+        { findingId: "f-restored", status: "changed", from: 17, to: 27 },
+      ],
+    });
+    expect(store.getSnapshot().findings[0]?.status).toBe("changed");
+
+    passages.set("p-1", makePassage("p-1", 0, original));
+    bridge.reportTransaction({
+      documentId: DOC_ID,
+      editedPassageIds: ["p-1"],
+      findingUpdates: [
+        { findingId: "f-restored", status: "changed", from: 17, to: 26 },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(2_600);
+    expect(streamMock).not.toHaveBeenCalled();
+    expect(store.getSnapshot().activeCount).toBe(1);
+    expect(store.getSnapshot().findings[0]?.status).toBe("active");
+    store.dispose();
+  });
+
+  it("keeps active findings for passages the service skips in a completed or mixed review batch while dropping stale findings on edited passages", async () => {
+    const bridge = new EditorBridge();
+    const p1 = makePassage("p-1", 0, "The harbor felt very dark tonight.");
+    const p2 = makePassage("p-2", 1, "She never told anyone about the key.");
+    const p3Old = makePassage(
+      "p-3",
+      2,
+      "The lantern was very bright in the fog.",
+    );
+    const passages = new Map<string, PassageDescriptor>([
+      ["p-1", p1],
+      ["p-2", p2],
+      ["p-3", p3Old],
+    ]);
+    createFakeEditor(bridge, passages);
+
+    let call = 0;
+    const streamMock = vi.fn<FindingsAssistant["streamDocumentReview"]>(
+      async (_docId, req, handlers) => {
+        call += 1;
+        if (call === 1) {
+          // Preempted review streams f-1 for p-1 and f-3 for p-3, leaving p-1..p-3 dirty.
+          handlers.onFinding(makeReviewEvent(p1, "very dark", "f-1"));
+          handlers.onFinding(makeReviewEvent(p3Old, "very bright", "f-3"));
+          handlers.onDone({ status: "preempted", findingsCount: 2 });
+          return;
+        }
+        // Mixed batch: client submits [p-1 (unchanged H1), p-2 (unreviewed), p-3 (edited)].
+        // Service skips already-reviewed p-1 without re-emitting f-1, streams f-2 for p-2,
+        // and returns no findings for the now-clean edited p-3.
+        expect(req.passages?.map((p) => p.passageId).sort()).toEqual([
+          "p-1",
+          "p-2",
+          "p-3",
+        ]);
+        handlers.onFinding(
+          makeReviewEvent(p2, "never told anyone", "f-2", "openQuestions"),
+        );
+        handlers.onDone({ status: "completed", findingsCount: 1 });
+      },
+    );
+    const assistant = makeFindingsAssistant({
+      streamDocumentReview: streamMock,
+    });
+
+    const store = new FindingsStore(assistant, bridge, { pauseWindowMs: 2600 });
+    store.setOpenDocument(DOC_ID, "Chapter 1");
+    await Promise.resolve();
+
+    bridge.reportTransaction({
+      documentId: DOC_ID,
+      editedPassageIds: ["p-1", "p-2", "p-3"],
+      findingUpdates: [],
+    });
+    await vi.advanceTimersByTimeAsync(2_600);
+    expect(store.getSnapshot().findings.map((f) => f.findingId)).toEqual([
+      "f-1",
+      "f-3",
+    ]);
+
+    // Edit p-3 to clean prose before the next pause so p-3's hash changes while
+    // p-1 keeps its exact already-reviewed hash.
+    passages.set(
+      "p-3",
+      makePassage("p-3", 2, "The brass lantern cut cleanly through the fog."),
+    );
+    bridge.reportTransaction({
+      documentId: DOC_ID,
+      editedPassageIds: ["p-3"],
+      findingUpdates: [],
+    });
+    await vi.advanceTimersByTimeAsync(2_600);
+
+    expect(streamMock).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot().findings.map((f) => f.findingId)).toEqual([
+      "f-1",
+      "f-2",
+    ]);
+    store.dispose();
+  });
 });
