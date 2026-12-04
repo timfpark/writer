@@ -1,5 +1,7 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
 import { expect, expectAccessible, test, trackCreated } from "./fixtures";
+import { writeDocumentFile } from "./outside.js";
+import { servicePort } from "./ports";
 
 function assistantDocked(viewport: ViewportSize | null): boolean {
   return (viewport?.width ?? 0) >= 1200;
@@ -8,6 +10,18 @@ function assistantDocked(viewport: ViewportSize | null): boolean {
 async function press(locator: Locator, hasTouch: boolean) {
   if (hasTouch) await locator.tap();
   else await locator.click();
+}
+
+async function moveCaretToEnd(paragraph: Locator, hasTouch: boolean) {
+  await press(paragraph, hasTouch);
+  await paragraph.evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    range.collapse(false);
+    const sel = globalThis.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  });
 }
 
 function unique(label: string): string {
@@ -75,29 +89,54 @@ async function createDocument(
   return documentId;
 }
 
-test("starts no review during continuous typing, shows capped findings on pause, filters, What it read, collapsed badge, and Dismiss", async ({
+// Clean synthetic fiction prose (>160 words) used to keep test drafts past
+// ADR 0011's 150-word structural quietness floor without triggering extra
+// scripted pause rules.
+const CLEAN_FICTION_PADDING = [
+  "Salt spray drifted over weathered oak posts while an evening tide ebbed past granite steps below the lighthouse.",
+  "Inside the watchtower room, Jonah sorted brass charts beside a tin mug of warm tea and coiled hemp rope.",
+  "Beyond the outer point, a solitary ferry horn echoed across dark waves before fading into quiet November drizzle.",
+  "Dry floorboards creaked under heavy boots as Nora checked the iron latch, trimmed spare wicks, and folded wool coats.",
+  "Down along the slipway, empty baskets leaned beneath brick arches while gulls wheeled lazily over wet mooring chains.",
+  "Along the narrow breakwater, gray swells lapped against mossy boulders as dusk settled over distant timber boathouses.",
+  "Near the harbor shed, cold mist clung to copper rivets, canvas sails, and stacked cedar oars awaiting dawn.",
+  "Out across the channel, red marker lights blinked steadily above shallow shoals where fishing sloops anchored overnight.",
+  "Under arched rafters, dry pine kindling crackled inside an iron stove while rainwater drummed steadily along slate eaves.",
+].join("\n\n");
+
+test("shows all five pause agents across two scenes, highlights on select, opens What it read snapshot, restores on reload without a model call, drops externally edited quotes, and keeps dismissals", async ({
   page,
   viewport,
   hasTouch,
 }) => {
-  const title = unique("Findings Draft");
-  const documentId = await createDocument(
-    page,
-    title,
+  const title = unique("Five Agents Draft");
+  const pWeak =
+    '"Keep the lamp low until the ferry clears," Mara said while the harbor felt very dark beneath the low pier.';
+  const pClarity = "Mara paused at the dock before she told her to wait.";
+  const pQuestion = "She never told the keeper where the brass key lay.";
+  const pPov = "Tom walked along the seawall and opens the rusted gate.";
+  const pRepetition =
+    "Cold lantern light spilled from the lantern along the quay.";
+
+  const initialMarkdown =
     [
-      "The harbor felt very dark beneath the low pier.",
-      "Mara paused at the dock before she told her to wait.",
-      "She never told the keeper where the brass key lay.",
-      "Tom walked along the seawall and opens the rusted gate.",
-      "Cold lantern light spilled from the lantern along the quay.",
-    ].join("\n\n") + "\n",
-  );
+      "## Scene One",
+      pWeak,
+      pClarity,
+      pQuestion,
+      "## Scene Two",
+      pPov,
+      pRepetition,
+      CLEAN_FICTION_PADDING,
+    ].join("\n\n") + "\n";
+
+  const documentId = await createDocument(page, title, initialMarkdown);
 
   let reviewRequests = 0;
   page.on("request", (req) => {
     if (
       req.method() === "POST" &&
-      req.url().includes("/api/v1/pair-writer/reviews")
+      req.url().includes(`/api/v1/documents/${documentId}/reviews`)
     ) {
       reviewRequests += 1;
     }
@@ -107,43 +146,166 @@ test("starts no review during continuous typing, shows capped findings on pause,
   const editor = page.getByRole("textbox", { name: title });
   await expect(editor).toBeVisible();
 
-  // Collapse the assistant first to verify underlines and badge work while collapsed.
+  // Collapse assistant to verify underlines and badge while collapsed.
   if (assistantDocked(viewport)) {
     await closeAssistant(page, viewport, hasTouch);
   }
 
-  // Edit every paragraph continuously (faster than the 2.6 s pause window) so
-  // all five paragraphs become dirty while zero review requests fire.
+  // Edit all five target paragraphs continuously faster than 2.6 s -> zero reviews.
   const paragraphs = editor.locator("p");
   for (let i = 0; i < 5; i += 1) {
-    await press(paragraphs.nth(i), hasTouch);
-    await page.keyboard.press("End");
-    await page.keyboard.type(" ", { delay: 30 });
-    await page.waitForTimeout(350);
-  }
-  // Keep typing across > 3 s total without pausing 2.6 s -> zero review requests.
-  for (let i = 0; i < 4; i += 1) {
-    await page.keyboard.type("a");
-    await page.waitForTimeout(450);
-    await page.keyboard.press("Backspace");
-    await page.waitForTimeout(450);
+    await moveCaretToEnd(paragraphs.nth(i), hasTouch);
+    await page.keyboard.type(" ", { delay: 20 });
+    await page.waitForTimeout(250);
   }
   expect(reviewRequests).toBe(0);
 
-  // Now pause past the quiet window: review runs and shows underlines within
-  // ADR 0011's per-scene cap of 3 (one single scene holds 5 candidate issues).
+  // Pause past 2.6 s -> 1 SSE review returns all 5 pause agents across 2 scenes!
   const underlines = editor.locator(".writer-finding-underline");
-  await expect(underlines).toHaveCount(3, { timeout: 10_000 });
+  await expect(underlines).toHaveCount(5, { timeout: 12_000 });
   expect(reviewRequests).toBe(1);
-
-  // Collapsed toggle carries the active findings count badge and accessible name.
   await expect(assistantToggle(page)).toHaveAccessibleName(
-    "Assistant, 3 findings",
+    "Assistant, 5 findings",
   );
   await expectAccessible(page);
 
-  // Clicking an underline opens the assistant pane directly to Findings with
-  // that finding's card highlighted.
+  // Open Findings tab and verify all 5 agents backlog 35 ships are shown.
+  await openFindingsTab(page, viewport, hasTouch);
+  const list = assistantPane(page).getByRole("list", { name: "Findings" });
+  const cards = list.locator(":scope > li");
+  await expect(cards).toHaveCount(5);
+
+  for (const agentName of [
+    "Weak prose",
+    "Clarity",
+    "Open questions",
+    "Point of view and tense",
+    "Repetition",
+  ]) {
+    await expect(list.getByText(agentName, { exact: true })).toBeVisible();
+  }
+
+  // Selecting each finding highlights its passage underline in the editor.
+  for (let i = 0; i < 5; i += 1) {
+    await openFindingsTab(page, viewport, hasTouch);
+    const card = cards.nth(i);
+    await press(card.locator("button").first(), hasTouch);
+    await expect(editor.locator(".writer-finding-selected")).toHaveCount(1);
+  }
+
+  // What it read disclosure opens the verbatim document snapshot via GET /api/v1/snapshots/{snapshotId}.
+  await openFindingsTab(page, viewport, hasTouch);
+  const firstCard = cards.first();
+  await press(firstCard.getByText("What it read"), hasTouch);
+  await expect(
+    firstCard.getByText(/Trigger: Short typing pause/),
+  ).toBeVisible();
+  await expect(
+    firstCard.getByText(/Model: scripted-pair-writer/),
+  ).toBeVisible();
+  await press(
+    firstCard.getByRole("button", { name: new RegExp(title) }),
+    hasTouch,
+  );
+  await expect(
+    page.getByRole("button", { name: "Back to current draft" }),
+  ).toBeVisible();
+  await expect(page.locator("[data-readonly-source]")).toContainText(
+    "harbor felt very dark",
+  );
+  await expectAccessible(page);
+  await page.keyboard.press("Escape");
+  await expect(editor).toBeVisible();
+
+  // Save current edits so disk matches, then dismiss the first finding (Weak prose).
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(
+    page.getByRole("banner").getByText("Saved", { exact: true }),
+  ).toBeVisible({ timeout: 10_000 });
+
+  await openFindingsTab(page, viewport, hasTouch);
+  const dismissResponse = page.waitForResponse(
+    (res) =>
+      res.request().method() === "POST" &&
+      res.url().includes(`/api/v1/documents/${documentId}/dismissals`) &&
+      res.ok(),
+  );
+  await press(cards.first().getByRole("button", { name: "Dismiss" }), hasTouch);
+  await dismissResponse;
+  await expect(cards).toHaveCount(4);
+  await expect(underlines).toHaveCount(4);
+
+  // Edit the file outside Writer, changing the POV-tense paragraph's quote
+  // while leaving the remaining 3 active quotes verbatim.
+  const modifiedExternally = initialMarkdown.replace(
+    pPov,
+    "Tom walked along the seawall and pushed open the iron gate.",
+  );
+  writeDocumentFile(servicePort, documentId, modifiedExternally);
+
+  // Reload the page and verify ZERO model review calls happen while the 3
+  // surviving findings restore, the dismissed one stays dismissed, and the
+  // externally edited one is dropped!
+  const reviewsBeforeReload = reviewRequests;
+  await page.reload();
+  await expect(editor).toBeVisible();
+  await expect(underlines).toHaveCount(3, { timeout: 10_000 });
+  await page.waitForTimeout(400);
+  expect(reviewRequests).toBe(reviewsBeforeReload);
+
+  await openFindingsTab(page, viewport, hasTouch);
+  await expect(cards).toHaveCount(3);
+  await expect(list.getByText("Weak prose", { exact: true })).toHaveCount(0);
+  await expect(
+    list.getByText("Point of view and tense", { exact: true }),
+  ).toHaveCount(0);
+  await expect(list.getByText("Clarity", { exact: true })).toBeVisible();
+  await expect(list.getByText("Open questions", { exact: true })).toBeVisible();
+  await expect(list.getByText("Repetition", { exact: true })).toBeVisible();
+  await expectAccessible(page);
+});
+
+test("enforces single-scene density cap of 3, filters categories, and opens Findings from underline click", async ({
+  page,
+  viewport,
+  hasTouch,
+}) => {
+  const title = unique("Capped Draft");
+  const documentId = await createDocument(
+    page,
+    title,
+    [
+      "The harbor felt very dark beneath the low pier.",
+      "Mara paused at the dock before she told her to wait.",
+      "She never told the keeper where the brass key lay.",
+      "Tom walked along the seawall and opens the rusted gate.",
+      "Cold lantern light spilled from the lantern along the quay.",
+      CLEAN_FICTION_PADDING,
+    ].join("\n\n") + "\n",
+  );
+
+  await page.goto(`/documents/${documentId}`);
+  const editor = page.getByRole("textbox", { name: title });
+  await expect(editor).toBeVisible();
+
+  if (assistantDocked(viewport)) {
+    await closeAssistant(page, viewport, hasTouch);
+  }
+
+  const paragraphs = editor.locator("p");
+  for (let i = 0; i < 5; i += 1) {
+    await moveCaretToEnd(paragraphs.nth(i), hasTouch);
+    await page.keyboard.type(" ", { delay: 20 });
+  }
+
+  // Single scene with 5 candidates is capped at ADR 0011's 3-per-scene cap.
+  const underlines = editor.locator(".writer-finding-underline");
+  await expect(underlines).toHaveCount(3, { timeout: 12_000 });
+  await expect(assistantToggle(page)).toHaveAccessibleName(
+    "Assistant, 3 findings",
+  );
+
+  // Clicking an underline opens Findings with that finding selected.
   await press(underlines.first(), hasTouch);
   await expect(assistantPane(page)).toBeVisible();
   await expect(
@@ -154,13 +316,12 @@ test("starts no review during continuous typing, shows capped findings on pause,
     .locator(":scope > li");
   await expect(cards).toHaveCount(3);
   await expect(cards.first()).toHaveAttribute("data-selected", "true");
-  await expectAccessible(page);
 
-  // Category filters narrow the list cleanly.
-  const questionsFilter = assistantPane(page).getByRole("button", {
-    name: /^Questions/,
-  });
-  await press(questionsFilter, hasTouch);
+  // Category filters narrow cleanly.
+  await press(
+    assistantPane(page).getByRole("button", { name: /^Questions/ }),
+    hasTouch,
+  );
   await expect(cards).toHaveCount(0);
   await expect(
     assistantPane(page).getByText("No findings in this category."),
@@ -170,32 +331,6 @@ test("starts no review during continuous typing, shows capped findings on pause,
     hasTouch,
   );
   await expect(cards).toHaveCount(3);
-
-  // What it read disclosure opens the exact reviewed passage read-only.
-  const firstCard = cards.first();
-  await press(firstCard.getByText("What it read"), hasTouch);
-  await expect(
-    firstCard.getByText(/Trigger: Short typing pause/),
-  ).toBeVisible();
-  await expect(
-    firstCard.getByText(/Model: scripted-pair-writer/),
-  ).toBeVisible();
-  const sourceBtn = firstCard.getByRole("button", {
-    name: new RegExp(title),
-  });
-  await press(sourceBtn, hasTouch);
-  await expect(
-    page.getByRole("button", { name: "Back to current draft" }),
-  ).toBeVisible();
-  await expectAccessible(page);
-  await page.keyboard.press("Escape");
-  await expect(editor).toBeVisible();
-
-  // Dismiss removes the finding and keeps that agent off the unchanged text.
-  await openFindingsTab(page, viewport, hasTouch);
-  await press(cards.first().getByRole("button", { name: "Dismiss" }), hasTouch);
-  await expect(cards).toHaveCount(2);
-  await expect(underlines).toHaveCount(2);
   await expectAccessible(page);
 });
 
@@ -208,29 +343,41 @@ test("holds underlines when typing elsewhere and cancels review when editing the
   const documentId = await createDocument(
     page,
     title,
-    "The harbor felt very dark tonight.\n\nCold rain ticked against the glass.\n",
+    [
+      "The harbor felt very dark tonight.",
+      "Cold rain ticked against the glass.",
+      CLEAN_FICTION_PADDING,
+    ].join("\n\n") + "\n",
   );
 
-  // Hold each review response briefly so we can deterministically type while
-  // the real service's review is in flight.
   const resolvers: Array<() => void> = [];
   let reviewStarts = 0;
   let abortedCount = 0;
 
   page.on("requestfailed", (req) => {
-    if (req.url().includes("/api/v1/pair-writer/reviews")) {
+    if (req.url().includes(`/api/v1/documents/${documentId}/reviews`)) {
       abortedCount += 1;
     }
   });
 
-  await page.route("**/api/v1/pair-writer/reviews", async (route) => {
-    reviewStarts += 1;
-    const response = await route.fetch();
-    await new Promise<void>((resolve) => {
-      resolvers.push(resolve);
-    });
-    await route.fulfill({ response }).catch(() => {});
-  });
+  await page.route(
+    `**/api/v1/documents/${documentId}/reviews`,
+    async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      resolvers.push(release);
+      reviewStarts += 1;
+      const response = await route.fetch();
+      await gate;
+      await route.fulfill({ response }).catch(() => {});
+    },
+  );
 
   await page.goto(`/documents/${documentId}`);
   const editor = page.getByRole("textbox", { name: title });
@@ -238,15 +385,13 @@ test("holds underlines when typing elsewhere and cancels review when editing the
   const paragraphs = editor.locator("p");
 
   // Case A: edit paragraph 1, pause -> review #1 starts in flight.
-  await press(paragraphs.nth(0), hasTouch);
-  await page.keyboard.press("End");
+  await moveCaretToEnd(paragraphs.nth(0), hasTouch);
   await page.keyboard.type(" Still.");
 
   await expect.poll(() => reviewStarts, { timeout: 10_000 }).toBe(1);
 
   // While review #1 is in flight, type in paragraph 2 -> review #1 is NOT cancelled.
-  await press(paragraphs.nth(1), hasTouch);
-  await page.keyboard.press("End");
+  await moveCaretToEnd(paragraphs.nth(1), hasTouch);
   await page.keyboard.type(" Wind rose.");
   expect(abortedCount).toBe(0);
 
@@ -261,22 +406,19 @@ test("holds underlines when typing elsewhere and cancels review when editing the
     timeout: 10_000,
   });
   await expect.poll(() => reviewStarts, { timeout: 10_000 }).toBe(2);
-  // Release review #2 so everything settles cleanly.
   resolvers.shift()?.();
   await page.waitForTimeout(200);
 
   // Case B: edit paragraph 1 again -> pause -> review #3 starts for paragraph 1.
-  await press(paragraphs.nth(0), hasTouch);
-  await page.keyboard.press("End");
+  await moveCaretToEnd(paragraphs.nth(0), hasTouch);
   await page.keyboard.type(" Very cold.");
   await expect.poll(() => reviewStarts, { timeout: 10_000 }).toBe(3);
 
-  // Now type INSIDE paragraph 1 (the reviewed paragraph!) -> cancels review #3!
+  // Type INSIDE paragraph 1 -> cancels review #3!
   await page.keyboard.type(" Now.");
   await expect
     .poll(() => abortedCount, { timeout: 5_000 })
     .toBeGreaterThanOrEqual(1);
-  // Drain any pending resolver for the cancelled request and verify the next pause reviews cleanly.
   resolvers.shift()?.();
   await expect.poll(() => reviewStarts, { timeout: 10_000 }).toBe(4);
   resolvers.shift()?.();
@@ -288,7 +430,7 @@ test("holds underlines when typing elsewhere and cancels review when editing the
   }
 });
 
-test("marks edited passages Passage changed until next pause review and removes deleted passages quietly", async ({
+test("marks edited passages Passage changed until next pause review and deletes findings when passages are deleted", async ({
   page,
   viewport,
   hasTouch,
@@ -297,20 +439,21 @@ test("marks edited passages Passage changed until next pause review and removes 
   const documentId = await createDocument(
     page,
     title,
-    "The harbor felt very dark beneath the low pier.\n\nShe never told anyone about the sealed letter.\n",
+    [
+      "The harbor felt very dark beneath the low pier.",
+      "She never told anyone about the sealed letter.",
+      CLEAN_FICTION_PADDING,
+    ].join("\n\n") + "\n",
   );
 
   await page.goto(`/documents/${documentId}`);
   const editor = page.getByRole("textbox", { name: title });
   await expect(editor).toBeVisible();
 
-  // Touch both paragraphs and pause to get 2 findings (Weak prose + Open questions).
   const paragraphs = editor.locator("p");
-  await press(paragraphs.nth(0), hasTouch);
-  await page.keyboard.press("End");
+  await moveCaretToEnd(paragraphs.nth(0), hasTouch);
   await page.keyboard.type(" ");
-  await press(paragraphs.nth(1), hasTouch);
-  await page.keyboard.press("End");
+  await moveCaretToEnd(paragraphs.nth(1), hasTouch);
   await page.keyboard.type(" ");
 
   const underlines = editor.locator(".writer-finding-underline");
@@ -330,7 +473,6 @@ test("marks edited passages Passage changed until next pause review and removes 
     .locator('.writer-finding-underline[data-finding-style="prose"]')
     .first();
   await press(weakUnderline, hasTouch);
-  // On docked viewports clicking opened Findings; on overlaid close to edit.
   if (!assistantDocked(viewport)) {
     await closeAssistant(page, viewport, hasTouch);
     await press(weakUnderline, hasTouch);
@@ -350,12 +492,11 @@ test("marks edited passages Passage changed until next pause review and removes 
   ).toHaveCount(0);
   await expectAccessible(page);
 
-  // Pause -> next pause review replaces the changed card (fixing "very dark" ->
-  // "very Xdark" or removing the intensifier; either way "Passage changed" clears).
+  // Pause -> next pause review clears the changed card.
   await expect(changedCard).toHaveCount(0, { timeout: 10_000 });
 
-  // Now delete the second paragraph's flagged passage completely -> finding
-  // removes quietly and live region announces removal.
+  // Delete the second paragraph's flagged passage completely -> finding removes
+  // quietly, announces removal, and deletes on the service via DELETE /findings/{id}.
   if (!assistantDocked(viewport)) {
     await closeAssistant(page, viewport, hasTouch);
   }
@@ -379,7 +520,7 @@ test("marks edited passages Passage changed until next pause review and removes 
   ).toHaveCount(0);
 });
 
-test("navigates findings with F8 and Shift+F8, focuses actions with F6, and hands off to Chat", async ({
+test("navigates findings with F8 and Shift+F8, focuses actions with F6, and resumes the same handoff thread across reload", async ({
   page,
   viewport,
   hasTouch,
@@ -392,7 +533,11 @@ test("navigates findings with F8 and Shift+F8, focuses actions with F6, and hand
   const documentId = await createDocument(
     page,
     title,
-    "The harbor felt very dark beneath the low pier.\n\nShe never told the keeper where the brass key lay.\n",
+    [
+      "The harbor felt very dark beneath the low pier.",
+      "She never told the keeper where the brass key lay.",
+      CLEAN_FICTION_PADDING,
+    ].join("\n\n") + "\n",
   );
 
   await page.goto(`/documents/${documentId}`);
@@ -400,18 +545,16 @@ test("navigates findings with F8 and Shift+F8, focuses actions with F6, and hand
   await expect(editor).toBeVisible();
 
   const paragraphs = editor.locator("p");
-  await paragraphs.nth(0).click();
-  await page.keyboard.press("End");
+  await moveCaretToEnd(paragraphs.nth(0), hasTouch);
   await page.keyboard.type(" ");
-  await paragraphs.nth(1).click();
-  await page.keyboard.press("End");
+  await moveCaretToEnd(paragraphs.nth(1), hasTouch);
   await page.keyboard.type(" ");
 
   await expect(editor.locator(".writer-finding-underline")).toHaveCount(2, {
     timeout: 10_000,
   });
 
-  // Press F8 -> moves to first finding (Weak prose), highlights card, announces agent and note.
+  // Press F8 -> moves to first finding (Weak prose), announces agent and note.
   await page.keyboard.press("F8");
   const announcer = page
     .locator('output[aria-live="polite"]')
@@ -440,12 +583,10 @@ test("navigates findings with F8 and Shift+F8, focuses actions with F6, and hand
 
   // Open Findings tab and activate "Answer in Chat" on the Open questions card.
   await openFindingsTab(page, viewport, hasTouch);
-  const answerButton = assistantPane(page).getByRole("button", {
-    name: "Answer in Chat",
-  });
-  await answerButton.click();
+  await assistantPane(page)
+    .getByRole("button", { name: "Answer in Chat" })
+    .click();
 
-  // Chat tab opens with the finding pinned and focus in the message box.
   await expect(
     assistantPane(page).getByRole("tab", { name: /^Chat/ }),
   ).toHaveAttribute("aria-selected", "true");
@@ -460,7 +601,6 @@ test("navigates findings with F8 and Shift+F8, focuses actions with F6, and hand
   await expect(messageBox).toBeFocused();
   await expectAccessible(page);
 
-  // Send a message in the finding's thread and verify the reply arrives.
   await page.keyboard.type("She kept it hidden to protect her brother.");
   await page.keyboard.press("Enter");
   await expect(
@@ -469,8 +609,19 @@ test("navigates findings with F8 and Shift+F8, focuses actions with F6, and hand
       .getByText("What it read"),
   ).toBeVisible({ timeout: 10_000 });
 
-  // Return to Findings and click Answer in Chat again -> resumes the SAME thread
-  // (existing message stays visible; no duplicate thread created).
+  // Save draft and reload the page -> Answer in Chat resumes the SAME thread!
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(
+    page.getByRole("banner").getByText("Saved", { exact: true }),
+  ).toBeVisible({ timeout: 10_000 });
+
+  await page.reload();
+  await expect(editor).toBeVisible();
+  await expect(editor.locator(".writer-finding-underline")).toHaveCount(2, {
+    timeout: 10_000,
+  });
+
   await openFindingsTab(page, viewport, hasTouch);
   await assistantPane(page)
     .getByRole("button", { name: "Answer in Chat" })
@@ -479,98 +630,152 @@ test("navigates findings with F8 and Shift+F8, focuses actions with F6, and hand
     assistantPane(page)
       .getByRole("log", { name: "Conversation" })
       .getByText("She kept it hidden to protect her brother.", { exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 10_000 });
 });
 
-test("stops reviews while paused and while a Chat reply streams, keeping Chat available when paused", async ({
+test("persists global Pause across reload with zero review requests while keeping Chat available", async ({
   page,
   viewport,
   hasTouch,
 }) => {
-  const title = unique("Pause And Chat");
+  const title = unique("Pause Draft");
   const documentId = await createDocument(
     page,
     title,
-    "The harbor felt very dark beneath the low pier.\n",
+    [
+      "The harbor felt very dark beneath the low pier.",
+      CLEAN_FICTION_PADDING,
+    ].join("\n\n") + "\n",
   );
 
   let reviewRequests = 0;
   page.on("request", (req) => {
     if (
       req.method() === "POST" &&
-      req.url().includes("/api/v1/pair-writer/reviews")
+      req.url().includes(`/api/v1/documents/${documentId}/reviews`)
     ) {
       reviewRequests += 1;
     }
   });
 
-  await page.goto(`/documents/${documentId}`);
-  const editor = page.getByRole("textbox", { name: title });
-  await expect(editor).toBeVisible();
-  await openAssistant(page, viewport, hasTouch);
+  try {
+    await page.goto(`/documents/${documentId}`);
+    const editor = page.getByRole("textbox", { name: title });
+    await expect(editor).toBeVisible();
+    await openAssistant(page, viewport, hasTouch);
 
-  // Click Pause in the assistant header -> status reads "Paused by you".
-  await press(
-    assistantPane(page).getByRole("button", { name: "Pause" }),
-    hasTouch,
-  );
-  await expect(assistantPane(page).getByText("Paused by you")).toBeVisible();
-  await expectAccessible(page);
+    // Click Pause -> status reads "Paused by you" and persists across reload!
+    const pauseResponse = page.waitForResponse(
+      (res) =>
+        res.request().method() === "PUT" &&
+        res.url().includes("/api/v1/pair-writer/pause") &&
+        res.ok(),
+    );
+    await press(
+      assistantPane(page).getByRole("button", { name: "Pause" }),
+      hasTouch,
+    );
+    await pauseResponse;
+    await expect(assistantPane(page).getByText("Paused by you")).toBeVisible();
+    await expectAccessible(page);
 
-  // Type into the document and wait past the 2.6 s quiet window -> ZERO review requests leave.
-  if (!assistantDocked(viewport)) {
-    await closeAssistant(page, viewport, hasTouch);
+    await page.reload();
+    await expect(editor).toBeVisible();
+    await openAssistant(page, viewport, hasTouch);
+    await expect(assistantPane(page).getByText("Paused by you")).toBeVisible({
+      timeout: 10_000,
+    });
+
+    // Type into the document and wait past 2.6 s -> ZERO review requests leave.
+    if (!assistantDocked(viewport)) {
+      await closeAssistant(page, viewport, hasTouch);
+    }
+    await moveCaretToEnd(editor.locator("p").first(), hasTouch);
+    await page.keyboard.type(" Very quiet.");
+    await page.waitForTimeout(3_100);
+    expect(reviewRequests).toBe(0);
+
+    // Chat still answers while background review is paused.
+    await openAssistant(page, viewport, hasTouch);
+    await press(
+      assistantPane(page).getByRole("tab", { name: /^Chat/ }),
+      hasTouch,
+    );
+    await press(
+      assistantPane(page).getByRole("button", {
+        name: "Give me some ideas about how I can improve this text",
+      }),
+      hasTouch,
+    );
+    await expect(
+      assistantPane(page)
+        .getByRole("log", { name: "Conversation" })
+        .getByText("What it read"),
+    ).toBeVisible({ timeout: 10_000 });
+    expect(reviewRequests).toBe(0);
+
+    // Resume background review -> waiting change is reviewed after quiet window.
+    await press(
+      assistantPane(page).getByRole("button", { name: "Resume" }),
+      hasTouch,
+    );
+    await expect(editor.locator(".writer-finding-underline")).toHaveCount(1, {
+      timeout: 10_000,
+    });
+    expect(reviewRequests).toBeGreaterThanOrEqual(1);
+  } finally {
+    await page.request
+      .put("/api/v1/pair-writer/pause", {
+        data: { paused: false, resumeAnyway: false },
+      })
+      .catch(() => {});
   }
-  await press(editor.locator("p").first(), hasTouch);
-  await page.keyboard.press("End");
-  await page.keyboard.type(" Very quiet.");
-  await page.waitForTimeout(3_100);
-  expect(reviewRequests).toBe(0);
+});
 
-  // Chat still answers while background review is paused!
-  await openAssistant(page, viewport, hasTouch);
-  await press(
-    assistantPane(page).getByRole("tab", { name: /^Chat/ }),
-    hasTouch,
+test("stops background review requests while a Chat reply streams and resumes once it finishes", async ({
+  page,
+  viewport,
+  hasTouch,
+}) => {
+  const title = unique("Chat Priority Draft");
+  const documentId = await createDocument(
+    page,
+    title,
+    [
+      "The harbor felt very dark beneath the low pier.",
+      CLEAN_FICTION_PADDING,
+    ].join("\n\n") + "\n",
   );
-  await press(
-    assistantPane(page).getByRole("button", {
-      name: "Give me some ideas about how I can improve this text",
-    }),
-    hasTouch,
-  );
-  await expect(
-    assistantPane(page)
-      .getByRole("log", { name: "Conversation" })
-      .getByText("What it read"),
-  ).toBeVisible({ timeout: 10_000 });
-  expect(reviewRequests).toBe(0);
 
-  // Resume background review -> waiting change is reviewed after quiet window.
-  await press(
-    assistantPane(page).getByRole("button", { name: "Resume" }),
-    hasTouch,
-  );
-  await expect(editor.locator(".writer-finding-underline")).toHaveCount(1, {
-    timeout: 10_000,
+  let reviewRequests = 0;
+  page.on("request", (req) => {
+    if (
+      req.method() === "POST" &&
+      req.url().includes(`/api/v1/documents/${documentId}/reviews`)
+    ) {
+      reviewRequests += 1;
+    }
   });
-  const countAfterResume = reviewRequests;
-  expect(countAfterResume).toBeGreaterThanOrEqual(1);
 
-  // Now hold a Chat reply in flight, edit the document, and confirm ZERO review
-  // requests leave while the Chat reply streams!
   const chatResolvers: Array<() => void> = [];
   await page.route("**/api/v1/threads/*/turns", async (route) => {
     if (route.request().method() !== "POST") {
       await route.continue();
       return;
     }
-    const response = await route.fetch();
-    await new Promise<void>((resolve) => {
-      chatResolvers.push(resolve);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
     });
+    chatResolvers.push(release);
+    const response = await route.fetch();
+    await gate;
     await route.fulfill({ response }).catch(() => {});
   });
+
+  await page.goto(`/documents/${documentId}`);
+  const editor = page.getByRole("textbox", { name: title });
+  await expect(editor).toBeVisible();
 
   await openAssistant(page, viewport, hasTouch);
   await press(
@@ -590,15 +795,14 @@ test("stops reviews while paused and while a Chat reply streams, keeping Chat av
   if (!assistantDocked(viewport)) {
     await closeAssistant(page, viewport, hasTouch);
   }
-  await press(editor.locator("p").first(), hasTouch);
-  await page.keyboard.press("End");
+  await moveCaretToEnd(editor.locator("p").first(), hasTouch);
   await page.keyboard.type(" Very cold wind.");
-  // Wait past the 2.6 s pause window while Chat is still streaming -> ZERO review requests!
   await page.waitForTimeout(3_100);
-  expect(reviewRequests).toBe(countAfterResume);
+  expect(reviewRequests).toBe(0);
 
   chatResolvers.shift()?.();
-  await expect
-    .poll(() => reviewRequests, { timeout: 10_000 })
-    .toBeGreaterThan(countAfterResume);
+  await expect(editor.locator(".writer-finding-underline")).toHaveCount(1, {
+    timeout: 10_000,
+  });
+  expect(reviewRequests).toBe(1);
 });

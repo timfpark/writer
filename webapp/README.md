@@ -132,21 +132,35 @@ The header's title slot shows the open document's title, or Writer's name at
 When the service cannot be reached, the writing region says so and
 offers to try again.
 
-The assistant implements [ADR 0011](../docs/adrs/0011-background-agents-ux.md)'s
-and [ADR 0012](../docs/adrs/0012-pair-writing-experience.md)'s `Findings` and
+The assistant implements [ADR 0011](../docs/adrs/0011-background-agents-ux.md)'s,
+[ADR 0012](../docs/adrs/0012-pair-writing-experience.md)'s,
+[ADR 0013](../docs/adrs/0013-pair-writing-agent-architecture.md)'s, and
+[ADR 0014](../docs/adrs/0014-agent-conversations.md)'s `Findings` and
 `Chat` tabs beneath a status bar with a global `Pause` / `Resume` control
-(`Mod+Shift+P`, kept in `localStorage` under `writer.assistant.paused`).
-After a 2.6-second typing pause on AC power, changed prose paragraphs are sent
-to the service's provisional review endpoint and active findings appear as
-subtle hairline underlines on the writing surface (solid neutral for prose
-agents, dotted accent for open questions) within ADR 0011's density caps (at
-most 3 per scene and 6 per document), never while typing. Typing in another
-paragraph lets an in-flight review finish and holds its underlines until the
-next pause; typing inside the reviewed paragraph cancels it, and sending a chat
-message stops background review until the reply ends. Editing inside an
-underlined passage drops its underline and marks its card `Passage changed`
-with only `Dismiss` until the next pause review replaces it; deleting the
-passage removes the finding quietly with a polite announcement.
+(`Mod+Shift+P`, persisted on the service via `PUT /api/v1/pair-writer/pause`)
+and OS power-state battery policy (`Auto-paused on low battery` with a
+per-session `Resume anyway` override). After a typing pause (2.6 s on AC
+power or 12 s on battery), changed passages carrying `documentId` and
+`blockKind` are streamed through `POST /api/v1/documents/{documentId}/reviews`
+and active findings appear as subtle hairline underlines on the writing
+surface (solid neutral for prose agents, dotted accent for open questions)
+within ADR 0011's density caps (at most 3 per scene and 6 per document), never
+while typing. Reopening a document restores active findings from
+`GET /api/v1/documents/{documentId}/findings` without a model call,
+reattaching each strictly where its exact verbatim quote still appears
+(preferring the matching `contentHash` when a quote repeats), dropping and
+deleting findings whose quotes changed outside Writer, and keeping persisted
+dismissals (`POST /api/v1/documents/{documentId}/dismissals`) off unchanged
+text across reloads. Typing in another paragraph lets an in-flight review
+finish and holds its underlines until the next pause; typing inside the
+reviewed paragraph cancels it, and sending a chat message stops background
+review until the reply ends. Editing inside an underlined passage drops its
+underline and marks its card `Passage changed` with only `Dismiss` until the
+next pause review replaces it; deleting the passage removes the finding
+quietly (`DELETE /api/v1/findings/{findingId}`) with a polite announcement.
+Workspace-wide `findingsUpdated`, `pauseChanged`, `powerChanged`, and
+`threadActivity` events arrive over `GET /api/v1/pair-writer/events` with
+REST resync on load and reconnect.
 
 | Control                     | Effect                                                                       |
 |-----------------------------|------------------------------------------------------------------------------|

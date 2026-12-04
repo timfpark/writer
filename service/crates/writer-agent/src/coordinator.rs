@@ -28,12 +28,12 @@ use crate::power::{
 };
 use crate::prompt::{PromptMessage, PromptRegistry};
 use crate::quietness::{
-    CapCandidate, MAX_FINDINGS_PER_CHAPTER, MAX_PAUSE_FINDINGS_PER_SCENE, apply_density_caps,
+    CapCandidate, MAX_FINDINGS_PER_CHAPTER, MAX_PAUSE_FINDINGS_PER_SCENE, apply_scene_density_caps,
     detect_document_shape, pause_quietness_skip_reason,
 };
 use crate::reading::{AssembledReading, assemble_reading, count_words, format_words};
 use crate::review::{
-    DocumentBlock, ReviewAgentKind, ReviewPassageInput, ReviewRequest, ReviewResponse,
+    DocumentBlock, ReviewAgentKind, ReviewPassageInput, ReviewRequest,
     SCRIPTED_REVIEW_PROMPT_VERSION, deterministic_uuid_v5, parse_structured_findings,
     pause_findings_schema, resolve_quote_in_text, scripted_review, sha256_hex,
     split_document_blocks,
@@ -131,10 +131,6 @@ pub trait ModelProvider: Send + Sync {
         &self,
         request: ModelStructuredRequest,
     ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>>;
-
-    /// Runs a provisional pause-triggered background review.
-    fn review(&self, request: ReviewRequest)
-    -> AgentFuture<'_, Result<ReviewResponse, ReplyError>>;
 
     /// Whether this provider renders the product prompt template (true for
     /// Ollama and real LLM providers, false for scripted/unconfigured).
@@ -591,6 +587,7 @@ pub struct AgentCoordinator {
     pause_state: Arc<std::sync::RwLock<PauseState>>,
     rate_state: Arc<std::sync::Mutex<ReviewRateState>>,
     events_tx: broadcast::Sender<WorkspaceAgentEvent>,
+    shutdown_tx: watch::Sender<bool>,
 }
 
 impl AgentCoordinator {
@@ -604,6 +601,7 @@ impl AgentCoordinator {
         power_monitor: Arc<dyn PowerMonitor>,
     ) -> Self {
         let (events_tx, _) = broadcast::channel(64);
+        let (shutdown_tx, _) = watch::channel(false);
         Self {
             provider,
             prompts: Arc::new(prompts),
@@ -616,6 +614,7 @@ impl AgentCoordinator {
             pause_state: Arc::new(std::sync::RwLock::new(PauseState::default())),
             rate_state: Arc::new(std::sync::Mutex::new(ReviewRateState::default())),
             events_tx,
+            shutdown_tx,
         }
     }
 
@@ -676,16 +675,32 @@ impl AgentCoordinator {
         self.events_tx.subscribe()
     }
 
+    /// Signals long-lived workspace event streams and active reviews to close
+    /// cleanly during service shutdown.
+    pub fn shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+        self.cancel_active_review(ReviewCancelReason::Paused);
+    }
+
     /// Returns a pollable stream of asynchronous workspace events that cleans
-    /// up automatically when dropped.
+    /// up automatically when dropped or when the service shuts down.
     pub fn event_stream(&self) -> WorkspaceEventStream {
         let mut bcast = self.events_tx.subscribe();
+        let mut shutdown_rx = self.shutdown_tx.subscribe();
         let (tx, rx) = mpsc::channel(64);
         tokio::spawn(async move {
+            if *shutdown_rx.borrow() {
+                return;
+            }
             loop {
                 tokio::select! {
                     biased;
                     () = tx.closed() => break,
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
                     res = bcast.recv() => match res {
                         Ok(event) => {
                             if tx.send(event).await.is_err() {
@@ -920,14 +935,6 @@ impl AgentCoordinator {
         });
 
         Ok(ReplyStream::from_receiver(rx))
-    }
-
-    /// Runs the provisional pause-triggered review (backlog 62).
-    pub async fn provisional_review(
-        &self,
-        request: ReviewRequest,
-    ) -> Result<ReviewResponse, ReplyError> {
-        self.provider.review(request).await
     }
 
     /// Starts a persisted conversation turn in `request.thread_id` (ADR 0014).
@@ -1691,6 +1698,21 @@ async fn run_document_review_task(
 
     // 5. Build target passages (explicitly submitted or derived from document blocks).
     let doc_blocks = split_document_blocks(request.content.as_str());
+    let doc_block_scenes = block_scene_indices(&doc_blocks);
+    let scene_for_passage = |content_hash: &str, passage_index: u32| -> usize {
+        if let Some(pos) = doc_blocks
+            .iter()
+            .position(|b| b.content_hash == content_hash)
+        {
+            return doc_block_scenes[pos];
+        }
+        doc_blocks
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, b)| b.index <= passage_index)
+            .map_or(0, |(pos, _)| doc_block_scenes[pos])
+    };
     let passages: Vec<DocumentReviewPassageInput> = if request.passages.is_empty() {
         doc_blocks
             .iter()
@@ -2014,10 +2036,12 @@ async fn run_document_review_task(
                         snapshot_id: snapshot_id.clone(),
                     },
                 };
+                let scene_index = scene_for_passage(&live.anchor.content_hash, passage_index);
                 built.push(CapCandidate {
                     agent,
                     quote_sha256: quote_sha,
                     passage_key: item.anchor.passage_id,
+                    scene_index,
                     passage_index,
                     start_offset: live.anchor.start_offset,
                     end_offset: live.anchor.end_offset,
@@ -2206,10 +2230,13 @@ async fn run_document_review_task(
                         snapshot_id: snapshot_id.clone(),
                     },
                 };
+                let scene_index =
+                    scene_for_passage(&live.anchor.content_hash, resolved.passage_index);
                 built.push(CapCandidate {
                     agent: item.agent,
                     quote_sha256: quote_sha,
                     passage_key,
+                    scene_index,
                     passage_index: resolved.passage_index,
                     start_offset: live.anchor.start_offset,
                     end_offset: live.anchor.end_offset,
@@ -2243,7 +2270,6 @@ async fn run_document_review_task(
         .map(|d| (d.agent, d.quote_sha256))
         .collect();
 
-    let capped = apply_density_caps(candidates, &dismissed_set, MAX_PAUSE_FINDINGS_PER_SCENE);
     let existing_findings = tokio::select! {
         biased;
         () = tx.closed() => return,
@@ -2260,22 +2286,31 @@ async fn run_document_review_task(
         .iter()
         .map(|p| p.content_hash.clone())
         .collect();
-    let surviving_existing = existing_findings
-        .iter()
-        .filter(|f| {
-            let primary_hash = f
-                .passages
-                .first()
-                .map(|p| p.content_hash.as_str())
-                .unwrap_or_default();
-            active_passage_hashes.iter().any(|h| h == primary_hash)
-                && !(unreviewed_agents.contains(&f.agent)
-                    && replaced_hashes.iter().any(|h| h == primary_hash))
-        })
-        .count();
+    let mut existing_per_scene: HashMap<usize, usize> = HashMap::new();
+    let mut surviving_existing = 0usize;
+    for f in &existing_findings {
+        let primary_hash = f
+            .passages
+            .first()
+            .map(|p| p.content_hash.as_str())
+            .unwrap_or_default();
+        let survives = active_passage_hashes.iter().any(|h| h == primary_hash)
+            && !(unreviewed_agents.contains(&f.agent)
+                && replaced_hashes.iter().any(|h| h == primary_hash));
+        if survives {
+            surviving_existing += 1;
+            let scene_idx = scene_for_passage(primary_hash, 0);
+            *existing_per_scene.entry(scene_idx).or_insert(0) += 1;
+        }
+    }
     let remaining_chapter_budget = MAX_FINDINGS_PER_CHAPTER.saturating_sub(surviving_existing);
-    let final_pairs: Vec<(LiveReviewFinding, AuditRecord)> =
-        capped.into_iter().take(remaining_chapter_budget).collect();
+    let final_pairs: Vec<(LiveReviewFinding, AuditRecord)> = apply_scene_density_caps(
+        candidates,
+        &dismissed_set,
+        MAX_PAUSE_FINDINGS_PER_SCENE,
+        remaining_chapter_budget,
+        &existing_per_scene,
+    );
 
     // Final cancellation & document-deletion check immediately before committing
     // findings or snapshots to storage.
@@ -2385,6 +2420,37 @@ async fn run_document_review_task(
         count,
     });
     send_done(&tx, DocumentReviewDoneStatus::Completed, count).await;
+}
+
+fn block_scene_indices(doc_blocks: &[DocumentBlock]) -> Vec<usize> {
+    let mut scenes = Vec::with_capacity(doc_blocks.len());
+    let mut scene = 0usize;
+    for (idx, block) in doc_blocks.iter().enumerate() {
+        if idx > 0 && is_scene_break_block(block) {
+            scene += 1;
+        }
+        scenes.push(scene);
+    }
+    scenes
+}
+
+fn is_scene_break_block(block: &DocumentBlock) -> bool {
+    if block.block_kind == BlockKind::Heading {
+        return true;
+    }
+    let trimmed = block.plain_text.trim();
+    if trimmed.len() >= 3 {
+        let mut chars = trimmed.chars().filter(|c| !c.is_whitespace());
+        if let Some(first) = chars.next()
+            && matches!(first, '-' | '*' | '_')
+        {
+            let rest_count = chars.clone().count();
+            if rest_count >= 2 && chars.all(|c| c == first) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn reviewed_block_requirements(
@@ -2734,18 +2800,6 @@ mod tests {
                 Ok(ModelReplyStream::from_receiver(rx))
             })
         }
-
-        fn review(
-            &self,
-            _request: ReviewRequest,
-        ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
-            Box::pin(async {
-                Err(ReplyError {
-                    kind: ReplyErrorKind::Unavailable,
-                    detail: "unused".to_owned(),
-                })
-            })
-        }
     }
 
     struct MemoryRepo {
@@ -2997,18 +3051,6 @@ mod tests {
             &self,
             _request: ModelChatRequest,
         ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
-            Box::pin(async {
-                Err(ReplyError {
-                    kind: ReplyErrorKind::Unavailable,
-                    detail: "unused".to_owned(),
-                })
-            })
-        }
-
-        fn review(
-            &self,
-            _request: ReviewRequest,
-        ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
             Box::pin(async {
                 Err(ReplyError {
                     kind: ReplyErrorKind::Unavailable,

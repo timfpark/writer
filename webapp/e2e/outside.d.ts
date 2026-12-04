@@ -10,4 +10,5 @@ export function writeDocumentFile(
 ): void;
 export function restartService(
   servicePort: number,
+  envOverrides?: Record<string, string>,
 ): Promise<{ previousPid: number; pid: number }>;

@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Button, ToggleButton } from "react-aria-components";
-import type { ReadOnlySourceView } from "./conversation";
+import type { ReadSource, TriggerKind } from "../api/client";
 import {
   FINDING_FILTERS,
   type FindingsStore,
@@ -21,9 +21,18 @@ interface FindingsTabProps {
   openDocumentId: string | null;
   setupNotice: React.ReactNode;
   onDiscussFinding: (finding: TrackedFinding) => void;
-  onOpenSource: (source: ReadOnlySourceView) => void;
+  onOpenSnapshotSource: (source: ReadSource, finding: TrackedFinding) => void;
   onRevealWriting?: () => void;
 }
+
+const TRIGGER_LABELS: Record<TriggerKind, string> = {
+  typingPause: "Short typing pause",
+  chapterSettled: "Chapter settled",
+  artifactEdited: "Artifact edited",
+  sessionIdle: "Session idle",
+  writerMessage: "Writer message",
+  findingHandoff: "Finding handoff",
+};
 
 function renderFormattedNote(note: string) {
   const segments = parseReplyInline(note);
@@ -46,7 +55,7 @@ export function FindingsTab({
   openDocumentId,
   setupNotice,
   onDiscussFinding,
-  onOpenSource,
+  onOpenSnapshotSource,
   onRevealWriting,
 }: FindingsTabProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -129,7 +138,9 @@ export function FindingsTab({
                   ? "No findings in this category."
                   : snapshot.paused
                     ? "Background review is paused. Resume to check changed passages after you pause typing."
-                    : "No findings yet. Pause briefly while writing to check changed passages."}
+                    : snapshot.autoPausedLowBattery
+                      ? "Background review auto-paused on low battery. Chat stays available, or choose Resume anyway to check changed passages."
+                      : "No findings yet. Pause briefly while writing to check changed passages."}
               </p>
             ) : (
               <ol className={styles.list} aria-label="Findings">
@@ -195,33 +206,42 @@ export function FindingsTab({
                         </summary>
                         <div className={styles.auditBody}>
                           <ul className={styles.sourceList}>
-                            {finding.audit.sources.map((source, idx) => (
-                              <li key={idx} className={styles.sourceItem}>
-                                <Button
-                                  className={styles.sourceLink}
-                                  onPress={() => {
-                                    onOpenSource(finding.sourceSnapshot);
-                                    onRevealWriting?.();
-                                  }}
-                                >
-                                  <FileText aria-hidden size={13} />
-                                  <span>{source.label}</span>
-                                </Button>
-                              </li>
-                            ))}
+                            {finding.whatItRead.sources.map((source, idx) => {
+                              const canOpen =
+                                (source.kind === "document" ||
+                                  source.kind === "contextDocument") &&
+                                source.snapshotId !== null;
+                              return (
+                                <li key={idx} className={styles.sourceItem}>
+                                  {canOpen ? (
+                                    <Button
+                                      className={styles.sourceLink}
+                                      onPress={() =>
+                                        onOpenSnapshotSource(source, finding)
+                                      }
+                                    >
+                                      <FileText aria-hidden size={13} />
+                                      <span>{source.label}</span>
+                                    </Button>
+                                  ) : (
+                                    <span>{source.label}</span>
+                                  )}
+                                </li>
+                              );
+                            })}
                           </ul>
                           <p className={styles.auditFact}>
-                            {`Trigger: ${finding.audit.trigger}`}
+                            {`Trigger: ${TRIGGER_LABELS[finding.whatItRead.trigger]}`}
                           </p>
                           <p className={styles.auditFact}>
-                            {`Why it ran: ${finding.audit.reason}`}
+                            {`Why it ran: ${finding.whatItRead.reason}`}
                           </p>
                           <p className={styles.auditFact}>
-                            {`Model: ${finding.audit.model}`}
+                            {`Model: ${finding.whatItRead.model}`}
                           </p>
-                          {finding.audit.promptVersion ? (
+                          {finding.whatItRead.promptVersion ? (
                             <p className={styles.auditFact}>
-                              {`Prompt: ${finding.audit.promptVersion}`}
+                              {`Prompt: ${finding.whatItRead.promptVersion}`}
                             </p>
                           ) : null}
                         </div>

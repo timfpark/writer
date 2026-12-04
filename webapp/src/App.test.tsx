@@ -149,13 +149,70 @@ function createFakeService(options?: {
         revision: "r1",
       });
     }
+    if (path === `/api/v1/documents/${documentId}/findings`) {
+      return Response.json({ items: [], readerReaction: null });
+    }
+    if (path === "/api/v1/pair-writer/events") {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          request.signal.addEventListener(
+            "abort",
+            () => {
+              try {
+                controller.close();
+              } catch {
+                // Ignore double close.
+              }
+            },
+            { once: true },
+          );
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    }
+    if (path === "/api/v1/pair-writer/pause" && request.method === "PUT") {
+      const body = await readJsonObject(request);
+      const paused = body["paused"] === true;
+      const resumeAnyway = body["resumeAnyway"] === true;
+      return Response.json({
+        paused,
+        resumeAnyway,
+        power: {
+          source: "ac",
+          batteryPercent: null,
+          lowPowerMode: false,
+          policy: "ac",
+          pauseWindowMs: 2600,
+          backgroundAllowed: !paused,
+          chapterSettledDeferred: false,
+          dutyCycleLimited: false,
+        },
+      });
+    }
     if (path === "/api/v1/pair-writer") {
+      const mode = { ready: true, model, issue: null, detail: null };
       return Response.json({
         ready: true,
         provider: "scripted",
         model,
         issue: null,
         detail: null,
+        modes: { conversation: mode, pauseReview: mode, review: mode },
+        paused: false,
+        resumeAnyway: false,
+        power: {
+          source: "ac",
+          batteryPercent: null,
+          lowPowerMode: false,
+          policy: "ac",
+          pauseWindowMs: 2600,
+          backgroundAllowed: true,
+          chapterSettledDeferred: false,
+          dutyCycleLimited: false,
+        },
       });
     }
     if (path === "/api/v1/threads" && request.method === "GET") {

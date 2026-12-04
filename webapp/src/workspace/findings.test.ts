@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
-  CreatePairWriterReviewRequest,
-  PairWriterReviewResponse,
-  ReviewFinding,
+  BackgroundAgent,
+  CreateDocumentReviewRequest,
+  Finding,
+  PairWriterStatus,
+  PowerPolicyStatus,
+  ReviewFindingEvent,
 } from "../api/client";
-import type { Assistant, ReviewPassagesResult } from "./conversation";
+import { createAssistantRuntime } from "./assistantRuntime";
+import type {
+  Assistant,
+  DocumentReviewStreamHandlers,
+  PairWriterEventHandlers,
+} from "./conversation";
 import {
   EditorBridge,
   type EditorHandle,
@@ -13,12 +21,37 @@ import {
 } from "./editorBridge";
 import {
   applyDensityCaps,
+  DEFAULT_POWER_STATUS,
   FindingsStore,
-  hashPassageText,
   MAX_FINDINGS_PER_DOCUMENT,
   MAX_FINDINGS_PER_SCENE,
+  type FindingsAssistant,
   type TrackedFinding,
 } from "./findings";
+import { sha256FallbackHex } from "./reading";
+
+const utf8 = new TextEncoder();
+const hashText = (text: string) => sha256FallbackHex(utf8.encode(text.trim()));
+
+const DOC_ID = "11111111-1111-4111-8111-111111111111";
+const SNAP_ID = "a".repeat(64);
+
+function makePassage(
+  passageId: string,
+  index: number,
+  text: string,
+  sceneIndex = 0,
+  blockKind: PassageDescriptor["blockKind"] = "paragraph",
+): PassageDescriptor & { contentHash: string } {
+  return {
+    passageId,
+    index,
+    sceneIndex,
+    blockKind,
+    text,
+    contentHash: hashText(text),
+  };
+}
 
 function makeTracked(
   id: string,
@@ -30,8 +63,10 @@ function makeTracked(
 ): TrackedFinding {
   return {
     findingId: id,
-    documentId: "doc-1",
+    documentId: DOC_ID,
     passageId: `p-${sceneIndex}`,
+    blockKind: "paragraph",
+    contentHash: hashText(`quote-${id}`),
     sceneIndex,
     agent: "weakProse",
     agentLabel: "Weak prose",
@@ -39,66 +74,88 @@ function makeTracked(
     confidence,
     note: "Note",
     quote: `quote-${id}`,
+    passages: [
+      {
+        documentId: DOC_ID,
+        contentHash: hashText(`quote-${id}`),
+        blockKind: "paragraph",
+        quote: `quote-${id}`,
+        snapshotId: SNAP_ID,
+      },
+    ],
     style: "prose",
     status,
     from,
     to,
-    audit: {
+    whatItRead: {
+      sources: [],
+      reason: "Pause review by Weak prose on 1 changed paragraph",
+      trigger: "typingPause",
       model: "scripted-pair-writer",
       promptVersion: "scripted-rules-v1",
-      trigger: "Short typing pause",
-      reason: "Weak prose checked 1 changed paragraph.",
-      sources: [],
       totalWords: 10,
-    },
-    sourceSnapshot: {
-      documentId: "doc-1",
-      title: "Doc",
-      subtitle: "changed paragraph 1 · 10 words · as read",
-      markdown: "text",
+      droppedHistoryTurns: 0,
     },
   };
 }
 
-function makeReviewFinding(
-  passageId: string,
-  text: string,
+function makeReviewEvent(
+  passage: PassageDescriptor & { contentHash: string },
   quote: string,
-  id = "f-1",
-  agent: ReviewFinding["agent"] = "weakProse",
-): ReviewFinding {
-  const start = text.indexOf(quote);
-  return {
-    findingId: id,
+  id = "f0000000-0000-4000-8000-000000000001",
+  agent: BackgroundAgent = "weakProse",
+): ReviewFindingEvent {
+  const start = passage.text.indexOf(quote);
+  const finding: Finding = {
+    id,
+    documentId: DOC_ID,
     agent,
     agentLabel: agent === "openQuestions" ? "Open questions" : "Weak prose",
     category: agent === "openQuestions" ? "questions" : "prose",
-    confidence: 85,
+    confidence: 0.85,
     note: `Check “${quote}”.`,
-    anchor: {
-      passageId,
-      contentHash: hashPassageText(text),
-      startOffset: start,
-      endOffset: start + quote.length,
-      quote,
-    },
-    audit: {
-      model: "scripted-pair-writer",
-      promptVersion: "scripted-rules-v1",
-      trigger: "Short typing pause",
-      reason:
-        "Weak prose checked 1 changed paragraph after a short typing pause.",
+    passages: [
+      {
+        documentId: DOC_ID,
+        contentHash: passage.contentHash,
+        blockKind: passage.blockKind,
+        quote,
+        snapshotId: SNAP_ID,
+      },
+    ],
+    whatItRead: {
       sources: [
         {
           kind: "document",
-          documentId: "doc-1",
+          documentId: DOC_ID,
           title: "Chapter 1",
-          scope: null,
-          wordCount: 8,
-          label: "Chapter 1 · changed paragraph 1 · 8 words",
+          scope: "whole",
+          snapshotId: SNAP_ID,
+          artifactKind: null,
+          wordCount: 160,
+          label: "Chapter 1 · 1 changed paragraph · 160 words",
         },
       ],
-      totalWords: 8,
+      reason: "Pause review by Weak prose on 1 changed paragraph",
+      trigger: "typingPause",
+      model: "scripted-pair-writer",
+      promptVersion: "scripted-rules-v1",
+      totalWords: 160,
+      droppedHistoryTurns: 0,
+    },
+    createdAt: "2026-12-01T10:00:00Z",
+  };
+  return {
+    finding,
+    anchor: {
+      documentId: DOC_ID,
+      passageId: passage.passageId,
+      blockKind: passage.blockKind,
+      contentHash: passage.contentHash,
+      startOffset: start,
+      endOffset: start + quote.length,
+      quote,
+      snapshotId: SNAP_ID,
     },
   };
 }
@@ -112,28 +169,36 @@ function createFakeEditor(
     selected: string | null;
   }> = [];
   const handle: EditorHandle = {
-    documentId: "doc-1",
-    readSnapshot: () => ({
-      documentId: "doc-1",
-      markdown: "",
-      plainText: "",
-      wordCount: 20,
-      cursorOffset: 0,
-      selectionOffset: null,
-      selection: null,
-      version: "r1:1",
-    }),
+    documentId: DOC_ID,
+    readSnapshot: () => {
+      const md = [...passages.values()].map((p) => p.text).join("\n\n");
+      return {
+        documentId: DOC_ID,
+        markdown: md,
+        plainText: md,
+        wordCount: md.trim().split(/\s+/).filter(Boolean).length,
+        cursorOffset: 0,
+        selectionOffset: null,
+        selection: null,
+        version: "r1:1",
+      };
+    },
     hasExactQuote: (quote) =>
       [...passages.values()].some((p) => p.text.includes(quote)),
     highlightQuote: () => true,
     setSelectionIgnored: () => {},
     readPassages: (ids) =>
-      [...ids]
-        .map((id) => passages.get(id))
-        .filter((p): p is PassageDescriptor => p !== undefined),
+      ids === undefined
+        ? [...passages.values()]
+        : [...ids]
+            .map((id) => passages.get(id))
+            .filter((p): p is PassageDescriptor => p !== undefined),
     resolveAnchor: (anchor) => {
       const p = passages.get(anchor.passageId);
       if (!p) return null;
+      if (p.text.slice(anchor.startOffset, anchor.endOffset) !== anchor.quote) {
+        return null;
+      }
       const base = p.index * 100 + 1;
       return {
         from: base + anchor.startOffset,
@@ -150,22 +215,84 @@ function createFakeEditor(
   return { syncedDecorations, unregister };
 }
 
+function makeFindingsAssistant(
+  overrides: Partial<FindingsAssistant> = {},
+): FindingsAssistant {
+  return {
+    streamDocumentReview: vi.fn<FindingsAssistant["streamDocumentReview"]>(
+      async (_docId, _req, handlers) => {
+        handlers.onDone({ status: "completed", findingsCount: 0 });
+      },
+    ),
+    listDocumentFindings: vi
+      .fn<FindingsAssistant["listDocumentFindings"]>()
+      .mockResolvedValue({ items: [], readerReaction: null }),
+    deleteFinding: vi
+      .fn<FindingsAssistant["deleteFinding"]>()
+      .mockResolvedValue(undefined),
+    createDocumentDismissal: vi
+      .fn<FindingsAssistant["createDocumentDismissal"]>()
+      .mockImplementation(async (documentId, req) => ({
+        id: req.dismissalId,
+        documentId,
+        agent: req.agent,
+        quote: req.quote,
+        quoteSha256: hashText(req.quote),
+        dismissedAt: "2026-12-01T10:00:00Z",
+      })),
+    replacePairWriterPause: vi
+      .fn<FindingsAssistant["replacePairWriterPause"]>()
+      .mockImplementation(async (req) => ({
+        paused: req.paused,
+        resumeAnyway: req.resumeAnyway ?? false,
+        power: {
+          ...DEFAULT_POWER_STATUS,
+          backgroundAllowed: !req.paused,
+        },
+      })),
+    ...overrides,
+  };
+}
+
+function makeStatus(
+  overrides: Partial<PairWriterStatus> = {},
+): PairWriterStatus {
+  const mode = {
+    ready: true,
+    model: "scripted-pair-writer",
+    issue: null,
+    detail: null,
+  };
+  return {
+    ready: true,
+    provider: "scripted",
+    model: "scripted-pair-writer",
+    issue: null,
+    detail: null,
+    modes: { conversation: mode, pauseReview: mode, review: mode },
+    paused: false,
+    resumeAnyway: false,
+    power: DEFAULT_POWER_STATUS,
+    ...overrides,
+  };
+}
+
 describe("applyDensityCaps", () => {
   it("enforces max 3 per scene, max 6 per document, and non-overlapping spans", () => {
     const candidates = [
       // Scene 0: 4 non-overlapping + 1 overlapping.
-      makeTracked("a", 0, 1, 10, 90),
-      makeTracked("overlap", 0, 5, 15, 89),
-      makeTracked("b", 0, 20, 30, 88),
-      makeTracked("c", 0, 40, 50, 87),
-      makeTracked("d", 0, 60, 70, 86),
+      makeTracked("a", 0, 1, 10, 0.9),
+      makeTracked("overlap", 0, 5, 15, 0.89),
+      makeTracked("b", 0, 20, 30, 0.88),
+      makeTracked("c", 0, 40, 50, 0.87),
+      makeTracked("d", 0, 60, 70, 0.86),
       // Scene 1: 3 items.
-      makeTracked("e", 1, 100, 110, 85),
-      makeTracked("f", 1, 120, 130, 84),
-      makeTracked("g", 1, 140, 150, 83),
+      makeTracked("e", 1, 100, 110, 0.85),
+      makeTracked("f", 1, 120, 130, 0.84),
+      makeTracked("g", 1, 140, 150, 0.83),
       // Scene 2: 2 items (exceeds chapter cap of 6).
-      makeTracked("h", 2, 200, 210, 82),
-      makeTracked("changed", 0, 75, 85, 50, "changed"),
+      makeTracked("h", 2, 200, 210, 0.82),
+      makeTracked("changed", 0, 75, 85, 0.5, "changed"),
     ];
 
     const kept = applyDensityCaps(candidates);
@@ -177,7 +304,6 @@ describe("applyDensityCaps", () => {
     expect(active.some((f) => f.findingId === "overlap")).toBe(false);
     expect(active.some((f) => f.findingId === "d")).toBe(false);
     expect(active.some((f) => f.findingId === "h")).toBe(false);
-    // Changed cards remain until replaced or dismissed.
     expect(kept.some((f) => f.findingId === "changed")).toBe(true);
   });
 });
@@ -185,84 +311,86 @@ describe("applyDensityCaps", () => {
 describe("FindingsStore", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    globalThis.localStorage.clear();
   });
 
   afterEach(() => {
     vi.useRealTimers();
-    globalThis.localStorage.clear();
   });
 
-  it("never starts a review during continuous typing and runs after the quiet window", async () => {
+  it("never starts a review during continuous typing and streams findings with blockKind and documentId on pause", async () => {
     const bridge = new EditorBridge();
-    const p1Text = "The harbor felt very dark tonight.";
-    const passages = new Map<string, PassageDescriptor>([
-      ["p-1", { passageId: "p-1", index: 0, sceneIndex: 0, text: p1Text }],
-    ]);
+    const p1 = makePassage("p-1", 0, "The harbor felt very dark tonight.");
+    const passages = new Map<string, PassageDescriptor>([["p-1", p1]]);
     createFakeEditor(bridge, passages);
 
-    const reviewMock = vi.fn<Assistant["reviewPassages"]>(async () => ({
-      ok: true,
-      response: {
-        model: "scripted-pair-writer",
-        promptVersion: "scripted-rules-v1",
-        items: [makeReviewFinding("p-1", p1Text, "very dark")],
+    const streamMock = vi.fn<FindingsAssistant["streamDocumentReview"]>(
+      async (_docId, _req, handlers) => {
+        handlers.onFinding(makeReviewEvent(p1, "very dark"));
+        handlers.onDone({ status: "completed", findingsCount: 1 });
       },
-    }));
-    const assistant: Pick<Assistant, "reviewPassages"> = {
-      reviewPassages: reviewMock,
-    };
+    );
+    const assistant = makeFindingsAssistant({
+      streamDocumentReview: streamMock,
+    });
 
     const store = new FindingsStore(assistant, bridge, { pauseWindowMs: 2600 });
-    store.setOpenDocument("doc-1", "Chapter 1");
+    store.setOpenDocument(DOC_ID, "Chapter 1");
 
     // Continuous typing every 1000 ms for 4 seconds starts no review.
     for (let i = 0; i < 4; i += 1) {
       bridge.reportTransaction({
-        documentId: "doc-1",
+        documentId: DOC_ID,
         editedPassageIds: ["p-1"],
         findingUpdates: [],
       });
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(reviewMock).not.toHaveBeenCalled();
+      expect(streamMock).not.toHaveBeenCalled();
     }
 
-    // Pausing past 2600 ms starts one review and populates findings.
+    // Pausing past 2600 ms starts one SSE review with blockKind + activePassageHashes.
     await vi.advanceTimersByTimeAsync(1_700);
-    expect(reviewMock).toHaveBeenCalledTimes(1);
+    expect(streamMock).toHaveBeenCalledTimes(1);
+    const req = streamMock.mock.calls[0]?.[1];
+    expect(req?.passages?.[0]?.blockKind).toBe("paragraph");
+    expect(req?.activePassageHashes).toEqual([p1.contentHash]);
     expect(store.getSnapshot().activeCount).toBe(1);
+    expect(store.getSnapshot().findings[0]?.documentId).toBe(DOC_ID);
+    expect(store.getSnapshot().findings[0]?.blockKind).toBe("paragraph");
     store.dispose();
   });
 
   it("holds underlines while typing elsewhere and cancels only when editing the reviewed passage", async () => {
     const bridge = new EditorBridge();
-    const p1Text = "The harbor felt very dark tonight.";
-    const p2Text = "Cold rain ticked on the dock.";
+    const p1 = makePassage("p-1", 0, "The harbor felt very dark tonight.");
+    const p2 = makePassage("p-2", 1, "Cold rain ticked on the dock.");
     const passages = new Map<string, PassageDescriptor>([
-      ["p-1", { passageId: "p-1", index: 0, sceneIndex: 0, text: p1Text }],
-      ["p-2", { passageId: "p-2", index: 1, sceneIndex: 0, text: p2Text }],
+      ["p-1", p1],
+      ["p-2", p2],
     ]);
     const { syncedDecorations } = createFakeEditor(bridge, passages);
 
     const pending: Array<{
-      req: CreatePairWriterReviewRequest;
+      req: CreateDocumentReviewRequest;
+      handlers: DocumentReviewStreamHandlers;
       signal: AbortSignal;
-      resolve: (res: ReviewPassagesResult) => void;
     }> = [];
 
-    const assistant: Pick<Assistant, "reviewPassages"> = {
-      reviewPassages: (req, signal) =>
-        new Promise<ReviewPassagesResult>((resolve) => {
-          pending.push({ req, signal, resolve });
+    const assistant = makeFindingsAssistant({
+      streamDocumentReview: (_docId, req, handlers, signal) =>
+        new Promise<void>((resolve) => {
+          pending.push({ req, handlers, signal });
+          signal.addEventListener("abort", () => resolve(), { once: true });
         }),
-    };
+    });
 
     const store = new FindingsStore(assistant, bridge, { pauseWindowMs: 2600 });
-    store.setOpenDocument("doc-1", "Chapter 1");
+    store.setOpenDocument(DOC_ID, "Chapter 1");
+    await Promise.resolve();
+    syncedDecorations.length = 0;
 
     // 1. Edit p-1 and pause -> review #1 starts for p-1.
     bridge.reportTransaction({
-      documentId: "doc-1",
+      documentId: DOC_ID,
       editedPassageIds: ["p-1"],
       findingUpdates: [],
     });
@@ -272,20 +400,15 @@ describe("FindingsStore", () => {
 
     // 2. Type in p-2 while review #1 is in flight -> NOT cancelled.
     bridge.reportTransaction({
-      documentId: "doc-1",
+      documentId: DOC_ID,
       editedPassageIds: ["p-2"],
       findingUpdates: [],
     });
     expect(pending[0]?.signal.aborted).toBe(false);
 
-    // 3. Review #1 finishes while typing in p-2 -> underlines are HELD.
-    const resp1: PairWriterReviewResponse = {
-      model: "scripted-pair-writer",
-      promptVersion: "scripted-rules-v1",
-      items: [makeReviewFinding("p-1", p1Text, "very dark")],
-    };
-    pending[0]?.resolve({ ok: true, response: resp1 });
-    await Promise.resolve();
+    // 3. Review #1 streams finding + done while typing in p-2 -> underlines are HELD.
+    pending[0]?.handlers.onFinding(makeReviewEvent(p1, "very dark"));
+    pending[0]?.handlers.onDone({ status: "completed", findingsCount: 1 });
     expect(store.getSnapshot().activeCount).toBe(0);
     expect(syncedDecorations).toHaveLength(0);
 
@@ -294,11 +417,11 @@ describe("FindingsStore", () => {
     expect(store.getSnapshot().activeCount).toBe(1);
     expect(syncedDecorations.length).toBeGreaterThan(0);
     expect(pending).toHaveLength(2);
-    expect(pending[1]?.req.passages.map((p) => p.passageId)).toEqual(["p-2"]);
+    expect(pending[1]?.req.passages?.map((p) => p.passageId)).toEqual(["p-2"]);
 
     // 5. Typing inside p-2 while review #2 is in flight CANCELS review #2!
     bridge.reportTransaction({
-      documentId: "doc-1",
+      documentId: DOC_ID,
       editedPassageIds: ["p-2"],
       findingUpdates: [],
     });
@@ -306,92 +429,320 @@ describe("FindingsStore", () => {
     store.dispose();
   });
 
-  it("stops reviews while paused or while Chat is busy, and keeps Dismiss suppressed on unchanged text", async () => {
+  it("handles done status preempted and paused cleanly, keeping streamed findings and unreviewed passages dirty", async () => {
     const bridge = new EditorBridge();
-    const p1Text = "The harbor felt very dark tonight.";
+    const p1 = makePassage("p-1", 0, "The harbor felt very dark tonight.");
+    const p2 = makePassage("p-2", 1, "She never told anyone about the key.");
     const passages = new Map<string, PassageDescriptor>([
-      ["p-1", { passageId: "p-1", index: 0, sceneIndex: 0, text: p1Text }],
+      ["p-1", p1],
+      ["p-2", p2],
     ]);
     createFakeEditor(bridge, passages);
 
-    const reviewMock = vi.fn<Assistant["reviewPassages"]>(async () => ({
-      ok: true,
-      response: {
-        model: "scripted-pair-writer",
-        promptVersion: "scripted-rules-v1",
-        items: [makeReviewFinding("p-1", p1Text, "very dark")],
+    let call = 0;
+    const streamMock = vi.fn<FindingsAssistant["streamDocumentReview"]>(
+      async (_docId, _req, handlers) => {
+        call += 1;
+        if (call === 1) {
+          handlers.onFinding(
+            makeReviewEvent(p1, "very dark", "f-1", "weakProse"),
+          );
+          handlers.onDone({ status: "preempted", findingsCount: 1 });
+        } else if (call === 2) {
+          handlers.onDone({ status: "paused", findingsCount: 0 });
+        } else {
+          handlers.onFinding(
+            makeReviewEvent(p1, "very dark", "f-1", "weakProse"),
+          );
+          handlers.onFinding(
+            makeReviewEvent(p2, "never told anyone", "f-2", "openQuestions"),
+          );
+          handlers.onDone({ status: "completed", findingsCount: 2 });
+        }
       },
-    }));
-    const assistant: Pick<Assistant, "reviewPassages"> = {
-      reviewPassages: reviewMock,
-    };
+    );
+    const assistant = makeFindingsAssistant({
+      streamDocumentReview: streamMock,
+    });
 
     const store = new FindingsStore(assistant, bridge, { pauseWindowMs: 2600 });
-    store.setOpenDocument("doc-1", "Chapter 1");
+    store.setOpenDocument(DOC_ID, "Chapter 1");
 
-    // Paused sends zero reviews.
-    store.setPaused(true);
     bridge.reportTransaction({
-      documentId: "doc-1",
-      editedPassageIds: ["p-1"],
+      documentId: DOC_ID,
+      editedPassageIds: ["p-1", "p-2"],
       findingUpdates: [],
     });
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(reviewMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_600);
 
-    // Chat busy blocks reviews even after resume.
+    // Preempted kept the already-streamed finding from p-1 and kept passages dirty.
+    expect(store.getSnapshot().activeCount).toBe(1);
+    expect(store.getSnapshot().reviewStatus).toBe("waiting");
+
+    // Next chat-finish / resume triggers another pass; paused status leaves passages dirty cleanly.
     store.setChatBusy(true);
-    store.setPaused(false);
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(reviewMock).not.toHaveBeenCalled();
-
-    // Chat finishes -> pause review runs -> dismiss suppresses unchanged text.
     store.setChatBusy(false);
     await vi.advanceTimersByTimeAsync(2_600);
-    expect(reviewMock).toHaveBeenCalledTimes(1);
+    expect(streamMock).toHaveBeenCalledTimes(2);
     expect(store.getSnapshot().activeCount).toBe(1);
 
-    store.dismissFinding("f-1");
-    expect(store.getSnapshot().activeCount).toBe(0);
+    // Final pass completes and delivers both findings.
+    store.setChatBusy(true);
+    store.setChatBusy(false);
+    await vi.advanceTimersByTimeAsync(2_600);
+    expect(streamMock).toHaveBeenCalledTimes(3);
+    expect(store.getSnapshot().activeCount).toBe(2);
+    store.dispose();
+  });
 
-    // Edit outside the dismissed quote in the same passage -> still suppressed.
-    const updatedText = "The harbor felt very dark tonight indeed.";
-    passages.set("p-1", {
-      passageId: "p-1",
-      index: 0,
-      sceneIndex: 0,
-      text: updatedText,
+  it("restores persisted findings on open, prefers matching contentHash for repeated quotes, and deletes orphaned findings", async () => {
+    const bridge = new EditorBridge();
+    const p1 = makePassage("p-1", 0, "The harbor felt very dark at dusk.");
+    const p2 = makePassage("p-2", 1, "Later the alley felt very dark too.");
+    const passages = new Map<string, PassageDescriptor>([
+      ["p-1", p1],
+      ["p-2", p2],
+    ]);
+    createFakeEditor(bridge, passages);
+
+    const repeatedFinding: Finding = {
+      ...makeReviewEvent(p2, "very dark", "f-repeat").finding,
+    };
+    const orphanedFinding: Finding = {
+      ...makeReviewEvent(
+        makePassage("p-gone", 2, "This sentence was edited outside Writer."),
+        "edited outside Writer",
+        "f-orphan",
+      ).finding,
+    };
+
+    const deleteMock = vi
+      .fn<FindingsAssistant["deleteFinding"]>()
+      .mockResolvedValue(undefined);
+    const streamMock = vi.fn<FindingsAssistant["streamDocumentReview"]>();
+    const assistant = makeFindingsAssistant({
+      listDocumentFindings: vi
+        .fn<FindingsAssistant["listDocumentFindings"]>()
+        .mockResolvedValue({
+          items: [repeatedFinding, orphanedFinding],
+          readerReaction: null,
+        }),
+      deleteFinding: deleteMock,
+      streamDocumentReview: streamMock,
     });
-    reviewMock.mockResolvedValueOnce({
-      ok: true,
-      response: {
-        model: "scripted-pair-writer",
-        promptVersion: "scripted-rules-v1",
-        items: [makeReviewFinding("p-1", updatedText, "very dark")],
-      },
-    });
+
+    const store = new FindingsStore(assistant, bridge, { pauseWindowMs: 2600 });
+    store.setOpenDocument(DOC_ID, "Chapter 1");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Restored with zero review model calls; repeated quote attached to p-2 by contentHash!
+    expect(streamMock).not.toHaveBeenCalled();
+    expect(store.getSnapshot().findings).toHaveLength(1);
+    expect(store.getSnapshot().findings[0]?.findingId).toBe("f-repeat");
+    expect(store.getSnapshot().findings[0]?.passageId).toBe("p-2");
+    // Orphaned finding whose quote vanished outside Writer was dropped and deleted on the service.
+    expect(deleteMock).toHaveBeenCalledWith("f-orphan");
+
+    // Deleting the passage in the editor also calls DELETE /api/v1/findings/{findingId}.
     bridge.reportTransaction({
-      documentId: "doc-1",
+      documentId: DOC_ID,
+      editedPassageIds: ["p-2"],
+      findingUpdates: [{ findingId: "f-repeat", status: "deleted" }],
+    });
+    expect(deleteMock).toHaveBeenCalledWith("f-repeat");
+    expect(store.getSnapshot().findings).toHaveLength(0);
+    store.dispose();
+  });
+
+  it("persists Pause and dismissals, honors battery cadence, and sends zero reviews on low-battery auto-pause until Resume anyway", async () => {
+    const bridge = new EditorBridge();
+    const p1 = makePassage("p-1", 0, "The harbor felt very dark tonight.");
+    const passages = new Map<string, PassageDescriptor>([["p-1", p1]]);
+    createFakeEditor(bridge, passages);
+
+    const streamMock = vi.fn<FindingsAssistant["streamDocumentReview"]>(
+      async (_docId, _req, handlers) => {
+        handlers.onFinding(makeReviewEvent(p1, "very dark", "f-1"));
+        handlers.onDone({ status: "completed", findingsCount: 1 });
+      },
+    );
+    const dismissMock = vi
+      .fn<FindingsAssistant["createDocumentDismissal"]>()
+      .mockImplementation(async (docId, req) => ({
+        id: req.dismissalId,
+        documentId: docId,
+        agent: req.agent,
+        quote: req.quote,
+        quoteSha256: hashText(req.quote),
+        dismissedAt: "2026-12-01T10:00:00Z",
+      }));
+    const pauseMock = vi
+      .fn<FindingsAssistant["replacePairWriterPause"]>()
+      .mockImplementation(async (req) => ({
+        paused: req.paused,
+        resumeAnyway: req.resumeAnyway ?? false,
+        power: {
+          source: "battery",
+          batteryPercent: 15,
+          lowPowerMode: false,
+          policy: "lowBatteryAutoPaused",
+          pauseWindowMs: 12_000,
+          backgroundAllowed: !req.paused && (req.resumeAnyway ?? false),
+          chapterSettledDeferred: true,
+          dutyCycleLimited: false,
+        },
+      }));
+
+    const assistant = makeFindingsAssistant({
+      streamDocumentReview: streamMock,
+      createDocumentDismissal: dismissMock,
+      replacePairWriterPause: pauseMock,
+    });
+
+    const lowBatteryPower: PowerPolicyStatus = {
+      source: "battery",
+      batteryPercent: 15,
+      lowPowerMode: false,
+      policy: "lowBatteryAutoPaused",
+      pauseWindowMs: 12_000,
+      backgroundAllowed: false,
+      chapterSettledDeferred: true,
+      dutyCycleLimited: false,
+    };
+
+    const store = new FindingsStore(assistant, bridge);
+    store.applyPairWriterStatus(makeStatus({ power: lowBatteryPower }));
+    store.setOpenDocument(DOC_ID, "Chapter 1");
+
+    expect(store.getSnapshot().autoPausedLowBattery).toBe(true);
+    expect(store.getSnapshot().reviewStatus).toBe("autoPausedLowBattery");
+
+    // Typing while auto-paused on low battery sends ZERO review requests.
+    bridge.reportTransaction({
+      documentId: DOC_ID,
       editedPassageIds: ["p-1"],
       findingUpdates: [],
     });
-    await vi.advanceTimersByTimeAsync(2_600);
-    expect(reviewMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(streamMock).not.toHaveBeenCalled();
+
+    // Clicking Resume anyway persists resumeAnyway=true and uses battery cadence (12 s).
+    store.resumeOnLowBattery();
+    expect(pauseMock).toHaveBeenCalledWith({
+      paused: false,
+      resumeAnyway: true,
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(streamMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(7_500);
+    expect(streamMock).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().activeCount).toBe(1);
+
+    // Dismissing calls POST /api/v1/documents/{documentId}/dismissals.
+    store.dismissFinding("f-1");
+    expect(dismissMock).toHaveBeenCalledWith(
+      DOC_ID,
+      expect.objectContaining({ agent: "weakProse", quote: "very dark" }),
+    );
     expect(store.getSnapshot().activeCount).toBe(0);
+
+    // Pausing calls PUT /api/v1/pair-writer/pause.
+    store.setPaused(true);
+    expect(pauseMock).toHaveBeenLastCalledWith({
+      paused: true,
+      resumeAnyway: false,
+    });
     store.dispose();
+  });
+
+  it("resyncs status and findings when the workspace SSE event stream reconnects", async () => {
+    const bridge = new EditorBridge();
+    const p1 = makePassage("p-1", 0, "The harbor felt very dark tonight.");
+    const passages = new Map<string, PassageDescriptor>([["p-1", p1]]);
+    createFakeEditor(bridge, passages);
+
+    let eventConnections = 0;
+    const streamState: {
+      closeFirst: (() => void) | null;
+      handlers: PairWriterEventHandlers | null;
+    } = { closeFirst: null, handlers: null };
+
+    const listFindingsMock = vi
+      .fn<Assistant["listDocumentFindings"]>()
+      .mockResolvedValue({ items: [], readerReaction: null });
+    const checkReadinessMock = vi
+      .fn<Assistant["checkReadiness"]>()
+      .mockResolvedValue(makeStatus());
+
+    const fullAssistant: Assistant = {
+      checkReadiness: checkReadinessMock,
+      listThreads: vi
+        .fn<Assistant["listThreads"]>()
+        .mockResolvedValue({ items: [], nextCursor: null }),
+      createThread: vi.fn<Assistant["createThread"]>(),
+      getThread: vi.fn<Assistant["getThread"]>(),
+      listThreadTurns: vi
+        .fn<Assistant["listThreadTurns"]>()
+        .mockResolvedValue({ items: [], nextCursor: null }),
+      streamThreadTurn: vi.fn<Assistant["streamThreadTurn"]>(),
+      stopThreadStream: vi.fn<Assistant["stopThreadStream"]>(),
+      replaceThreadRead: vi.fn<Assistant["replaceThreadRead"]>(),
+      exportThread: vi.fn<Assistant["exportThread"]>(),
+      deleteThread: vi.fn<Assistant["deleteThread"]>(),
+      getSnapshot: vi.fn<Assistant["getSnapshot"]>(),
+      ...makeFindingsAssistant({ listDocumentFindings: listFindingsMock }),
+      subscribePairWriterEvents: vi.fn<Assistant["subscribePairWriterEvents"]>(
+        (handlers, signal) => {
+          eventConnections += 1;
+          streamState.handlers = handlers;
+          return new Promise<void>((resolve) => {
+            if (eventConnections === 1) {
+              streamState.closeFirst = () => resolve();
+            }
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        },
+      ),
+    };
+
+    const runtime = createAssistantRuntime(bridge, fullAssistant);
+    runtime.findings.setOpenDocument(DOC_ID, "Chapter 1");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(eventConnections).toBe(1);
+    expect(checkReadinessMock).toHaveBeenCalledTimes(1);
+
+    // Pause event pushed over SSE updates FindingsStore immediately.
+    streamState.handlers?.onPauseChanged?.({
+      paused: true,
+      resumeAnyway: false,
+    });
+    expect(runtime.findings.getSnapshot().paused).toBe(true);
+
+    // Disconnect SSE stream -> reconnects after 1 s backoff and resyncs REST endpoints.
+    listFindingsMock.mockResolvedValueOnce({
+      items: [makeReviewEvent(p1, "very dark", "f-resync").finding],
+      readerReaction: null,
+    });
+    streamState.closeFirst?.();
+    await vi.advanceTimersByTimeAsync(1_100);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(eventConnections).toBe(2);
+    expect(checkReadinessMock).toHaveBeenCalledTimes(2);
+    expect(runtime.findings.getSnapshot().activeCount).toBe(1);
+    expect(runtime.findings.getSnapshot().findings[0]?.findingId).toBe(
+      "f-resync",
+    );
+    runtime.dispose();
   });
 
   it("caches EditorBridge.hasExactQuote until a transaction or version change", () => {
     const passages = new Map<string, PassageDescriptor>([
-      [
-        "p-1",
-        {
-          passageId: "p-1",
-          index: 0,
-          sceneIndex: 0,
-          text: "The harbor felt calm.",
-        },
-      ],
+      ["p-1", makePassage("p-1", 0, "The harbor felt calm.")],
     ]);
     const bridge = new EditorBridge();
     createFakeEditor(bridge, passages);
@@ -399,23 +750,18 @@ describe("FindingsStore", () => {
     if (!handle) throw new Error("expected active editor handle");
     const hasExactQuote = vi.spyOn(handle, "hasExactQuote");
 
-    expect(bridge.hasExactQuote("doc-1", "harbor felt")).toBe(true);
-    expect(bridge.hasExactQuote("doc-1", "harbor felt")).toBe(true);
+    expect(bridge.hasExactQuote(DOC_ID, "harbor felt")).toBe(true);
+    expect(bridge.hasExactQuote(DOC_ID, "harbor felt")).toBe(true);
     expect(hasExactQuote).toHaveBeenCalledTimes(1);
 
-    passages.set("p-1", {
-      passageId: "p-1",
-      index: 0,
-      sceneIndex: 0,
-      text: "The quay felt calm.",
-    });
+    passages.set("p-1", makePassage("p-1", 0, "The quay felt calm."));
     bridge.reportTransaction({
-      documentId: "doc-1",
+      documentId: DOC_ID,
       editedPassageIds: ["p-1"],
       findingUpdates: [],
     });
 
-    expect(bridge.hasExactQuote("doc-1", "harbor felt")).toBe(false);
+    expect(bridge.hasExactQuote(DOC_ID, "harbor felt")).toBe(false);
     expect(hasExactQuote).toHaveBeenCalledTimes(2);
   });
 });

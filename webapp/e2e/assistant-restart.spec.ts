@@ -451,3 +451,101 @@ test("paginates This document and All chats with real service cursors", async ({
   }
   await expectAccessible(page);
 });
+
+test("auto-pauses on low battery from the real service, sends no reviews while keeping Chat available, and resumes via Resume anyway", async ({
+  page,
+}) => {
+  const title = unique("Battery Draft");
+  const docId = crypto.randomUUID();
+  const prose = [
+    "The harbor felt very dark beneath the low pier as November fog rolled across the granite seawall.",
+    "Salt spray drifted over the mooring posts while the tide ebbed past the timber pilings below the stone stairs.",
+    "Along the breakwater, harbor buoys clanged softly between swells while gray clouds gathered over the channel.",
+    "Inside the watchtower room, Mara sorted brass charts and coil lines beside a tin mug of lukewarm tea.",
+    "Far beyond the outer point, a solitary ferry horn echoed across dark water before fading into quiet drizzle.",
+    "Dry oak planks creaked under her boots as she checked the iron shutter latch and trimmed the spare wick.",
+    "Down on the quay, empty crates leaned against brick arches waiting for morning crates of salt fish.",
+    "Wind tugged at canvas tarps tied along the slipway, rattling steel rings bolted into wet mortar.",
+    "Out across the channel, red marker lights blinked steadily above shallow shoals where fishing sloops anchored overnight.",
+    "Under arched rafters, dry pine kindling crackled inside an iron stove while rainwater drummed steadily along slate eaves.",
+  ].join("\n\n");
+
+  expect(
+    (
+      await page.request.post("/api/v1/documents", {
+        data: {
+          documentId: docId,
+          parentId: null,
+          beforeId: null,
+          title,
+          markdown: `${prose}\n`,
+        },
+      })
+    ).status(),
+  ).toBe(201);
+  trackCreated(page, "document", docId);
+
+  try {
+    // Restart the real writer-server in low-battery mode (<= 20% battery).
+    await restartService(servicePort, {
+      WRITER_SCRIPTED_POWER: "low-battery",
+    });
+
+    let reviewRequests = 0;
+    page.on("request", (req) => {
+      if (
+        req.method() === "POST" &&
+        req.url().includes(`/api/v1/documents/${docId}/reviews`)
+      ) {
+        reviewRequests += 1;
+      }
+    });
+
+    await page.goto(`/documents/${docId}`);
+    const editor = page.getByRole("textbox", { name: title });
+    await expect(editor).toBeVisible();
+    await openAssistant(page);
+
+    await expect(
+      assistantPane(page).getByText("Auto-paused on low battery"),
+    ).toBeVisible({ timeout: 10_000 });
+    const resumeAnyway = assistantPane(page).getByRole("button", {
+      name: "Resume anyway",
+    });
+    await expect(resumeAnyway).toBeVisible();
+    await expectAccessible(page);
+
+    // Edit the document and wait past the AC pause window: zero reviews leave!
+    await editor.locator("p").first().click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Still dark.");
+    await page.waitForTimeout(3_200);
+    expect(reviewRequests).toBe(0);
+
+    // Chat remains available while auto-paused on low battery.
+    await assistantPane(page).getByRole("tab", { name: /^Chat/ }).click();
+    await messageBox(page).click();
+    await page.keyboard.type("How is the opening atmosphere?");
+    await page.keyboard.press("Enter");
+    await expect(transcript(page).getByText("What it read")).toBeVisible({
+      timeout: 10_000,
+    });
+    expect(reviewRequests).toBe(0);
+
+    // Activate Resume anyway from the keyboard -> status clears auto-pause and
+    // persists resumeAnyway=true to the service.
+    await resumeAnyway.focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      assistantPane(page).getByRole("button", { name: "Pause" }),
+    ).toBeVisible({ timeout: 5_000 });
+    await expectAccessible(page);
+  } finally {
+    await page.request
+      .put("/api/v1/pair-writer/pause", {
+        data: { paused: false, resumeAnyway: false },
+      })
+      .catch(() => {});
+    await restartService(servicePort, {});
+  }
+});

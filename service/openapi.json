@@ -1755,117 +1755,6 @@
         }
       }
     },
-    "/api/v1/pair-writer/reviews": {
-      "post": {
-        "tags": [
-          "pair-writer"
-        ],
-        "summary": "Review changed paragraphs or scenes for provisional background findings.",
-        "operationId": "createPairWriterReview",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreatePairWriterReviewRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Advice-only background findings for the changed passages.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PairWriterReviewResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The request body is not valid JSON.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "The request body exceeds the size limit.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "415": {
-            "description": "The request body is not sent as application/json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "The service failed unexpectedly.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "502": {
-            "description": "The pair-writer provider failed before completing the review.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The pair writer is not configured or not ready.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "504": {
-            "description": "The pair-writer provider timed out before completing the review.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/snapshots/{snapshotId}": {
       "get": {
         "tags": [
@@ -3132,37 +3021,6 @@
         },
         "additionalProperties": false
       },
-      "CreatePairWriterReviewRequest": {
-        "type": "object",
-        "description": "Request to review changed paragraphs or scenes of one document.",
-        "required": [
-          "documentId",
-          "title",
-          "passages"
-        ],
-        "properties": {
-          "documentId": {
-            "type": "string"
-          },
-          "documentWordCount": {
-            "type": "integer",
-            "format": "int32",
-            "description": "Optional document word count for quietness gates and `What it read`.",
-            "minimum": 0
-          },
-          "passages": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ReviewPassageInput"
-            },
-            "description": "Changed paragraphs or scenes to review, in reading order."
-          },
-          "title": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
-      },
       "CreateThreadRequest": {
         "type": "object",
         "description": "Request body for `POST /api/v1/threads`.",
@@ -3444,90 +3302,6 @@
           }
         }
       },
-      "FindingAnchor": {
-        "type": "object",
-        "description": "Provisional passage anchor pointing to an exact substring inside one\nreviewed passage, using UTF-16 code-unit offsets.",
-        "required": [
-          "passageId",
-          "contentHash",
-          "startOffset",
-          "endOffset",
-          "quote"
-        ],
-        "properties": {
-          "contentHash": {
-            "type": "string"
-          },
-          "endOffset": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          },
-          "passageId": {
-            "type": "string"
-          },
-          "quote": {
-            "type": "string"
-          },
-          "startOffset": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          }
-        }
-      },
-      "FindingAudit": {
-        "type": "object",
-        "description": "Facts shown in a finding's collapsed `What it read` disclosure.",
-        "required": [
-          "model",
-          "promptVersion",
-          "trigger",
-          "reason",
-          "sources",
-          "totalWords"
-        ],
-        "properties": {
-          "model": {
-            "type": "string"
-          },
-          "promptVersion": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Prompt name and version when a prompt or rule set is used, or `null`."
-          },
-          "reason": {
-            "type": "string"
-          },
-          "sources": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ChatReadSource"
-            }
-          },
-          "totalWords": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          },
-          "trigger": {
-            "type": "string"
-          }
-        }
-      },
-      "FindingCategory": {
-        "type": "string",
-        "description": "Category filters defined in ADR 0011 for the Findings tab.",
-        "enum": [
-          "prose",
-          "continuity",
-          "questions",
-          "chapter",
-          "rules"
-        ]
-      },
       "FindingPassage": {
         "type": "object",
         "description": "Durable passage anchor persisted on a background finding (ADR 0013 / ADR 0014).",
@@ -3752,33 +3526,6 @@
           },
           "resumeAnyway": {
             "type": "boolean"
-          }
-        }
-      },
-      "PairWriterReviewResponse": {
-        "type": "object",
-        "description": "Advice-only findings produced for one background review request.",
-        "required": [
-          "items",
-          "model",
-          "promptVersion"
-        ],
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ReviewFinding"
-            }
-          },
-          "model": {
-            "type": "string"
-          },
-          "promptVersion": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Prompt name and version when a prompt or rule set is used, or `null`."
           }
         }
       },
@@ -4383,17 +4130,6 @@
         },
         "additionalProperties": false
       },
-      "ReviewAgentKind": {
-        "type": "string",
-        "description": "The five pause-triggered background agents from ADR 0011.",
-        "enum": [
-          "weakProse",
-          "clarity",
-          "openQuestions",
-          "povTense",
-          "repetition"
-        ]
-      },
       "ReviewDoneEvent": {
         "type": "object",
         "description": "Payload of the terminal `done` SSE event emitted by `POST /api/v1/documents/{documentId}/reviews`.",
@@ -4420,48 +4156,6 @@
           "paused"
         ]
       },
-      "ReviewFinding": {
-        "type": "object",
-        "description": "One advice-only background review finding.",
-        "required": [
-          "findingId",
-          "agent",
-          "agentLabel",
-          "category",
-          "confidence",
-          "note",
-          "anchor",
-          "audit"
-        ],
-        "properties": {
-          "agent": {
-            "$ref": "#/components/schemas/ReviewAgentKind"
-          },
-          "agentLabel": {
-            "type": "string"
-          },
-          "anchor": {
-            "$ref": "#/components/schemas/FindingAnchor"
-          },
-          "audit": {
-            "$ref": "#/components/schemas/FindingAudit"
-          },
-          "category": {
-            "$ref": "#/components/schemas/FindingCategory"
-          },
-          "confidence": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          },
-          "findingId": {
-            "type": "string"
-          },
-          "note": {
-            "type": "string"
-          }
-        }
-      },
       "ReviewFindingEvent": {
         "type": "object",
         "description": "Payload of a `finding` SSE event emitted by `POST /api/v1/documents/{documentId}/reviews`.",
@@ -4477,37 +4171,6 @@
             "$ref": "#/components/schemas/Finding"
           }
         }
-      },
-      "ReviewPassageInput": {
-        "type": "object",
-        "description": "One changed paragraph or scene sent for provisional background review.",
-        "required": [
-          "passageId",
-          "index",
-          "text",
-          "contentHash"
-        ],
-        "properties": {
-          "contentHash": {
-            "type": "string",
-            "description": "Content hash of `text` so callers correlate findings with the reviewed snapshot."
-          },
-          "index": {
-            "type": "integer",
-            "format": "int32",
-            "description": "Zero-based block index in reading order within the document.",
-            "minimum": 0
-          },
-          "passageId": {
-            "type": "string",
-            "description": "Client-assigned stable identifier for the paragraph or scene block."
-          },
-          "text": {
-            "type": "string",
-            "description": "Plain prose text of the changed paragraph or scene."
-          }
-        },
-        "additionalProperties": false
       },
       "TextSnapshot": {
         "type": "object",
@@ -5118,7 +4781,7 @@
     },
     {
       "name": "pair-writer",
-      "description": "Pair-writer readiness, pause control, workspace events, and provisional review endpoint"
+      "description": "Pair-writer readiness, pause control, and workspace events"
     },
     {
       "name": "findings",

@@ -30,7 +30,7 @@ tested the story notes and continuity chain on local models, and
 [backlog 63](./0063-remaining-background-agent-evals.md) added cases and a first
 prompt for the timeline. The service's
 background review from backlog 35 and
-the findings view from [backlog 36](./0036-background-findings-view.md)
+the findings view from backlog 36
 provide the review plumbing and the way findings appear.
 [ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) specifies
 `AgentCoordinator`'s chapter-settled job queue, deterministic code-side
@@ -109,5 +109,4 @@ staleness are persisted behind `AgentStore` and exposed under
 
 ## Prerequisites
 
-* [Show background findings in the webapp](./0036-background-findings-view.md)
 * [Measure the remaining background agents](./0063-remaining-background-agent-evals.md)

@@ -33,7 +33,7 @@ pacing` reads the reverse outline from
 [backlog 50](./0050-threads-and-outline.md).
 [Backlog 63](./0063-remaining-background-agent-evals.md) measures them,
 backlog 35 and
-[backlog 36](./0036-background-findings-view.md) provide the review
+backlog 36 provide the review
 plumbing and findings view, and
 [ADR 0013](../adrs/0013-pair-writing-agent-architecture.md) chains these
 checks onto backlog 49's chapter-settled queue and entity-aware sibling

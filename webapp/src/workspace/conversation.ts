@@ -2,17 +2,38 @@ import { createContext } from "react";
 import {
   client,
   type ApiPinnedFinding,
+  type BackgroundAgent,
+  type BlockKind,
   type ChatReplyDelta,
-  type CreatePairWriterReviewRequest,
+  type CreateDocumentDismissalRequest,
+  type CreateDocumentReviewRequest,
   type CreateThreadRequest,
   type CreateThreadTurnRequest,
-  type PairWriterReviewResponse,
+  type Dismissal,
+  type DocumentFindings,
+  type Finding,
+  type FindingPassage,
+  type FindingsUpdatedEvent,
+  type LiveFindingAnchor,
+  type PairWriterPauseStatus,
   type PairWriterStatus,
+  type PauseChangedEvent,
+  type PersistedFindingCategory,
+  type PinnedPassageInput,
+  type PowerChangedEvent,
+  type PowerPolicy,
+  type PowerPolicyStatus,
+  type PowerSource,
   type Problem,
   type ReadingScope,
   type ReadSource,
+  type ReplacePairWriterPauseRequest,
+  type ReviewDoneEvent,
+  type ReviewDoneStatus,
+  type ReviewFindingEvent,
   type TextSnapshot,
   type Thread,
+  type ThreadActivityEvent,
   type ThreadExport,
   type ThreadExportFormat,
   type ThreadList,
@@ -56,9 +77,18 @@ export interface ThreadTurnStreamHandlers {
   onInterrupted: () => void;
 }
 
-export type ReviewPassagesResult =
-  | { ok: true; response: PairWriterReviewResponse }
-  | { ok: false; unavailable: boolean; aborted?: boolean };
+export interface DocumentReviewStreamHandlers {
+  onFinding: (event: ReviewFindingEvent) => void;
+  onDone: (done: ReviewDoneEvent) => void;
+  onError: (error: AssistantStreamError) => void;
+}
+
+export interface PairWriterEventHandlers {
+  onFindingsUpdated?: (event: FindingsUpdatedEvent) => void;
+  onPauseChanged?: (event: PauseChangedEvent) => void;
+  onPowerChanged?: (event: PowerChangedEvent) => void;
+  onThreadActivity?: (event: ThreadActivityEvent) => void;
+}
 
 // What answers the writer in the assistant pane. Keeping every service call
 // behind this interface confines endpoint details to this module.
@@ -97,23 +127,43 @@ export interface Assistant {
   ): Promise<ThreadExport>;
   deleteThread(threadId: string, signal?: AbortSignal): Promise<void>;
   getSnapshot(snapshotId: string, signal?: AbortSignal): Promise<TextSnapshot>;
-  reviewPassages(
-    request: CreatePairWriterReviewRequest,
+  streamDocumentReview(
+    documentId: string,
+    request: CreateDocumentReviewRequest,
+    handlers: DocumentReviewStreamHandlers,
     signal: AbortSignal,
-  ): Promise<ReviewPassagesResult>;
+  ): Promise<void>;
+  listDocumentFindings(
+    documentId: string,
+    signal?: AbortSignal,
+  ): Promise<DocumentFindings>;
+  deleteFinding(findingId: string, signal?: AbortSignal): Promise<void>;
+  createDocumentDismissal(
+    documentId: string,
+    request: CreateDocumentDismissalRequest,
+    signal?: AbortSignal,
+  ): Promise<Dismissal>;
+  replacePairWriterPause(
+    request: ReplacePairWriterPauseRequest,
+    signal?: AbortSignal,
+  ): Promise<PairWriterPauseStatus>;
+  subscribePairWriterEvents(
+    handlers: PairWriterEventHandlers,
+    signal: AbortSignal,
+  ): Promise<void>;
 }
 
 const AGENT_LABELS: Record<string, string> = {
   weakProse: "Weak prose",
   clarity: "Clarity",
   openQuestions: "Open questions",
-  povTense: "POV and tense",
-  povAndTense: "POV and tense",
+  povTense: "Point of view and tense",
+  povAndTense: "Point of view and tense",
   repetition: "Repetition",
-  continuity: "Continuity",
+  continuity: "Continuity check",
   scenePurposeAndPacing: "Scene purpose and pacing",
   characterVoice: "Character voice",
-  writerRules: "Writer rules",
+  writerRules: "The writer's own rules",
 };
 
 export function agentLabelFor(agent: string): string {
@@ -401,6 +451,248 @@ function parseTurnDone(value: unknown): TurnDoneEvent | undefined {
   return { turn, unread: value["unread"] };
 }
 
+function isBlockKind(value: unknown): value is BlockKind {
+  return (
+    value === "paragraph" ||
+    value === "heading" ||
+    value === "codeBlock" ||
+    value === "other"
+  );
+}
+
+function isBackgroundAgent(value: unknown): value is BackgroundAgent {
+  return (
+    value === "weakProse" ||
+    value === "clarity" ||
+    value === "openQuestions" ||
+    value === "povAndTense" ||
+    value === "repetition" ||
+    value === "continuity" ||
+    value === "scenePurposeAndPacing" ||
+    value === "characterVoice" ||
+    value === "writerRules"
+  );
+}
+
+function isFindingCategory(value: unknown): value is PersistedFindingCategory {
+  return (
+    value === "prose" ||
+    value === "continuity" ||
+    value === "questions" ||
+    value === "chapter" ||
+    value === "rules"
+  );
+}
+
+function isReviewDoneStatus(value: unknown): value is ReviewDoneStatus {
+  return value === "completed" || value === "preempted" || value === "paused";
+}
+
+function isPowerSource(value: unknown): value is PowerSource {
+  return value === "ac" || value === "battery";
+}
+
+function isPowerPolicy(value: unknown): value is PowerPolicy {
+  return (
+    value === "ac" || value === "battery" || value === "lowBatteryAutoPaused"
+  );
+}
+
+function parseFindingPassages(value: unknown): FindingPassage[] {
+  if (!Array.isArray(value)) return [];
+  const out: FindingPassage[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    const { documentId, contentHash, blockKind, quote, snapshotId } = item;
+    if (
+      typeof documentId === "string" &&
+      typeof contentHash === "string" &&
+      isBlockKind(blockKind) &&
+      typeof quote === "string" &&
+      typeof snapshotId === "string"
+    ) {
+      out.push({ documentId, contentHash, blockKind, quote, snapshotId });
+    }
+  }
+  return out;
+}
+
+function parseFinding(value: unknown): Finding | undefined {
+  if (!isRecord(value)) return undefined;
+  const {
+    id,
+    documentId,
+    agent,
+    agentLabel,
+    category,
+    confidence,
+    note,
+    passages,
+    whatItRead,
+    createdAt,
+  } = value;
+  const parsedWhatItRead = parseWhatItRead(whatItRead);
+  if (
+    typeof id !== "string" ||
+    typeof documentId !== "string" ||
+    !isBackgroundAgent(agent) ||
+    typeof agentLabel !== "string" ||
+    !isFindingCategory(category) ||
+    typeof confidence !== "number" ||
+    typeof note !== "string" ||
+    !parsedWhatItRead ||
+    typeof createdAt !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    id,
+    documentId,
+    agent,
+    agentLabel,
+    category,
+    confidence,
+    note,
+    passages: parseFindingPassages(passages),
+    whatItRead: parsedWhatItRead,
+    createdAt,
+  };
+}
+
+function parseLiveFindingAnchor(value: unknown): LiveFindingAnchor | undefined {
+  if (!isRecord(value)) return undefined;
+  const {
+    documentId,
+    passageId,
+    blockKind,
+    contentHash,
+    startOffset,
+    endOffset,
+    quote,
+    snapshotId,
+  } = value;
+  if (
+    typeof documentId !== "string" ||
+    (passageId !== null && typeof passageId !== "string") ||
+    !isBlockKind(blockKind) ||
+    typeof contentHash !== "string" ||
+    typeof startOffset !== "number" ||
+    typeof endOffset !== "number" ||
+    typeof quote !== "string" ||
+    typeof snapshotId !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    documentId,
+    passageId,
+    blockKind,
+    contentHash,
+    startOffset,
+    endOffset,
+    quote,
+    snapshotId,
+  };
+}
+
+function parseReviewFindingEvent(
+  value: unknown,
+): ReviewFindingEvent | undefined {
+  if (!isRecord(value)) return undefined;
+  const finding = parseFinding(value["finding"]);
+  const anchor = parseLiveFindingAnchor(value["anchor"]);
+  if (!finding || !anchor) return undefined;
+  return { finding, anchor };
+}
+
+function parseReviewDoneEvent(value: unknown): ReviewDoneEvent | undefined {
+  if (!isRecord(value)) return undefined;
+  const { status, findingsCount } = value;
+  if (!isReviewDoneStatus(status) || typeof findingsCount !== "number") {
+    return undefined;
+  }
+  return { status, findingsCount };
+}
+
+function parsePowerPolicyStatus(value: unknown): PowerPolicyStatus | undefined {
+  if (!isRecord(value)) return undefined;
+  const {
+    source,
+    batteryPercent,
+    lowPowerMode,
+    policy,
+    pauseWindowMs,
+    backgroundAllowed,
+    chapterSettledDeferred,
+    dutyCycleLimited,
+  } = value;
+  if (
+    !isPowerSource(source) ||
+    (batteryPercent !== null && typeof batteryPercent !== "number") ||
+    typeof lowPowerMode !== "boolean" ||
+    !isPowerPolicy(policy) ||
+    typeof pauseWindowMs !== "number" ||
+    typeof backgroundAllowed !== "boolean" ||
+    typeof chapterSettledDeferred !== "boolean" ||
+    typeof dutyCycleLimited !== "boolean"
+  ) {
+    return undefined;
+  }
+  return {
+    source,
+    batteryPercent,
+    lowPowerMode,
+    policy,
+    pauseWindowMs,
+    backgroundAllowed,
+    chapterSettledDeferred,
+    dutyCycleLimited,
+  };
+}
+
+function parseFindingsUpdatedEvent(
+  value: unknown,
+): FindingsUpdatedEvent | undefined {
+  if (!isRecord(value)) return undefined;
+  const { documentId, count } = value;
+  if (typeof documentId !== "string" || typeof count !== "number") {
+    return undefined;
+  }
+  return { documentId, count };
+}
+
+function parsePauseChangedEvent(value: unknown): PauseChangedEvent | undefined {
+  if (!isRecord(value)) return undefined;
+  const { paused, resumeAnyway } = value;
+  if (typeof paused !== "boolean" || typeof resumeAnyway !== "boolean") {
+    return undefined;
+  }
+  return { paused, resumeAnyway };
+}
+
+function parsePowerChangedEvent(value: unknown): PowerChangedEvent | undefined {
+  if (!isRecord(value)) return undefined;
+  const power = parsePowerPolicyStatus(value["power"]);
+  if (!power) return undefined;
+  return { power };
+}
+
+function parseThreadActivityEvent(
+  value: unknown,
+): ThreadActivityEvent | undefined {
+  if (!isRecord(value)) return undefined;
+  const { threadId, documentId, unread, status } = value;
+  if (
+    typeof threadId !== "string" ||
+    typeof documentId !== "string" ||
+    typeof unread !== "boolean" ||
+    !isTurnStatus(status)
+  ) {
+    return undefined;
+  }
+  return { threadId, documentId, unread, status };
+}
+
 function unavailableStatus(detail: string): PairWriterStatus {
   const mode = {
     ready: false,
@@ -675,27 +967,189 @@ export const serviceAssistant: Assistant = {
     );
   },
 
-  async reviewPassages(
-    request: CreatePairWriterReviewRequest,
+  async streamDocumentReview(
+    documentId: string,
+    request: CreateDocumentReviewRequest,
+    handlers: DocumentReviewStreamHandlers,
     signal: AbortSignal,
-  ): Promise<ReviewPassagesResult> {
+  ): Promise<void> {
+    let response: Response;
+    let initialError: unknown;
     try {
-      const result = await client.POST("/api/v1/pair-writer/reviews", {
-        body: request,
-        signal,
-      });
-      if (result.data) {
-        return { ok: true, response: result.data };
-      }
-      const problem = parseProblem(result.error);
-      const unavailable =
-        problem?.code === "unavailable" || result.response.status === 503;
-      return { ok: false, unavailable };
+      const result = await client.POST(
+        "/api/v1/documents/{documentId}/reviews",
+        {
+          params: { path: { documentId } },
+          body: request,
+          signal,
+          parseAs: "stream",
+        },
+      );
+      response = result.response;
+      initialError = result.error;
     } catch {
-      if (signal.aborted) {
-        return { ok: false, unavailable: false, aborted: true };
+      if (signal.aborted) return;
+      handlers.onError({
+        message: "Could not reach the Writer service for background review.",
+      });
+      return;
+    }
+
+    if (!response.ok) {
+      let problem = parseProblem(initialError);
+      const contentType = response.headers.get("Content-Type") ?? "";
+      if (!problem && contentType.startsWith("application/problem+json")) {
+        try {
+          problem = parseProblem(await response.json());
+        } catch {
+          // Ignore malformed error payloads.
+        }
       }
-      return { ok: false, unavailable: true };
+      handlers.onError({
+        ...(problem ? { problem } : {}),
+        httpStatus: response.status,
+        message:
+          problem?.detail ??
+          `Background review could not start (HTTP ${response.status}).`,
+      });
+      return;
+    }
+
+    if (!response.body) {
+      handlers.onError({
+        message: "Background review returned an empty stream.",
+      });
+      return;
+    }
+
+    let finished = false;
+    try {
+      for await (const event of readSseStream(response.body, signal)) {
+        if (signal.aborted) return;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(event.data);
+        } catch {
+          continue;
+        }
+        if (event.event === "finding") {
+          const findingEvent = parseReviewFindingEvent(parsed);
+          if (findingEvent) handlers.onFinding(findingEvent);
+        } else if (event.event === "done") {
+          const done = parseReviewDoneEvent(parsed);
+          if (done) {
+            finished = true;
+            handlers.onDone(done);
+            return;
+          }
+        } else if (event.event === "error") {
+          finished = true;
+          const problem = parseProblem(parsed);
+          handlers.onError({
+            ...(problem ? { problem } : {}),
+            ...(problem ? { httpStatus: problem.status } : {}),
+            message:
+              problem?.detail ?? "Background review stopped before completing.",
+          });
+          return;
+        }
+      }
+    } catch {
+      if (signal.aborted) return;
+      handlers.onError({
+        message: "Background review stream was interrupted.",
+      });
+      return;
+    }
+
+    if (!finished && !signal.aborted) {
+      handlers.onError({
+        message: "Background review ended without a done event.",
+      });
+    }
+  },
+
+  listDocumentFindings(
+    documentId: string,
+    signal?: AbortSignal,
+  ): Promise<DocumentFindings> {
+    return read(
+      client.GET("/api/v1/documents/{documentId}/findings", {
+        params: { path: { documentId } },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  deleteFinding(findingId: string, signal?: AbortSignal): Promise<void> {
+    return send(
+      client.DELETE("/api/v1/findings/{findingId}", {
+        params: { path: { findingId } },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  createDocumentDismissal(
+    documentId: string,
+    request: CreateDocumentDismissalRequest,
+    signal?: AbortSignal,
+  ): Promise<Dismissal> {
+    return read(
+      client.POST("/api/v1/documents/{documentId}/dismissals", {
+        params: { path: { documentId } },
+        body: request,
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  replacePairWriterPause(
+    request: ReplacePairWriterPauseRequest,
+    signal?: AbortSignal,
+  ): Promise<PairWriterPauseStatus> {
+    return read(
+      client.PUT("/api/v1/pair-writer/pause", {
+        body: request,
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  async subscribePairWriterEvents(
+    handlers: PairWriterEventHandlers,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const result = await client.GET("/api/v1/pair-writer/events", {
+      signal,
+      parseAs: "stream",
+    });
+    if (!result.response.ok || !result.response.body) {
+      throw new Error(
+        `Pair-writer event stream failed (HTTP ${result.response.status})`,
+      );
+    }
+    for await (const event of readSseStream(result.response.body, signal)) {
+      if (signal.aborted) return;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(event.data);
+      } catch {
+        continue;
+      }
+      if (event.event === "findingsUpdated") {
+        const ev = parseFindingsUpdatedEvent(parsed);
+        if (ev) handlers.onFindingsUpdated?.(ev);
+      } else if (event.event === "pauseChanged") {
+        const ev = parsePauseChangedEvent(parsed);
+        if (ev) handlers.onPauseChanged?.(ev);
+      } else if (event.event === "powerChanged") {
+        const ev = parsePowerChangedEvent(parsed);
+        if (ev) handlers.onPowerChanged?.(ev);
+      } else if (event.event === "threadActivity") {
+        const ev = parseThreadActivityEvent(parsed);
+        if (ev) handlers.onThreadActivity?.(ev);
+      }
     }
   },
 };
@@ -749,6 +1203,7 @@ export interface PinnedFinding {
   agentLabel: string;
   quote: string;
   note: string;
+  passages?: readonly PinnedPassageInput[];
 }
 
 export interface ChatThread {
@@ -887,6 +1342,13 @@ function pinnedFromApi(
     agentLabel: agentLabelFor(pinned.agent),
     quote: pinned.quote,
     note: pinned.note,
+    passages: pinned.passages.map((p) => ({
+      documentId: p.documentId,
+      contentHash: p.contentHash,
+      blockKind: p.blockKind,
+      quote: p.quote,
+      ...(p.snapshotId !== null ? { snapshotId: p.snapshotId } : {}),
+    })),
   };
 }
 
@@ -1049,10 +1511,14 @@ export class ConversationStore {
   private openDocumentTitle = "";
   private workspaceTitles: ReadonlyMap<string, string> | null = null;
   private assistantOpen = false;
+  private hasSyncedOpenOnce = false;
   private chatTabVisible = true;
   private lastBusy = false;
   private disposed = false;
   private readonly busyListeners = new Set<(busy: boolean) => void>();
+  private readonly statusListeners = new Set<
+    (status: PairWriterStatus) => void
+  >();
   private pendingTargetThread: { documentId: string; threadId: string } | null =
     null;
 
@@ -1076,6 +1542,59 @@ export class ConversationStore {
   onBusyChange(listener: (busy: boolean) => void): () => void {
     this.busyListeners.add(listener);
     return () => this.busyListeners.delete(listener);
+  }
+
+  onStatusChange(listener: (status: PairWriterStatus) => void): () => void {
+    this.statusListeners.add(listener);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  applyPauseChanged(event: PauseChangedEvent): void {
+    if (!this.readiness.status) return;
+    const prev = this.readiness.status;
+    const backgroundAllowed =
+      !event.paused &&
+      (prev.power.policy !== "lowBatteryAutoPaused" || event.resumeAnyway);
+    this.readiness = {
+      ...this.readiness,
+      status: {
+        ...prev,
+        paused: event.paused,
+        resumeAnyway: event.resumeAnyway,
+        power: { ...prev.power, backgroundAllowed },
+      },
+    };
+    this.emit();
+  }
+
+  applyPowerChanged(event: PowerChangedEvent): void {
+    if (!this.readiness.status) return;
+    this.readiness = {
+      ...this.readiness,
+      status: {
+        ...this.readiness.status,
+        power: event.power,
+      },
+    };
+    this.emit();
+  }
+
+  handleThreadActivity(event: ThreadActivityEvent): void {
+    if (this.disposed) return;
+    if (this.streaming?.threadId === event.threadId) return;
+    void this.resyncThread(event.threadId);
+    void this.loadAllThreads();
+    if (this.openDocumentId && this.openDocumentId === event.documentId) {
+      void this.loadDocumentThreads(this.openDocumentId);
+    }
+  }
+
+  resyncAfterReconnect(): void {
+    if (this.disposed) return;
+    void this.loadAllThreads();
+    if (this.openDocumentId) {
+      void this.loadDocumentThreads(this.openDocumentId);
+    }
   }
 
   setAssistant(assistant: Assistant): void {
@@ -1474,6 +1993,8 @@ export class ConversationStore {
 
   setAssistantOpen(open: boolean): void {
     const becameOpen = open && !this.assistantOpen;
+    const isInitialSync = !this.hasSyncedOpenOnce;
+    this.hasSyncedOpenOnce = true;
     this.assistantOpen = open;
     if (
       open &&
@@ -1484,8 +2005,15 @@ export class ConversationStore {
       void this.markThreadRead(this.activeThreadId);
     }
     if (becameOpen) {
-      void this.checkReadiness();
-      void this.loadAllThreads();
+      if (
+        !isInitialSync ||
+        (!this.readiness.checking && !this.readiness.checked)
+      ) {
+        void this.checkReadiness();
+      }
+      if (!isInitialSync) {
+        void this.loadAllThreads();
+      }
     }
   }
 
@@ -1568,7 +2096,7 @@ export class ConversationStore {
               agent: finding.agent,
               quote: finding.quote,
               note: finding.note,
-              passages: [],
+              passages: finding.passages ? [...finding.passages] : [],
             },
           }
         : {}),
@@ -1726,6 +2254,7 @@ export class ConversationStore {
       return null;
     }
     this.readiness = { checked: true, checking: false, status };
+    for (const listener of this.statusListeners) listener(status);
     this.emit();
     return status;
   }
@@ -2332,7 +2861,9 @@ export class ConversationStore {
                     agent: current.pinnedFinding.agent,
                     quote: current.pinnedFinding.quote,
                     note: current.pinnedFinding.note,
-                    passages: [],
+                    passages: current.pinnedFinding.passages
+                      ? [...current.pinnedFinding.passages]
+                      : [],
                   },
                 }
               : {}),
