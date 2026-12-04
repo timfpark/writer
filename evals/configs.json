@@ -291,6 +291,42 @@
       }
     },
     {
+      "name": "foundry-gpt-6-luna",
+      "runtime": "proxy",
+      "model": "foundry-gpt-6-luna",
+      "hypothesis": "Inexpensive OpenAI tier on Azure AI Foundry (gpt-6-luna, DataZoneStandard): high quality-to-cost ratio for chat and background review"
+    },
+    {
+      "name": "foundry-gpt-5.4-nano",
+      "runtime": "proxy",
+      "model": "foundry-gpt-5.4-nano",
+      "hypothesis": "Inexpensive OpenAI tier on Azure AI Foundry (gpt-5.4-nano, DataZoneStandard): fast, low-cost cloud baseline"
+    },
+    {
+      "name": "foundry-deepseek-v4.1-flash",
+      "runtime": "proxy",
+      "model": "foundry-deepseek-v4.1-flash",
+      "hypothesis": "Inexpensive DeepSeek tier on Azure AI Foundry (DeepSeek-V4.1-Flash, GlobalStandard): strong quality-to-performance ratio from a second provider"
+    },
+    {
+      "name": "foundry-deepseek-v3.2",
+      "runtime": "proxy",
+      "model": "foundry-deepseek-v3.2",
+      "hypothesis": "Inexpensive DeepSeek tier on Azure AI Foundry (DeepSeek-V3.2, GlobalStandard): proven non-OpenAI partner baseline on /openai/v1"
+    },
+    {
+      "name": "foundry-deepseek-v4-pro",
+      "runtime": "proxy",
+      "model": "foundry-deepseek-v4-pro",
+      "hypothesis": "Frontier DeepSeek tier on Azure AI Foundry (DeepSeek-V4-Pro, DataZoneStandard): second-provider frontier ceiling"
+    },
+    {
+      "name": "foundry-gpt-5.5",
+      "runtime": "proxy",
+      "model": "foundry-gpt-5.5",
+      "hypothesis": "Frontier OpenAI tier on Azure AI Foundry (gpt-5.5, DataZoneStandard): frontier ceiling for pair writing and background agents"
+    },
+    {
       "name": "judge-qwen3.8-flash-next",
       "runtime": "ollama",
       "model": "qwen3.8-flash-next:125b-mlx",

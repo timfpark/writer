@@ -4,8 +4,9 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from writer_evals.cases import Case, Document
-from writer_evals.runtimes import (GenerationFailed, OllamaRuntime, RuntimeUnavailable,
-                                   ServiceRuntime, ollama_url_from_env, service_url_from_env)
+from writer_evals.runtimes import (GenerationFailed, OllamaRuntime, ProxyRuntime, RuntimeUnavailable,
+                                   ServiceRuntime, ollama_url_from_env, proxy_api_key_from_env,
+                                   proxy_url_from_env, service_url_from_env)
 
 
 class FakeOllama(BaseHTTPRequestHandler):
@@ -390,4 +391,228 @@ class ServiceRuntimeTest(unittest.TestCase):
         FakeService.ready = True
         with self.assertRaisesRegex(RuntimeUnavailable, "serves model 'gemma4:31b-mlx'"):
             self.runtime.info("other:7b")
+
+
+class FakeProxy(BaseHTTPRequestHandler):
+    expected_key = "sk-test-proxy"
+    models = ["foundry-gpt-6-luna", "foundry-deepseek-v4-pro"]
+    budget_exceeded = False
+    sse_chunks = []
+
+    def log_message(self, *args):
+        pass
+
+    def _send_json(self, body, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode("utf-8"))
+
+    def do_GET(self):
+        self.server.requests.append(("GET", self.path, dict(self.headers), None))
+        if self.path == "/health/liveliness":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"\"I'm alive!\"")
+            return
+        if self.headers.get("Authorization") != f"Bearer {self.expected_key}":
+            self._send_json({"error": {"message": "invalid key"}}, 401)
+            return
+        if self.path == "/v1/models":
+            self._send_json({"data": [{"id": m, "object": "model"} for m in self.models]})
+            return
+        self._send_json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(length) or b"{}")
+        self.server.requests.append(("POST", self.path, dict(self.headers), body))
+        if self.headers.get("Authorization") != f"Bearer {self.expected_key}":
+            self._send_json({"error": {"message": "invalid key"}}, 401)
+            return
+        if self.path != "/v1/chat/completions":
+            self._send_json({"error": "not found"}, 404)
+            return
+        if not self.headers.get("X-Writer-Run-Id"):
+            self._send_json({"detail": {"code": "missing_run_id", "message": "X-Writer-Run-Id required"}}, 400)
+            return
+        if self.budget_exceeded:
+            self._send_json({
+                "detail": {
+                    "code": "budget_exceeded",
+                    "scope": "run",
+                    "spend_usd": 5.01,
+                    "limit_usd": 5.0,
+                }
+            }, 429)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for chunk in self.sse_chunks:
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode("utf-8"))
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+class ProxyRuntimeTest(unittest.TestCase):
+    def setUp(self):
+        FakeProxy.expected_key = "sk-test-proxy"
+        FakeProxy.models = ["foundry-gpt-6-luna", "foundry-deepseek-v4-pro"]
+        FakeProxy.budget_exceeded = False
+        FakeProxy.sse_chunks = [
+            {"id": "c1", "model": "foundry-gpt-6-luna",
+             "choices": [{"delta": {"reasoning_content": "plan"}, "finish_reason": None}]},
+            {"id": "c1", "model": "foundry-gpt-6-luna",
+             "choices": [{"delta": {"content": "Keep the "}, "finish_reason": None}]},
+            {"id": "c1", "model": "foundry-gpt-6-luna",
+             "choices": [{"delta": {"content": "signal lamp."}, "finish_reason": "stop"}]},
+            {"id": "c1", "model": "foundry-gpt-6-luna", "choices": [],
+             "usage": {"prompt_tokens": 250, "completion_tokens": 40, "cost": 0.0000495}},
+        ]
+        self.server = HTTPServer(("127.0.0.1", 0), FakeProxy)
+        self.server.requests = []
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.runtime = ProxyRuntime(
+            f"http://127.0.0.1:{self.server.server_port}",
+            api_key="sk-test-proxy",
+            run_id="test-run-1",
+        )
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_proxy_env_helpers(self):
+        self.assertEqual(proxy_url_from_env({}), "http://127.0.0.1:4100")
+        self.assertEqual(
+            proxy_url_from_env({"WRITER_PROXY_URL": "host.docker.internal:4100/"}),
+            "http://host.docker.internal:4100",
+        )
+        self.assertEqual(proxy_api_key_from_env({"WRITER_PROXY_API_KEY": " sk-abc "}), "sk-abc")
+
+    def test_streaming_chat_captures_tokens_timings_cost_and_headers(self):
+        self.assertEqual(self.runtime.version(), "litellm-proxy")
+        info = self.runtime.info("foundry-gpt-6-luna")
+        self.assertEqual((info.name, info.runner), ("foundry-gpt-6-luna", "proxy"))
+        self.assertEqual(info.thinking, ["low", "medium", "high"])
+
+        gen = self.runtime.chat(
+            "foundry-gpt-6-luna",
+            [{"role": "user", "content": "Review this."}],
+            options={
+                "num_predict": 500,
+                "seed": 39,
+                "temperature": 0.2,
+                "top_p": 0.9,
+                "presence_penalty": 0.1,
+                "frequency_penalty": 0.2,
+            },
+            think="low",
+            fmt={"type": "object"},
+        )
+        self.assertEqual(gen.text, "Keep the signal lamp.")
+        self.assertEqual(gen.thinking, "plan")
+        self.assertEqual(gen.prompt_tokens, 250)
+        self.assertEqual(gen.output_tokens, 40)
+        self.assertAlmostEqual(gen.cost_usd, 0.0000495)
+        self.assertIsNotNone(gen.first_token_s)
+        self.assertIsNotNone(gen.ttft_s)
+        self.assertLessEqual(gen.first_token_s, gen.ttft_s)
+
+        _, path, headers, body = self.server.requests[-1]
+        self.assertEqual(path, "/v1/chat/completions")
+        self.assertEqual(headers.get("Authorization"), "Bearer sk-test-proxy")
+        self.assertEqual(headers.get("X-Writer-Run-Id"), "test-run-1")
+        self.assertEqual(body["stream"], True)
+        self.assertEqual(body["stream_options"], {"include_usage": True})
+        self.assertEqual(body["max_completion_tokens"], 500)
+        self.assertEqual(body["seed"], 39)
+        self.assertEqual(body["temperature"], 0.2)
+        self.assertEqual(body["top_p"], 0.9)
+        self.assertEqual(body["presence_penalty"], 0.1)
+        self.assertEqual(body["frequency_penalty"], 0.2)
+        self.assertEqual(body["reasoning_effort"], "low")
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+
+        # Verify think mapping variants (lowest/highest/False/True/None).
+        for think_val, expected in (
+            ("lowest", "low"),
+            ("highest", "high"),
+            (False, "none"),
+            (True, "medium"),
+            (None, None),
+        ):
+            self.runtime.chat("foundry-gpt-6-luna", [{"role": "user", "content": "hi"}], think=think_val)
+            _, _, _, req_body = self.server.requests[-1]
+            if expected is None:
+                self.assertNotIn("reasoning_effort", req_body)
+            else:
+                self.assertEqual(req_body.get("reasoning_effort"), expected)
+
+    def test_missing_run_id_400_and_budget_429_raise_generation_failed(self):
+        self.runtime.set_run_id("")
+        with self.assertRaisesRegex(GenerationFailed, "400.*missing_run_id"):
+            self.runtime.chat("foundry-gpt-6-luna", [{"role": "user", "content": "hi"}])
+
+        self.runtime.set_run_id("over-cap-run")
+        FakeProxy.budget_exceeded = True
+        with self.assertRaisesRegex(GenerationFailed, "429.*budget_exceeded"):
+            self.runtime.chat("foundry-gpt-6-luna", [{"role": "user", "content": "hi"}])
+
+    def test_bad_key_and_missing_alias_raise_runtime_unavailable(self):
+        bad = ProxyRuntime(f"http://127.0.0.1:{self.server.server_port}", api_key="wrong")
+        with self.assertRaisesRegex(RuntimeUnavailable, "WRITER_PROXY_API_KEY"):
+            bad.info("foundry-gpt-6-luna")
+        with self.assertRaisesRegex(RuntimeUnavailable, "not served by proxy"):
+            self.runtime.info("foundry-missing")
+
+    def test_runner_and_report_record_proxy_cost_and_propagate_run_id(self):
+        import tempfile
+        from pathlib import Path
+        from writer_evals.prompts import Template
+        from writer_evals.report import report
+        from writer_evals.runner import Config, Environment, run_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = Environment(
+                runtime=self.runtime,
+                templates={
+                    "conversation": Template("conversation", "sys", "{{documents}}\n{{request}}", "convdig12345"),
+                    "review": Template("review", "sys", "{{documents}}", "revdig123456"),
+                },
+                cases_digest="casesdigest1",
+                results_dir=root / "results",
+                raw_dir=root / "raw",
+                repo_root=root,
+                log=lambda _msg: None,
+            )
+            config = Config(
+                name="foundry-gpt-6-luna",
+                runtime="proxy",
+                model="foundry-gpt-6-luna",
+                hypothesis="proxy test",
+                tasks={
+                    "conversation": {"prompt": "conversation", "think": "lowest", "options": {"num_predict": 500}},
+                    "review": {"prompt": "review", "think": "lowest", "options": {"num_predict": 500}},
+                },
+            )
+            case = Case(
+                id="conv-test", task="conversation", split="tune", length="scene",
+                documents=[Document("d1", "Harbor", "The signal lamp flickered.")],
+                request="improve",
+            )
+            summary_path = run_config(env, config, [case])
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            self.assertEqual(summary["items"][0]["think"], "low")
+            self.assertAlmostEqual(summary["items"][0]["costUsd"], 0.0000495)
+            self.assertAlmostEqual(summary["totalCostUsd"], 0.0000495)
+            post_req = next((h, b) for m, p, h, b in self.server.requests if m == "POST" and p == "/v1/chat/completions")
+            self.assertEqual(post_req[0].get("X-Writer-Run-Id"), summary["id"])
+            self.assertEqual(post_req[1].get("reasoning_effort"), "low")
+            md = report([summary_path])
+            self.assertIn("Cost $", md)
+            self.assertIn("0.0000", md)
+
 

@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Non-interactive Azure CLI wrapper that provisions Writer's Azure AI Foundry
+# resource (disableLocalAuth: true, keyless Entra ID RBAC) and initial model
+# deployments from proxy/infra/main.bicep and proxy/infra/deployments.json.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: proxy/infra/deploy [--what-if]
+
+Reads host-local Azure settings from .local/proxy/.env (or WRITER_PROXY_ENV_FILE),
+ensures the resource group exists, assigns Foundry User and Cognitive Services
+OpenAI User to the signed-in Entra ID user, and deploys the models declared in
+proxy/infra/deployments.json.
+
+Options:
+  --what-if   Preview ARM changes without creating or modifying Azure resources
+  -h, --help  Show this help message
+
+Exit codes: 0 success, 1 deployment failure, 2 usage or missing prerequisite.
+USAGE
+}
+
+what_if="false"
+while (($# > 0)); do
+  case "$1" in
+    --what-if) what_if="true"; shift ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+
+infra_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+proxy_dir="$(cd "$infra_dir/.." && pwd)"
+repo_root="$(cd "$proxy_dir/.." && pwd)"
+env_file="${WRITER_PROXY_ENV_FILE:-$repo_root/.local/proxy/.env}"
+bicep_file="$infra_dir/main.bicep"
+deployments_file="$infra_dir/deployments.json"
+
+if [[ ! -f "$bicep_file" ]]; then
+  echo "proxy/infra/deploy: missing template: $bicep_file" >&2
+  exit 2
+fi
+if [[ ! -f "$deployments_file" ]]; then
+  echo "proxy/infra/deploy: missing deployments manifest: $deployments_file" >&2
+  exit 2
+fi
+if [[ ! -f "$env_file" ]]; then
+  echo "proxy/infra/deploy: missing local settings file: $env_file (copy proxy/.env.example and fill placeholders)" >&2
+  exit 2
+fi
+
+if ! command -v az >/dev/null 2>&1; then
+  echo "proxy/infra/deploy: prerequisite missing: Azure CLI (az) must be on PATH" >&2
+  exit 2
+fi
+if ! az account show >/dev/null 2>&1; then
+  echo "proxy/infra/deploy: Azure CLI is not signed in; run: az login" >&2
+  exit 2
+fi
+
+set -a
+# shellcheck source=/dev/null
+source "$env_file"
+set +a
+
+for var in AZURE_RESOURCE_GROUP AZURE_LOCATION FOUNDRY_ACCOUNT_NAME; do
+  val="${!var:-}"
+  if [[ -z "$val" || "$val" == *"replace-unique"* ]]; then
+    echo "proxy/infra/deploy: $var must be set in $env_file" >&2
+    exit 2
+  fi
+done
+
+if [[ -n "${AZURE_SUBSCRIPTION_ID:-}" && "${AZURE_SUBSCRIPTION_ID}" != "00000000-0000-0000-0000-000000000000" ]]; then
+  az account set --subscription "$AZURE_SUBSCRIPTION_ID"
+fi
+
+principal_id="$(az ad signed-in-user show --query id -o tsv)"
+if [[ -z "$principal_id" ]]; then
+  echo "proxy/infra/deploy: could not determine signed-in Entra ID object ID" >&2
+  exit 2
+fi
+
+if [[ "$what_if" == "true" ]]; then
+  if [[ "$(az group exists --name "$AZURE_RESOURCE_GROUP" -o tsv)" != "true" ]]; then
+    echo "proxy/infra/deploy: --what-if: resource group '$AZURE_RESOURCE_GROUP' does not exist in '$AZURE_LOCATION'; skipping creation and deployment preview"
+    exit 0
+  fi
+else
+  echo "proxy/infra/deploy: ensuring resource group '$AZURE_RESOURCE_GROUP' in '$AZURE_LOCATION'"
+  az group create \
+    --name "$AZURE_RESOURCE_GROUP" \
+    --location "$AZURE_LOCATION" \
+    --output none
+fi
+
+deployments_json="$(python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1], encoding="utf-8")), separators=(",", ":")))' "$deployments_file")"
+
+cmd=(
+  az deployment group
+)
+if [[ "$what_if" == "true" ]]; then
+  cmd+=(what-if)
+else
+  cmd+=(create)
+fi
+
+cmd+=(
+  --name "writer-foundry-deploy"
+  --resource-group "$AZURE_RESOURCE_GROUP"
+  --template-file "$bicep_file"
+  --parameters
+    "location=$AZURE_LOCATION"
+    "accountName=$FOUNDRY_ACCOUNT_NAME"
+    "principalId=$principal_id"
+    "deployments=$deployments_json"
+)
+
+if [[ "$what_if" == "true" ]]; then
+  "${cmd[@]}"
+else
+  "${cmd[@]}" --query "properties.outputs" -o json
+fi

@@ -52,8 +52,8 @@ when scoring `qwen3.8-27b-mlx`.
   per-dimension scores and `unknown` counts separately rather than collapsing
   them to one unweighted mean alone.
 * Support running a second judge from a different model family (a non-Qwen
-  local judge, or a cloud frontier judge once
-  [backlog 45](./0045-cloud-model-proxy.md) runs) and reporting inter-judge
+  local judge, or a cloud frontier judge through
+  [proxy/](../../proxy/README.md)) and reporting inter-judge
   agreement so family self-preference is visible.
 * Add a lightweight human spot-check calibration workflow (exporting a small
   blind sample of outputs to `.local/evals/`, ingesting human ratings, and

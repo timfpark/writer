@@ -13,8 +13,9 @@ from .prompts import PromptError, load_templates
 from .report import report
 from .runner import (CONFIG_TASKS, ConfigError, Environment, load_configs, resolve_seed_offsets,
                      run_config, run_continuity, run_pair, run_sustained, validate_config_prompts)
-from .runtimes import (GenerationFailed, OllamaRuntime, RuntimeUnavailable, ServiceRuntime,
-                       ollama_url_from_env, service_url_from_env)
+from .runtimes import (GenerationFailed, OllamaRuntime, ProxyRuntime, RuntimeUnavailable,
+                       ServiceRuntime, ollama_url_from_env, proxy_api_key_from_env,
+                       proxy_url_from_env, service_url_from_env)
 
 EVALS = Path(__file__).resolve().parent.parent
 REPO = EVALS.parent
@@ -24,6 +25,7 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="writer_evals", description="Score models and prompts on Writer's synthetic cases.")
     p.add_argument("--ollama-url", default=None, help="Ollama's address (default: OLLAMA_HOST or http://127.0.0.1:11434)")
     p.add_argument("--service-url", default=None, help="Writer service address (default: WRITER_SERVICE_URL or http://127.0.0.1:8888)")
+    p.add_argument("--proxy-url", default=None, help="Local cloud model proxy address (default: WRITER_PROXY_URL or http://127.0.0.1:4100)")
     p.add_argument("--configs", type=Path, default=EVALS / "configs.json")
     p.add_argument("--cases-dir", type=Path, default=EVALS / "cases")
     p.add_argument("--prompts-dir", type=Path, default=EVALS / "prompts")
@@ -196,6 +198,11 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
         if chosen_runtime is None:
             if cfg_runtime == "service":
                 chosen_runtime = ServiceRuntime(args.service_url or service_url_from_env())
+            elif cfg_runtime == "proxy":
+                chosen_runtime = ProxyRuntime(
+                    args.proxy_url or proxy_url_from_env(),
+                    api_key=proxy_api_key_from_env(),
+                )
             else:
                 chosen_runtime = OllamaRuntime(args.ollama_url or ollama_url_from_env())
         return Environment(runtime=chosen_runtime, templates=templates,

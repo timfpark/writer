@@ -116,8 +116,8 @@ def load_configs(path: Path) -> Dict[str, Config]:
         name = merged.get("name")
         if not name or name in configs:
             raise ConfigError(f"{path}: each config needs a unique 'name' (got {name!r})")
-        if not merged.get("model") or merged.get("runtime") not in ("ollama", "service", "fake"):
-            raise ConfigError(f"{path}: config '{name}' needs a 'model' and runtime 'ollama' or 'service'")
+        if not merged.get("model") or merged.get("runtime") not in ("ollama", "service", "proxy", "fake"):
+            raise ConfigError(f"{path}: config '{name}' needs a 'model' and runtime 'ollama', 'service', or 'proxy'")
         raw_step = merged.get("seedStep", 1)
         if not isinstance(raw_step, int) or isinstance(raw_step, bool) or raw_step < 1:
             raise ConfigError(f"{path}: config '{name}' seedStep must be an integer >= 1")
@@ -404,6 +404,8 @@ def generate(env: Environment, config: Config, case: Case, info: Any,
         "resources": sampler.summary(),
         "outputDigest": hashlib.sha256(gen.text.encode("utf-8")).hexdigest()[:12],
     })
+    if gen.cost_usd is not None:
+        item["costUsd"] = round(float(gen.cost_usd), 8)
     combined = is_combined_pause_prompt(raw_prompt)
     item["scores"] = (
         score_review(case, gen.text, combined=combined)
@@ -422,8 +424,9 @@ def generate(env: Environment, config: Config, case: Case, info: Any,
     if trial_seed is not None:
         raw_payload["seed"] = trial_seed
     raw.write_text(json.dumps(raw_payload, indent=2) + "\n", encoding="utf-8")
+    cost_note = f", ${item['costUsd']:.6f}" if "costUsd" in item else ""
     env.log(f"  {case.id}{trial_label}: ttft {item['ttftSeconds']}s, {item['tokensPerSecond']} tok/s, "
-            f"{item['outputTokens']} tok, total {item['totalSeconds']}s")
+            f"{item['outputTokens']} tok, total {item['totalSeconds']}s{cost_note}")
     return item
 
 
@@ -463,6 +466,8 @@ def run_config(env: Environment, config: Config, cases: List[Case],
         _validate_trial_seeds(config, sorted({c.task for c in cases}), offsets, multi_trial=trials > 1)
     info = env.runtime.info(config.model)
     result = _header(env, "run", _run_slug(config, cases))
+    if hasattr(env.runtime, "set_run_id"):
+        env.runtime.set_run_id(result["id"])
     result["trials"] = trials
     if not is_service:
         result["seedOffsets"] = offsets
@@ -489,6 +494,9 @@ def run_config(env: Environment, config: Config, cases: List[Case],
                 trial=trial_idx, trials=trials, seed_offset=offset,
             ))
     result["items"] = items
+    total_cost = _sum_opt([i.get("costUsd") for i in items], places=8)
+    if total_cost is not None:
+        result["totalCostUsd"] = total_cost
     result["caseSummaries"] = summarize_case_trials(items, kind="run")
     if env.runtime.name == "service":
         first_conv = next(
@@ -634,6 +642,8 @@ def _call_step(env: Environment, config: Config, task: str, messages: List[dict]
         "resources": resources,
         "outputDigest": hashlib.sha256(gen.text.encode("utf-8")).hexdigest()[:12],
     }
+    if gen.cost_usd is not None:
+        out["costUsd"] = round(float(gen.cost_usd), 8)
     if trial_seed is not None:
         out["seed"] = trial_seed
     return out
@@ -686,6 +696,8 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
     extract_tpl = prompt_for(config, "story-notes", env.templates)
     check_tpl = prompt_for(config, "continuity", env.templates)
     result = _header(env, "continuity", _continuity_slug(config))
+    if hasattr(env.runtime, "set_run_id"):
+        env.runtime.set_run_id(result["id"])
     result["trials"] = trials
     if not is_service:
         result["seedOffsets"] = offsets

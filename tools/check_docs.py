@@ -17,7 +17,7 @@ from urllib.parse import unquote
 
 REQUIRED_KEYS = ("title", "description")
 INDEXED_DIRS = ("docs/adrs", "docs/backlog")
-ALLOWED_SUBSYSTEMS = ("repository", "service", "webapp", "evals")
+ALLOWED_SUBSYSTEMS = ("repository", "service", "webapp", "evals", "proxy")
 NUMBERED_DOC = re.compile(r"^\d{4}-[a-z0-9-]+\.md$")
 SKIP_DIRS = {
     ".git",
@@ -29,6 +29,7 @@ SKIP_DIRS = {
     ".local",
     "test-results",
     ".idea",
+    ".venv",
 }
 # GitHub copies these files verbatim into new pull request bodies, so they
 # carry no frontmatter. Their links are still checked.
