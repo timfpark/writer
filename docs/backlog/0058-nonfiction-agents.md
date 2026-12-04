@@ -29,7 +29,7 @@ writers turn agents on for a folder or document, so these agents run on a
 technical book and never on a novel, without each having to recognize
 fiction and stay quiet. Background review from
 backlog 35, its findings view from
-[backlog 36](./0036-background-findings-view.md), and the living artifacts
+backlog 36, and the living artifacts
 from [backlog 49](./0049-story-notes-continuity.md), which a terminology
 list can reuse, provide the plumbing. Technical accuracy relies on a local
 model's knowledge, so it needs care not to state wrong facts with

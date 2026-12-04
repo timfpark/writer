@@ -48,16 +48,40 @@ export type AuditOutcome = components["schemas"]["AuditOutcome"];
 export type ThreadExport = components["schemas"]["ThreadExport"];
 export type ThreadExportFormat = components["schemas"]["ThreadExportFormat"];
 export type TextSnapshot = components["schemas"]["TextSnapshot"];
-export type CreatePairWriterReviewRequest =
-  components["schemas"]["CreatePairWriterReviewRequest"];
-export type ReviewPassageInput = components["schemas"]["ReviewPassageInput"];
-export type PairWriterReviewResponse =
-  components["schemas"]["PairWriterReviewResponse"];
-export type ReviewFinding = components["schemas"]["ReviewFinding"];
-export type ReviewAgentKind = components["schemas"]["ReviewAgentKind"];
-export type FindingCategory = components["schemas"]["FindingCategory"];
-export type FindingAnchor = components["schemas"]["FindingAnchor"];
-export type FindingAudit = components["schemas"]["FindingAudit"];
+export type BackgroundAgent = components["schemas"]["BackgroundAgent"];
+export type BlockKind = components["schemas"]["BlockKind"];
+export type PersistedFindingCategory =
+  components["schemas"]["PersistedFindingCategory"];
+export type DocumentReviewPassage =
+  components["schemas"]["DocumentReviewPassage"];
+export type CreateDocumentReviewRequest =
+  components["schemas"]["CreateDocumentReviewRequest"];
+export type FindingPassage = components["schemas"]["FindingPassage"];
+export type Finding = components["schemas"]["Finding"];
+export type LiveFindingAnchor = components["schemas"]["LiveFindingAnchor"];
+export type ReviewFindingEvent = components["schemas"]["ReviewFindingEvent"];
+export type ReviewDoneStatus = components["schemas"]["ReviewDoneStatus"];
+export type ReviewDoneEvent = components["schemas"]["ReviewDoneEvent"];
+export type ReaderReaction = components["schemas"]["ReaderReaction"];
+export type DocumentFindings = components["schemas"]["DocumentFindings"];
+export type Dismissal = components["schemas"]["Dismissal"];
+export type DismissalList = components["schemas"]["DismissalList"];
+export type CreateDocumentDismissalRequest =
+  components["schemas"]["CreateDocumentDismissalRequest"];
+export type ReplacePairWriterPauseRequest =
+  components["schemas"]["ReplacePairWriterPauseRequest"];
+export type PairWriterPauseStatus =
+  components["schemas"]["PairWriterPauseStatus"];
+export type PowerSource = components["schemas"]["PowerSource"];
+export type PowerPolicy = components["schemas"]["PowerPolicy"];
+export type PowerPolicyStatus = components["schemas"]["PowerPolicyStatus"];
+export type ModeReadiness = components["schemas"]["ModeReadiness"];
+export type PairWriterModes = components["schemas"]["PairWriterModes"];
+export type FindingsUpdatedEvent =
+  components["schemas"]["FindingsUpdatedEvent"];
+export type PauseChangedEvent = components["schemas"]["PauseChangedEvent"];
+export type PowerChangedEvent = components["schemas"]["PowerChangedEvent"];
+export type ThreadActivityEvent = components["schemas"]["ThreadActivityEvent"];
 
 // The only way components reach the service. Paths are same-origin, so the
 // development server's /api/ proxy, or any host that routes /api/ to the

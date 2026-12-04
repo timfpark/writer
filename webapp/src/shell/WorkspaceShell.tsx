@@ -202,8 +202,7 @@ export function WorkspaceShell() {
     });
     return () => {
       active = false;
-      created?.conversation.dispose();
-      created?.findings.dispose();
+      created?.dispose();
     };
   }, [editorBridge]);
 

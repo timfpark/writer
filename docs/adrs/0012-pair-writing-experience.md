@@ -568,8 +568,7 @@ cheap:
   `F8` against scripted findings.
 * Backlog 12 and backlog 34 keep threads, what
   each turn read, and audit records across sessions.
-* Backlog 35 and
-  [backlog 36](../backlog/0036-background-findings-view.md) replace the
+* Backlog 35 and backlog 36 replace the
   scripted findings with real ones that persist, reattach, and stay
   dismissed.
 

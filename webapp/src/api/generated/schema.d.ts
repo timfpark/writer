@@ -379,23 +379,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/pair-writer/reviews": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Review changed paragraphs or scenes for provisional background findings. */
-        post: operations["createPairWriterReview"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/snapshots/{snapshotId}": {
         parameters: {
             query?: never;
@@ -732,18 +715,6 @@ export interface components {
              */
             title: string;
         };
-        /** @description Request to review changed paragraphs or scenes of one document. */
-        CreatePairWriterReviewRequest: {
-            documentId: string;
-            /**
-             * Format: int32
-             * @description Optional document word count for quietness gates and `What it read`.
-             */
-            documentWordCount?: number;
-            /** @description Changed paragraphs or scenes to review, in reading order. */
-            passages: components["schemas"]["ReviewPassageInput"][];
-            title: string;
-        };
         /** @description Request body for `POST /api/v1/threads`. */
         CreateThreadRequest: {
             /** @description Stable UUID of the open document when this thread started. */
@@ -835,35 +806,6 @@ export interface components {
             passages: components["schemas"]["FindingPassage"][];
             whatItRead: components["schemas"]["WhatItRead"];
         };
-        /**
-         * @description Provisional passage anchor pointing to an exact substring inside one
-         *     reviewed passage, using UTF-16 code-unit offsets.
-         */
-        FindingAnchor: {
-            contentHash: string;
-            /** Format: int32 */
-            endOffset: number;
-            passageId: string;
-            quote: string;
-            /** Format: int32 */
-            startOffset: number;
-        };
-        /** @description Facts shown in a finding's collapsed `What it read` disclosure. */
-        FindingAudit: {
-            model: string;
-            /** @description Prompt name and version when a prompt or rule set is used, or `null`. */
-            promptVersion: string | null;
-            reason: string;
-            sources: components["schemas"]["ChatReadSource"][];
-            /** Format: int32 */
-            totalWords: number;
-            trigger: string;
-        };
-        /**
-         * @description Category filters defined in ADR 0011 for the Findings tab.
-         * @enum {string}
-         */
-        FindingCategory: "prose" | "continuity" | "questions" | "chapter" | "rules";
         /** @description Durable passage anchor persisted on a background finding (ADR 0013 / ADR 0014). */
         FindingPassage: {
             blockKind: components["schemas"]["BlockKind"];
@@ -928,13 +870,6 @@ export interface components {
             paused: boolean;
             power: components["schemas"]["PowerPolicyStatus"];
             resumeAnyway: boolean;
-        };
-        /** @description Advice-only findings produced for one background review request. */
-        PairWriterReviewResponse: {
-            items: components["schemas"]["ReviewFinding"][];
-            model: string;
-            /** @description Prompt name and version when a prompt or rule set is used, or `null`. */
-            promptVersion: string | null;
         };
         /**
          * @description Whether the pair writer can answer and, if not, what is missing, plus
@@ -1138,11 +1073,6 @@ export interface components {
              */
             title: string;
         };
-        /**
-         * @description The five pause-triggered background agents from ADR 0011.
-         * @enum {string}
-         */
-        ReviewAgentKind: "weakProse" | "clarity" | "openQuestions" | "povTense" | "repetition";
         /** @description Payload of the terminal `done` SSE event emitted by `POST /api/v1/documents/{documentId}/reviews`. */
         ReviewDoneEvent: {
             findingsCount: number;
@@ -1153,36 +1083,10 @@ export interface components {
          * @enum {string}
          */
         ReviewDoneStatus: "completed" | "preempted" | "paused";
-        /** @description One advice-only background review finding. */
-        ReviewFinding: {
-            agent: components["schemas"]["ReviewAgentKind"];
-            agentLabel: string;
-            anchor: components["schemas"]["FindingAnchor"];
-            audit: components["schemas"]["FindingAudit"];
-            category: components["schemas"]["FindingCategory"];
-            /** Format: int32 */
-            confidence: number;
-            findingId: string;
-            note: string;
-        };
         /** @description Payload of a `finding` SSE event emitted by `POST /api/v1/documents/{documentId}/reviews`. */
         ReviewFindingEvent: {
             anchor: components["schemas"]["LiveFindingAnchor"];
             finding: components["schemas"]["Finding"];
-        };
-        /** @description One changed paragraph or scene sent for provisional background review. */
-        ReviewPassageInput: {
-            /** @description Content hash of `text` so callers correlate findings with the reviewed snapshot. */
-            contentHash: string;
-            /**
-             * Format: int32
-             * @description Zero-based block index in reading order within the document.
-             */
-            index: number;
-            /** @description Client-assigned stable identifier for the paragraph or scene block. */
-            passageId: string;
-            /** @description Plain prose text of the changed paragraph or scene. */
-            text: string;
         };
         /** @description An immutable UTF-8 text snapshot read by one or more turns or findings. */
         TextSnapshot: {
@@ -2791,102 +2695,6 @@ export interface operations {
             };
             /** @description The service failed unexpectedly. */
             500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    createPairWriterReview: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreatePairWriterReviewRequest"];
-            };
-        };
-        responses: {
-            /** @description Advice-only background findings for the changed passages. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PairWriterReviewResponse"];
-                };
-            };
-            /** @description The request body is not valid JSON. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The request body exceeds the size limit. */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The request body is not sent as application/json. */
-            415: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The service failed unexpectedly. */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The pair-writer provider failed before completing the review. */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The pair writer is not configured or not ready. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The pair-writer provider timed out before completing the review. */
-            504: {
                 headers: {
                     [name: string]: unknown;
                 };

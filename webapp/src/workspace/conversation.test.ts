@@ -179,9 +179,55 @@ function createMockAssistant(overrides: Partial<Assistant> = {}): Assistant {
       byteLength: 21,
       createdAt: "2026-11-30T10:00:00Z",
     } satisfies TextSnapshot),
-    reviewPassages: vi
-      .fn<Assistant["reviewPassages"]>()
-      .mockResolvedValue({ ok: false, unavailable: false }),
+    streamDocumentReview: vi
+      .fn<Assistant["streamDocumentReview"]>()
+      .mockImplementation(async (_docId, _req, handlers) => {
+        handlers.onDone({ status: "completed", findingsCount: 0 });
+      }),
+    listDocumentFindings: vi
+      .fn<Assistant["listDocumentFindings"]>()
+      .mockResolvedValue({ items: [], readerReaction: null }),
+    deleteFinding: vi
+      .fn<Assistant["deleteFinding"]>()
+      .mockResolvedValue(undefined),
+    createDocumentDismissal: vi
+      .fn<Assistant["createDocumentDismissal"]>()
+      .mockResolvedValue({
+        id: "d0000000-0000-4000-8000-000000000001",
+        documentId: DOC_A,
+        agent: "weakProse",
+        quote: "low",
+        quoteSha256: "0".repeat(64),
+        dismissedAt: "2026-11-30T10:00:00Z",
+      }),
+    replacePairWriterPause: vi
+      .fn<Assistant["replacePairWriterPause"]>()
+      .mockImplementation(async (req) => ({
+        paused: req.paused,
+        resumeAnyway: req.resumeAnyway ?? false,
+        power: {
+          source: "ac",
+          batteryPercent: null,
+          lowPowerMode: false,
+          policy: "ac",
+          pauseWindowMs: 2600,
+          backgroundAllowed: !req.paused,
+          chapterSettledDeferred: false,
+          dutyCycleLimited: false,
+        },
+      })),
+    subscribePairWriterEvents: vi
+      .fn<Assistant["subscribePairWriterEvents"]>()
+      .mockImplementation(
+        (_handlers, signal) =>
+          new Promise<void>((resolve) => {
+            if (signal.aborted) {
+              resolve();
+              return;
+            }
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          }),
+      ),
     ...overrides,
   };
 }

@@ -3,6 +3,7 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import type { Editor } from "@tiptap/react";
+import type { BlockKind } from "../api/client";
 import type {
   FindingDecorationRange,
   FindingMapUpdate,
@@ -49,10 +50,15 @@ export const passageHighlightsKey = new PluginKey<HighlightState>(
 );
 
 const findingCallbacks = new WeakMap<EditorView, FindingCallbacks>();
-const isNonProse = (name: string) =>
-  name === "codeBlock" || name === "rawBlock" || name === "horizontalRule";
 const isSceneBreak = (name: string) =>
   name === "heading" || name === "horizontalRule";
+
+function blockKindForNode(name: string): BlockKind {
+  if (name === "paragraph") return "paragraph";
+  if (name === "heading") return "heading";
+  if (name === "codeBlock") return "codeBlock";
+  return "other";
+}
 
 // Finds the exact ProseMirror position range of `quote` inside `doc`'s
 // rendered text, spanning inline formatting such as emphasis or links.
@@ -161,14 +167,22 @@ function walkBlocks(
 
 export function readPassagesFromEditor(
   editor: Editor,
-  passageIds: ReadonlySet<string>,
+  passageIds?: ReadonlySet<string>,
 ): PassageDescriptor[] {
-  if (passageIds.size === 0) return [];
+  if (passageIds !== undefined && passageIds.size === 0) return [];
   const result: PassageDescriptor[] = [];
   walkBlocks(editor, (child, index, _pos, sceneIndex, passageId) => {
-    if (!passageIds.has(passageId) || isNonProse(child.type.name)) return;
+    if (passageIds !== undefined && !passageIds.has(passageId)) return;
+    if (child.type.name === "horizontalRule") return;
     const text = child.textBetween(0, child.content.size, "\n");
-    if (text.trim()) result.push({ passageId, index, sceneIndex, text });
+    if (!text.trim()) return;
+    result.push({
+      passageId,
+      index,
+      sceneIndex,
+      blockKind: blockKindForNode(child.type.name),
+      text,
+    });
   });
   return result;
 }

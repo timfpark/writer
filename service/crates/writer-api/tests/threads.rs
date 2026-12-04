@@ -19,8 +19,7 @@ use tower::ServiceExt;
 use writer_agent::{
     AgentCoordinator, AgentFuture, DEFAULT_SCRIPTED_MODEL, ModelChatRequest, ModelProvider,
     ModelReplyStream, ModelStreamEvent, PairWriterStatus, PromptMessage, PromptRegistry,
-    ReplyError, ReviewRequest, ReviewResponse, ScriptedConfig, ScriptedMode, ScriptedProvider,
-    UnconfiguredProvider,
+    ReplyError, ScriptedConfig, ScriptedMode, ScriptedProvider, UnconfiguredProvider,
 };
 use writer_api::{
     AuditOutcome, ChatReplyDelta, Problem, ProblemCode, ReadSourceKind, TextSnapshot, Thread,
@@ -475,19 +474,6 @@ impl ModelProvider for CapturingProvider {
             Ok(ModelReplyStream::from_receiver(rx))
         })
     }
-
-    fn review(
-        &self,
-        _request: ReviewRequest,
-    ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
-        Box::pin(async {
-            Ok(ReviewResponse {
-                items: vec![],
-                model: "capture-model".to_owned(),
-                prompt_version: None,
-            })
-        })
-    }
 }
 
 #[tokio::test]
@@ -728,19 +714,6 @@ impl ModelProvider for GatedProvider {
                     .await;
             });
             Ok(ModelReplyStream::from_receiver(rx))
-        })
-    }
-
-    fn review(
-        &self,
-        _request: ReviewRequest,
-    ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
-        Box::pin(async {
-            Ok(ReviewResponse {
-                items: vec![],
-                model: "gated-model".to_owned(),
-                prompt_version: None,
-            })
         })
     }
 

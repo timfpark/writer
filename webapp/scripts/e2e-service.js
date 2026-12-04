@@ -5,7 +5,13 @@
 // another program would or send SIGHUP to restart writer-server in place on
 // the same data folder.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -14,6 +20,7 @@ import { fileURLToPath } from "node:url";
 const serviceDir = fileURLToPath(new URL("../../service/", import.meta.url));
 const dataDir = join(tmpdir(), `writer-e2e-${process.env.WRITER_PORT}`);
 const stateFile = join(dataDir, ".e2e-service.json");
+const restartEnvFile = join(dataDir, ".e2e-restart-env.json");
 rmSync(dataDir, { recursive: true, force: true });
 mkdirSync(dataDir, { recursive: true });
 
@@ -60,18 +67,32 @@ let generation = 0;
 let restarting = false;
 let shuttingDown = false;
 
+function readRestartEnvOverrides() {
+  if (!existsSync(restartEnvFile)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(restartEnvFile, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed;
+    }
+  } catch {
+    // Ignore unreadable override file.
+  }
+  return {};
+}
+
 function startChild() {
   generation += 1;
+  const childEnv = { ...serviceEnv, ...readRestartEnvOverrides() };
   const current = existsSync(binaryPath)
     ? spawn(binaryPath, [], {
         cwd: serviceDir,
         stdio: "inherit",
-        env: serviceEnv,
+        env: childEnv,
       })
     : spawn("cargo", ["run", "--locked", "--quiet", "-p", "writer-server"], {
         cwd: serviceDir,
         stdio: "inherit",
-        env: serviceEnv,
+        env: childEnv,
       });
   child = current;
   writeFileSync(

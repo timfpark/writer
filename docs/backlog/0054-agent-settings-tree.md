@@ -23,7 +23,7 @@ help that suits it and nothing else.
 agent on for every document, and keeps each agent quiet on work it does not
 apply to with structural gates and prompt restraint. Background review from
 backlog 35 runs the first agents,
-[backlog 36](./0036-background-findings-view.md) shows their findings, and
+backlog 36 shows their findings, and
 backlog 49 to 53 add more. This story follows them, so the case for turning
 agents off rests on which agents writers found unhelpful for which kinds of
 work. The nonfiction agents in [backlog 58](./0058-nonfiction-agents.md)
