@@ -1648,11 +1648,11 @@
         "tags": [
           "pair-writer"
         ],
-        "summary": "Workspace-wide SSE event stream for background findings updates, Pause\nchanges, OS power state transitions, and chat thread activity (ADR 0013).",
+        "summary": "Workspace-wide SSE event stream for background findings updates, Pause\nchanges, OS power state transitions, model switches, and chat thread activity (ADR 0013).",
         "operationId": "getPairWriterEvents",
         "responses": {
           "200": {
-            "description": "Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`).",
+            "description": "Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`, `modelsChanged`).",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -1663,6 +1663,126 @@
           },
           "500": {
             "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/pair-writer/models": {
+      "get": {
+        "tags": [
+          "pair-writer"
+        ],
+        "summary": "List pulled models from the active runtime, ADR 0010 measurements, current\nper-mode model choices, and machine memory warnings (ADR 0010 / ADR 0013).",
+        "operationId": "listPairWriterModels",
+        "responses": {
+          "200": {
+            "description": "Pulled models, active per-mode model settings, and memory sizing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairWriterModelsResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "pair-writer"
+        ],
+        "summary": "Switch the active model for one or more pair-writer modes at run time,\nvalidating against the runtime's pulled models, persisting to workspace\nsettings, and clearing cached `/api/show` thinking metadata (ADR 0013 / ADR 0014).",
+        "operationId": "replacePairWriterModels",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplacePairWriterModelsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated per-mode model settings and pulled models.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairWriterModelsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model runtime is unconfigured or unreachable.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2674,6 +2794,71 @@
           }
         }
       },
+      "AvailableModel": {
+        "type": "object",
+        "description": "One model pulled in the active provider, enriched with ADR 0010 measurements.",
+        "required": [
+          "name",
+          "sizeBytes",
+          "family",
+          "parameterSize",
+          "quantization",
+          "measured",
+          "estimatedMemoryGb",
+          "exceedsMachineMemory"
+        ],
+        "properties": {
+          "estimatedMemoryGb": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "exceedsMachineMemory": {
+            "type": "boolean"
+          },
+          "family": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "measured": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MeasuredModelInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "parameterSize": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quantization": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sizeBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "BackgroundAgent": {
         "type": "string",
         "description": "Background agent identifier (ADR 0014).",
@@ -3443,6 +3628,98 @@
           }
         }
       },
+      "MeasuredModelInfo": {
+        "type": "object",
+        "description": "ADR 0010 measured memory and speed for a model from `evals/results/`.",
+        "required": [
+          "peakMemoryGb",
+          "ttftSeconds",
+          "tokensPerSecond",
+          "recommendedMachineGb"
+        ],
+        "properties": {
+          "peakMemoryGb": {
+            "type": "number",
+            "format": "double",
+            "description": "Peak runner resident memory in GB measured in ADR 0010."
+          },
+          "recommendedMachineGb": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Minimum recommended machine memory tier in GB per ADR 0010.",
+            "minimum": 0
+          },
+          "tokensPerSecond": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Median generation throughput in tokens per second.",
+            "minimum": 0
+          },
+          "ttftSeconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Median time to first visible conversation token in seconds, or `null`."
+          }
+        }
+      },
+      "ModeModelSetting": {
+        "type": "object",
+        "description": "Active model choice, default, readiness, and memory warning for one mode.",
+        "required": [
+          "model",
+          "defaultModel",
+          "customized",
+          "ready",
+          "issue",
+          "detail",
+          "memoryWarning"
+        ],
+        "properties": {
+          "customized": {
+            "type": "boolean"
+          },
+          "defaultModel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issue": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PairWriterIssue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "memoryWarning": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ready": {
+            "type": "boolean"
+          }
+        }
+      },
       "ModeReadiness": {
         "type": "object",
         "description": "Per-mode readiness for conversation, pause review, and chapter-settled review.",
@@ -3480,6 +3757,35 @@
           }
         }
       },
+      "ModelsChangedEvent": {
+        "type": "object",
+        "description": "Payload of a `modelsChanged` event on `GET /api/v1/pair-writer/events`.",
+        "required": [
+          "conversation",
+          "pauseReview",
+          "review"
+        ],
+        "properties": {
+          "conversation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pauseReview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "review": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "PairWriterIssue": {
         "type": "string",
         "description": "Why the pair writer is not ready to answer.",
@@ -3488,6 +3794,98 @@
           "runtimeUnreachable",
           "modelMissing"
         ]
+      },
+      "PairWriterModelSettings": {
+        "type": "object",
+        "description": "Per-mode model settings for conversation, short-pause review, and chapter review.",
+        "required": [
+          "conversation",
+          "pauseReview",
+          "review"
+        ],
+        "properties": {
+          "conversation": {
+            "$ref": "#/components/schemas/ModeModelSetting"
+          },
+          "pauseReview": {
+            "$ref": "#/components/schemas/ModeModelSetting"
+          },
+          "review": {
+            "$ref": "#/components/schemas/ModeModelSetting"
+          }
+        }
+      },
+      "PairWriterModelsResponse": {
+        "type": "object",
+        "description": "Response returned by `GET /api/v1/pair-writer/models` and `PUT /api/v1/pair-writer/models`.",
+        "required": [
+          "provider",
+          "runtimeReachable",
+          "runtimeIssue",
+          "runtimeDetail",
+          "machineMemoryGb",
+          "availableModelMemoryGb",
+          "settings",
+          "combinedMemoryWarning",
+          "items"
+        ],
+        "properties": {
+          "availableModelMemoryGb": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "combinedMemoryWarning": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AvailableModel"
+            }
+          },
+          "machineMemoryGb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runtimeDetail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runtimeIssue": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PairWriterIssue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "runtimeReachable": {
+            "type": "boolean"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/PairWriterModelSettings"
+          }
+        }
       },
       "PairWriterModes": {
         "type": "object",
@@ -4055,6 +4453,25 @@
           "language": {
             "type": "string",
             "description": "A supported BCP 47 language tag (`en` or `es`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReplacePairWriterModelsRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/pair-writer/models`.",
+        "properties": {
+          "conversation": {
+            "type": "string",
+            "description": "Pulled model tag to activate for conversation."
+          },
+          "pauseReview": {
+            "type": "string",
+            "description": "Pulled model tag to activate for short-pause background review."
+          },
+          "review": {
+            "type": "string",
+            "description": "Pulled model tag to activate for chapter-settled background review."
           }
         },
         "additionalProperties": false

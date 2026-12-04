@@ -38,6 +38,7 @@ interface HeaderProps {
   conversation: ConversationStore | null;
   findings: FindingsStore | null;
   onShowShortcuts: () => void;
+  onShowModelSettings: () => void;
 }
 
 // Lays out over the same columns as the region below, so the title centers
@@ -48,6 +49,7 @@ export function Header({
   conversation,
   findings,
   onShowShortcuts,
+  onShowModelSettings,
 }: HeaderProps) {
   return (
     <header
@@ -82,7 +84,7 @@ export function Header({
           conversation={conversation}
           findings={findings}
         />
-        <ProfileMenu />
+        <ProfileMenu onOpenModelSettings={onShowModelSettings} />
       </div>
     </header>
   );

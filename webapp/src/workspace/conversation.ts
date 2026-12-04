@@ -15,6 +15,7 @@ import {
   type FindingPassage,
   type FindingsUpdatedEvent,
   type LiveFindingAnchor,
+  type ModelsChangedEvent,
   type PairWriterPauseStatus,
   type PairWriterStatus,
   type PauseChangedEvent,
@@ -88,6 +89,7 @@ export interface PairWriterEventHandlers {
   onPauseChanged?: (event: PauseChangedEvent) => void;
   onPowerChanged?: (event: PowerChangedEvent) => void;
   onThreadActivity?: (event: ThreadActivityEvent) => void;
+  onModelsChanged?: (event: ModelsChangedEvent) => void;
 }
 
 // What answers the writer in the assistant pane. Keeping every service call
@@ -693,6 +695,21 @@ function parseThreadActivityEvent(
   return { threadId, documentId, unread, status };
 }
 
+function parseModelsChangedEvent(
+  value: unknown,
+): ModelsChangedEvent | undefined {
+  if (!isRecord(value)) return undefined;
+  const { conversation, pauseReview, review } = value;
+  if (
+    (conversation !== null && typeof conversation !== "string") ||
+    (pauseReview !== null && typeof pauseReview !== "string") ||
+    (review !== null && typeof review !== "string")
+  ) {
+    return undefined;
+  }
+  return { conversation, pauseReview, review };
+}
+
 function unavailableStatus(detail: string): PairWriterStatus {
   const mode = {
     ready: false,
@@ -1149,6 +1166,9 @@ export const serviceAssistant: Assistant = {
       } else if (event.event === "threadActivity") {
         const ev = parseThreadActivityEvent(parsed);
         if (ev) handlers.onThreadActivity?.(ev);
+      } else if (event.event === "modelsChanged") {
+        const ev = parseModelsChangedEvent(parsed);
+        if (ev) handlers.onModelsChanged?.(ev);
       }
     }
   },

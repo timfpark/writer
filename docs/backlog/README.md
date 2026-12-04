@@ -49,9 +49,8 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 | 52 | [Recap the last session when Writer opens](./0052-session-recap.md)                                               | `service`, `webapp`, `evals`     | Returning writers get workspace, folder, and document recaps with a suggested next step.     | 63                 |
 | 54 | [Turn background agents on and off across the workspace tree](./0054-agent-settings-tree.md)                      | `service`, `webapp`              | Writers turn agents on or off for folders and documents, inherited down the tree.            | 49, 50, 51, 52, 53 |
 | 59 | [Measure battery drain and host typing during review](./0059-battery-and-typing-check.md)                         | `evals`, `webapp`                | ADR 0010 records unplugged battery drain and host-browser typing during review.              | None               |
-| 57 | [Choose the model for each mode in settings](./0057-model-settings.md)                                            | `service`, `webapp`              | Writers switch the model behind each mode at run time from the models Ollama has pulled.     | None               |
 | 58 | [Check technical nonfiction](./0058-nonfiction-agents.md)                                                         | `service`, `webapp`, `evals`     | Technical books get terminology, concept order, code, and cross-reference checks.            | 54                 |
-| 55 | [Compare models while writing](./0055-compare-models-in-use.md)                                                   | `service`, `webapp`, `evals`     | Writers trial new models side by side on their own work and adopt the better one.            | 57                 |
+| 55 | [Compare models while writing](./0055-compare-models-in-use.md)                                                   | `service`, `webapp`, `evals`     | Writers trial new models side by side on their own work and adopt the better one.            | None               |
 | 43 | [Measure cloud models for pair writing](./0043-cloud-model-evals.md)                                              | `evals`                          | Cheap and frontier cloud models are measured beside local ones for quality and price.        | None               |
 | 40 | [Record the cloud model fallback ADR](./0040-cloud-model-fallback-adr.md)                                         | `service`, `webapp`              | An accepted ADR decides whether and where a cloud model backs up the local one.              | 43                 |
 | 28 | [Build the SQLite backend and copy command](./0028-sqlite-backend.md)                                             | `service`                        | The workspace persists in SQLite and copies between backends intact.                         | None               |
@@ -219,10 +218,14 @@ checks, open threads and a reverse outline, chapter reviews, the writer's
 own rules, and a session recap. Item 54 then lets writers turn each agent on
 or off for a folder or document, inherited down the tree.
 
-Follow-on tuning, settings, and nonfiction coverage come after the first wave
-is in place. Item 59 runs the unplugged battery and host-browser typing check
-ADR 0010 left open without blocking background review delivery, item 57 lets
-writers switch the model behind each mode at run time, item 58 adds the
+Item 57 added runtime per-mode model settings backed by Ollama `/api/tags`,
+ADR 0010 measured memory and speed badges, host memory warnings, persisted
+`AgentSettings` across reloads and service restarts, and `/api/show` cache
+invalidation through `GET` and `PUT /api/v1/pair-writer/models`.
+
+Follow-on tuning and nonfiction coverage come after the first wave is in
+place. Item 59 runs the unplugged battery and host-browser typing check ADR
+0010 left open without blocking background review delivery, item 58 adds the
 nonfiction agents a technical book needs, and item 55 trials candidate models
 side by side in real use.
 

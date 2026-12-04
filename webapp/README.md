@@ -70,7 +70,7 @@ server, build, tests, and `npm run typecheck` write and Git ignores.
 | Assistant button or `Mod+Shift+\`    | Shows or hides the assistant                                          |
 | `F6` and `Shift+F6`                  | Moves focus to the next or previous pane                              |
 | Keyboard shortcuts button or `Mod+/` | Lists every keyboard shortcut in the workspace                        |
-| Profile button                       | Opens the profile menu for the one local writer, who needs no sign-in |
+| Profile button                       | Opens the local writer menu with Model settings (no sign-in needed)   |
 
 `F6` moves focus among the panes shown beside the writing page, wrapping
 around: to the tree's current row, the open document (or the writing region
@@ -158,17 +158,18 @@ review until the reply ends. Editing inside an underlined passage drops its
 underline and marks its card `Passage changed` with only `Dismiss` until the
 next pause review replaces it; deleting the passage removes the finding
 quietly (`DELETE /api/v1/findings/{findingId}`) with a polite announcement.
-Workspace-wide `findingsUpdated`, `pauseChanged`, `powerChanged`, and
-`threadActivity` events arrive over `GET /api/v1/pair-writer/events` with
-REST resync on load and reconnect.
+Workspace-wide `findingsUpdated`, `pauseChanged`, `powerChanged`,
+`threadActivity`, and `modelsChanged` events arrive over
+`GET /api/v1/pair-writer/events` with REST resync on load and reconnect.
 
-| Control                     | Effect                                                                       |
-|-----------------------------|------------------------------------------------------------------------------|
-| `Mod+Shift+P` or Pause      | Pauses or resumes background review while keeping `Chat` available           |
-| `F8` and `Shift+F8`         | Moves the caret to the next or previous finding and announces its note       |
-| Clicking a passage underline| Opens the assistant to `Findings` and highlights that finding's card         |
-| `Discuss in Chat` / `Answer`| Opens or resumes that finding's pinned thread in `Chat` focused on the box   |
-| `Dismiss`                   | Removes the finding and keeps that agent off the same exact text until edited|
+| Control                      | Effect                                                                        |
+|------------------------------|-------------------------------------------------------------------------------|
+| `Mod+Shift+P` or Pause       | Pauses or resumes background review while keeping `Chat` available            |
+| Model settings button        | Opens the model settings dialog to choose pulled local models per mode        |
+| `F8` and `Shift+F8`          | Moves the caret to the next or previous finding and announces its note        |
+| Clicking a passage underline | Opens the assistant to `Findings` and highlights that finding's card          |
+| `Discuss in Chat` / `Answer` | Opens or resumes that finding's pinned thread in `Chat` focused on the box    |
+| `Dismiss`                    | Removes the finding and keeps that agent off the same exact text until edited |
 
 The `Findings` tab lists findings in reading order with category filters
 (`All`, `Prose`, `Continuity`, `Questions`, `Chapter`, `Rules`) and a collapsed

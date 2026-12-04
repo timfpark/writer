@@ -87,12 +87,15 @@ The service reads settings from its process environment and does not load
 | `WRITER_DATA_DIR`                         | Per build, as [Data](#data) says | Folder holding Writer's data. A relative path resolves against the working directory.                                      |
 | `WRITER_PAIR_WRITER`                      | `ollama`                         | Pair-writer provider: `ollama`, `scripted` (deterministic replies), or `none` (disabled).                                  |
 | `OLLAMA_HOST`                             | `http://127.0.0.1:11434`         | Local Ollama server URL when using `ollama`. Use `http://host.docker.internal:11434` from the dev container.               |
+| `WRITER_HOST_MEMORY_GB`                   | Loopback OS RAM, else unset      | Optional Ollama host RAM in GiB for ADR 0010 memory warnings; auto-detected only when `OLLAMA_HOST` is loopback.           |
 | `WRITER_CONVERSATION_MODEL`               | `gemma4:31b-mlx`                 | Conversation model requested from Ollama, defaulting to [ADR 0010](../docs/adrs/0010-pair-writing-models.md)'s choice.     |
 | `WRITER_PAUSE_REVIEW_MODEL`               | `gemma4:31b-mlx`                 | Tier 1 short-pause background-review model requested from Ollama (ADR 0010 / ADR 0013).                                    |
 | `WRITER_REVIEW_MODEL`                     | `muse-glimmer:30b-mlx`           | Tier 2/3 chapter-settled background-review model requested from Ollama (ADR 0010 / ADR 0013).                              |
 | `WRITER_PROMPTS_DIR`                      | Unset (embedded)                 | Optional directory overriding compile-time embedded prompts in [prompts/](./prompts/); validated eagerly on startup.       |
 | `WRITER_SCRIPTED_MODE`                    | `ready`                          | Scripted provider mode: `ready`, `missing-model` (reports not ready and returns 503), or `fail-mid-stream`.                |
 | `WRITER_SCRIPTED_POWER`                   | `ac`                             | Simulated OS power state in scripted mode: `ac`, `battery`, `battery:<0-100>`, `low-battery`, or `low-power`.              |
+| `WRITER_SCRIPTED_MODELS`                  | Default scripted + ADR 0010 list | Comma-separated model tags advertised as pulled in scripted mode.                                                          |
+| `WRITER_SCRIPTED_MEMORY_GB`               | Unset                            | Optional simulated host RAM in GiB for exercising ADR 0010 memory warnings in scripted mode.                               |
 | `WRITER_SCRIPTED_FIRST_TOKEN_MS`          | `2000`                           | Base delay in milliseconds before the first token on a first read.                                                         |
 | `WRITER_SCRIPTED_MS_PER_1000_WORDS`       | `3000`                           | Additional first-read delay in milliseconds per further 1,000 words beyond the first 1,000.                                |
 | `WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS` | `450`                            | Delay in milliseconds before the first token on a follow-up turn.                                                          |

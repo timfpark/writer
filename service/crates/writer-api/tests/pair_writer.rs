@@ -18,15 +18,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
 use writer_agent::{
-    AgentCoordinator, DEFAULT_CONVERSATION_MODEL, DEFAULT_SCRIPTED_MODEL, ModelProvider,
-    OllamaConfig, OllamaProvider, PromptRegistry, ScriptedConfig, ScriptedMode, ScriptedProvider,
-    UnconfiguredProvider,
+    AgentCoordinator, DEFAULT_CONVERSATION_MODEL, DEFAULT_SCRIPTED_MODEL, FixedMemoryMonitor,
+    FixedPowerMonitor, ModelProvider, OllamaConfig, OllamaProvider, PromptRegistry, ScriptedConfig,
+    ScriptedMode, ScriptedProvider, UnconfiguredProvider,
 };
 use writer_api::{
-    ChatReplyDelta, PairWriterIssue, PairWriterStatus as ApiStatus, Problem, ProblemCode,
-    ThreadAudit, TurnDoneEvent,
+    ChatReplyDelta, PairWriterIssue, PairWriterModelsResponse, PairWriterStatus as ApiStatus,
+    Problem, ProblemCode, ThreadAudit, TurnDoneEvent,
 };
-use writer_storage::FilesystemStore;
+use writer_storage::{AgentStore, FilesystemStore};
 
 const MARKER: &str = "SYNTHETIC-PAIR-WRITER-MARKER-9b2d4e";
 
@@ -81,6 +81,7 @@ fn fast_scripted(mode: ScriptedMode) -> Arc<dyn ModelProvider> {
         review_delay: Duration::from_millis(1),
         mode,
         model: DEFAULT_SCRIPTED_MODEL.to_owned(),
+        ..ScriptedConfig::default()
     }))
 }
 
@@ -800,4 +801,539 @@ async fn stopping_thread_stream_cancels_in_flight_ollama_request() {
         .expect("DELETE /stream should cancel the in-flight Ollama request");
     drop(response);
     assert_no_marker_in_logs();
+}
+
+async fn read_http_req_with_body(stream: &mut TcpStream) -> Option<(String, String, String)> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let first_line = headers.lines().next()?;
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next()?.to_owned();
+    let path = parts.next()?.to_owned();
+    let content_length = headers
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            if k.eq_ignore_ascii_case("content-length") {
+                v.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    while buf.len().saturating_sub(header_end) < content_length {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let body_end = (header_end + content_length).min(buf.len());
+    let body = String::from_utf8_lossy(&buf[header_end..body_end]).into_owned();
+    Some((method, path, body))
+}
+
+#[tokio::test]
+async fn ollama_model_settings_lists_measured_models_switches_at_runtime_and_clears_show_cache() {
+    capture_logs();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let show_calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let chat_models: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let show_calls_srv = Arc::clone(&show_calls);
+    let chat_models_srv = Arc::clone(&chat_models);
+
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let show_calls = Arc::clone(&show_calls_srv);
+            let chat_models = Arc::clone(&chat_models_srv);
+            tokio::spawn(async move {
+                let Some((method, path, body)) = read_http_req_with_body(&mut socket).await else {
+                    return;
+                };
+                match (method.as_str(), path.as_str()) {
+                    ("GET", "/api/tags") => {
+                        let payload = json!({
+                            "models": [
+                                {
+                                    "name": "gemma4:31b-mlx",
+                                    "digest": "digest-gemma",
+                                    "size": 19_000_000_000u64,
+                                    "details": {
+                                        "family": "gemma4",
+                                        "parameter_size": "31.7B",
+                                        "quantization_level": "nvfp4"
+                                    }
+                                },
+                                {
+                                    "name": "qwen3.8:27b-mlx",
+                                    "digest": "digest-qwen",
+                                    "size": 16_000_000_000u64,
+                                    "details": {
+                                        "family": "qwen3",
+                                        "parameter_size": "27B",
+                                        "quantization_level": "nvfp4"
+                                    }
+                                },
+                                {
+                                    "name": "custom-unmeasured:latest",
+                                    "digest": "digest-custom",
+                                    "size": 10_737_418_240u64,
+                                    "details": {
+                                        "family": "custom",
+                                        "parameter_size": "14B",
+                                        "quantization_level": "Q4_K_M"
+                                    }
+                                }
+                            ]
+                        })
+                        .to_string();
+                        write_json(&mut socket, "200 OK", &payload).await;
+                    }
+                    ("POST", "/api/show") => {
+                        let req: serde_json::Value =
+                            serde_json::from_str(&body).unwrap_or_default();
+                        let model = req["model"].as_str().unwrap_or_default().to_owned();
+                        show_calls.lock().unwrap().push(model.clone());
+                        let payload = if model == "qwen3.8:27b-mlx" {
+                            json!({
+                                "capabilities": ["completion", "thinking"],
+                                "thinking": { "values": ["low", "high"] }
+                            })
+                        } else {
+                            json!({
+                                "capabilities": ["completion", "thinking"],
+                                "thinking": { "values": [false, true] }
+                            })
+                        };
+                        write_json(&mut socket, "200 OK", &payload.to_string()).await;
+                    }
+                    ("POST", "/api/chat") => {
+                        let req: serde_json::Value =
+                            serde_json::from_str(&body).unwrap_or_default();
+                        let model = req["model"].as_str().unwrap_or_default().to_owned();
+                        chat_models.lock().unwrap().push(model);
+                        let _ = socket
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                        write_chunk(
+                            &mut socket,
+                            "{\"message\":{\"role\":\"assistant\",\"content\":\"1. Sharp opening.\"},\"done\":false}\n",
+                        )
+                        .await;
+                        write_chunk(
+                            &mut socket,
+                            "{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n",
+                        )
+                        .await;
+                        let _ = socket.write_all(b"0\r\n\r\n").await;
+                        let _ = socket.flush().await;
+                    }
+                    _ => write_json(&mut socket, "404 Not Found", "{}").await,
+                }
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let provider = Arc::new(
+        OllamaProvider::new(OllamaConfig {
+            host: format!("http://{addr}"),
+            model: "gemma4:31b-mlx".to_owned(),
+            pause_review_model: Some("gemma4:31b-mlx".to_owned()),
+            review_model: Some("muse-glimmer:30b-mlx".to_owned()),
+            ..OllamaConfig::default()
+        })
+        .unwrap(),
+    );
+    let coordinator = Arc::new(AgentCoordinator::new_with_monitors(
+        provider.clone(),
+        PromptRegistry::embedded(),
+        Arc::new(FixedPowerMonitor::ac()),
+        Arc::new(FixedMemoryMonitor::new(Some(32))),
+    ));
+    let router = writer_api::router_with_agent(store.clone(), store.clone(), coordinator);
+
+    // 1. GET /api/v1/pair-writer/models lists pulled models with ADR 0010 data and memory warnings.
+    let res = router
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/pair-writer/models")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let listed: PairWriterModelsResponse =
+        serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(listed.runtime_reachable);
+    assert_eq!(listed.provider.as_deref(), Some("ollama"));
+    assert_eq!(listed.machine_memory_gb, Some(32));
+    assert_eq!(listed.available_model_memory_gb, Some(20.0));
+    assert_eq!(listed.items.len(), 3);
+
+    let gemma = listed
+        .items
+        .iter()
+        .find(|m| m.name == "gemma4:31b-mlx")
+        .unwrap();
+    let gemma_m = gemma.measured.expect("gemma4:31b-mlx is measured");
+    assert_eq!(gemma_m.peak_memory_gb, 18.3);
+    assert_eq!(gemma_m.ttft_seconds, Some(2.0));
+    assert_eq!(gemma_m.tokens_per_second, 38);
+    assert!(!gemma.exceeds_machine_memory);
+
+    let custom = listed
+        .items
+        .iter()
+        .find(|m| m.name == "custom-unmeasured:latest")
+        .unwrap();
+    assert!(custom.measured.is_none());
+    assert_eq!(custom.estimated_memory_gb, Some(10.0));
+    assert_eq!(custom.quantization.as_deref(), Some("Q4_K_M"));
+
+    // review default `muse-glimmer:30b-mlx` is not pulled -> reported clearly, and combined > 20 GB on 32 GB machine.
+    assert!(listed.settings.conversation.ready);
+    assert!(!listed.settings.review.ready);
+    assert_eq!(
+        listed.settings.review.issue,
+        Some(PairWriterIssue::ModelMissing)
+    );
+    assert!(listed.combined_memory_warning.is_some());
+
+    // 2. Run Turn 1 with initial conversation model (`gemma4:31b-mlx`) to warm `/api/show` cache.
+    create_sample_thread(&router).await;
+    let t1_res = router
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/threads/{THREAD_ID}/turns"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(sample_turn_body()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(t1_res.status(), StatusCode::OK);
+    let t1_body = String::from_utf8(
+        to_bytes(t1_res.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let t1_done: TurnDoneEvent = parse_sse(&t1_body)
+        .into_iter()
+        .find_map(|(ev, data)| (ev == "done").then(|| serde_json::from_str(&data).unwrap()))
+        .expect("turn 1 done");
+    assert_eq!(t1_done.turn.what_it_read.model, "gemma4:31b-mlx");
+    assert_eq!(show_calls.lock().unwrap().as_slice(), &["gemma4:31b-mlx"]);
+
+    // 3. Reject an unpulled model containing MARKER with 422 and never echo MARKER.
+    let bad_res = router
+        .clone()
+        .oneshot(
+            Request::put("/api/v1/pair-writer/models")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "conversation": format!("not-pulled-{MARKER}:latest") }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let bad_text = String::from_utf8(
+        to_bytes(bad_res.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        !bad_text.contains(MARKER),
+        "422 problem echoed marker: {bad_text}"
+    );
+    let bad_problem: Problem = serde_json::from_str(&bad_text).unwrap();
+    assert_eq!(bad_problem.code, ProblemCode::ValidationFailed);
+    assert_eq!(bad_problem.errors[0].pointer, "/conversation");
+
+    // 4. Reject empty update `{}` with 422.
+    let empty_res = router
+        .clone()
+        .oneshot(
+            Request::put("/api/v1/pair-writer/models")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(empty_res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 5. Switch conversation model to `qwen3.8:27b-mlx` at run time without restarting.
+    let put_res = router
+        .clone()
+        .oneshot(
+            Request::put("/api/v1/pair-writer/models")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "conversation": "qwen3.8:27b-mlx" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_res.status(), StatusCode::OK);
+    let updated: PairWriterModelsResponse =
+        serde_json::from_slice(&to_bytes(put_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(
+        updated.settings.conversation.model.as_deref(),
+        Some("qwen3.8:27b-mlx")
+    );
+    assert!(updated.settings.conversation.customized);
+
+    // GET /api/v1/pair-writer immediately reflects the new model.
+    let status_res = router
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/pair-writer")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status: ApiStatus =
+        serde_json::from_slice(&to_bytes(status_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(status.model.as_deref(), Some("qwen3.8:27b-mlx"));
+    assert_eq!(
+        status.modes.conversation.model.as_deref(),
+        Some("qwen3.8:27b-mlx")
+    );
+
+    // Turn 2 immediately uses `qwen3.8:27b-mlx` without restarting!
+    let turn2_body = json!({
+        "turnId": "c0000000-0000-4000-8000-000000000002",
+        "message": "Follow up after model switch",
+        "document": {
+            "title": "Harbor",
+            "content": "The keeper climbed the stairs.\n"
+        }
+    })
+    .to_string();
+    let t2_res = router
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/threads/{THREAD_ID}/turns"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(turn2_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(t2_res.status(), StatusCode::OK);
+    let t2_body = String::from_utf8(
+        to_bytes(t2_res.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let t2_done: TurnDoneEvent = parse_sse(&t2_body)
+        .into_iter()
+        .find_map(|(ev, data)| (ev == "done").then(|| serde_json::from_str(&data).unwrap()))
+        .expect("turn 2 done");
+    assert_eq!(t2_done.turn.what_it_read.model, "qwen3.8:27b-mlx");
+    assert_eq!(
+        chat_models.lock().unwrap().as_slice(),
+        &["gemma4:31b-mlx", "qwen3.8:27b-mlx"]
+    );
+
+    // 6. Switch back to `gemma4:31b-mlx` -> `/api/show` cache was cleared on switch so `/api/show` is re-queried!
+    let back_res = router
+        .clone()
+        .oneshot(
+            Request::put("/api/v1/pair-writer/models")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "conversation": "gemma4:31b-mlx" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(back_res.status(), StatusCode::OK);
+    let turn3_body = json!({
+        "turnId": "c0000000-0000-4000-8000-000000000003",
+        "message": "Third turn verifies /api/show cache was cleared",
+        "document": {
+            "title": "Harbor",
+            "content": "The keeper climbed the stairs.\n"
+        }
+    })
+    .to_string();
+    let t3_res = router
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/threads/{THREAD_ID}/turns"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(turn3_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(t3_res.status(), StatusCode::OK);
+    let _ = to_bytes(t3_res.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        show_calls.lock().unwrap().as_slice(),
+        &["gemma4:31b-mlx", "qwen3.8:27b-mlx", "gemma4:31b-mlx"]
+    );
+
+    // 7. Persist `qwen3.8:27b-mlx` and verify reloading storage + new coordinator restores it.
+    let save_res = router
+        .oneshot(
+            Request::put("/api/v1/pair-writer/models")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "conversation": "qwen3.8:27b-mlx", "review": "gemma4:31b-mlx" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(save_res.status(), StatusCode::OK);
+    drop(store);
+
+    let reopened = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let persisted = reopened.get_settings().await.unwrap();
+    assert_eq!(
+        persisted.conversation_model.as_deref(),
+        Some("qwen3.8:27b-mlx")
+    );
+    assert_eq!(persisted.review_model.as_deref(), Some("gemma4:31b-mlx"));
+    let restored_coord = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    restored_coord.initialize_settings(&persisted);
+    let restored_status = restored_coord.status().await;
+    assert_eq!(restored_status.model.as_deref(), Some("qwen3.8:27b-mlx"));
+    assert_eq!(
+        restored_status.modes.review.model.as_deref(),
+        Some("gemma4:31b-mlx")
+    );
+    assert!(restored_status.modes.review.ready);
+
+    assert_no_marker_in_logs();
+}
+
+#[tokio::test]
+async fn put_pair_writer_models_returns_503_when_provider_is_unconfigured_or_unreachable() {
+    let (_dir, router) = router_for(Arc::new(UnconfiguredProvider)).await;
+    let res = router
+        .oneshot(
+            Request::put("/api/v1/pair-writer/models")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "conversation": "gemma4:31b-mlx" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (exit_code, problem) = (
+        res.status(),
+        serde_json::from_slice::<Problem>(&to_bytes(res.into_body(), usize::MAX).await.unwrap())
+            .unwrap(),
+    );
+    assert_eq!(exit_code, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(problem.code, ProblemCode::Unavailable);
+}
+
+#[tokio::test]
+async fn concurrent_pause_and_model_updates_preserve_all_persisted_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let coordinator = Arc::new(AgentCoordinator::new(
+        fast_scripted(ScriptedMode::Ready),
+        PromptRegistry::embedded(),
+    ));
+    let router = writer_api::router_with_agent(store.clone(), store.clone(), coordinator.clone());
+
+    let (pause_res, conv_res, review_res) = tokio::join!(
+        router.clone().oneshot(
+            Request::put("/api/v1/pair-writer/pause")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "paused": true }).to_string()))
+                .unwrap(),
+        ),
+        router.clone().oneshot(
+            Request::put("/api/v1/pair-writer/models")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "conversation": "qwen3.8:27b-mlx" }).to_string(),
+                ))
+                .unwrap(),
+        ),
+        router.clone().oneshot(
+            Request::put("/api/v1/pair-writer/models")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "review": "gemma4:31b-mlx" }).to_string(),
+                ))
+                .unwrap(),
+        ),
+    );
+    assert_eq!(pause_res.unwrap().status(), StatusCode::OK);
+    assert_eq!(conv_res.unwrap().status(), StatusCode::OK);
+    assert_eq!(review_res.unwrap().status(), StatusCode::OK);
+
+    // Disk and memory both preserve Pause plus both independent mode changes.
+    let persisted = store.get_settings().await.unwrap();
+    assert!(persisted.paused);
+    assert_eq!(
+        persisted.conversation_model.as_deref(),
+        Some("qwen3.8:27b-mlx")
+    );
+    assert_eq!(persisted.review_model.as_deref(), Some("gemma4:31b-mlx"));
+    assert!(coordinator.pause_state().paused);
+    assert_eq!(
+        coordinator.model_settings().conversation.as_deref(),
+        Some("qwen3.8:27b-mlx")
+    );
+    assert_eq!(
+        coordinator.model_settings().review.as_deref(),
+        Some("gemma4:31b-mlx")
+    );
+
+    // Selecting the startup default clears the persisted override back to None.
+    let reset_res = router
+        .oneshot(
+            Request::put("/api/v1/pair-writer/models")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "conversation": "scripted-pair-writer" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reset_res.status(), StatusCode::OK);
+    let after_reset = store.get_settings().await.unwrap();
+    assert!(after_reset.paused);
+    assert_eq!(after_reset.conversation_model, None);
+    assert_eq!(after_reset.review_model.as_deref(), Some("gemma4:31b-mlx"));
 }
