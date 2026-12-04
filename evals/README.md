@@ -55,20 +55,24 @@ python3 -m writer_evals continuity gemma4-31b-mlx muse-glimmer-30b-mlx
 python3 -m writer_evals pair gemma4-26b-a4b-q4 muse-glimmer-30b-q8 --review-case review-saltworks
 python3 -m writer_evals sustained muse-glimmer-30b-q4 --case review-saltworks --minutes 30
 python3 -m writer_evals judge judge-qwen3.8-flash-next results/2026-11-22-*.json
+python3 -m writer_evals judge judge-gpt-oss-120b results/2026-11-22-*.json
+python3 -m writer_evals calibrate export results/2026-12-*.json --sample 8
+python3 -m writer_evals calibrate score ../.local/evals/calibration/<id>-blind.md
 python3 -m writer_evals report --split holdout
 python3 -m writer_evals report --task pause-agents --split holdout
 ```
 
-| Command      | What it does                                                                                                                     |
-|--------------|----------------------------------------------------------------------------------------------------------------------------------|
-| `list`       | Lists the configurations in [configs.json](./configs.json), prompts in [prompts/](./prompts/), and cases.                        |
-| `run`        | Unloads every model, times a load, runs the chosen cases, scores them, and writes one summary per config.                        |
-| `continuity` | Compares whole-manuscript review against chapter-by-chapter story-notes extraction, continuity checking, and incremental update. |
-| `pair`       | Loads a conversation model and a reviewer together and times conversation replies while reviews run.                             |
-| `sustained`  | Reviews one case repeatedly, sampling power and thermal state, and battery level when unplugged.                                 |
-| `judge`      | Scores outputs with a judge configuration that sees no model names, and adds the scores to the summaries.                        |
-| `rescore`    | Recomputes the automatic scores from raw output after the scoring rules or case expectations change.                             |
-| `report`     | Prints the summaries as Markdown tables for ADRs and pull requests (filter with `--split` and `--task`).                         |
+| Command      | What it does                                                                                                                       |
+|--------------|------------------------------------------------------------------------------------------------------------------------------------|
+| `list`       | Lists the configurations in [configs.json](./configs.json), prompts in [prompts/](./prompts/), and cases.                          |
+| `run`        | Unloads every model, times a load, runs the chosen cases, scores them, and writes one summary per config.                          |
+| `continuity` | Compares whole-manuscript review against chapter-by-chapter story-notes extraction, continuity checking, and incremental update.   |
+| `pair`       | Loads a conversation model and a reviewer together and times conversation replies while reviews run.                               |
+| `sustained`  | Reviews one case repeatedly, sampling power and thermal state, and battery level when unplugged.                                   |
+| `judge`      | Scores `run` and `continuity` outputs one criterion per call with concrete 1-5 anchors and an `unknown` escape hatch.              |
+| `calibrate`  | Exports a small blind spot-check sample to `.local/evals/calibration/` (`export`) and computes human-to-judge agreement (`score`). |
+| `rescore`    | Recomputes the automatic scores from raw output after the scoring rules or case expectations change.                               |
+| `report`     | Prints Markdown tables for ADRs and pull requests, including per-dimension judge scores, `unknown` counts, and judge agreement.    |
 
 The commands exit 0 on success, 1 when a generation fails, and 2 on a usage
 error, an unknown configuration or case, or a model or runtime that is not
@@ -129,20 +133,60 @@ The harness scores what a machine can check:
   and the share whose quoted passage supports the stated fact
 * For conversation, the share of quoted passages that appear in the text
 
-Usefulness needs judgment. A judge model scores each output from 1 to 5 on
-three criteria:
+Usefulness needs judgment. Each judge configuration scores one criterion per
+isolated call using the per-dimension rubrics in [prompts/](./prompts/)
+(`judge-<task>-<criterion>.txt`). Every rubric defines concrete behavioral
+anchors for levels 1 through 5 plus an explicit `unknown` escape hatch when
+the provided context cannot verify the criterion (for example, `grounding`
+on `(no findings)` where no passages were cited).
 
-| Criterion  | 5 means                                                              | 1 means                                |
-|------------|----------------------------------------------------------------------|----------------------------------------|
-| usefulness | Insightful, actionable ideas a serious writer would act on           | Generic or unhelpful                   |
-| grounding  | Accurate about the text and anchored to the passages it cites        | Misreads or ignores the text           |
-| restraint  | Respects the writer's voice; no filler, praise, or invented problems | Bloated, overreaching, or mostly noise |
+| Criterion  | Applies to                              | 5 means                                                                         | 1 means                                                |
+|------------|-----------------------------------------|---------------------------------------------------------------------------------|--------------------------------------------------------|
+| usefulness | conversation, review, agent, continuity | Standout, draft-specific editorial value a serious writer would act on          | Unhelpful, off-topic, or silent despite clear problems |
+| grounding  | conversation, review, agent, continuity | Every claim and verbatim quote accurately reflects the provided text            | Pervasively misreads or fabricates details             |
+| restraint  | conversation, review, agent, continuity | Zero noise, filler, or false alarms (even when raising several findings)        | Bloated, overreaching, or mostly false alarms          |
+| coverage   | review, agent, continuity               | Surfaces all or nearly all major real issues in scope (or stays rightly silent) | Misses all clear issues present in the draft           |
 
-The judge configuration must not be a candidate, so no model scores its own
-output. Human judgment on synthetic cases is hard to differentiate from prose
-a writer did not write, so offline sweeps use automatic scores and the judge
-model, while human feedback is deferred to in-app comparisons on writers'
-own work in [backlog 55](../docs/backlog/0055-compare-models-in-use.md).
+Judge rules and multi-judge checks:
+
+* Never score a candidate with its own model (`judge` automatically skips a
+  summary whose candidate model matches the judge model).
+* Run a second judge from a different model family alongside the primary
+  Qwen-family judge (`judge-qwen3.8-flash-next`), such as a non-Qwen local
+  judge (`judge-gpt-oss-120b` or `judge-mistral-medium-3.5`) or a cloud
+  frontier judge once the cloud proxy is active. `report` surfaces
+  per-dimension scores, `unknown` counts, same-family markers, and pairwise
+  inter-judge agreement (exact, adjacent +/-1, Spearman rank correlation,
+  MAE, and family-split bias) whenever more than one judge has scored a run.
+
+## Calibration cadence
+
+Automated sweeps rely on LLM judges between in-app comparisons, so keep the
+judge rubrics grounded against human expectations with lightweight blind
+spot-checks rather than full-corpus manual grading:
+
+1. Export a small blind sample (typically 6 to 10 outputs across tasks and
+   models) with `python3 -m writer_evals calibrate export <results...> --sample 8`.
+   The blind Markdown sheet and companion key stay in ignored
+   `.local/evals/calibration/`, so no raw model output is ever committed.
+2. Fill in the 1 to 5 (or `unknown`) ratings in the blind sheet, then run
+   `python3 -m writer_evals calibrate score ../.local/evals/calibration/<id>-blind.md`
+   to compute human-to-judge agreement (exact, adjacent +/-1, Spearman rank
+   correlation, MAE, bias) and inspect coverage-versus-restraint alignment.
+3. Run a spot-check calibration whenever any of the following changes:
+   * A judge prompt rubric or judge model changes.
+   * A new background agent or task family enters the harness.
+   * Before finalizing a model-selection decision or major prompt sweep
+     amendment in [ADR 0010](../docs/adrs/0010-pair-writing-models.md).
+4. If human-to-judge adjacent agreement falls below 80%, bias exceeds 0.75
+   points on a dimension, or the judge reverses the human ranking on
+   coverage versus restraint, revise the affected per-dimension rubric,
+   rerun `judge --force` on the calibration summaries, and re-run
+   `calibrate score` against the same human sheet to verify improvement
+   before running a full sweep.
+
+In-app side-by-side comparisons on writers' own prose remain in
+[backlog 55](../docs/backlog/0055-compare-models-in-use.md).
 
 ## Results
 

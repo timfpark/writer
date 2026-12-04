@@ -180,15 +180,40 @@ CONTINUITY_SCHEMA = {
     "required": ["findings"],
 }
 
-JUDGE_SCHEMA = {
+JUDGE_CRITERIA = ("usefulness", "grounding", "restraint", "coverage")
+
+TASK_JUDGE_CRITERIA = {
+    "conversation": ("usefulness", "grounding", "restraint"),
+    "review": ("usefulness", "grounding", "restraint", "coverage"),
+    "agent": ("usefulness", "grounding", "restraint", "coverage"),
+    "continuity": ("usefulness", "grounding", "restraint", "coverage"),
+}
+
+
+def judge_family_for_task(task: str) -> str:
+    """Map any eval task (including future per-agent tasks) to its judge prompt family."""
+    if task in ("conversation", "review", "continuity"):
+        return task
+    return "agent"
+
+
+def judge_criteria_for_task(task: str) -> tuple:
+    """Return the per-dimension judge criteria evaluated for a task."""
+    return TASK_JUDGE_CRITERIA[judge_family_for_task(task)]
+
+
+def judge_template_name(task: str, criterion: str) -> str:
+    """Prompt template stem for judging one criterion of a task."""
+    return f"judge-{judge_family_for_task(task)}-{criterion}"
+
+
+JUDGE_DIMENSION_SCHEMA = {
     "type": "object",
     "properties": {
-        "usefulness": {"type": "integer", "minimum": 1, "maximum": 5},
-        "grounding": {"type": "integer", "minimum": 1, "maximum": 5},
-        "restraint": {"type": "integer", "minimum": 1, "maximum": 5},
+        "score": {"type": "string", "enum": ["1", "2", "3", "4", "5", "unknown"]},
         "rationale": {"type": "string"},
     },
-    "required": ["usefulness", "grounding", "restraint", "rationale"],
+    "required": ["score", "rationale"],
 }
 
 
@@ -228,8 +253,13 @@ def load_template(path: Path) -> Template:
 
 def load_templates(folder: Path) -> Dict[str, Template]:
     templates = {p.stem: load_template(p) for p in sorted(folder.glob("*.txt"))}
+    judge_required = tuple(
+        f"judge-{family}-{criterion}"
+        for family, criteria in TASK_JUDGE_CRITERIA.items()
+        for criterion in criteria
+    )
     required = ("conversation", "review", "story-notes", "continuity",
-                "judge-conversation", "judge-review", "judge-agent", *PAUSE_AGENTS)
+                *judge_required, *PAUSE_AGENTS)
     for name in required:
         if name not in templates:
             raise PromptError(f"{folder}: missing {name}.txt")
@@ -301,7 +331,10 @@ def case_values(case: Case) -> Dict[str, str]:
             "\nThe writer just edited this paragraph:\n"
             f"<changed_paragraph>\n{case.changed_paragraph}\n</changed_paragraph>\n"
         )
-    meta = AGENT_META.get(case.task, {"name": case.task, "focus": ""})
+    meta = AGENT_META.get(case.task, {
+        "name": case.task.replace("-", " ").title(),
+        "focus": f"issues within the {case.task} agent's scope",
+    })
     return {
         "documents": render_documents(case.documents),
         "selection": selection,

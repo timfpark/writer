@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,13 +9,17 @@ from writer_evals.runner import resolve_think
 from writer_evals.runtimes import FakeRuntime, ModelInfo
 
 EVALS = Path(__file__).resolve().parent.parent
+_CRIT_RE = re.compile(r"judging ONLY ONE criterion[\s—(]+(\w+)")
 
 
 def scripted(model, messages):
     system = messages[0]["content"]
     user = messages[1]["content"]
-    if "judging" in system:
-        return json.dumps({"usefulness": 4, "grounding": 5, "restraint": 3, "rationale": "Fine."})
+    crit_match = _CRIT_RE.search(system)
+    if crit_match:
+        criterion = crit_match.group(1)
+        scores = {"usefulness": "4", "grounding": "5", "restraint": "3", "coverage": "4"}
+        return json.dumps({"score": scores.get(criterion, "unknown"), "rationale": f"{criterion} ok."})
     if "Weak prose background agent" in system:
         if "tech-storage-engine" in user or "grafting" in user:
             return json.dumps({"findings": []})
