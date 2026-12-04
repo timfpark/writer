@@ -555,3 +555,154 @@ test("auto-pauses on low battery from the real service, sends no reviews while k
     await restartService(servicePort, {});
   }
 });
+
+test("switches conversation model at runtime, rejects unpulled tags, warns on memory, and survives reload and restart", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const title = unique("Model Switch Draft");
+  const docId = crypto.randomUUID();
+  expect(
+    (
+      await page.request.post("/api/v1/documents", {
+        data: {
+          documentId: docId,
+          parentId: null,
+          beforeId: null,
+          title,
+          markdown:
+            "The copper kettle whistled on the iron stove while rain tapped the slate roof.\n",
+        },
+      })
+    ).status(),
+  ).toBe(201);
+  trackCreated(page, "document", docId);
+
+  try {
+    await page.goto(`/documents/${docId}`);
+    await expect(page.getByRole("textbox", { name: title })).toBeVisible();
+    await openAssistant(page);
+
+    // 1. Open Model settings from the assistant status bar.
+    await assistantPane(page)
+      .getByRole("button", { name: "Model settings" })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Model settings" });
+    await expect(dialog).toBeVisible();
+    await expectAccessible(page);
+
+    // 2. Switch Conversation model to an ADR 0010 measured pulled model via the Select.
+    const convSection = dialog.getByRole("region", { name: "Conversation" });
+    const convSelect = convSection.getByRole("button", {
+      name: /Conversation model/i,
+    });
+    await convSelect.click();
+    const qwenOption = page.getByRole("option", {
+      name: /qwen3\.8:27b-mlx.*ADR 0010 measured/i,
+    });
+    await expect(qwenOption).toBeVisible();
+    await qwenOption.click();
+    await expect(convSelect).toContainText("qwen3.8:27b-mlx");
+    await expect(
+      convSection.locator("p", {
+        hasText:
+          /ADR 0010 measured · 15\.0 GB peak · 15\.1 s first token · 48 tok\/s/,
+      }),
+    ).toBeVisible();
+
+    // 3. Try to apply an unpulled model tag -> rejected with a clear reason, active model stays qwen3.8:27b-mlx.
+    const tagInput = dialog.getByRole("textbox", { name: "Model tag" });
+    await tagInput.fill("missing-model:99b");
+    await dialog.getByRole("button", { name: "Apply" }).click();
+    const alert = dialog.getByRole("alert");
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText("missing-model:99b");
+    await expect(convSelect).toContainText("qwen3.8:27b-mlx");
+    await expectAccessible(page);
+
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toBeHidden();
+
+    // 4. Send a chat message immediately without restarting -> What it read records qwen3.8:27b-mlx.
+    await messageBox(page).click();
+    await page.keyboard.type("How is the rhythm of this opening sentence?");
+    await page.keyboard.press("Enter");
+    await expect(transcript(page).getByText("What it read")).toHaveCount(1, {
+      timeout: 10_000,
+    });
+    await transcript(page).getByText("What it read").click();
+    await expect(
+      transcript(page).getByText("Model: qwen3.8:27b-mlx"),
+    ).toBeVisible();
+
+    // 5. Reload the browser -> choice persists.
+    await page.reload();
+    await expect(page.getByRole("textbox", { name: title })).toBeVisible();
+    await openAssistant(page);
+    await assistantPane(page)
+      .getByRole("button", { name: "Model settings" })
+      .click();
+    await expect(
+      page
+        .getByRole("dialog", { name: "Model settings" })
+        .getByRole("button", { name: /Conversation model/i }),
+    ).toContainText("qwen3.8:27b-mlx");
+    await page.keyboard.press("Escape");
+
+    // 6. Restart the real writer-server on the same data directory with 16 GB simulated RAM
+    //    -> choice survives restart AND ADR 0010 memory warning displays for the 15 GB model on 16 GB RAM.
+    const restarted = await restartService(servicePort, {
+      WRITER_SCRIPTED_MEMORY_GB: "16",
+    });
+    expect(restarted.pid).not.toBe(restarted.previousPid);
+
+    await page.reload();
+    await expect(page.getByRole("textbox", { name: title })).toBeVisible();
+    await openAssistant(page);
+
+    // Open Model settings from the header Profile menu as well.
+    await page
+      .getByRole("banner")
+      .getByRole("button", { name: "Profile" })
+      .click();
+    await page.getByRole("menuitem", { name: /Model settings/i }).click();
+    const afterRestartDialog = page.getByRole("dialog", {
+      name: "Model settings",
+    });
+    await expect(afterRestartDialog).toBeVisible();
+    await expect(
+      afterRestartDialog.getByRole("button", { name: /Conversation model/i }),
+    ).toContainText("qwen3.8:27b-mlx");
+    await expect(
+      afterRestartDialog.getByText(/Machine memory: 16 GB/),
+    ).toBeVisible();
+    await expect(
+      afterRestartDialog.getByText(/exceeds this 16 GB machine/i).first(),
+    ).toBeVisible();
+    await expectAccessible(page);
+    await page.keyboard.press("Escape");
+
+    // Send a second turn after restart -> still uses persisted qwen3.8:27b-mlx.
+    await messageBox(page).click();
+    await page.keyboard.type("Does the kettle image carry enough tension?");
+    await page.keyboard.press("Enter");
+    await expect(transcript(page).getByText("What it read")).toHaveCount(2, {
+      timeout: 10_000,
+    });
+    await transcript(page).getByText("What it read").nth(1).click();
+    await expect(
+      transcript(page).getByText("Model: qwen3.8:27b-mlx"),
+    ).toHaveCount(2);
+  } finally {
+    await page.request
+      .put("/api/v1/pair-writer/models", {
+        data: {
+          conversation: "scripted-pair-writer",
+          pauseReview: "scripted-pair-writer",
+          review: "scripted-pair-writer",
+        },
+      })
+      .catch(() => {});
+    await restartService(servicePort, {});
+  }
+});

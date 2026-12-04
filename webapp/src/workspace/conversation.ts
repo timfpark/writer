@@ -15,6 +15,8 @@ import {
   type FindingPassage,
   type FindingsUpdatedEvent,
   type LiveFindingAnchor,
+  type ModelsChangedEvent,
+  type PairWriterModelsResponse,
   type PairWriterPauseStatus,
   type PairWriterStatus,
   type PauseChangedEvent,
@@ -27,6 +29,7 @@ import {
   type Problem,
   type ReadingScope,
   type ReadSource,
+  type ReplacePairWriterModelsRequest,
   type ReplacePairWriterPauseRequest,
   type ReviewDoneEvent,
   type ReviewDoneStatus,
@@ -88,12 +91,20 @@ export interface PairWriterEventHandlers {
   onPauseChanged?: (event: PauseChangedEvent) => void;
   onPowerChanged?: (event: PowerChangedEvent) => void;
   onThreadActivity?: (event: ThreadActivityEvent) => void;
+  onModelsChanged?: (event: ModelsChangedEvent) => void;
 }
 
 // What answers the writer in the assistant pane. Keeping every service call
 // behind this interface confines endpoint details to this module.
 export interface Assistant {
   checkReadiness(signal?: AbortSignal): Promise<PairWriterStatus>;
+  listPairWriterModels?(
+    signal?: AbortSignal,
+  ): Promise<PairWriterModelsResponse>;
+  replacePairWriterModels?(
+    request: ReplacePairWriterModelsRequest,
+    signal?: AbortSignal,
+  ): Promise<PairWriterModelsResponse>;
   listThreads(
     params?: { documentId?: string; cursor?: string; limit?: number },
     signal?: AbortSignal,
@@ -693,6 +704,21 @@ function parseThreadActivityEvent(
   return { threadId, documentId, unread, status };
 }
 
+function parseModelsChangedEvent(
+  value: unknown,
+): ModelsChangedEvent | undefined {
+  if (!isRecord(value)) return undefined;
+  const { conversation, pauseReview, review } = value;
+  if (
+    (conversation !== null && typeof conversation !== "string") ||
+    (pauseReview !== null && typeof pauseReview !== "string") ||
+    (review !== null && typeof review !== "string")
+  ) {
+    return undefined;
+  }
+  return { conversation, pauseReview, review };
+}
+
 function unavailableStatus(detail: string): PairWriterStatus {
   const mode = {
     ready: false,
@@ -1104,6 +1130,28 @@ export const serviceAssistant: Assistant = {
     );
   },
 
+  listPairWriterModels(
+    signal?: AbortSignal,
+  ): Promise<PairWriterModelsResponse> {
+    return read(
+      client.GET("/api/v1/pair-writer/models", {
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  replacePairWriterModels(
+    request: ReplacePairWriterModelsRequest,
+    signal?: AbortSignal,
+  ): Promise<PairWriterModelsResponse> {
+    return read(
+      client.PUT("/api/v1/pair-writer/models", {
+        body: request,
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
   replacePairWriterPause(
     request: ReplacePairWriterPauseRequest,
     signal?: AbortSignal,
@@ -1149,6 +1197,9 @@ export const serviceAssistant: Assistant = {
       } else if (event.event === "threadActivity") {
         const ev = parseThreadActivityEvent(parsed);
         if (ev) handlers.onThreadActivity?.(ev);
+      } else if (event.event === "modelsChanged") {
+        const ev = parseModelsChangedEvent(parsed);
+        if (ev) handlers.onModelsChanged?.(ev);
       }
     }
   },

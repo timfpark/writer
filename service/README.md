@@ -93,6 +93,8 @@ The service reads settings from its process environment and does not load
 | `WRITER_PROMPTS_DIR`                      | Unset (embedded)                 | Optional directory overriding compile-time embedded prompts in [prompts/](./prompts/); validated eagerly on startup.       |
 | `WRITER_SCRIPTED_MODE`                    | `ready`                          | Scripted provider mode: `ready`, `missing-model` (reports not ready and returns 503), or `fail-mid-stream`.                |
 | `WRITER_SCRIPTED_POWER`                   | `ac`                             | Simulated OS power state in scripted mode: `ac`, `battery`, `battery:<0-100>`, `low-battery`, or `low-power`.              |
+| `WRITER_SCRIPTED_MODELS`                  | Default scripted + ADR 0010 list | Comma-separated model tags advertised as pulled in scripted mode.                                                          |
+| `WRITER_SCRIPTED_MEMORY_GB`               | Unset                            | Optional simulated host RAM in GiB for exercising ADR 0010 memory warnings in scripted mode.                               |
 | `WRITER_SCRIPTED_FIRST_TOKEN_MS`          | `2000`                           | Base delay in milliseconds before the first token on a first read.                                                         |
 | `WRITER_SCRIPTED_MS_PER_1000_WORDS`       | `3000`                           | Additional first-read delay in milliseconds per further 1,000 words beyond the first 1,000.                                |
 | `WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS` | `450`                            | Delay in milliseconds before the first token on a follow-up turn.                                                          |

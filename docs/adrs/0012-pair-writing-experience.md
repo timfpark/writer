@@ -610,7 +610,7 @@ cheap:
   fallback: `What it read` and the setup states must show when a turn leaves
   the machine, with the writer's consent first.
 * [Backlog 55](../backlog/0055-compare-models-in-use.md) or
-  [backlog 57](../backlog/0057-model-settings.md) moves conversation to a
+  backlog 57 moves conversation to a
   slower model, such as `qwen3.8:27b-mlx`: revisit the first-token target.
 * New measurements on smaller machines or longer contexts change ADR 0010's
   memory tiers: revisit the 19,000-word reading limit.

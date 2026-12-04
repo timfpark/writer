@@ -5,16 +5,17 @@
 //! request, document, or reply prose.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::mpsc;
 
 use crate::coordinator::{
     ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent, ModelStructuredRequest,
     StructuredCompletion,
 };
+use crate::models::{InstalledModel, ModelSettings};
 use crate::power::RawPowerReading;
 use crate::prompt::PromptMessage;
 use crate::{
@@ -275,13 +276,12 @@ impl OllamaProvider {
         }
     }
 
-    async fn check_tags(&self) -> TagsCheck {
-        self.check_tags_for(&self.config.model).await
-    }
-
     async fn resolve_think_for(&self, model: &str, digest: &str) -> Option<serde_json::Value> {
         {
-            let guard = self.think_cache.read().await;
+            let guard = self
+                .think_cache
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(cached) = guard.get(model)
                 && cached.digest == digest
             {
@@ -313,7 +313,10 @@ impl OllamaProvider {
             _ => None,
         };
 
-        let mut guard = self.think_cache.write().await;
+        let mut guard = self
+            .think_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.insert(
             model.to_owned(),
             CachedThink {
@@ -322,10 +325,6 @@ impl OllamaProvider {
             },
         );
         resolved
-    }
-
-    async fn resolve_think(&self, digest: &str) -> Option<serde_json::Value> {
-        self.resolve_think_for(&self.config.model, digest).await
     }
 
     fn mode_readiness(&self, model: &str, tags: Option<&[OllamaTagEntry]>) -> ModeReadiness {
@@ -360,6 +359,33 @@ impl OllamaProvider {
             }
         }
     }
+
+    async fn status_with_models(
+        &self,
+        conversation_model: &str,
+        pause_review_model: &str,
+        review_model: &str,
+    ) -> PairWriterStatus {
+        let tags = self.fetch_tags().await.ok();
+        let conversation = self.mode_readiness(conversation_model, tags.as_deref());
+        let pause_review = self.mode_readiness(pause_review_model, tags.as_deref());
+        let review = self.mode_readiness(review_model, tags.as_deref());
+        PairWriterStatus {
+            ready: conversation.ready,
+            provider: Some("ollama".to_owned()),
+            model: conversation.model.clone(),
+            issue: conversation.issue,
+            detail: conversation.detail.clone(),
+            modes: PairWriterModes {
+                conversation,
+                pause_review,
+                review,
+            },
+            paused: false,
+            resume_anyway: false,
+            power: RawPowerReading::default().evaluate_policy(false, false, false),
+        }
+    }
 }
 
 enum TagsCheck {
@@ -369,28 +395,47 @@ enum TagsCheck {
 }
 
 impl ModelProvider for OllamaProvider {
+    fn provider_name(&self) -> Option<&'static str> {
+        Some("ollama")
+    }
+
+    fn default_models(&self) -> ModelSettings {
+        ModelSettings {
+            conversation: Some(self.config.model.clone()),
+            pause_review: Some(self.config.effective_pause_review_model().to_owned()),
+            review: Some(self.config.effective_review_model().to_owned()),
+        }
+    }
+
     fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
         Box::pin(async move {
-            let tags = self.fetch_tags().await.ok();
-            let conversation = self.mode_readiness(&self.config.model, tags.as_deref());
-            let pause_review =
-                self.mode_readiness(self.config.effective_pause_review_model(), tags.as_deref());
-            let review = self.mode_readiness(self.config.effective_review_model(), tags.as_deref());
-            PairWriterStatus {
-                ready: conversation.ready,
-                provider: Some("ollama".to_owned()),
-                model: conversation.model.clone(),
-                issue: conversation.issue,
-                detail: conversation.detail.clone(),
-                modes: PairWriterModes {
-                    conversation,
-                    pause_review,
-                    review,
-                },
-                paused: false,
-                resume_anyway: false,
-                power: RawPowerReading::default().evaluate_policy(false, false, false),
-            }
+            self.status_with_models(
+                &self.config.model,
+                self.config.effective_pause_review_model(),
+                self.config.effective_review_model(),
+            )
+            .await
+        })
+    }
+
+    fn status_for<'a>(&'a self, models: &'a ModelSettings) -> AgentFuture<'a, PairWriterStatus> {
+        Box::pin(async move {
+            let conv = models
+                .conversation
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&self.config.model);
+            let pause = models
+                .pause_review
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| self.config.effective_pause_review_model());
+            let review = models
+                .review
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| self.config.effective_review_model());
+            self.status_with_models(conv, pause, review).await
         })
     }
 
@@ -409,19 +454,63 @@ impl ModelProvider for OllamaProvider {
         })
     }
 
+    fn list_installed_models(&self) -> AgentFuture<'_, Result<Vec<InstalledModel>, ReplyError>> {
+        Box::pin(async move {
+            let Ok(models) = self.fetch_tags().await else {
+                return Err(ReplyError {
+                    kind: ReplyErrorKind::Unavailable,
+                    detail: format!(
+                        "Ollama is not reachable at {}. Start Ollama or check OLLAMA_HOST.",
+                        self.config.host
+                    ),
+                });
+            };
+            Ok(models
+                .into_iter()
+                .map(|m| {
+                    let details = m.details.unwrap_or_default();
+                    InstalledModel {
+                        name: m.name,
+                        size_bytes: m.size.filter(|&s| s > 0),
+                        family: details.family.filter(|s| !s.trim().is_empty()),
+                        parameter_size: details.parameter_size.filter(|s| !s.trim().is_empty()),
+                        quantization: details.quantization_level.filter(|s| !s.trim().is_empty()),
+                    }
+                })
+                .collect())
+        })
+    }
+
+    fn clear_model_metadata_cache(&self, models: &[&str]) {
+        let mut guard = self
+            .think_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if models.is_empty() {
+            guard.clear();
+            return;
+        }
+        for model in models {
+            guard.remove(*model);
+        }
+    }
+
     fn stream_chat(
         &self,
         request: ModelChatRequest,
     ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
         Box::pin(async move {
-            let digest = match self.check_tags().await {
+            let model = request
+                .model
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| self.config.model.clone());
+            let digest = match self.check_tags_for(&model).await {
                 TagsCheck::Installed { digest } => digest,
                 TagsCheck::ModelMissing => {
                     return Err(ReplyError {
                         kind: ReplyErrorKind::Unavailable,
                         detail: format!(
-                            "Model '{}' is not installed in Ollama. Run: ollama pull {}",
-                            self.config.model, self.config.model
+                            "Model '{model}' is not installed in Ollama. Run: ollama pull {model}"
                         ),
                     });
                 }
@@ -440,7 +529,15 @@ impl ModelProvider for OllamaProvider {
             let (tx, rx) = mpsc::channel(32);
 
             tokio::spawn(async move {
-                stream_ollama_reply(provider, digest, request.messages, request.num_ctx, tx).await;
+                stream_ollama_reply(
+                    provider,
+                    model,
+                    digest,
+                    request.messages,
+                    request.num_ctx,
+                    tx,
+                )
+                .await;
             });
 
             Ok(ModelReplyStream::from_receiver(rx))
@@ -660,6 +757,7 @@ impl ModelProvider for OllamaProvider {
 
 async fn stream_ollama_reply(
     provider: OllamaProvider,
+    model: String,
     digest: String,
     messages: Vec<PromptMessage>,
     num_ctx: u32,
@@ -668,12 +766,12 @@ async fn stream_ollama_reply(
     let think = tokio::select! {
         biased;
         () = tx.closed() => return,
-        think = provider.resolve_think(&digest) => think,
+        think = provider.resolve_think_for(&model, &digest) => think,
     };
 
     let chat_url = format!("{}/api/chat", provider.config.host);
     let body = OllamaChatRequest {
-        model: provider.config.model.clone(),
+        model: model.clone(),
         messages: messages
             .into_iter()
             .map(|msg| OllamaChatMessage {
@@ -744,10 +842,7 @@ async fn stream_ollama_reply(
         let (kind, detail) = if status == reqwest::StatusCode::NOT_FOUND {
             (
                 ReplyErrorKind::Unavailable,
-                format!(
-                    "Model '{}' is not installed in Ollama. Run: ollama pull {}",
-                    provider.config.model, provider.config.model
-                ),
+                format!("Model '{model}' is not installed in Ollama. Run: ollama pull {model}"),
             )
         } else {
             (
@@ -831,7 +926,7 @@ async fn stream_ollama_reply(
             if line.is_empty() {
                 continue;
             }
-            match process_ndjson_line(line, started, &mut first_token_ms, &provider, &tx).await {
+            match process_ndjson_line(line, started, &mut first_token_ms, &model, &tx).await {
                 LineOutcome::Continue => {}
                 LineOutcome::Finished => return,
             }
@@ -841,7 +936,7 @@ async fn stream_ollama_reply(
     // Handle a trailing JSON line without a final newline if Ollama sent one.
     let trailing = trim_ascii_line(&buffer);
     if !trailing.is_empty() {
-        match process_ndjson_line(trailing, started, &mut first_token_ms, &provider, &tx).await {
+        match process_ndjson_line(trailing, started, &mut first_token_ms, &model, &tx).await {
             LineOutcome::Continue => {}
             LineOutcome::Finished => return,
         }
@@ -866,7 +961,7 @@ async fn process_ndjson_line(
     line: &[u8],
     started: Instant,
     first_token_ms: &mut Option<u64>,
-    provider: &OllamaProvider,
+    model: &str,
     tx: &mpsc::Sender<ModelStreamEvent>,
 ) -> LineOutcome {
     let chunk: OllamaChatChunk = match serde_json::from_slice(line) {
@@ -923,7 +1018,7 @@ async fn process_ndjson_line(
         };
         let _ = tx
             .send(ModelStreamEvent::Done {
-                model: provider.config.model.clone(),
+                model: model.to_owned(),
                 metrics: Some(metrics),
             })
             .await;
@@ -1000,6 +1095,20 @@ struct OllamaTagEntry {
     name: String,
     #[serde(default)]
     digest: String,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    details: Option<OllamaTagDetails>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct OllamaTagDetails {
+    #[serde(default)]
+    family: Option<String>,
+    #[serde(default)]
+    parameter_size: Option<String>,
+    #[serde(default)]
+    quantization_level: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

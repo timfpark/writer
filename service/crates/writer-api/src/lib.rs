@@ -32,10 +32,12 @@ pub use documents::{Document, DocumentContent};
 pub use folders::Folder;
 pub use health::{Health, HealthStatus};
 pub use pair_writer::{
-    Agent, ChatContextDocument, ChatReadSource, ChatReplyDelta, ChatReplyMetrics,
-    ChatSelectionInput, ChatSourceKind, FindingsUpdatedEvent, ModeReadiness, PairWriterIssue,
-    PairWriterModes, PairWriterPauseStatus, PairWriterStatus, PauseChangedEvent, PowerChangedEvent,
-    PowerPolicy, PowerPolicyStatus, PowerSource, ReadingScope, ReplacePairWriterPauseRequest,
+    Agent, AvailableModel, ChatContextDocument, ChatReadSource, ChatReplyDelta, ChatReplyMetrics,
+    ChatSelectionInput, ChatSourceKind, FindingsUpdatedEvent, MeasuredModelInfo, ModeModelSetting,
+    ModeReadiness, ModelsChangedEvent, PairWriterIssue, PairWriterModelSettings,
+    PairWriterModelsResponse, PairWriterModes, PairWriterPauseStatus, PairWriterStatus,
+    PauseChangedEvent, PowerChangedEvent, PowerPolicy, PowerPolicyStatus, PowerSource,
+    ReadingScope, ReplacePairWriterModelsRequest, ReplacePairWriterPauseRequest,
     ThreadActivityEvent,
 };
 pub use problem::{Problem, ProblemCode, ProblemFieldError};
@@ -125,7 +127,8 @@ impl FromRef<AppState> for Agent {
         FindingsUpdatedEvent,
         PauseChangedEvent,
         PowerChangedEvent,
-        ThreadActivityEvent
+        ThreadActivityEvent,
+        ModelsChangedEvent
     ))
 )]
 struct ApiDoc;
@@ -165,6 +168,10 @@ fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(reviews::get_finding_audit))
         .routes(routes!(reviews::delete_finding))
         .routes(routes!(pair_writer::get_pair_writer))
+        .routes(routes!(
+            pair_writer::list_pair_writer_models,
+            pair_writer::replace_pair_writer_models
+        ))
         .routes(routes!(pair_writer::replace_pair_writer_pause))
         .routes(routes!(pair_writer::get_pair_writer_events))
         .routes(routes!(threads::list_threads, threads::create_thread))

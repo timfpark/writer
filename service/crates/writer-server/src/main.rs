@@ -13,9 +13,10 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use writer_agent::{
     AgentCoordinator, DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, DEFAULT_PAUSE_REVIEW_MODEL,
-    DEFAULT_REVIEW_MODEL, FixedPowerMonitor, ModelProvider, OllamaConfig, OllamaProvider,
-    OsPowerMonitor, PowerMonitor, PromptRegistry, RawPowerReading, ScriptedConfig, ScriptedMode,
-    ScriptedProvider, UnconfiguredProvider, normalize_ollama_host,
+    DEFAULT_REVIEW_MODEL, FixedMemoryMonitor, FixedPowerMonitor, HostMemoryMonitor, ModelProvider,
+    OllamaConfig, OllamaProvider, OsMemoryMonitor, OsPowerMonitor, PowerMonitor, PromptRegistry,
+    RawPowerReading, ScriptedConfig, ScriptedMode, ScriptedProvider, UnconfiguredProvider,
+    normalize_ollama_host,
 };
 use writer_storage::{AgentStore, FilesystemStore};
 
@@ -40,6 +41,10 @@ const PROMPTS_DIR_VAR: &str = "WRITER_PROMPTS_DIR";
 const SCRIPTED_MODE_VAR: &str = "WRITER_SCRIPTED_MODE";
 /// Configures simulated OS power state when `WRITER_PAIR_WRITER=scripted`.
 const SCRIPTED_POWER_VAR: &str = "WRITER_SCRIPTED_POWER";
+/// Comma-separated model list advertised when `WRITER_PAIR_WRITER=scripted`.
+const SCRIPTED_MODELS_VAR: &str = "WRITER_SCRIPTED_MODELS";
+/// Optional simulated host memory in GiB when `WRITER_PAIR_WRITER=scripted`.
+const SCRIPTED_MEMORY_GB_VAR: &str = "WRITER_SCRIPTED_MEMORY_GB";
 const SCRIPTED_FIRST_TOKEN_MS_VAR: &str = "WRITER_SCRIPTED_FIRST_TOKEN_MS";
 const SCRIPTED_MS_PER_1000_WORDS_VAR: &str = "WRITER_SCRIPTED_MS_PER_1000_WORDS";
 const SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS_VAR: &str = "WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS";
@@ -173,6 +178,43 @@ fn scripted_power_from_env() -> Result<RawPowerReading, String> {
     }
 }
 
+fn scripted_models_from_env(default: Vec<String>) -> Result<Vec<String>, String> {
+    match std::env::var(SCRIPTED_MODELS_VAR) {
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Ok(value) if value.trim().is_empty() => Ok(default),
+        Ok(value) => {
+            let models: Vec<String> = value
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if models.is_empty() {
+                return Err(format!(
+                    "{SCRIPTED_MODELS_VAR} must be a comma-separated list of model names"
+                ));
+            }
+            Ok(models)
+        }
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!(
+            "{SCRIPTED_MODELS_VAR} must be valid Unicode model names"
+        )),
+    }
+}
+
+fn scripted_memory_gb_from_env() -> Result<Option<u32>, String> {
+    let invalid = || format!("{SCRIPTED_MEMORY_GB_VAR} must be a positive integer in GiB");
+    match std::env::var(SCRIPTED_MEMORY_GB_VAR) {
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Ok(value) if value.trim().is_empty() => Ok(None),
+        Ok(value) => match value.trim().parse::<u32>() {
+            Ok(gb) if gb > 0 => Ok(Some(gb)),
+            _ => Err(invalid()),
+        },
+        Err(std::env::VarError::NotUnicode(_)) => Err(invalid()),
+    }
+}
+
 fn prompts_from_env() -> Result<PromptRegistry, String> {
     match std::env::var(PROMPTS_DIR_VAR) {
         Err(std::env::VarError::NotPresent) => Ok(PromptRegistry::embedded()),
@@ -194,74 +236,88 @@ fn agent_from_env() -> Result<(Arc<AgentCoordinator>, String), String> {
         Err(std::env::VarError::NotUnicode(_)) => return Err(invalid()),
     };
 
-    let (provider, power, label): (Arc<dyn ModelProvider>, Arc<dyn PowerMonitor>, String) =
-        match provider_kind.as_str() {
-            "none" => (
-                Arc::new(UnconfiguredProvider),
-                Arc::new(FixedPowerMonitor::ac()),
-                "none".to_owned(),
-            ),
-            "ollama" => {
-                let host = ollama_host_from_env()?;
-                let model = model_from_env(CONVERSATION_MODEL_VAR, DEFAULT_CONVERSATION_MODEL)?;
-                let pause_model =
-                    model_from_env(PAUSE_REVIEW_MODEL_VAR, DEFAULT_PAUSE_REVIEW_MODEL)?;
-                let review_model = model_from_env(REVIEW_MODEL_VAR, DEFAULT_REVIEW_MODEL)?;
-                let config = OllamaConfig {
-                    host: host.clone(),
-                    model: model.clone(),
-                    pause_review_model: Some(pause_model.clone()),
-                    review_model: Some(review_model),
-                    ..OllamaConfig::default()
-                };
-                let provider = OllamaProvider::new(config)?;
-                (
-                    Arc::new(provider),
-                    Arc::new(OsPowerMonitor::new()),
-                    format!("ollama ({host}, chat {model}, pause {pause_model})"),
-                )
-            }
-            "scripted" => {
-                let defaults = ScriptedConfig::default();
-                let config = ScriptedConfig {
-                    first_token_delay: Duration::from_millis(optional_u64_env(
-                        SCRIPTED_FIRST_TOKEN_MS_VAR,
-                        u64::try_from(defaults.first_token_delay.as_millis()).unwrap_or(2_000),
-                    )?),
-                    per_1000_words_delay: Duration::from_millis(optional_u64_env(
-                        SCRIPTED_MS_PER_1000_WORDS_VAR,
-                        u64::try_from(defaults.per_1000_words_delay.as_millis()).unwrap_or(3_000),
-                    )?),
-                    followup_first_token_delay: Duration::from_millis(optional_u64_env(
-                        SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS_VAR,
-                        u64::try_from(defaults.followup_first_token_delay.as_millis())
-                            .unwrap_or(450),
-                    )?),
-                    tokens_per_second: optional_u32_env(
-                        SCRIPTED_TOKENS_PER_SEC_VAR,
-                        defaults.tokens_per_second,
-                    )?,
-                    review_delay: Duration::from_millis(optional_u64_env(
-                        SCRIPTED_REVIEW_MS_VAR,
-                        u64::try_from(defaults.review_delay.as_millis()).unwrap_or(1_200),
-                    )?),
-                    mode: scripted_mode_from_env()?,
-                    model: defaults.model,
-                };
-                let power_reading = scripted_power_from_env()?;
+    struct AgentComponents {
+        provider: Arc<dyn ModelProvider>,
+        power: Arc<dyn PowerMonitor>,
+        memory: Arc<dyn HostMemoryMonitor>,
+        label: String,
+    }
 
-                (
-                    Arc::new(ScriptedProvider::new(config)),
-                    Arc::new(FixedPowerMonitor::new(power_reading)),
-                    "scripted".to_owned(),
-                )
+    let components = match provider_kind.as_str() {
+        "none" => AgentComponents {
+            provider: Arc::new(UnconfiguredProvider),
+            power: Arc::new(FixedPowerMonitor::ac()),
+            memory: Arc::new(FixedMemoryMonitor::new(None)),
+            label: "none".to_owned(),
+        },
+        "ollama" => {
+            let host = ollama_host_from_env()?;
+            let model = model_from_env(CONVERSATION_MODEL_VAR, DEFAULT_CONVERSATION_MODEL)?;
+            let pause_model = model_from_env(PAUSE_REVIEW_MODEL_VAR, DEFAULT_PAUSE_REVIEW_MODEL)?;
+            let review_model = model_from_env(REVIEW_MODEL_VAR, DEFAULT_REVIEW_MODEL)?;
+            let config = OllamaConfig {
+                host: host.clone(),
+                model: model.clone(),
+                pause_review_model: Some(pause_model.clone()),
+                review_model: Some(review_model),
+                ..OllamaConfig::default()
+            };
+            let provider = OllamaProvider::new(config)?;
+            AgentComponents {
+                provider: Arc::new(provider),
+                power: Arc::new(OsPowerMonitor::new()),
+                memory: Arc::new(OsMemoryMonitor::new()),
+                label: format!("ollama ({host}, chat {model}, pause {pause_model})"),
             }
-            _ => return Err(invalid()),
-        };
+        }
+        "scripted" => {
+            let defaults = ScriptedConfig::default();
+            let config = ScriptedConfig {
+                first_token_delay: Duration::from_millis(optional_u64_env(
+                    SCRIPTED_FIRST_TOKEN_MS_VAR,
+                    u64::try_from(defaults.first_token_delay.as_millis()).unwrap_or(2_000),
+                )?),
+                per_1000_words_delay: Duration::from_millis(optional_u64_env(
+                    SCRIPTED_MS_PER_1000_WORDS_VAR,
+                    u64::try_from(defaults.per_1000_words_delay.as_millis()).unwrap_or(3_000),
+                )?),
+                followup_first_token_delay: Duration::from_millis(optional_u64_env(
+                    SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS_VAR,
+                    u64::try_from(defaults.followup_first_token_delay.as_millis()).unwrap_or(450),
+                )?),
+                tokens_per_second: optional_u32_env(
+                    SCRIPTED_TOKENS_PER_SEC_VAR,
+                    defaults.tokens_per_second,
+                )?,
+                review_delay: Duration::from_millis(optional_u64_env(
+                    SCRIPTED_REVIEW_MS_VAR,
+                    u64::try_from(defaults.review_delay.as_millis()).unwrap_or(1_200),
+                )?),
+                mode: scripted_mode_from_env()?,
+                model: defaults.model,
+                available_models: scripted_models_from_env(defaults.available_models)?,
+            };
+            let power_reading = scripted_power_from_env()?;
+            let memory_gb = scripted_memory_gb_from_env()?;
+
+            AgentComponents {
+                provider: Arc::new(ScriptedProvider::new(config)),
+                power: Arc::new(FixedPowerMonitor::new(power_reading)),
+                memory: Arc::new(FixedMemoryMonitor::new(memory_gb)),
+                label: "scripted".to_owned(),
+            }
+        }
+        _ => return Err(invalid()),
+    };
 
     Ok((
-        Arc::new(AgentCoordinator::new_with_power(provider, prompts, power)),
-        label,
+        Arc::new(AgentCoordinator::new_with_monitors(
+            components.provider,
+            prompts,
+            components.power,
+            components.memory,
+        )),
+        components.label,
     ))
 }
 
@@ -304,7 +360,7 @@ async fn main() -> ExitCode {
         }
     };
     match store.get_settings().await {
-        Ok(settings) => agent.initialize_pause(settings.paused),
+        Ok(settings) => agent.initialize_settings(&settings),
         Err(error) => tracing::warn!(%error, "could not load persisted agent settings"),
     }
     tracing::info!("data folder: {}", data_dir.display());

@@ -439,3 +439,59 @@ fn threads_turns_snapshots_and_audit_survive_a_service_restart() {
     let (exit, stderr) = terminate(&mut restarted);
     assert_eq!(exit.code(), Some(0), "writer-server stderr: {stderr}");
 }
+
+#[test]
+fn model_settings_survive_a_service_restart() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .env("WRITER_SCRIPTED_MEMORY_GB", "16")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("writer-server starts");
+    let mut server = Server(child);
+    wait_for_health(&mut server, port);
+
+    let updated = http_request(
+        port,
+        "PUT",
+        "/api/v1/pair-writer/models",
+        Some(r#"{"conversation":"qwen3.8:27b-mlx"}"#),
+    );
+    assert!(updated.starts_with("HTTP/1.1 200 OK\r\n"), "{updated}");
+    assert!(
+        updated.contains(r#""model":"qwen3.8:27b-mlx""#),
+        "{updated}"
+    );
+    assert!(updated.contains(r#""machineMemoryGb":16"#), "{updated}");
+
+    let (exit, stderr) = terminate(&mut server);
+    assert_eq!(exit.code(), Some(0), "writer-server stderr: {stderr}");
+
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("writer-server restarts");
+    let mut restarted = Server(child);
+    wait_for_health(&mut restarted, port);
+
+    let status = http_request(port, "GET", "/api/v1/pair-writer", None);
+    assert!(status.starts_with("HTTP/1.1 200 OK\r\n"), "{status}");
+    assert!(status.contains(r#""model":"qwen3.8:27b-mlx""#), "{status}");
+
+    let (exit, stderr) = terminate(&mut restarted);
+    assert_eq!(exit.code(), Some(0), "writer-server stderr: {stderr}");
+}

@@ -82,6 +82,16 @@ export type FindingsUpdatedEvent =
 export type PauseChangedEvent = components["schemas"]["PauseChangedEvent"];
 export type PowerChangedEvent = components["schemas"]["PowerChangedEvent"];
 export type ThreadActivityEvent = components["schemas"]["ThreadActivityEvent"];
+export type ModelsChangedEvent = components["schemas"]["ModelsChangedEvent"];
+export type MeasuredModelInfo = components["schemas"]["MeasuredModelInfo"];
+export type AvailableModel = components["schemas"]["AvailableModel"];
+export type ModeModelSetting = components["schemas"]["ModeModelSetting"];
+export type PairWriterModelSettings =
+  components["schemas"]["PairWriterModelSettings"];
+export type PairWriterModelsResponse =
+  components["schemas"]["PairWriterModelsResponse"];
+export type ReplacePairWriterModelsRequest =
+  components["schemas"]["ReplacePairWriterModelsRequest"];
 
 // The only way components reach the service. Paths are same-origin, so the
 // development server's /api/ proxy, or any host that routes /api/ to the

@@ -12,6 +12,8 @@ use crate::coordinator::{
     ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent, ModelStructuredRequest,
     StructuredCompletion,
 };
+use crate::models::{InstalledModel, ModelSettings};
+use crate::ollama::model_matches;
 use crate::power::RawPowerReading;
 use crate::reading::{AssembledReading, strip_markdown_inline};
 use crate::{
@@ -47,6 +49,8 @@ pub struct ScriptedConfig {
     pub review_delay: Duration,
     pub mode: ScriptedMode,
     pub model: String,
+    /// Models advertised as available in scripted mode (tests and settings UI).
+    pub available_models: Vec<String>,
 }
 
 impl Default for ScriptedConfig {
@@ -59,11 +63,57 @@ impl Default for ScriptedConfig {
             review_delay: Duration::from_millis(1_200),
             mode: ScriptedMode::Ready,
             model: DEFAULT_SCRIPTED_MODEL.to_owned(),
+            available_models: vec![
+                DEFAULT_SCRIPTED_MODEL.to_owned(),
+                "gemma4:31b-mlx".to_owned(),
+                "qwen3.8:27b-mlx".to_owned(),
+                "muse-glimmer:30b-mlx".to_owned(),
+            ],
         }
     }
 }
 
 impl ScriptedConfig {
+    /// Returns the list of models currently advertised as installed.
+    pub fn effective_available_models(&self) -> Vec<String> {
+        if self.mode == ScriptedMode::MissingModel {
+            return Vec::new();
+        }
+        let mut models = Vec::new();
+        if !self.model.trim().is_empty() {
+            models.push(self.model.clone());
+        }
+        for candidate in &self.available_models {
+            let trimmed = candidate.trim();
+            if !trimmed.is_empty() && !models.iter().any(|existing| existing == trimmed) {
+                models.push(trimmed.to_owned());
+            }
+        }
+        models
+    }
+
+    fn mode_readiness(&self, model: &str, available: &[String]) -> ModeReadiness {
+        if self.mode == ScriptedMode::MissingModel
+            || !available.iter().any(|entry| model_matches(entry, model))
+        {
+            ModeReadiness {
+                ready: false,
+                model: Some(model.to_owned()),
+                issue: Some(PairWriterIssue::ModelMissing),
+                detail: Some(
+                    "The configured pair-writer model is not installed. See service/README.md to configure the pair writer."
+                        .to_owned(),
+                ),
+            }
+        } else {
+            ModeReadiness {
+                ready: true,
+                model: Some(model.to_owned()),
+                issue: None,
+                detail: None,
+            }
+        }
+    }
     /// Computes the delay before the first token for a reading.
     pub fn first_token_wait(&self, total_words: usize, is_followup: bool) -> Duration {
         if is_followup {
@@ -125,69 +175,48 @@ impl Drop for GenerationGuard {
 }
 
 impl ModelProvider for ScriptedProvider {
+    fn provider_name(&self) -> Option<&'static str> {
+        Some("scripted")
+    }
+
+    fn default_models(&self) -> ModelSettings {
+        ModelSettings {
+            conversation: Some(self.config.model.clone()),
+            pause_review: Some(self.config.model.clone()),
+            review: Some(self.config.model.clone()),
+        }
+    }
+
     fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
+        let defaults = self.default_models();
         let config = self.config.clone();
-        Box::pin(async move {
-            match config.mode {
-                ScriptedMode::MissingModel => {
-                    let detail = "The configured pair-writer model is not installed. See service/README.md to configure the pair writer.".to_owned();
-                    let mode = ModeReadiness {
-                        ready: false,
-                        model: Some(config.model.clone()),
-                        issue: Some(PairWriterIssue::ModelMissing),
-                        detail: Some(detail.clone()),
-                    };
-                    PairWriterStatus {
-                        ready: false,
-                        provider: Some("scripted".to_owned()),
-                        model: Some(config.model),
-                        issue: Some(PairWriterIssue::ModelMissing),
-                        detail: Some(detail),
-                        modes: PairWriterModes {
-                            conversation: mode.clone(),
-                            pause_review: mode.clone(),
-                            review: mode,
-                        },
-                        paused: false,
-                        resume_anyway: false,
-                        power: RawPowerReading::default().evaluate_policy(false, false, false),
-                    }
-                }
-                ScriptedMode::Ready | ScriptedMode::FailMidStream => {
-                    let mode = ModeReadiness {
-                        ready: true,
-                        model: Some(config.model.clone()),
-                        issue: None,
-                        detail: None,
-                    };
-                    PairWriterStatus {
-                        ready: true,
-                        provider: Some("scripted".to_owned()),
-                        model: Some(config.model),
-                        issue: None,
-                        detail: None,
-                        modes: PairWriterModes {
-                            conversation: mode.clone(),
-                            pause_review: mode.clone(),
-                            review: mode,
-                        },
-                        paused: false,
-                        resume_anyway: false,
-                        power: RawPowerReading::default().evaluate_policy(false, false, false),
-                    }
-                }
-            }
-        })
+        Box::pin(async move { status_for_scripted(&config, &defaults) })
+    }
+
+    fn status_for<'a>(&'a self, models: &'a ModelSettings) -> AgentFuture<'a, PairWriterStatus> {
+        let config = self.config.clone();
+        let models = models.clone();
+        Box::pin(async move { status_for_scripted(&config, &models) })
     }
 
     fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
-        let config = self.config.clone();
+        let available = self.config.effective_available_models();
+        Box::pin(async move { Ok(available) })
+    }
+
+    fn list_installed_models(&self) -> AgentFuture<'_, Result<Vec<InstalledModel>, ReplyError>> {
+        let available = self.config.effective_available_models();
         Box::pin(async move {
-            if config.mode == ScriptedMode::MissingModel {
-                Ok(Vec::new())
-            } else {
-                Ok(vec![config.model])
-            }
+            Ok(available
+                .into_iter()
+                .map(|name| InstalledModel {
+                    name,
+                    size_bytes: None,
+                    family: None,
+                    parameter_size: None,
+                    quantization: None,
+                })
+                .collect())
         })
     }
 
@@ -199,7 +228,14 @@ impl ModelProvider for ScriptedProvider {
         #[cfg(test)]
         let active_generations = std::sync::Arc::clone(&self.active_generations);
         Box::pin(async move {
-            if config.mode == ScriptedMode::MissingModel {
+            let model = request
+                .model
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| config.model.clone());
+            let available = config.effective_available_models();
+            if config.mode == ScriptedMode::MissingModel
+                || !available.iter().any(|entry| model_matches(entry, &model))
+            {
                 return Err(ReplyError {
                     kind: ReplyErrorKind::Unavailable,
                     detail: "The configured pair-writer model is not installed.".to_owned(),
@@ -222,7 +258,6 @@ impl ModelProvider for ScriptedProvider {
             let first_wait = config.first_token_wait(total_words, is_followup);
             let interval = config.token_interval();
             let tokens = tokenize_for_stream(&reply_text);
-            let model = config.model.clone();
             let fail_mid_stream = config.mode == ScriptedMode::FailMidStream;
 
             let (tx, rx) = mpsc::channel(16);
@@ -281,11 +316,18 @@ impl ModelProvider for ScriptedProvider {
 
     fn complete_structured(
         &self,
-        _request: ModelStructuredRequest,
+        request: ModelStructuredRequest,
     ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>> {
         let config = self.config.clone();
         Box::pin(async move {
-            if config.mode == ScriptedMode::MissingModel {
+            let model = request
+                .model
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| config.model.clone());
+            let available = config.effective_available_models();
+            if config.mode == ScriptedMode::MissingModel
+                || !available.iter().any(|entry| model_matches(entry, &model))
+            {
                 return Err(ReplyError {
                     kind: ReplyErrorKind::Unavailable,
                     detail: "The configured pair-writer model is not installed.".to_owned(),
@@ -303,7 +345,7 @@ impl ModelProvider for ScriptedProvider {
             }
             Ok(StructuredCompletion {
                 content: "{\"findings\":[]}".to_owned(),
-                model: config.model,
+                model,
                 metrics: None,
             })
         })
@@ -315,6 +357,45 @@ impl ModelProvider for ScriptedProvider {
 
     fn scripted_review_delay(&self) -> Option<Duration> {
         Some(self.config.review_delay)
+    }
+}
+
+fn status_for_scripted(config: &ScriptedConfig, models: &ModelSettings) -> PairWriterStatus {
+    let available = config.effective_available_models();
+    let conv_name = models
+        .conversation
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&config.model);
+    let pause_name = models
+        .pause_review
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&config.model);
+    let review_name = models
+        .review
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&config.model);
+
+    let conversation = config.mode_readiness(conv_name, &available);
+    let pause_review = config.mode_readiness(pause_name, &available);
+    let review = config.mode_readiness(review_name, &available);
+
+    PairWriterStatus {
+        ready: conversation.ready,
+        provider: Some("scripted".to_owned()),
+        model: conversation.model.clone(),
+        issue: conversation.issue,
+        detail: conversation.detail.clone(),
+        modes: PairWriterModes {
+            conversation,
+            pause_review,
+            review,
+        },
+        paused: false,
+        resume_anyway: false,
+        power: RawPowerReading::default().evaluate_policy(false, false, false),
     }
 }
 
@@ -605,6 +686,7 @@ mod tests {
             review_delay: Duration::from_millis(1),
             mode,
             model: DEFAULT_SCRIPTED_MODEL.to_owned(),
+            ..ScriptedConfig::default()
         }
     }
 
