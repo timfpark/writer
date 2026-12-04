@@ -62,10 +62,8 @@ start with [README.md](./README.md).
   `deleteDocumentDismissal`), `/api/v1/findings/{findingId}`
   (`getFindingAudit`, `deleteFinding`), and `/api/v1/snapshots/{snapshotId}`
   (`getSnapshot`). Pair-writer readiness (`getPairWriter`), global Pause
-  (`replacePairWriterPause`), workspace events (`getPairWriterEvents`), and
-  the provisional review route (`createPairWriterReview` on
-  `POST /api/v1/pair-writer/reviews` until backlog 36 removes it) live under
-  `/api/v1/pair-writer`. By default (`WRITER_PAIR_WRITER=ollama` or unset),
+  (`replacePairWriterPause`), and workspace events (`getPairWriterEvents`)
+  live under `/api/v1/pair-writer`. By default (`WRITER_PAIR_WRITER=ollama` or unset),
   `writer-server` uses `OllamaProvider` against `OLLAMA_HOST` (default
   `http://127.0.0.1:11434`, or `http://host.docker.internal:11434` inside the
   development container), `WRITER_CONVERSATION_MODEL` (default

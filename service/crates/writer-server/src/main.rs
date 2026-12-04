@@ -322,10 +322,12 @@ async fn main() -> ExitCode {
 
     let (signalled_tx, signalled_rx) = oneshot::channel();
     let shared_store = Arc::new(store.clone());
+    let agent_shutdown = Arc::clone(&agent);
     let router = writer_api::router_with_agent(shared_store.clone(), shared_store, agent);
     let server = axum::serve(listener, router).with_graceful_shutdown(async move {
         shutdown.await;
         tracing::info!("shutting down");
+        agent_shutdown.shutdown();
         let _ = signalled_tx.send(());
     });
     let deadline = async move {

@@ -14,7 +14,6 @@ use crate::coordinator::{
 };
 use crate::power::RawPowerReading;
 use crate::reading::{AssembledReading, strip_markdown_inline};
-use crate::review::{ReviewRequest, ReviewResponse, scripted_review};
 use crate::{
     AgentFuture, ModeReadiness, PairWriterIssue, PairWriterModes, PairWriterStatus, ReplyError,
     ReplyErrorKind,
@@ -307,43 +306,6 @@ impl ModelProvider for ScriptedProvider {
                 model: config.model,
                 metrics: None,
             })
-        })
-    }
-
-    fn review(
-        &self,
-        request: ReviewRequest,
-    ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
-        let config = self.config.clone();
-        #[cfg(test)]
-        let active_generations = std::sync::Arc::clone(&self.active_generations);
-        Box::pin(async move {
-            if config.mode == ScriptedMode::MissingModel {
-                return Err(ReplyError {
-                    kind: ReplyErrorKind::Unavailable,
-                    detail: "The configured pair-writer model is not installed.".to_owned(),
-                });
-            }
-
-            #[cfg(test)]
-            let _guard = {
-                active_generations.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                GenerationGuard(active_generations)
-            };
-
-            if !config.review_delay.is_zero() {
-                tokio::time::sleep(config.review_delay).await;
-            }
-
-            if config.mode == ScriptedMode::FailMidStream {
-                return Err(ReplyError {
-                    kind: ReplyErrorKind::UpstreamFailed,
-                    detail: "The pair writer stopped responding before the review finished."
-                        .to_owned(),
-                });
-            }
-
-            Ok(scripted_review(&request, &config.model))
         })
     }
 
@@ -816,42 +778,5 @@ mod tests {
             text.contains("\"Cold rain ticked against the glass\""),
             "reply: {text}"
         );
-    }
-
-    #[tokio::test]
-    async fn review_cancels_when_future_is_dropped_and_returns_findings_when_ready() {
-        let slow = std::sync::Arc::new(ScriptedProvider::new(ScriptedConfig {
-            review_delay: Duration::from_secs(60),
-            ..fast_config(ScriptedMode::Ready)
-        }));
-        let request = ReviewRequest {
-            document_id: "doc-1".to_owned(),
-            title: "Chapter 1".to_owned(),
-            passages: vec![crate::ReviewPassageInput {
-                passage_id: "p1".to_owned(),
-                index: 0,
-                text: "The harbor felt very dark beneath the low pier.".to_owned(),
-                content_hash: "h1".to_owned(),
-            }],
-            document_word_count: Some(9),
-        };
-        let slow_task = std::sync::Arc::clone(&slow);
-        let req_task = request.clone();
-        let handle = tokio::spawn(async move { slow_task.review(req_task).await });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert_eq!(slow.active_generations(), 1);
-        handle.abort();
-        tokio::time::timeout(Duration::from_millis(500), async {
-            while slow.active_generations() > 0 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("review task should cancel when aborted");
-
-        let fast = ScriptedProvider::new(fast_config(ScriptedMode::Ready));
-        let response = fast.review(request).await.unwrap();
-        assert_eq!(response.items.len(), 1);
-        assert_eq!(response.items[0].agent, crate::ReviewAgentKind::WeakProse);
     }
 }

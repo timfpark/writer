@@ -56,10 +56,15 @@ export function writeDocumentFile(servicePort, documentId, markdown) {
 }
 
 // Restarts the writer-server process managed by scripts/e2e-service.js on the
-// same data folder, waiting until a new process PID is serving /api/v1/health.
-export async function restartService(servicePort) {
-  const statePath = join(dataDir(servicePort), ".e2e-service.json");
+// same data folder, optionally applying environment overrides (for example
+// `{ WRITER_SCRIPTED_POWER: "low-battery" }`), waiting until a new process PID
+// is serving /api/v1/health.
+export async function restartService(servicePort, envOverrides = {}) {
+  const dir = dataDir(servicePort);
+  const statePath = join(dir, ".e2e-service.json");
+  const envPath = join(dir, ".e2e-restart-env.json");
   const before = JSON.parse(readFileSync(statePath, "utf8"));
+  writeFileSync(envPath, JSON.stringify(envOverrides));
   process.kill(before.supervisorPid, "SIGHUP");
 
   const deadline = Date.now() + 15_000;

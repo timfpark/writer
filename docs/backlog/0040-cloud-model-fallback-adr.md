@@ -22,7 +22,7 @@ The [model ADR](../adrs/0010-pair-writing-models.md) chooses local models served
 by Ollama and records any mode or kind of finding where none is good enough.
 Writer ships its first pair writer on those local models alone, through
 backlog 61 and
-[backlog 36](./0036-background-findings-view.md). This decision waits until
+backlog 36. This decision waits until
 writers have used it, so the case for a cloud model rests on the gaps they
 felt rather than on gaps assumed in advance.
 [Backlog 43](./0043-cloud-model-evals.md) has by then measured inexpensive and
@@ -75,4 +75,3 @@ network dependency to the service
 ## Prerequisites
 
 * [Measure cloud models for pair writing](./0043-cloud-model-evals.md)
-* [Show background findings in the webapp](./0036-background-findings-view.md)

@@ -46,8 +46,8 @@ pub use prompt::{
 };
 pub use quietness::{
     CHAPTER_MIN_WORDS, CapCandidate, DocumentShape, MAX_FINDINGS_PER_CHAPTER,
-    MAX_PAUSE_FINDINGS_PER_SCENE, SCENE_MIN_WORDS, apply_density_caps, detect_document_shape,
-    is_fiction_only_agent, pause_quietness_skip_reason,
+    MAX_PAUSE_FINDINGS_PER_SCENE, SCENE_MIN_WORDS, apply_density_caps, apply_scene_density_caps,
+    detect_document_shape, is_fiction_only_agent, pause_quietness_skip_reason,
 };
 pub use reading::{
     AssembledReading, READING_LIMIT_WORDS, RESERVE_WORDS, assemble_reading, count_words,
@@ -325,18 +325,6 @@ impl ModelProvider for UnconfiguredProvider {
         &self,
         _request: ModelStructuredRequest,
     ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>> {
-        Box::pin(async {
-            Err(ReplyError {
-                kind: ReplyErrorKind::Unavailable,
-                detail: "No pair-writer provider is configured.".to_owned(),
-            })
-        })
-    }
-
-    fn review(
-        &self,
-        _request: ReviewRequest,
-    ) -> AgentFuture<'_, Result<ReviewResponse, ReplyError>> {
         Box::pin(async {
             Err(ReplyError {
                 kind: ReplyErrorKind::Unavailable,
