@@ -908,7 +908,7 @@ export interface components {
          * @description Why an A/B trial stopped sampling.
          * @enum {string}
          */
-        AbTrialEndedReason: "stopped" | "countReached" | "periodEnded";
+        AbTrialEndedReason: "stopped" | "countReached" | "periodEnded" | "baselineChanged";
         /**
          * @description Execution mode covered by an A/B trial.
          * @enum {string}

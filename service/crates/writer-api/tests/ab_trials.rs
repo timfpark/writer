@@ -606,7 +606,7 @@ async fn sampled_chat_ab_trials_stay_blind_commit_only_chosen_reply_stop_at_cap_
 async fn ab_trial_stops_when_period_ends_and_randomizes_ab_order() {
     let provider =
         fast_scripted_with_models("gemma4:31b-mlx", vec!["gemma4:31b-mlx", "qwen3.8:27b-mlx"]);
-    let (_dir, _store, _coord, router) = setup_router(
+    let (_dir, store, coord, router) = setup_router(
         provider,
         PromptRegistry::embedded(),
         Some(48),
@@ -618,7 +618,24 @@ async fn ab_trial_stops_when_period_ends_and_randomizes_ab_order() {
     let thread_id = "55555555-5555-4555-8555-555555555555";
     create_doc_and_thread(&router, doc_id, thread_id).await;
 
-    // 1. Period already elapsed -> first turn ends the trial with periodEnded and runs single-reply.
+    // 1. Configuring a trial with a past endsAt is rejected with 422.
+    let (status, err_body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/pair-writer/ab-trial",
+        Some(json!({
+            "challengerModel": "qwen3.8:27b-mlx",
+            "samplingPercent": 100,
+            "endsAt": "2020-01-01T00:00:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let err_problem: Problem = serde_json::from_str(&err_body).unwrap();
+    assert_eq!(err_problem.code, ProblemCode::ValidationFailed);
+    assert_eq!(err_problem.errors[0].pointer, "/endsAt");
+
+    // Seed an active trial whose period already elapsed -> first turn ends it with periodEnded.
     let (status, _) = send_json(
         &router,
         "PUT",
@@ -626,11 +643,15 @@ async fn ab_trial_stops_when_period_ends_and_randomizes_ab_order() {
         Some(json!({
             "challengerModel": "qwen3.8:27b-mlx",
             "samplingPercent": 100,
-            "endsAt": "2020-01-01T00:00:00.000000Z"
+            "endsAt": "2099-01-01T00:00:00Z"
         })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    let mut settings = store.get_settings().await.unwrap();
+    settings.active_ab_trial.as_mut().unwrap().ends_at = Some("2020-01-01T00:00:00.000000Z".into());
+    store.replace_settings(settings.clone()).await.unwrap();
+    coord.initialize_settings(&settings);
 
     let (status, sse_expired) = send_json(
         &router,
@@ -711,5 +732,209 @@ async fn ab_trial_stops_when_period_ends_and_randomizes_ab_order() {
         outcomes_for_a.len(),
         2,
         "randomized A/B ordering should place both baseline and challenger in slot A across trials"
+    );
+}
+
+#[tokio::test]
+async fn changing_baseline_or_prompt_digest_stops_trial_and_stop_preserves_blindness() {
+    let prompts_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        prompts_dir.path().join("conversation-grounded.txt"),
+        "[system]\nBase grounded prompt.\n[user]\n{{documents}}\n{{selection}}\nThe writer asks: {{request}}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        prompts_dir.path().join("conversation-alt.txt"),
+        "[system]\nAlt prompt v1.\n[user]\n{{documents}}\n{{selection}}\nThe writer asks: {{request}}\n",
+    )
+    .unwrap();
+    let registry_v1 = PromptRegistry::from_dir(prompts_dir.path()).unwrap();
+
+    // Review catalog excludes non-interchangeable extraction prompts (story-notes, timeline).
+    assert!(
+        !registry_v1
+            .list_catalog()
+            .iter()
+            .any(|p| p.name == "story-notes-focused" || p.name == "timeline-focused")
+    );
+
+    let provider =
+        fast_scripted_with_models("gemma4:31b-mlx", vec!["gemma4:31b-mlx", "qwen3.8:27b-mlx"]);
+    let (dir, _store, _coord, router) = setup_router(
+        provider.clone(),
+        registry_v1,
+        Some(48),
+        RawPowerReading::default(),
+    )
+    .await;
+
+    let doc_id = "88888888-8888-4888-8888-888888888881";
+    let thread_id = "88888888-8888-4888-8888-888888888882";
+    create_doc_and_thread(&router, doc_id, thread_id).await;
+
+    // Start a model trial, then change the active conversation model -> ends with baselineChanged.
+    let (status, _) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/pair-writer/ab-trial",
+        Some(json!({
+            "challengerModel": "qwen3.8:27b-mlx",
+            "samplingPercent": 100,
+            "maxSamples": 5
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/pair-writer/models",
+        Some(json!({ "conversation": "qwen3.8:27b-mlx" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, trial_body) = send_json(&router, "GET", "/api/v1/pair-writer/ab-trial", None).await;
+    let trial_after_model: PairWriterAbTrialResponse = serde_json::from_str(&trial_body).unwrap();
+    assert!(!trial_after_model.trial.as_ref().unwrap().active);
+    assert_eq!(
+        trial_after_model.trial.as_ref().unwrap().ended_reason,
+        Some(AbTrialEndedReason::BaselineChanged)
+    );
+
+    // Start a prompt trial, then switch conversation prompt -> ends with baselineChanged.
+    let (status, _) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/pair-writer/ab-trial",
+        Some(json!({
+            "challengerPrompt": "conversation-alt",
+            "samplingPercent": 100,
+            "maxSamples": 5
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/pair-writer/prompts",
+        Some(json!({ "conversation": "conversation-concise" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, trial_body) = send_json(&router, "GET", "/api/v1/pair-writer/ab-trial", None).await;
+    let trial_after_prompt: PairWriterAbTrialResponse = serde_json::from_str(&trial_body).unwrap();
+    assert!(!trial_after_prompt.trial.as_ref().unwrap().active);
+    assert_eq!(
+        trial_after_prompt.trial.as_ref().unwrap().ended_reason,
+        Some(AbTrialEndedReason::BaselineChanged)
+    );
+
+    // Start a new prompt trial, generate a pending comparison, then Stop it -> neutral WhatItRead.
+    let (status, _) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/pair-writer/ab-trial",
+        Some(json!({
+            "challengerPrompt": "conversation-alt",
+            "samplingPercent": 100,
+            "maxSamples": 5
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, sse) = send_json(
+        &router,
+        "POST",
+        &format!("/api/v1/threads/{thread_id}/turns"),
+        Some(json!({
+            "turnId": "88888888-8888-4888-8888-888888888803",
+            "message": "Check cadence before stopping.",
+            "document": {
+                "title": "Harbor Scene",
+                "content": "The fog drifted past the bell buoy.\n"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(parse_sse(&sse).iter().any(|(ev, _)| ev == "abReady"));
+
+    let (status, _) = send_json(
+        &router,
+        "DELETE",
+        &format!("/api/v1/threads/{thread_id}/stream"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (_, turns_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/threads/{thread_id}/turns"),
+        None,
+    )
+    .await;
+    let turns: TurnList = serde_json::from_str(&turns_body).unwrap();
+    assert_eq!(turns.items.len(), 1);
+    assert_eq!(turns.items[0].what_it_read.model, "pending-ab-choice");
+    assert_eq!(turns.items[0].what_it_read.prompt_version, None);
+
+    // Simulate restart after editing conversation-alt.txt on disk -> persisted trial expires cleanly
+    // instead of running the new body under the old digest.
+    drop(router);
+    drop(_coord);
+    drop(_store);
+    std::fs::write(
+        prompts_dir.path().join("conversation-alt.txt"),
+        "[system]\nAlt prompt v2 modified body.\n[user]\n{{documents}}\n{{selection}}\nThe writer asks: {{request}}\n",
+    )
+    .unwrap();
+    let registry_v2 = PromptRegistry::from_dir(prompts_dir.path()).unwrap();
+    let reopened = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let persisted = reopened.get_settings().await.unwrap();
+    let new_coord = Arc::new(AgentCoordinator::new_with_monitors(
+        provider,
+        registry_v2,
+        Arc::new(FixedPowerMonitor::ac()),
+        Arc::new(FixedMemoryMonitor::new(Some(48))),
+    ));
+    new_coord.initialize_settings(&persisted);
+    let router2 =
+        writer_api::router_with_agent(reopened.clone(), reopened.clone(), new_coord.clone());
+
+    let (status, sse_after_edit) = send_json(
+        &router2,
+        "POST",
+        &format!("/api/v1/threads/{thread_id}/turns"),
+        Some(json!({
+            "turnId": "88888888-8888-4888-8888-888888888804",
+            "message": "Check after prompt file changed.",
+            "document": {
+                "title": "Harbor Scene",
+                "content": "The fog drifted past the bell buoy.\n"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let events_after = parse_sse(&sse_after_edit);
+    assert!(events_after.iter().any(|(ev, _)| ev == "done"));
+    assert!(!events_after.iter().any(|(ev, _)| ev == "abReady"));
+
+    let (_, trial_after_restart) =
+        send_json(&router2, "GET", "/api/v1/pair-writer/ab-trial", None).await;
+    let parsed_restart: PairWriterAbTrialResponse =
+        serde_json::from_str(&trial_after_restart).unwrap();
+    assert!(!parsed_restart.trial.as_ref().unwrap().active);
+    assert_eq!(
+        parsed_restart.trial.as_ref().unwrap().ended_reason,
+        Some(AbTrialEndedReason::Stopped)
     );
 }

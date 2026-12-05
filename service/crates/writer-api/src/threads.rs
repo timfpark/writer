@@ -1547,7 +1547,7 @@ pub(crate) async fn delete_thread_stream(
                 assistant_reply: String::new(),
                 status: domain::TurnStatus::Stopped,
                 error_code: None,
-                what_it_read: pending.what_it_read_a,
+                what_it_read: pending.pending_what_it_read,
                 prompt_digest: None,
                 metrics: None,
                 document_snapshot_id: pending.document_snapshot_id,
@@ -1699,28 +1699,53 @@ pub(crate) async fn replace_thread_turn_choice(
             .ab_trial_config()
             .as_ref()
             .is_some_and(|t| t.active && Some(&t.trial_id) == record.trial_id.as_ref());
-        agent_store
-            .record_ab_outcome(domain::NewAbOutcome {
-                trial_id: record.trial_id.clone(),
-                mode: domain::AbTrialMode::Conversation,
-                baseline: record.baseline.clone(),
-                challenger: record.challenger.clone(),
-                outcome,
-                baseline_first_token_ms: baseline_metrics.as_ref().and_then(|m| m.first_token_ms),
-                baseline_total_ms: baseline_metrics.as_ref().and_then(|m| m.total_ms),
-                challenger_first_token_ms: challenger_metrics
-                    .as_ref()
-                    .and_then(|m| m.first_token_ms),
-                challenger_total_ms: challenger_metrics.as_ref().and_then(|m| m.total_ms),
-            })
-            .await?;
-        let updated_settings = agent_store.get_settings().await?;
-        let now_active = updated_settings
-            .active_ab_trial
-            .as_ref()
-            .is_some_and(|t| t.active);
-        agent.set_ab_trial_config(updated_settings.active_ab_trial);
-        (was_active && !now_active, now_active)
+        let outcome_input = domain::NewAbOutcome {
+            trial_id: record.trial_id.clone(),
+            mode: domain::AbTrialMode::Conversation,
+            baseline: record.baseline.clone(),
+            challenger: record.challenger.clone(),
+            outcome,
+            baseline_first_token_ms: baseline_metrics.as_ref().and_then(|m| m.first_token_ms),
+            baseline_total_ms: baseline_metrics.as_ref().and_then(|m| m.total_ms),
+            challenger_first_token_ms: challenger_metrics.as_ref().and_then(|m| m.first_token_ms),
+            challenger_total_ms: challenger_metrics.as_ref().and_then(|m| m.total_ms),
+        };
+        // The winning reply is already committed to thread history above; if
+        // persisting statistics fails transiently, retry once and return 200
+        // rather than stranding the client with an unrecoverable 404 retry.
+        let mut stats_res = agent_store.record_ab_outcome(outcome_input.clone()).await;
+        if stats_res.is_err() {
+            stats_res = agent_store.record_ab_outcome(outcome_input).await;
+        }
+        if let Err(err) = stats_res {
+            tracing::warn!(
+                operation = "record_ab_outcome",
+                error = ?err,
+                "committed blind choice reply but failed to persist A/B statistics"
+            );
+            let still_active = agent.ab_trial_config().as_ref().is_some_and(|t| t.active);
+            (false, still_active)
+        } else {
+            match agent_store.get_settings().await {
+                Ok(updated_settings) => {
+                    let now_active = updated_settings
+                        .active_ab_trial
+                        .as_ref()
+                        .is_some_and(|t| t.active);
+                    agent.set_ab_trial_config(updated_settings.active_ab_trial);
+                    (was_active && !now_active, now_active)
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        operation = "get_settings",
+                        error = ?err,
+                        "recorded A/B statistics but failed to reload trial settings"
+                    );
+                    let still_active = agent.ab_trial_config().as_ref().is_some_and(|t| t.active);
+                    (false, still_active)
+                }
+            }
+        }
     };
 
     agent.notify_thread_activity(

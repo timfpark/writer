@@ -3838,7 +3838,8 @@
         "enum": [
           "stopped",
           "countReached",
-          "periodEnded"
+          "periodEnded",
+          "baselineChanged"
         ]
       },
       "AbTrialMode": {

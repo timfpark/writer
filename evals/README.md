@@ -345,8 +345,11 @@ and prompt changes follow a four-step cycle:
 3. Choose Option A, Option B, or Tie on sampled turns without seeing model
    names or prompt versions. Writer commits only the chosen reply (or the
    baseline on a tie) into thread history and stores only zero-prose counts,
-   identifiers, digests, and latencies in `AgentStore`. Adopt a winning model
-   or prompt directly from the `Statistics` tab once enough samples accumulate.
+   identifiers, digests, and latencies in `AgentStore`. Pending blind candidate
+   pairs stay in memory only to preserve zero-prose storage, so restarting the
+   service discards any unchosen pair without recording a sample. Adopt a
+   winning model or prompt directly from the `Statistics` tab once enough
+   samples accumulate.
 4. Export the zero-prose statistics JSON from the `Statistics` tab (or
    `GET /api/v1/pair-writer/ab-stats/export`) and pass it to `report` alongside
    synthetic summaries so real-use win rates and latencies appear beside

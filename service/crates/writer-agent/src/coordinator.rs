@@ -48,8 +48,8 @@ use crate::power::{
     PowerSource,
 };
 use crate::prompt::{
-    PairWriterPromptsSnapshot, PromptMessage, PromptRegistry, PromptSettings, PromptSettingsUpdate,
-    PromptUpdateError,
+    PairWriterPromptsSnapshot, PromptMessage, PromptMode, PromptRegistry, PromptSettings,
+    PromptSettingsUpdate, PromptUpdateError,
 };
 use crate::quietness::{
     CHAPTER_MIN_WORDS, CapCandidate, MAX_FINDINGS_PER_CHAPTER, MAX_PAUSE_FINDINGS_PER_SCENE,
@@ -857,7 +857,7 @@ pub struct AgentCoordinator {
     prompt_settings: Arc<std::sync::RwLock<PromptSettings>>,
     ab_trial: Arc<std::sync::RwLock<Option<AbTrialConfig>>>,
     pending_comparisons: Arc<std::sync::Mutex<HashMap<ThreadId, PendingAbComparisonRecord>>>,
-    settings_lock: tokio::sync::Mutex<()>,
+    settings_lock: Arc<tokio::sync::Mutex<()>>,
     gpu_permit: Arc<Semaphore>,
     active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
     active_review: Arc<std::sync::Mutex<Option<ActiveReview>>>,
@@ -913,7 +913,7 @@ impl AgentCoordinator {
             prompt_settings,
             ab_trial: Arc::new(std::sync::RwLock::new(None)),
             pending_comparisons: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            settings_lock: tokio::sync::Mutex::new(()),
+            settings_lock: Arc::new(tokio::sync::Mutex::new(())),
             gpu_permit: Arc::new(Semaphore::new(1)),
             active_turn: Arc::new(std::sync::Mutex::new(None)),
             active_review: Arc::new(std::sync::Mutex::new(None)),
@@ -999,6 +999,11 @@ impl AgentCoordinator {
     pub fn prompts_snapshot(&self) -> PairWriterPromptsSnapshot {
         let active = self.prompt_settings();
         self.prompts.build_snapshot(&active)
+    }
+
+    /// Builds a prompt snapshot for a candidate [`PromptSettings`] before applying it.
+    pub fn prompts_snapshot_for(&self, active: &PromptSettings) -> PairWriterPromptsSnapshot {
+        self.prompts.build_snapshot(active)
     }
 
     /// Validates a partial prompt update against the registered prompt catalog.
@@ -1641,6 +1646,7 @@ impl AgentCoordinator {
         let prompt_settings = Arc::clone(&self.prompt_settings);
         let ab_trial = Arc::clone(&self.ab_trial);
         let pending_comparisons = Arc::clone(&self.pending_comparisons);
+        let settings_lock = Arc::clone(&self.settings_lock);
         let gpu_permit = Arc::clone(&self.gpu_permit);
         let events_tx = self.events_tx.clone();
 
@@ -1652,6 +1658,7 @@ impl AgentCoordinator {
                 prompt_settings,
                 ab_trial,
                 pending_comparisons,
+                settings_lock,
                 gpu_permit,
                 events_tx,
                 repo,
@@ -1686,6 +1693,7 @@ impl AgentCoordinator {
         let provider = Arc::clone(&self.provider);
         let prompts = Arc::clone(&self.prompts);
         let model_settings = Arc::clone(&self.model_settings);
+        let prompt_settings = Arc::clone(&self.prompt_settings);
         let power_monitor = Arc::clone(&self.power_monitor);
         let gpu_permit = Arc::clone(&self.gpu_permit);
         let active_turn = Arc::clone(&self.active_turn);
@@ -1702,6 +1710,7 @@ impl AgentCoordinator {
                 provider,
                 prompts,
                 model_settings,
+                prompt_settings,
                 power_monitor,
                 gpu_permit,
                 active_turn,
@@ -1832,6 +1841,7 @@ impl AgentCoordinator {
         let provider = Arc::clone(&self.provider);
         let prompts = Arc::clone(&self.prompts);
         let model_settings = Arc::clone(&self.model_settings);
+        let prompt_settings = Arc::clone(&self.prompt_settings);
         let power_monitor = Arc::clone(&self.power_monitor);
         let gpu_permit = Arc::clone(&self.gpu_permit);
         let pause_state = Arc::clone(&self.pause_state);
@@ -1853,6 +1863,7 @@ impl AgentCoordinator {
                 provider,
                 prompts,
                 model_settings,
+                prompt_settings,
                 power_monitor,
                 gpu_permit,
                 pause_state,
@@ -1963,6 +1974,7 @@ impl AgentCoordinator {
             &self.provider,
             &self.prompts,
             &self.model_settings,
+            &self.prompt_settings,
             &self.power_monitor,
             &self.gpu_permit,
             &self.pause_state,
@@ -2200,6 +2212,7 @@ async fn run_chapter_worker(
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
     model_settings: Arc<std::sync::RwLock<ModelSettings>>,
+    prompt_settings: Arc<std::sync::RwLock<PromptSettings>>,
     power_monitor: Arc<dyn PowerMonitor>,
     gpu_permit: Arc<Semaphore>,
     pause_state: Arc<std::sync::RwLock<PauseState>>,
@@ -2295,6 +2308,7 @@ async fn run_chapter_worker(
         let p = Arc::clone(&provider);
         let pr = Arc::clone(&prompts);
         let ms = Arc::clone(&model_settings);
+        let prs = Arc::clone(&prompt_settings);
         let pm = Arc::clone(&power_monitor);
         let gp = Arc::clone(&gpu_permit);
         let ps = Arc::clone(&pause_state);
@@ -2306,7 +2320,8 @@ async fn run_chapter_worker(
 
         let task_handle = tokio::spawn(async move {
             execute_chapter_job(
-                &p, &pr, &ms, &pm, &gp, &ps, &rs, &ctx_clone, &cq, &cn, &etx, job_clone, cancel_rx,
+                &p, &pr, &ms, &prs, &pm, &gp, &ps, &rs, &ctx_clone, &cq, &cn, &etx, job_clone,
+                cancel_rx,
             )
             .await
         });
@@ -2361,6 +2376,7 @@ async fn execute_chapter_job(
     provider: &Arc<dyn ModelProvider>,
     prompts: &Arc<PromptRegistry>,
     model_settings: &Arc<std::sync::RwLock<ModelSettings>>,
+    prompt_settings: &Arc<std::sync::RwLock<PromptSettings>>,
     power_monitor: &Arc<dyn PowerMonitor>,
     gpu_permit: &Arc<Semaphore>,
     pause_state: &Arc<std::sync::RwLock<PauseState>>,
@@ -2733,9 +2749,15 @@ async fn execute_chapter_job(
         ChapterJob::SettleChapter { .. } => TriggerKind::ChapterSettled,
     };
     let continuity_started = utc_rfc3339_now();
+    let review_prompt_name = prompt_settings
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .review
+        .clone();
     let cont_res = run_continuity_check(
         provider,
         prompts,
+        &review_prompt_name,
         review_model,
         uses_prompt,
         &book_root_id,
@@ -3178,6 +3200,7 @@ async fn run_timeline_extraction(
 async fn run_continuity_check(
     provider: &Arc<dyn ModelProvider>,
     prompts: &Arc<PromptRegistry>,
+    review_prompt_name: &str,
     model: Option<String>,
     uses_prompt: bool,
     book_root_id: &ItemId,
@@ -3224,7 +3247,7 @@ async fn run_continuity_check(
 
     let notes_text = format_story_notes_for_prompt(merged, Some(document_id));
     let timeline_text = format_timeline_for_prompt(merged, Some(document_id));
-    let tpl = prompts.continuity();
+    let tpl = prompts.resolve_continuity(review_prompt_name);
     let messages = tpl.render_continuity_check(
         document_id.as_str(),
         title,
@@ -3339,6 +3362,7 @@ async fn run_thread_turn_task(
     prompt_settings: Arc<std::sync::RwLock<PromptSettings>>,
     ab_trial: Arc<std::sync::RwLock<Option<AbTrialConfig>>>,
     pending_comparisons: Arc<std::sync::Mutex<HashMap<ThreadId, PendingAbComparisonRecord>>>,
+    settings_lock: Arc<tokio::sync::Mutex<()>>,
     gpu_permit: Arc<Semaphore>,
     events_tx: broadcast::Sender<WorkspaceAgentEvent>,
     repo: Arc<dyn ConversationRepository>,
@@ -3458,8 +3482,13 @@ async fn run_thread_turn_task(
     let num_ctx = context_for_words(reading.total_words.saturating_add(extra_words), 2_000);
 
     // Check whether an active opt-in Chat A/B trial samples this turn, or
-    // expired by count/period and needs to be stopped cleanly.
+    // expired by count/period/baseline/prompt change and needs to be stopped cleanly.
     let sampled_trial: Option<AbTrialConfig> = {
+        let active_model = model_settings
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .conversation
+            .clone();
         let current = ab_trial
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3467,25 +3496,55 @@ async fn run_thread_turn_task(
         match current {
             Some(trial) if trial.active => {
                 let now = utc_rfc3339_now();
-                match evaluate_trial_sampling(&trial, &now) {
+                let variant_prompt_matches_catalog = |variant: &AbVariant| -> bool {
+                    prompts.get(&variant.prompt_name).is_some_and(|entry| {
+                        entry.mode == PromptMode::Conversation
+                            && entry.template.digest == variant.prompt_digest
+                    })
+                };
+                let baseline_model_matches = active_model.as_deref().is_some_and(|active| {
+                    model_matches(active, &trial.baseline.model)
+                        || model_matches(&trial.baseline.model, active)
+                });
+                let baseline_prompt_matches = prompt.name == trial.baseline.prompt_name
+                    && prompt.digest == trial.baseline.prompt_digest;
+
+                let decision = if !variant_prompt_matches_catalog(&trial.baseline)
+                    || !variant_prompt_matches_catalog(&trial.challenger)
+                {
+                    SampleDecision::Expired(AbTrialEndedReason::Stopped)
+                } else if !baseline_model_matches || !baseline_prompt_matches {
+                    SampleDecision::Expired(AbTrialEndedReason::BaselineChanged)
+                } else {
+                    evaluate_trial_sampling(&trial, &now)
+                };
+
+                match decision {
                     SampleDecision::Sample => Some(trial),
                     SampleDecision::Skip => None,
                     SampleDecision::Expired(reason) => {
-                        {
+                        let _guard = settings_lock.lock().await;
+                        let should_expire = {
                             let mut guard = ab_trial
                                 .write()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                             if let Some(ref mut current_trial) = *guard
                                 && current_trial.trial_id == trial.trial_id
+                                && current_trial.active
                             {
                                 current_trial.active = false;
                                 current_trial.ended_reason = Some(reason);
                                 current_trial.ended_at = Some(now.clone());
+                                true
+                            } else {
+                                false
                             }
+                        };
+                        if should_expire {
+                            let _ = events_tx
+                                .send(WorkspaceAgentEvent::AbTrialChanged { active: false });
+                            let _ = repo.expire_ab_trial(trial.trial_id, reason, now).await;
                         }
-                        let _ =
-                            events_tx.send(WorkspaceAgentEvent::AbTrialChanged { active: false });
-                        let _ = repo.expire_ab_trial(trial.trial_id, reason, now).await;
                         None
                     }
                 }
@@ -4254,6 +4313,7 @@ async fn run_ab_sampled_turn(
         challenger: trial.challenger,
         reply_a,
         reply_b,
+        pending_what_it_read,
         what_it_read_a,
         what_it_read_b,
         prompt_digest_a: prompt_dig_a,
@@ -4281,6 +4341,7 @@ async fn run_document_review_task(
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
     model_settings: Arc<std::sync::RwLock<ModelSettings>>,
+    prompt_settings: Arc<std::sync::RwLock<PromptSettings>>,
     power_monitor: Arc<dyn PowerMonitor>,
     gpu_permit: Arc<Semaphore>,
     active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
@@ -4451,7 +4512,12 @@ async fn run_document_review_task(
     // 6. Skip unchanged passages whose (documentId, passageContentHash, agent, promptVersion)
     //    is already persisted (ADR 0013 / ADR 0014) — zero model calls.
     let uses_prompt = provider.uses_prompt_template();
-    let prompt_template = prompts.pause_review();
+    let pause_prompt_name = prompt_settings
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .pause_review
+        .clone();
+    let prompt_template = prompts.resolve_pause_review(&pause_prompt_name);
     let prompt_version = if uses_prompt {
         prompt_template.version()
     } else {
@@ -6099,5 +6165,227 @@ mod tests {
             }
         }
         assert_eq!(quotes, vec!["a very bright brass lantern"]);
+    }
+
+    #[tokio::test]
+    async fn pause_review_and_continuity_apply_selected_prompts_at_runtime() {
+        let dir = std::env::temp_dir().join(format!("writer-prompt-test-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("conversation-grounded.txt"),
+            "[system]\nBase conv.\n[user]\n{{documents}}\n{{selection}}\nThe writer asks: {{request}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("pause-custom.txt"),
+            "[system]\nCUSTOM-PAUSE-PROMPT-MARKER\n[user]\n{{documents}}\n{{changed_paragraph}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("continuity-custom.txt"),
+            "[system]\nCUSTOM-CONTINUITY-PROMPT-MARKER\n[user]\n{{document}}\n{{story_notes}}\n{{timeline}}\n",
+        )
+        .unwrap();
+        let prompts = PromptRegistry::from_dir(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        struct RecordingStructuredProvider {
+            seen_systems: Arc<std::sync::Mutex<Vec<String>>>,
+        }
+        impl ModelProvider for RecordingStructuredProvider {
+            fn provider_name(&self) -> Option<&'static str> {
+                Some("recording")
+            }
+            fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
+                Box::pin(async {
+                    let mode = crate::ModeReadiness {
+                        ready: true,
+                        model: Some("rec-model".to_owned()),
+                        issue: None,
+                        detail: None,
+                    };
+                    PairWriterStatus {
+                        ready: true,
+                        provider: Some("recording".to_owned()),
+                        model: Some("rec-model".to_owned()),
+                        issue: None,
+                        detail: None,
+                        modes: crate::PairWriterModes {
+                            conversation: mode.clone(),
+                            pause_review: mode.clone(),
+                            review: mode,
+                        },
+                        paused: false,
+                        resume_anyway: false,
+                        power: crate::power::RawPowerReading::default()
+                            .evaluate_policy(false, false, false),
+                    }
+                })
+            }
+            fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
+                Box::pin(async { Ok(vec!["rec-model".to_owned()]) })
+            }
+            fn stream_chat(
+                &self,
+                _request: ModelChatRequest,
+            ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
+                Box::pin(async {
+                    Err(ReplyError {
+                        kind: ReplyErrorKind::Unavailable,
+                        detail: String::new(),
+                    })
+                })
+            }
+            fn complete_structured(
+                &self,
+                request: ModelStructuredRequest,
+            ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>> {
+                let seen = Arc::clone(&self.seen_systems);
+                Box::pin(async move {
+                    if let Some(sys) = request.messages.first() {
+                        seen.lock().unwrap().push(sys.content.clone());
+                    }
+                    Ok(StructuredCompletion {
+                        model: "rec-model".to_owned(),
+                        content: "{\"findings\":[]}".to_owned(),
+                        metrics: None,
+                    })
+                })
+            }
+        }
+
+        let seen_systems = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let provider: Arc<dyn ModelProvider> = Arc::new(RecordingStructuredProvider {
+            seen_systems: Arc::clone(&seen_systems),
+        });
+        let coordinator = AgentCoordinator::new(Arc::clone(&provider), prompts.clone());
+        let update = PromptSettingsUpdate {
+            conversation: None,
+            pause_review: Some("pause-custom".to_owned()),
+            review: Some("continuity-custom".to_owned()),
+        };
+        let validated = coordinator.validate_prompt_update(&update).unwrap();
+        coordinator.apply_prompt_update(&validated);
+
+        // 1. Pause review uses the selected pause-custom prompt.
+        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000019").unwrap();
+        let recorded_hashes = Arc::new(std::sync::Mutex::new(Vec::<ReviewedPassageHash>::new()));
+        struct HashCaptureRepo {
+            hashes: Arc<std::sync::Mutex<Vec<ReviewedPassageHash>>>,
+        }
+        impl FindingsRepository for HashCaptureRepo {
+            fn put_snapshot(
+                &self,
+                _content: Markdown,
+            ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>> {
+                Box::pin(async { Err(RepositoryError::Internal) })
+            }
+            fn list_document_findings(
+                &self,
+                _document_id: ItemId,
+            ) -> AgentFuture<'_, Result<DocumentFindings, RepositoryError>> {
+                Box::pin(async { Ok(DocumentFindings::default()) })
+            }
+            fn replace_document_findings(
+                &self,
+                _update: FindingsUpdate,
+            ) -> AgentFuture<'_, Result<Vec<Finding>, RepositoryError>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+            fn list_dismissals(
+                &self,
+                _document_id: ItemId,
+            ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+            fn reviewed_hashes(
+                &self,
+                _document_id: ItemId,
+            ) -> AgentFuture<'_, Result<Vec<ReviewedPassageHash>, RepositoryError>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+            fn record_reviewed_hashes(
+                &self,
+                _document_id: ItemId,
+                hashes: Vec<ReviewedPassageHash>,
+                _active_passage_hashes: Option<Vec<String>>,
+            ) -> AgentFuture<'_, Result<(), RepositoryError>> {
+                self.hashes.lock().unwrap().extend(hashes);
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let mut stream = coordinator.start_document_review(
+            Arc::new(HashCaptureRepo {
+                hashes: Arc::clone(&recorded_hashes),
+            }),
+            StartDocumentReviewRequest {
+                document_id: doc_id.clone(),
+                title: Title::parse("Harbor").unwrap(),
+                content: Markdown::parse(long_synthetic_prose()).unwrap(),
+                passages: vec![],
+                active_passage_hashes: None,
+                agents: Some(vec![BackgroundAgent::WeakProse]),
+            },
+        );
+        while stream.recv().await.is_some() {}
+        assert!(
+            seen_systems
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.contains("CUSTOM-PAUSE-PROMPT-MARKER")),
+            "pause review should render the active pause_review prompt"
+        );
+        assert!(
+            recorded_hashes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|h| h.prompt_version.starts_with("pause-custom@")),
+            "reviewed hashes should record the active pause_review prompt version"
+        );
+
+        // 2. Continuity check uses the selected continuity-custom prompt.
+        let (_cancel_tx, mut cancel_rx) = watch::channel(ChapterCancelReason::Running);
+        let prompts_arc = Arc::new(prompts);
+        let (_, _, prompt_version, prompt_digest, _) = run_continuity_check(
+            &provider,
+            &prompts_arc,
+            &coordinator.prompt_settings().review,
+            Some("rec-model".to_owned()),
+            true,
+            &doc_id,
+            &doc_id,
+            "Harbor",
+            &long_synthetic_prose(),
+            &[],
+            &HashMap::new(),
+            &mut cancel_rx,
+        )
+        .await
+        .unwrap();
+        assert!(
+            seen_systems
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.contains("CUSTOM-CONTINUITY-PROMPT-MARKER")),
+            "continuity check should render the active review prompt"
+        );
+        assert!(
+            prompt_version
+                .as_deref()
+                .is_some_and(|v| v.starts_with("continuity-custom@"))
+        );
+        assert_eq!(
+            prompt_digest.as_deref(),
+            Some(
+                prompts_arc
+                    .resolve_continuity("continuity-custom")
+                    .full_digest
+                    .as_str()
+            )
+        );
     }
 }

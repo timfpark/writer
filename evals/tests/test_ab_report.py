@@ -144,6 +144,19 @@ class AbReportTests(unittest.TestCase):
             self.assertIn("conversation-concise", report([ab_path], task="conversation"))
             self.assertEqual(report([ab_path], task="review"), "")
 
+    def test_report_includes_ab_trials_when_split_is_specified(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ab_path = root / "ab-export.json"
+            run_path = root / "synthetic-run.json"
+            ab_path.write_text(json.dumps(_sample_ab_export()), encoding="utf-8")
+            run_path.write_text(json.dumps(_sample_synthetic_run()), encoding="utf-8")
+
+            md = report([run_path, ab_path], split="holdout")
+            self.assertIn("gemma4-31b-mlx", md)
+            self.assertIn("conversation-concise@aa11bb22cc33", md)
+            self.assertIn("Win rate %", md)
+
 
 if __name__ == "__main__":
     unittest.main()

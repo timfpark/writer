@@ -124,6 +124,11 @@ export function PromptsTabPanel({
     try {
       const updated = await switchMutation.mutateAsync(body);
       queryClient.setQueryData(pairWriterPromptsQueryOptions.queryKey, updated);
+      if (mode === "conversation") {
+        void queryClient.invalidateQueries({
+          queryKey: pairWriterAbTrialQueryOptions.queryKey,
+        });
+      }
       const label =
         PROMPT_MODES.find((m) => m.key === mode)?.label ?? "Conversation";
       onAnnounce(`Switched ${label} prompt to ${nextPrompt}.`);
@@ -431,7 +436,9 @@ export function AbTrialTabPanel({
                   ? "Count reached"
                   : currentTrial.endedReason === "periodEnded"
                     ? "Period ended"
-                    : "Stopped"}
+                    : currentTrial.endedReason === "baselineChanged"
+                      ? "Baseline changed"
+                      : "Stopped"}
             </span>
           </div>
 
@@ -713,6 +720,10 @@ export function StatisticsTabPanel({
     setAdoptingKey(key);
     setErrorMessage(null);
     setStatusMessage(null);
+    const cachedModels = queryClient.getQueryData<PairWriterModelsResponse>(
+      pairWriterModelsQueryOptions.queryKey,
+    );
+    const previousModel = cachedModels?.settings.conversation.model ?? null;
     try {
       const updatedModels = await replacePairWriterModels({
         conversation: variant.model,
@@ -721,13 +732,35 @@ export function StatisticsTabPanel({
         pairWriterModelsQueryOptions.queryKey,
         updatedModels,
       );
-      const updatedPrompts = await replacePairWriterPrompts({
-        conversation: variant.promptName,
+      try {
+        const updatedPrompts = await replacePairWriterPrompts({
+          conversation: variant.promptName,
+        });
+        queryClient.setQueryData(
+          pairWriterPromptsQueryOptions.queryKey,
+          updatedPrompts,
+        );
+      } catch (promptError) {
+        if (previousModel !== null && previousModel !== variant.model) {
+          try {
+            const revertedModels = await replacePairWriterModels({
+              conversation: previousModel,
+            });
+            queryClient.setQueryData(
+              pairWriterModelsQueryOptions.queryKey,
+              revertedModels,
+            );
+          } catch {
+            void queryClient.invalidateQueries({
+              queryKey: pairWriterModelsQueryOptions.queryKey,
+            });
+          }
+        }
+        throw promptError;
+      }
+      void queryClient.invalidateQueries({
+        queryKey: pairWriterAbTrialQueryOptions.queryKey,
       });
-      queryClient.setQueryData(
-        pairWriterPromptsQueryOptions.queryKey,
-        updatedPrompts,
-      );
       const msg = `Adopted ${variant.model} with ${variant.promptName} for Conversation.`;
       setStatusMessage(msg);
       onAnnounce(msg);

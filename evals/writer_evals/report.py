@@ -928,6 +928,6 @@ def report(paths: List[Path], split: Optional[str] = None,
         sections.extend(_continuity_sections(continuity, split=split))
     if runs or continuity:
         sections.extend(_judge_sections(runs + continuity, split=split, task=task))
-    if ab_trials and split is None:
+    if ab_trials:
         sections.extend(_ab_trial_sections(ab_trials, task=task))
     return ("\n\n".join(sections) + "\n") if sections else ""

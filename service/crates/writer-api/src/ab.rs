@@ -217,6 +217,7 @@ pub enum AbTrialEndedReason {
     Stopped,
     CountReached,
     PeriodEnded,
+    BaselineChanged,
 }
 
 impl From<domain::AbTrialEndedReason> for AbTrialEndedReason {
@@ -225,6 +226,7 @@ impl From<domain::AbTrialEndedReason> for AbTrialEndedReason {
             domain::AbTrialEndedReason::Stopped => Self::Stopped,
             domain::AbTrialEndedReason::CountReached => Self::CountReached,
             domain::AbTrialEndedReason::PeriodEnded => Self::PeriodEnded,
+            domain::AbTrialEndedReason::BaselineChanged => Self::BaselineChanged,
         }
     }
 }
@@ -614,8 +616,27 @@ pub(crate) async fn replace_pair_writer_prompts(
         agent
             .default_prompts()
             .apply_persisted_update(&mut persisted, &normalized);
+        let active_model = agent.model_settings().conversation;
+        let mut next_prompts = agent.prompt_settings();
+        if let Some(ref conv) = normalized.conversation {
+            next_prompts.conversation = conv.clone();
+        }
+        let next_conv_info = agent
+            .prompts_snapshot_for(&next_prompts)
+            .settings
+            .conversation;
+        let ended_trial = agent::end_ab_trial_if_baseline_changed(
+            &mut persisted,
+            active_model.as_deref(),
+            &next_conv_info.prompt,
+            &next_conv_info.digest,
+        );
+        let updated_trial = persisted.active_ab_trial.clone();
         agent_store.replace_settings(persisted).await?;
         agent.apply_prompt_update(&normalized);
+        if ended_trial {
+            agent.set_ab_trial_config(updated_trial);
+        }
     }
 
     Ok(AxumJson(agent.prompts_snapshot().into()))

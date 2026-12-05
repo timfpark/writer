@@ -517,8 +517,6 @@ impl PromptRegistry {
             (concise, PromptMode::Conversation),
             (sharp, PromptMode::Conversation),
             (pause_review.clone(), PromptMode::PauseReview),
-            (story_notes.clone(), PromptMode::Review),
-            (timeline.clone(), PromptMode::Review),
             (continuity.clone(), PromptMode::Review),
         ] {
             catalog.insert(
@@ -592,26 +590,34 @@ impl PromptRegistry {
                 continue;
             }
             let template = load_override_prompt(dir, stem)?;
+            match stem {
+                PAUSE_REVIEW_PROMPT_NAME => registry.pause_review = template.clone(),
+                STORY_NOTES_PROMPT_NAME => {
+                    registry.story_notes = template;
+                    continue;
+                }
+                TIMELINE_PROMPT_NAME => {
+                    registry.timeline = template;
+                    continue;
+                }
+                CONTINUITY_PROMPT_NAME => registry.continuity = template.clone(),
+                _ => {}
+            }
             let mode = registry
                 .catalog
                 .get(stem)
                 .map(|existing| existing.mode)
-                .unwrap_or_else(|| classify_prompt_mode(&template));
-            match stem {
-                PAUSE_REVIEW_PROMPT_NAME => registry.pause_review = template.clone(),
-                STORY_NOTES_PROMPT_NAME => registry.story_notes = template.clone(),
-                TIMELINE_PROMPT_NAME => registry.timeline = template.clone(),
-                CONTINUITY_PROMPT_NAME => registry.continuity = template.clone(),
-                _ => {}
+                .or_else(|| classify_prompt_mode(&template));
+            if let Some(mode) = mode {
+                registry.catalog.insert(
+                    stem.to_owned(),
+                    CatalogPrompt {
+                        template,
+                        mode,
+                        source: PromptSource::Directory,
+                    },
+                );
             }
-            registry.catalog.insert(
-                stem.to_owned(),
-                CatalogPrompt {
-                    template,
-                    mode,
-                    source: PromptSource::Directory,
-                },
-            );
         }
 
         Ok(registry)
@@ -754,16 +760,17 @@ impl PromptRegistry {
     }
 }
 
-fn classify_prompt_mode(template: &PromptTemplate) -> PromptMode {
+fn classify_prompt_mode(template: &PromptTemplate) -> Option<PromptMode> {
     if template.user.contains("{{changed_paragraph}}") {
-        PromptMode::PauseReview
-    } else if template.user.contains("{{story_notes}}")
-        || template.user.contains("{{timeline}}")
-        || (template.user.contains("{{document}}") && !template.user.contains("{{request}}"))
-    {
-        PromptMode::Review
+        Some(PromptMode::PauseReview)
+    } else if template.user.contains("{{story_notes}}") || template.user.contains("{{timeline}}") {
+        Some(PromptMode::Review)
+    } else if template.user.contains("{{document}}") && !template.user.contains("{{request}}") {
+        // Chapter extraction templates (Story notes / Timeline) are not
+        // interchangeable with continuity-check prompts.
+        None
     } else {
-        PromptMode::Conversation
+        Some(PromptMode::Conversation)
     }
 }
 

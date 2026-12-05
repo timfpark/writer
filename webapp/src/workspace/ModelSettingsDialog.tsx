@@ -23,6 +23,7 @@ import {
   TextField,
   type Key,
 } from "react-aria-components";
+import { pairWriterAbTrialQueryOptions } from "../api/abQueries";
 import type {
   AvailableModel,
   ModeModelSetting,
@@ -240,6 +241,11 @@ export function ModelSettingsDialog({
     try {
       const updated = await switchMutation.mutateAsync(body);
       queryClient.setQueryData(pairWriterModelsQueryOptions.queryKey, updated);
+      if (mode === "conversation") {
+        void queryClient.invalidateQueries({
+          queryKey: pairWriterAbTrialQueryOptions.queryKey,
+        });
+      }
       setAnnouncement(
         `Switched ${descriptor.label} model to ${trimmed}. Takes effect on the next request.`,
       );

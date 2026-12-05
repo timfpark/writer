@@ -497,4 +497,87 @@ describe("ModelSettingsDialog Prompts, A/B trials, and Statistics tabs", () => {
       revokeObjectURL.mockRestore();
     }
   });
+
+  it("rolls back the model switch when adopting a variant fails on the prompt PUT", async () => {
+    const modelPuts: unknown[] = [];
+    const statsWithDifferentModel = {
+      ...SAMPLE_STATS,
+      variants: [
+        {
+          ...SAMPLE_STATS.variants[1]!,
+          model: "qwen3.8:27b-mlx",
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<(request: Request) => Promise<Response>>(async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path === "/api/v1/pair-writer/models" && request.method === "GET") {
+          return jsonResponse(SAMPLE_MODELS);
+        }
+        if (path === "/api/v1/pair-writer/models" && request.method === "PUT") {
+          const raw: unknown = await request.json();
+          modelPuts.push(raw);
+          const conv =
+            typeof raw === "object" &&
+            raw !== null &&
+            "conversation" in raw &&
+            typeof raw.conversation === "string"
+              ? raw.conversation
+              : "gemma4:31b-mlx";
+          return jsonResponse({
+            ...SAMPLE_MODELS,
+            settings: {
+              ...SAMPLE_MODELS.settings,
+              conversation: {
+                ...SAMPLE_MODELS.settings.conversation,
+                model: conv,
+              },
+            },
+          });
+        }
+        if (
+          path === "/api/v1/pair-writer/prompts" &&
+          request.method === "PUT"
+        ) {
+          return problemResponse(422, {
+            type: "about:blank",
+            title: "Validation failed",
+            status: 422,
+            code: "validationFailed",
+            detail: "The selected prompt is not in the prompt catalog.",
+            errors: [
+              {
+                pointer: "/conversation",
+                detail: "The selected prompt is not in the prompt catalog.",
+              },
+            ],
+          });
+        }
+        if (
+          path === "/api/v1/pair-writer/ab-stats" &&
+          request.method === "GET"
+        ) {
+          return jsonResponse(statsWithDifferentModel);
+        }
+        throw new Error(`Unexpected fetch ${request.method} ${path}`);
+      }),
+    );
+
+    renderDialog();
+    await screen.findByRole("heading", { name: "Conversation" });
+    fireEvent.click(screen.getByRole("tab", { name: "Statistics" }));
+    const adoptButton = await screen.findByRole("button", { name: "Adopt" });
+    fireEvent.click(adoptButton);
+
+    expect(await screen.findByText(/not in the prompt catalog/i)).toBeTruthy();
+    await waitFor(() => {
+      expect(modelPuts).toEqual([
+        { conversation: "qwen3.8:27b-mlx" },
+        { conversation: "gemma4:31b-mlx" },
+      ]);
+    });
+  });
 });

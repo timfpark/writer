@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 use writer_domain::{
     AbOutcome, AbTrialConfig, AbTrialEndedReason, AbTrialMode, AbTrialVariation, AbVariant,
-    ReplyMetrics, SnapshotId, ThreadId, Turn, TurnId, WhatItRead, format_utc_rfc3339,
-    utc_rfc3339_now,
+    AgentSettings, ReplyMetrics, SnapshotId, ThreadId, Turn, TurnId, WhatItRead,
+    format_utc_rfc3339, utc_rfc3339_now,
 };
 
 use crate::models::{
@@ -119,6 +119,7 @@ pub struct PendingAbComparisonRecord {
     pub challenger: AbVariant,
     pub reply_a: String,
     pub reply_b: String,
+    pub pending_what_it_read: WhatItRead,
     pub what_it_read_a: WhatItRead,
     pub what_it_read_b: WhatItRead,
     pub prompt_digest_a: Option<String>,
@@ -192,6 +193,35 @@ pub enum SampleDecision {
     Sample,
     Skip,
     Expired(AbTrialEndedReason),
+}
+
+/// If `persisted.active_ab_trial` is active and its baseline no longer matches
+/// the active conversation `(model, prompt_name, prompt_digest)`, ends the
+/// trial with [`AbTrialEndedReason::BaselineChanged`] and returns `true`.
+pub fn end_ab_trial_if_baseline_changed(
+    persisted: &mut AgentSettings,
+    active_model: Option<&str>,
+    active_prompt_name: &str,
+    active_prompt_digest: &str,
+) -> bool {
+    let Some(ref mut trial) = persisted.active_ab_trial else {
+        return false;
+    };
+    if !trial.active {
+        return false;
+    }
+    let model_same = active_model.is_some_and(|active| {
+        model_matches(active, &trial.baseline.model) || model_matches(&trial.baseline.model, active)
+    });
+    let prompt_same = trial.baseline.prompt_name == active_prompt_name
+        && trial.baseline.prompt_digest == active_prompt_digest;
+    if model_same && prompt_same {
+        return false;
+    }
+    trial.active = false;
+    trial.ended_reason = Some(AbTrialEndedReason::BaselineChanged);
+    trial.ended_at = Some(utc_rfc3339_now());
+    true
 }
 
 /// Evaluates whether `trial` is still active and whether the current turn is
@@ -287,13 +317,19 @@ pub fn validate_and_build_ab_trial(
         Some(utc_rfc3339_after_secs(u64::from(hours) * 3_600))
     } else if let Some(ref raw_end) = request.ends_at {
         let trimmed = raw_end.trim();
-        if !is_valid_rfc3339_utc(trimmed) {
+        let Some(normalized) = normalize_rfc3339_utc(trimmed) else {
             return Err(AbTrialConfigureError::Validation {
                 pointer: "/endsAt",
                 detail: "Trial end time must be a valid UTC RFC 3339 timestamp.".to_owned(),
             });
+        };
+        if normalized.as_str() <= now.as_str() {
+            return Err(AbTrialConfigureError::Validation {
+                pointer: "/endsAt",
+                detail: "Trial end time must be in the future.".to_owned(),
+            });
         }
-        Some(trimmed.to_owned())
+        Some(normalized)
     } else {
         None
     };
@@ -373,17 +409,28 @@ pub fn validate_and_build_ab_trial(
         let budget_gb = available_model_memory_gb(total_gb);
         let base_gb = estimate_model_gb_from_catalog(base_model, installed);
         let chal_gb = estimate_model_gb_from_catalog(&challenger_model, installed);
-        if let (Some(b), Some(c)) = (base_gb, chal_gb) {
-            let combined_gb = round_tenths(b + c);
-            if combined_gb > budget_gb {
-                let tier = recommended_machine_gb_for(combined_gb);
+        match (base_gb, chal_gb) {
+            (Some(b), Some(c)) => {
+                let combined_gb = round_tenths(b + c);
+                if combined_gb > budget_gb {
+                    let tier = recommended_machine_gb_for(combined_gb);
+                    return Err(AbTrialConfigureError::Validation {
+                        pointer: "/challengerModel",
+                        detail: format!(
+                            "{base_model} and {challenger_model} together need about {combined_gb:.1} GB (recommended for {tier} GB+ machines), exceeding this {total_gb} GB machine's ~{budget_gb:.1} GB model budget. Run a prompt-only trial on the same model or pick a smaller pair."
+                        ),
+                    });
+                }
+            }
+            _ if provider_name == Some("ollama") => {
                 return Err(AbTrialConfigureError::Validation {
                     pointer: "/challengerModel",
                     detail: format!(
-                        "{base_model} and {challenger_model} together need about {combined_gb:.1} GB (recommended for {tier} GB+ machines), exceeding this {total_gb} GB machine's ~{budget_gb:.1} GB model budget. Run a prompt-only trial on the same model or pick a smaller pair."
+                        "Could not verify combined memory for {base_model} and {challenger_model} because model size metadata is unavailable. Run a prompt-only trial on the same model or pick models with reported sizes."
                     ),
                 });
             }
+            _ => {}
         }
     }
 
@@ -454,7 +501,8 @@ pub fn build_trial_cost_estimate(
         });
 
     let on_battery = power.source == PowerSource::Battery;
-    let battery_note = if on_battery {
+    let memory_unverified = !same_model && (available_gb.is_none() || combined_memory_gb.is_none());
+    let mut battery_note = if on_battery {
         if same_model {
             "On battery: each sampled turn runs two sequential replies on the active model, roughly doubling chat GPU time and battery draw."
                 .to_owned()
@@ -469,6 +517,11 @@ pub fn build_trial_cost_estimate(
         "Two-model trial keeps both models in memory and runs both replies sequentially on each sampled turn."
             .to_owned()
     };
+    if memory_unverified {
+        battery_note.push_str(
+            " Host memory or model size was unavailable, so the two-model memory fit check was skipped.",
+        );
+    }
 
     AbTrialCostEstimate {
         requires_second_model_memory: !same_model,
@@ -518,11 +571,32 @@ fn utc_rfc3339_after_secs(delta_secs: u64) -> String {
     )
 }
 
-fn is_valid_rfc3339_utc(raw: &str) -> bool {
+fn is_leap_year(year: u32) -> bool {
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+}
+
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Validates a UTC RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac]Z`) and
+/// normalizes it to fixed 6-digit microsecond precision matching
+/// `format_utc_rfc3339` so lexicographical comparisons match chronological order.
+fn normalize_rfc3339_utc(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
-    // Accept YYYY-MM-DDTHH:MM:SSZ or YYYY-MM-DDTHH:MM:SS.ffffffZ
     if bytes.len() < 20 || !raw.ends_with('Z') {
-        return false;
+        return None;
     }
     let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(u8::is_ascii_digit);
     if !digits(0..4)
@@ -537,11 +611,42 @@ fn is_valid_rfc3339_utc(raw: &str) -> bool {
         || bytes[16] != b':'
         || !digits(17..19)
     {
-        return false;
+        return None;
     }
-    let frac = &bytes[19..bytes.len() - 1];
-    frac.is_empty()
-        || (frac[0] == b'.' && frac.len() >= 2 && frac[1..].iter().all(u8::is_ascii_digit))
+    let year: u32 = raw[0..4].parse().ok()?;
+    let month: u32 = raw[5..7].parse().ok()?;
+    let day: u32 = raw[8..10].parse().ok()?;
+    let hour: u32 = raw[11..13].parse().ok()?;
+    let minute: u32 = raw[14..16].parse().ok()?;
+    let second: u32 = raw[17..19].parse().ok()?;
+    if !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+
+    let frac = &raw[19..raw.len() - 1];
+    let micros = if frac.is_empty() {
+        "000000".to_owned()
+    } else {
+        let rest = frac.strip_prefix('.')?;
+        if rest.is_empty() || rest.len() > 9 || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let mut padded = rest.chars().take(6).collect::<String>();
+        while padded.len() < 6 {
+            padded.push('0');
+        }
+        padded
+    };
+
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{micros}Z"
+    ))
 }
 
 static RNG_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -717,7 +822,7 @@ mod tests {
             sampling_percent: 100,
             max_samples: Some(2),
             duration_hours: None,
-            ends_at: Some("2026-12-06T00:00:00.000000Z".to_owned()),
+            ends_at: Some("2099-12-06T00:00:00Z".to_owned()),
         };
         let mut config = validate_and_build_ab_trial(
             &req,
@@ -729,20 +834,129 @@ mod tests {
             Some(32),
         )
         .unwrap();
+        // endsAt is normalized to 6-digit microsecond precision for exact lexical comparison.
         assert_eq!(
-            evaluate_trial_sampling(&config, "2026-12-05T12:00:00.000000Z"),
+            config.ends_at.as_deref(),
+            Some("2099-12-06T00:00:00.000000Z")
+        );
+        assert_eq!(
+            evaluate_trial_sampling(&config, "2099-12-05T12:00:00.000000Z"),
             SampleDecision::Sample
         );
-        // Past period end -> Expired(PeriodEnded).
+        // Sub-second past period end expires immediately without lexical skew.
         assert_eq!(
-            evaluate_trial_sampling(&config, "2026-12-06T00:00:01.000000Z"),
+            evaluate_trial_sampling(&config, "2099-12-06T00:00:00.000001Z"),
             SampleDecision::Expired(AbTrialEndedReason::PeriodEnded)
         );
         // Count reached -> Expired(CountReached).
         config.completed_samples = 2;
         assert_eq!(
-            evaluate_trial_sampling(&config, "2026-12-05T12:00:00.000000Z"),
+            evaluate_trial_sampling(&config, "2099-12-05T12:00:00.000000Z"),
             SampleDecision::Expired(AbTrialEndedReason::CountReached)
         );
+    }
+
+    #[test]
+    fn validates_ends_at_rejects_past_and_invalid_dates_and_normalizes_fractions() {
+        assert_eq!(
+            normalize_rfc3339_utc("2099-03-04T05:06:07Z").as_deref(),
+            Some("2099-03-04T05:06:07.000000Z")
+        );
+        assert_eq!(
+            normalize_rfc3339_utc("2099-03-04T05:06:07.25Z").as_deref(),
+            Some("2099-03-04T05:06:07.250000Z")
+        );
+        assert_eq!(normalize_rfc3339_utc("2099-13-01T00:00:00Z"), None);
+        assert_eq!(normalize_rfc3339_utc("2099-02-29T00:00:00Z"), None);
+        assert!(normalize_rfc3339_utc("2096-02-29T23:59:59Z").is_some());
+
+        let prompts = PromptRegistry::embedded();
+        let installed = installed_pair();
+        let past_req = AbTrialConfigureRequest {
+            challenger_model: None,
+            challenger_prompt: Some("conversation-sharp".to_owned()),
+            sampling_percent: 100,
+            max_samples: None,
+            duration_hours: None,
+            ends_at: Some("2020-01-01T00:00:00Z".to_owned()),
+        };
+        let err = validate_and_build_ab_trial(
+            &past_req,
+            Some("gemma4:31b-mlx"),
+            "conversation-grounded",
+            Some("ollama"),
+            &installed,
+            &prompts,
+            Some(32),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AbTrialConfigureError::Validation {
+                pointer: "/endsAt",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn refuses_ollama_two_model_trial_when_sizes_unknown_and_notes_unverified_host_memory() {
+        let prompts = PromptRegistry::embedded();
+        let installed = vec![
+            InstalledModel {
+                name: "gemma4:31b-mlx".to_owned(),
+                size_bytes: None,
+                family: None,
+                parameter_size: None,
+                quantization: None,
+            },
+            InstalledModel {
+                name: "custom-unmeasured:latest".to_owned(),
+                size_bytes: None,
+                family: None,
+                parameter_size: None,
+                quantization: None,
+            },
+        ];
+        let req = AbTrialConfigureRequest {
+            challenger_model: Some("custom-unmeasured:latest".to_owned()),
+            challenger_prompt: None,
+            sampling_percent: 100,
+            max_samples: Some(3),
+            duration_hours: None,
+            ends_at: None,
+        };
+        let err = validate_and_build_ab_trial(
+            &req,
+            Some("gemma4:31b-mlx"),
+            "conversation-grounded",
+            Some("ollama"),
+            &installed,
+            &prompts,
+            Some(48),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AbTrialConfigureError::Validation {
+                pointer: "/challengerModel",
+                ..
+            }
+        ));
+
+        // When host memory is unknown, configuration proceeds and cost estimate states check was skipped.
+        let cfg = validate_and_build_ab_trial(
+            &req,
+            Some("gemma4:31b-mlx"),
+            "conversation-grounded",
+            Some("ollama"),
+            &installed,
+            &prompts,
+            None,
+        )
+        .unwrap();
+        let power = crate::power::RawPowerReading::default().evaluate_policy(false, false, false);
+        let cost = build_trial_cost_estimate(&cfg, &installed, None, power);
+        assert!(cost.battery_note.contains("memory fit check was skipped"));
     }
 }

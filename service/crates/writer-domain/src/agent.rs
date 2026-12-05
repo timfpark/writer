@@ -833,6 +833,7 @@ pub enum AbTrialEndedReason {
     Stopped,
     CountReached,
     PeriodEnded,
+    BaselineChanged,
 }
 
 impl AbTrialEndedReason {
@@ -841,6 +842,7 @@ impl AbTrialEndedReason {
             Self::Stopped => "stopped",
             Self::CountReached => "countReached",
             Self::PeriodEnded => "periodEnded",
+            Self::BaselineChanged => "baselineChanged",
         }
     }
 
@@ -849,6 +851,7 @@ impl AbTrialEndedReason {
             "stopped" => Some(Self::Stopped),
             "countReached" => Some(Self::CountReached),
             "periodEnded" => Some(Self::PeriodEnded),
+            "baselineChanged" => Some(Self::BaselineChanged),
             _ => None,
         }
     }

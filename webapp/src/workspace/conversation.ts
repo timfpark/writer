@@ -2169,8 +2169,12 @@ export class ConversationStore {
         messages,
       };
       this.threadsById.set(threadId, updated);
+      const hasReadyComparison = messages.some(
+        (m) => m.role === "assistant" && m.abComparison?.ready === true,
+      );
       if (
         updated.streaming &&
+        !hasReadyComparison &&
         this.streaming?.threadId !== threadId &&
         !this.resyncTimers.has(threadId)
       ) {
@@ -2217,10 +2221,67 @@ export class ConversationStore {
       if (needsTurnReload) {
         await this.loadThreadTurns(threadId, true);
       } else {
-        this.threadsById.set(threadId, { ...merged, turnsLoaded: true });
-        this.emit();
+        let nextMessages = merged.messages;
+        let reloadForMissingTurn = false;
+        const hasReadyComparison = nextMessages.some(
+          (m) => m.role === "assistant" && m.abComparison?.ready === true,
+        );
+        if (
+          merged.streaming &&
+          !hasReadyComparison &&
+          this.assistant.getPendingComparison
+        ) {
+          try {
+            const pendingResp =
+              await this.assistant.getPendingComparison(threadId);
+            if (this.disposed || this.streaming?.threadId === threadId) return;
+            if (pendingResp.comparison) {
+              const cmp = pendingResp.comparison;
+              const matched = nextMessages.some(
+                (m) => m.role === "assistant" && m.turnId === cmp.turnId,
+              );
+              if (matched) {
+                nextMessages = nextMessages.map((m) =>
+                  m.role === "assistant" && m.turnId === cmp.turnId
+                    ? {
+                        ...m,
+                        streaming: true,
+                        abComparison: {
+                          comparisonId: cmp.comparisonId,
+                          replyA: cmp.replyA,
+                          replyB: cmp.replyB,
+                          activeSlot: null,
+                          ready: true,
+                          submittingChoice: null,
+                          choiceError: null,
+                        },
+                      }
+                    : m,
+                );
+              } else {
+                reloadForMissingTurn = true;
+              }
+            }
+          } catch {
+            // Non-fatal: retry on next resync tick.
+          }
+        }
+        if (reloadForMissingTurn) {
+          await this.loadThreadTurns(threadId, true);
+        } else {
+          this.threadsById.set(threadId, {
+            ...merged,
+            turnsLoaded: true,
+            messages: nextMessages,
+          });
+          this.emit();
+        }
       }
       const after = this.threadsById.get(threadId);
+      const afterHasReadyComparison =
+        after?.messages.some(
+          (m) => m.role === "assistant" && m.abComparison?.ready === true,
+        ) ?? false;
       if (
         after &&
         !after.streaming &&
@@ -2231,7 +2292,7 @@ export class ConversationStore {
         this.activeThreadId === threadId
       ) {
         void this.markThreadRead(threadId);
-      } else if (merged.streaming) {
+      } else if (merged.streaming && !afterHasReadyComparison) {
         this.scheduleResync(threadId);
       }
     } catch {
@@ -2747,6 +2808,7 @@ export class ConversationStore {
       ...msg,
       streaming: false,
       stopped: true,
+      abComparison: null,
     }));
     if (active.started) {
       void this.requestServerStop(active.threadId, active.messageId);
@@ -3266,6 +3328,7 @@ export class ConversationStore {
             streaming: false,
             persisted: wasStarted,
             error: err.message,
+            abComparison: null,
           }));
         },
         onInterrupted: () => {
@@ -3342,10 +3405,6 @@ export class ConversationStore {
         turn: result.turn,
         unread: false,
       });
-      this.updateAssistantMessage(threadId, messageId, (msg) => ({
-        ...msg,
-        abComparison: null,
-      }));
       const choiceLabel =
         choice === "a" ? "Option A" : choice === "b" ? "Option B" : "Tie";
       this.announcement = {
@@ -3404,6 +3463,7 @@ export class ConversationStore {
                 : null,
             persisted: true,
             whatItRead: turn.whatItRead,
+            abComparison: null,
           }
         : m,
     );
