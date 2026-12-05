@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot, watch};
 use writer_domain::{
-    AgentSettings, ArtifactEntry, ArtifactKind, ArtifactOverlays, ArtifactSlice, AuditErrorCode,
-    AuditOutcome, AuditRecord, BackgroundAgent, BlockKind, Dismissal, DocumentContent,
-    DocumentFindings, Finding, FindingCategory as DomainFindingCategory, FindingId, FindingPassage,
-    FindingWithAudit, FindingsUpdate, ItemId, ItemKind, Markdown, NewTurn, Page, PageQuery,
+    AbTrialConfig, AbTrialEndedReason, AbVariant, AgentSettings, ArtifactEntry, ArtifactKind,
+    ArtifactOverlays, ArtifactSlice, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent,
+    BlockKind, Dismissal, DocumentContent, DocumentFindings, Finding,
+    FindingCategory as DomainFindingCategory, FindingId, FindingPassage, FindingWithAudit,
+    FindingsUpdate, ItemId, ItemKind, Markdown, NewTurn, Page, PageQuery,
     ReadSource as DomainReadSource, ReadSourceKind as DomainReadSourceKind,
     ReadingScope as DomainReadingScope, ReplyMetrics as DomainReplyMetrics, ReviewedPassageHash,
     SnapshotId, TextSnapshot, Thread, ThreadId, Title, TriggerKind, Turn, TurnAddedDocument,
@@ -23,6 +24,11 @@ use writer_domain::{
     book_root_map, resolve_book_root_id, utc_rfc3339_now,
 };
 
+use crate::ab::{
+    AbSlot, AbTrialConfigureError, AbTrialConfigureRequest, PairWriterAbTrialSnapshot,
+    PendingAbComparison, PendingAbComparisonRecord, SampleDecision, build_trial_view,
+    evaluate_trial_sampling, random_bool, random_uuid_v4, validate_and_build_ab_trial,
+};
 use crate::artifacts::{
     ResolvedContinuityCandidate, anchor_quote_in_blocks, compute_entry_id, continuity_finding_id,
     continuity_schema, deduplicate_continuity_candidates, format_story_notes_for_prompt,
@@ -33,15 +39,18 @@ use crate::artifacts::{
 use crate::diff::compute_revival_diff;
 use crate::models::{
     FixedMemoryMonitor, HostMemoryMonitor, InstalledModel, ModelMode, ModelSettings,
-    ModelSettingsUpdate, ModelUpdateError, PairWriterModelsSnapshot, build_models_snapshot,
-    normalize_requested_model,
+    ModelSettingsUpdate, ModelUpdateError, PairWriterModelsSnapshot, available_model_memory_gb,
+    build_models_snapshot, normalize_requested_model,
 };
 use crate::ollama::model_matches;
 use crate::power::{
     BATTERY_DUTY_BUDGET, BATTERY_DUTY_WINDOW, FixedPowerMonitor, PowerMonitor, PowerPolicyStatus,
     PowerSource,
 };
-use crate::prompt::{PromptMessage, PromptRegistry};
+use crate::prompt::{
+    PairWriterPromptsSnapshot, PromptMessage, PromptRegistry, PromptSettings, PromptSettingsUpdate,
+    PromptUpdateError,
+};
 use crate::quietness::{
     CHAPTER_MIN_WORDS, CapCandidate, MAX_FINDINGS_PER_CHAPTER, MAX_PAUSE_FINDINGS_PER_SCENE,
     apply_scene_density_caps, detect_document_shape, pause_quietness_skip_reason,
@@ -67,6 +76,7 @@ use crate::{ReplyDone, ReplyEvent, ReplyStream};
 pub struct ScriptedChatHint {
     pub message: String,
     pub reading: AssembledReading,
+    pub prompt_name: Option<String>,
 }
 
 /// Low-level chat completion request sent by [`AgentCoordinator`] to a
@@ -401,6 +411,14 @@ pub enum WorkspaceAgentEvent {
         pause_review: Option<String>,
         review: Option<String>,
     },
+    PromptsChanged {
+        conversation: String,
+        pause_review: String,
+        review: String,
+    },
+    AbTrialChanged {
+        active: bool,
+    },
 }
 
 /// Narrow storage error returned by [`ConversationRepository`].
@@ -432,6 +450,17 @@ pub trait ConversationRepository: Send + Sync {
     fn begin_turn(&self, turn: NewTurn) -> AgentFuture<'_, Result<Turn, RepositoryError>>;
     fn finish_turn(&self, update: TurnCompletion)
     -> AgentFuture<'_, Result<Turn, RepositoryError>>;
+
+    /// Marks an expired A/B trial inactive in persisted settings when its
+    /// count or period boundary is crossed at turn time.
+    fn expire_ab_trial(
+        &self,
+        _trial_id: String,
+        _reason: AbTrialEndedReason,
+        _ended_at: String,
+    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Input to start a persisted turn in an existing thread.
@@ -477,11 +506,14 @@ pub struct ThreadTurnStarted {
     pub sources: Vec<DomainReadSource>,
 }
 
-/// Events streamed for a persisted thread turn (`started` -> `delta`* -> `done`/`error`).
+/// Events streamed for a persisted thread turn (`started` -> `delta`* -> `done`/`error`,
+/// or `started` -> `abDelta`* -> `abReady` for sampled blind A/B trials).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThreadTurnEvent {
     Started(ThreadTurnStarted),
     Delta(String),
+    AbDelta { slot: AbSlot, text: String },
+    AbReady(PendingAbComparison),
     Done { turn: Box<Turn>, unread: bool },
     Error(ReplyError),
 }
@@ -821,6 +853,10 @@ pub struct AgentCoordinator {
     memory_monitor: Arc<dyn HostMemoryMonitor>,
     default_models: ModelSettings,
     model_settings: Arc<std::sync::RwLock<ModelSettings>>,
+    default_prompts: PromptSettings,
+    prompt_settings: Arc<std::sync::RwLock<PromptSettings>>,
+    ab_trial: Arc<std::sync::RwLock<Option<AbTrialConfig>>>,
+    pending_comparisons: Arc<std::sync::Mutex<HashMap<ThreadId, PendingAbComparisonRecord>>>,
     settings_lock: tokio::sync::Mutex<()>,
     gpu_permit: Arc<Semaphore>,
     active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
@@ -864,6 +900,8 @@ impl AgentCoordinator {
         let (shutdown_tx, _) = watch::channel(false);
         let default_models = provider.default_models();
         let model_settings = Arc::new(std::sync::RwLock::new(default_models.clone()));
+        let default_prompts = PromptSettings::default();
+        let prompt_settings = Arc::new(std::sync::RwLock::new(default_prompts.clone()));
         Self {
             provider,
             prompts: Arc::new(prompts),
@@ -871,6 +909,10 @@ impl AgentCoordinator {
             memory_monitor,
             default_models,
             model_settings,
+            default_prompts,
+            prompt_settings,
+            ab_trial: Arc::new(std::sync::RwLock::new(None)),
+            pending_comparisons: Arc::new(std::sync::Mutex::new(HashMap::new())),
             settings_lock: tokio::sync::Mutex::new(()),
             gpu_permit: Arc::new(Semaphore::new(1)),
             active_turn: Arc::new(std::sync::Mutex::new(None)),
@@ -891,16 +933,35 @@ impl AgentCoordinator {
         Self::new(Arc::new(UnconfiguredProvider), PromptRegistry::embedded())
     }
 
-    /// Initializes Pause and per-mode [`ModelSettings`] from persisted
-    /// `AgentStore` settings on startup (ADR 0013 / ADR 0014).
+    /// Initializes Pause, per-mode [`ModelSettings`], per-mode [`PromptSettings`],
+    /// and any persisted A/B trial from `AgentStore` settings on startup (ADR 0013 / ADR 0014).
     pub fn initialize_settings(&self, settings: &AgentSettings) {
         self.initialize_pause(settings.paused);
-        let resolved = self.default_models.with_persisted_overrides(settings);
-        let mut guard = self
-            .model_settings
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = resolved;
+        let resolved_models = self.default_models.with_persisted_overrides(settings);
+        {
+            let mut guard = self
+                .model_settings
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = resolved_models;
+        }
+        let resolved_prompts = self
+            .default_prompts
+            .with_persisted_overrides(settings, &self.prompts);
+        {
+            let mut guard = self
+                .prompt_settings
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = resolved_prompts;
+        }
+        {
+            let mut guard = self
+                .ab_trial
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = settings.active_ab_trial.clone();
+        }
     }
 
     /// Initializes the in-memory Pause flag from persisted `AgentStore` settings on startup.
@@ -921,6 +982,182 @@ impl AgentCoordinator {
 
     pub fn default_models(&self) -> &ModelSettings {
         &self.default_models
+    }
+
+    pub fn prompt_settings(&self) -> PromptSettings {
+        self.prompt_settings
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn default_prompts(&self) -> &PromptSettings {
+        &self.default_prompts
+    }
+
+    /// Lists available prompt templates and active per-mode prompt selections.
+    pub fn prompts_snapshot(&self) -> PairWriterPromptsSnapshot {
+        let active = self.prompt_settings();
+        self.prompts.build_snapshot(&active)
+    }
+
+    /// Validates a partial prompt update against the registered prompt catalog.
+    pub fn validate_prompt_update(
+        &self,
+        update: &PromptSettingsUpdate,
+    ) -> Result<PromptSettingsUpdate, PromptUpdateError> {
+        self.prompts.validate_update(update)
+    }
+
+    /// Applies a validated prompt update in memory and broadcasts `promptsChanged`.
+    pub fn apply_prompt_update(&self, update: &PromptSettingsUpdate) -> PromptSettings {
+        let updated = {
+            let mut guard = self
+                .prompt_settings
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (mode, name) in update.iter() {
+                guard.set_mode(mode, name.to_owned());
+            }
+            guard.clone()
+        };
+        let _ = self.events_tx.send(WorkspaceAgentEvent::PromptsChanged {
+            conversation: updated.conversation.clone(),
+            pause_review: updated.pause_review.clone(),
+            review: updated.review.clone(),
+        });
+        updated
+    }
+
+    pub fn ab_trial_config(&self) -> Option<AbTrialConfig> {
+        self.ab_trial
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Updates the in-memory A/B trial configuration and broadcasts `abTrialChanged`.
+    pub fn set_ab_trial_config(&self, trial: Option<AbTrialConfig>) {
+        let active = trial.as_ref().is_some_and(|t| t.active);
+        {
+            let mut guard = self
+                .ab_trial
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = trial;
+        }
+        let _ = self
+            .events_tx
+            .send(WorkspaceAgentEvent::AbTrialChanged { active });
+    }
+
+    /// Validates and constructs a new Chat A/B trial configuration against the
+    /// active conversation baseline, pulled models, prompt catalog, and host memory.
+    pub async fn validate_ab_trial_config(
+        &self,
+        request: &AbTrialConfigureRequest,
+    ) -> Result<AbTrialConfig, AbTrialConfigureError> {
+        let active_models = self.model_settings();
+        let active_prompts = self.prompt_settings();
+        let installed = self
+            .provider
+            .list_installed_models()
+            .await
+            .map_err(|err| AbTrialConfigureError::Unavailable { detail: err.detail })?;
+        let machine_memory_gb = self.memory_monitor.total_memory_gb().await;
+        validate_and_build_ab_trial(
+            request,
+            active_models.conversation.as_deref(),
+            &active_prompts.conversation,
+            self.provider.provider_name(),
+            &installed,
+            &self.prompts,
+            machine_memory_gb,
+        )
+    }
+
+    /// Returns the current A/B trial configuration enriched with cost and
+    /// battery estimates plus host memory sizing.
+    pub async fn ab_trial_snapshot(&self) -> PairWriterAbTrialSnapshot {
+        let machine_memory_gb = self.memory_monitor.total_memory_gb().await;
+        let available_gb = machine_memory_gb.map(available_model_memory_gb);
+        let installed = self
+            .provider
+            .list_installed_models()
+            .await
+            .unwrap_or_default();
+        let power = self.power_status().await;
+        let trial = self
+            .ab_trial_config()
+            .map(|cfg| build_trial_view(cfg, &installed, machine_memory_gb, power));
+        PairWriterAbTrialSnapshot {
+            trial,
+            machine_memory_gb,
+            available_model_memory_gb: available_gb,
+        }
+    }
+
+    /// Returns the blind candidate pair awaiting a choice on `thread_id`, if any.
+    pub fn pending_comparison(&self, thread_id: &ThreadId) -> Option<PendingAbComparison> {
+        self.pending_comparisons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(thread_id)
+            .map(PendingAbComparisonRecord::blind_view)
+    }
+
+    /// Atomically takes a pending blind comparison matching `(thread_id, turn_id)`
+    /// so duplicate choice submissions cannot double-record statistics.
+    pub fn take_pending_comparison(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: &TurnId,
+    ) -> Option<PendingAbComparisonRecord> {
+        let mut map = self
+            .pending_comparisons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let matches = map
+            .get(thread_id)
+            .is_some_and(|record| &record.turn_id == turn_id);
+        if matches { map.remove(thread_id) } else { None }
+    }
+
+    /// Restores a pending comparison if finalizing the turn in storage failed transiently.
+    pub fn restore_pending_comparison(&self, record: PendingAbComparisonRecord) {
+        let mut map = self
+            .pending_comparisons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.insert(record.thread_id.clone(), record);
+    }
+
+    /// Removes and returns any pending comparison for `thread_id` (used by `Stop`
+    /// and thread deletion).
+    pub fn cancel_pending_comparison(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Option<PendingAbComparisonRecord> {
+        self.pending_comparisons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(thread_id)
+    }
+
+    /// Broadcasts a `threadActivity` workspace event (used after resolving a blind choice).
+    pub fn notify_thread_activity(
+        &self,
+        thread_id: ThreadId,
+        document_id: ItemId,
+        unread: bool,
+        status: TurnStatus,
+    ) {
+        let _ = self.events_tx.send(WorkspaceAgentEvent::ThreadActivity {
+            thread_id,
+            document_id,
+            unread,
+            status,
+        });
     }
 
     /// Serializes read-modify-write persistence and in-memory application of
@@ -1308,6 +1545,7 @@ impl AgentCoordinator {
                 scripted_hint: Some(ScriptedChatHint {
                     message: request.message,
                     reading,
+                    prompt_name: Some(prompt.name.clone()),
                 }),
             })
             .await?;
@@ -1400,6 +1638,9 @@ impl AgentCoordinator {
         let provider = Arc::clone(&self.provider);
         let prompts = Arc::clone(&self.prompts);
         let model_settings = Arc::clone(&self.model_settings);
+        let prompt_settings = Arc::clone(&self.prompt_settings);
+        let ab_trial = Arc::clone(&self.ab_trial);
+        let pending_comparisons = Arc::clone(&self.pending_comparisons);
         let gpu_permit = Arc::clone(&self.gpu_permit);
         let events_tx = self.events_tx.clone();
 
@@ -1408,6 +1649,9 @@ impl AgentCoordinator {
                 provider,
                 prompts,
                 model_settings,
+                prompt_settings,
+                ab_trial,
+                pending_comparisons,
                 gpu_permit,
                 events_tx,
                 repo,
@@ -1487,6 +1731,7 @@ impl AgentCoordinator {
     /// thread (`DELETE /api/v1/threads/{threadId}`), without writing back to
     /// the deleted thread.
     pub async fn cancel_for_delete(&self, thread_id: &ThreadId) {
+        self.cancel_pending_comparison(thread_id);
         self.cancel_active_turn(thread_id, CancelMode::Delete).await;
     }
 
@@ -3091,6 +3336,9 @@ async fn run_thread_turn_task(
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
     model_settings: Arc<std::sync::RwLock<ModelSettings>>,
+    prompt_settings: Arc<std::sync::RwLock<PromptSettings>>,
+    ab_trial: Arc<std::sync::RwLock<Option<AbTrialConfig>>>,
+    pending_comparisons: Arc<std::sync::Mutex<HashMap<ThreadId, PendingAbComparisonRecord>>>,
     gpu_permit: Arc<Semaphore>,
     events_tx: broadcast::Sender<WorkspaceAgentEvent>,
     repo: Arc<dyn ConversationRepository>,
@@ -3199,11 +3447,52 @@ async fn run_thread_turn_task(
     };
 
     let reading = assemble_reading(&turn_req);
-    let prompt = prompts.conversation();
-    let messages = prompt.render_messages(&reading, &request.message);
+    let active_prompt_name = prompt_settings
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .conversation
+        .clone();
+    let prompt = prompts.resolve_conversation(&active_prompt_name);
     let extra_words =
         count_words(&request.message) + reading.selection.as_deref().map_or(0, count_words);
     let num_ctx = context_for_words(reading.total_words.saturating_add(extra_words), 2_000);
+
+    // Check whether an active opt-in Chat A/B trial samples this turn, or
+    // expired by count/period and needs to be stopped cleanly.
+    let sampled_trial: Option<AbTrialConfig> = {
+        let current = ab_trial
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        match current {
+            Some(trial) if trial.active => {
+                let now = utc_rfc3339_now();
+                match evaluate_trial_sampling(&trial, &now) {
+                    SampleDecision::Sample => Some(trial),
+                    SampleDecision::Skip => None,
+                    SampleDecision::Expired(reason) => {
+                        {
+                            let mut guard = ab_trial
+                                .write()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if let Some(ref mut current_trial) = *guard
+                                && current_trial.trial_id == trial.trial_id
+                            {
+                                current_trial.active = false;
+                                current_trial.ended_reason = Some(reason);
+                                current_trial.ended_at = Some(now.clone());
+                            }
+                        }
+                        let _ =
+                            events_tx.send(WorkspaceAgentEvent::AbTrialChanged { active: false });
+                        let _ = repo.expire_ab_trial(trial.trial_id, reason, now).await;
+                        None
+                    }
+                }
+            }
+            _ => None,
+        }
+    };
 
     let Some(permit_res) =
         await_pre_begin(gpu_permit.acquire_owned(), &mut ready_tx, &mut cancel_rx).await
@@ -3218,52 +3507,6 @@ async fn run_thread_turn_task(
         }
     };
     active_guard.permit = Some(permit);
-
-    let active_conversation_model = model_settings
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .conversation
-        .clone();
-
-    let Some(stream_res) = await_pre_begin(
-        provider.stream_chat(ModelChatRequest {
-            model: active_conversation_model.clone(),
-            messages,
-            num_ctx,
-            scripted_hint: Some(ScriptedChatHint {
-                message: request.message.clone(),
-                reading: reading.clone(),
-            }),
-        }),
-        &mut ready_tx,
-        &mut cancel_rx,
-    )
-    .await
-    else {
-        return;
-    };
-    let mut model_stream = match stream_res.map_err(CoordinatorError::Reply) {
-        Ok(stream) => stream,
-        Err(err) => {
-            let _ = ready_tx.send(Err(err));
-            return;
-        }
-    };
-
-    let uses_prompt = provider.uses_prompt_template();
-    let prompt_version = uses_prompt.then(|| prompt.version());
-    let prompt_digest = uses_prompt.then(|| prompt.full_digest.clone());
-    let initial_model = match active_conversation_model {
-        Some(model) => model,
-        None => {
-            let Some(status) =
-                await_pre_begin(provider.status(), &mut ready_tx, &mut cancel_rx).await
-            else {
-                return;
-            };
-            status.model.unwrap_or_else(|| "unknown".to_owned())
-        }
-    };
 
     // Prepare content-addressed snapshot IDs and pass their Markdown contents
     // into `begin_turn` so writing and ref-claiming happen atomically under
@@ -3329,6 +3572,86 @@ async fn run_thread_turn_task(
         &ctx_snapshot_map,
     );
 
+    let selection = reading
+        .selection
+        .as_ref()
+        .map(|text| TurnSelection { text: text.clone() });
+
+    if let Some(trial) = sampled_trial {
+        run_ab_sampled_turn(
+            provider,
+            prompts,
+            pending_comparisons,
+            repo,
+            request,
+            trial,
+            reading,
+            num_ctx,
+            domain_sources,
+            trigger,
+            reason,
+            continued_against_current_draft,
+            selection,
+            added_docs,
+            doc_snapshot_id,
+            draft_snapshot_id,
+            snapshots_to_persist,
+            cancel_rx,
+            ready_tx,
+            active_guard,
+        )
+        .await;
+        return;
+    }
+
+    let messages = prompt.render_messages(&reading, &request.message);
+    let active_conversation_model = model_settings
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .conversation
+        .clone();
+
+    let Some(stream_res) = await_pre_begin(
+        provider.stream_chat(ModelChatRequest {
+            model: active_conversation_model.clone(),
+            messages,
+            num_ctx,
+            scripted_hint: Some(ScriptedChatHint {
+                message: request.message.clone(),
+                reading: reading.clone(),
+                prompt_name: Some(prompt.name.clone()),
+            }),
+        }),
+        &mut ready_tx,
+        &mut cancel_rx,
+    )
+    .await
+    else {
+        return;
+    };
+    let mut model_stream = match stream_res.map_err(CoordinatorError::Reply) {
+        Ok(stream) => stream,
+        Err(err) => {
+            let _ = ready_tx.send(Err(err));
+            return;
+        }
+    };
+
+    let uses_prompt = provider.uses_prompt_template();
+    let prompt_version = uses_prompt.then(|| prompt.version());
+    let prompt_digest = uses_prompt.then(|| prompt.full_digest.clone());
+    let initial_model = match active_conversation_model {
+        Some(model) => model,
+        None => {
+            let Some(status) =
+                await_pre_begin(provider.status(), &mut ready_tx, &mut cancel_rx).await
+            else {
+                return;
+            };
+            status.model.unwrap_or_else(|| "unknown".to_owned())
+        }
+    };
+
     let what_it_read = WhatItRead {
         sources: domain_sources.clone(),
         reason,
@@ -3338,11 +3661,6 @@ async fn run_thread_turn_task(
         total_words: u32::try_from(reading.total_words).unwrap_or(u32::MAX),
         dropped_history_turns: u32::try_from(reading.dropped_history_turns).unwrap_or(u32::MAX),
     };
-
-    let selection = reading
-        .selection
-        .as_ref()
-        .map(|text| TurnSelection { text: text.clone() });
 
     // Final check before committing the turn to storage: if the caller dropped
     // or cancelled before `begin_turn`, exit cleanly without persisting.
@@ -3555,6 +3873,404 @@ async fn run_thread_turn_task(
         }
     }
 
+    active_guard.release_now();
+}
+
+enum AbVariantRunResult {
+    Completed {
+        reply: String,
+        model: String,
+        prompt_version: Option<String>,
+        prompt_digest: Option<String>,
+        metrics: Option<DomainReplyMetrics>,
+    },
+    Cancelled(CancelMode),
+    Failed(ReplyError),
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_one_ab_variant(
+    provider: &Arc<dyn ModelProvider>,
+    prompts: &Arc<PromptRegistry>,
+    variant: &AbVariant,
+    slot: AbSlot,
+    reading: &AssembledReading,
+    request_message: &str,
+    num_ctx: u32,
+    sse_tx: &mpsc::Sender<ThreadTurnEvent>,
+    cancel_rx: &mut watch::Receiver<CancelMode>,
+) -> AbVariantRunResult {
+    let initial_cancel = *cancel_rx.borrow_and_update();
+    if initial_cancel != CancelMode::Running {
+        return AbVariantRunResult::Cancelled(initial_cancel);
+    }
+
+    let tpl = prompts.resolve_conversation(&variant.prompt_name);
+    let messages = tpl.render_messages(reading, request_message);
+    let started = Instant::now();
+
+    let stream_fut = provider.stream_chat(ModelChatRequest {
+        model: Some(variant.model.clone()),
+        messages,
+        num_ctx,
+        scripted_hint: Some(ScriptedChatHint {
+            message: request_message.to_owned(),
+            reading: reading.clone(),
+            prompt_name: Some(tpl.name.clone()),
+        }),
+    });
+
+    let stream_res = tokio::select! {
+        biased;
+        changed = cancel_rx.changed() => {
+            let mode = if changed.is_ok() { *cancel_rx.borrow() } else { CancelMode::Delete };
+            return AbVariantRunResult::Cancelled(mode);
+        }
+        res = stream_fut => res,
+    };
+
+    let mut model_stream = match stream_res {
+        Ok(stream) => stream,
+        Err(err) => return AbVariantRunResult::Failed(err),
+    };
+
+    let mut reply = String::new();
+    let mut first_token_ms: Option<u64> = None;
+
+    loop {
+        tokio::select! {
+            biased;
+            changed = cancel_rx.changed() => {
+                let mode = if changed.is_ok() { *cancel_rx.borrow() } else { CancelMode::Delete };
+                drop(model_stream);
+                return AbVariantRunResult::Cancelled(mode);
+            }
+            event = model_stream.recv() => match event {
+                Some(ModelStreamEvent::Delta(chunk)) => {
+                    if first_token_ms.is_none() && !chunk.is_empty() {
+                        first_token_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+                    }
+                    reply.push_str(&chunk);
+                    let _ = sse_tx.send(ThreadTurnEvent::AbDelta { slot, text: chunk }).await;
+                }
+                Some(ModelStreamEvent::Done { model, metrics }) => {
+                    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let merged_metrics = match metrics {
+                        Some(m) => DomainReplyMetrics {
+                            first_token_ms: m.first_token_ms.or(first_token_ms).or(Some(elapsed_ms)),
+                            total_ms: m.total_ms.or(Some(elapsed_ms)),
+                            load_ms: m.load_ms,
+                            prompt_eval_ms: m.prompt_eval_ms,
+                            eval_ms: m.eval_ms,
+                            prompt_tokens: m.prompt_tokens,
+                            output_tokens: m.output_tokens,
+                        },
+                        None => DomainReplyMetrics {
+                            first_token_ms: first_token_ms.or(Some(elapsed_ms)),
+                            total_ms: Some(elapsed_ms),
+                            load_ms: None,
+                            prompt_eval_ms: None,
+                            eval_ms: None,
+                            prompt_tokens: None,
+                            output_tokens: None,
+                        },
+                    };
+                    let uses_prompt = provider.uses_prompt_template();
+                    return AbVariantRunResult::Completed {
+                        reply,
+                        model,
+                        prompt_version: uses_prompt.then(|| tpl.version()),
+                        prompt_digest: uses_prompt.then(|| tpl.full_digest.clone()),
+                        metrics: Some(merged_metrics),
+                    };
+                }
+                Some(ModelStreamEvent::Error(err)) => {
+                    return AbVariantRunResult::Failed(err);
+                }
+                None => {
+                    return AbVariantRunResult::Failed(ReplyError {
+                        kind: ReplyErrorKind::UpstreamFailed,
+                        detail: "The pair writer ended the stream before finishing.".to_owned(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_ab_sampled_turn(
+    provider: Arc<dyn ModelProvider>,
+    prompts: Arc<PromptRegistry>,
+    pending_comparisons: Arc<std::sync::Mutex<HashMap<ThreadId, PendingAbComparisonRecord>>>,
+    repo: Arc<dyn ConversationRepository>,
+    request: StartThreadTurnRequest,
+    trial: AbTrialConfig,
+    reading: AssembledReading,
+    num_ctx: u32,
+    domain_sources: Vec<DomainReadSource>,
+    trigger: TriggerKind,
+    reason: String,
+    continued_against_current_draft: bool,
+    selection: Option<TurnSelection>,
+    added_docs: Vec<TurnAddedDocument>,
+    doc_snapshot_id: SnapshotId,
+    draft_snapshot_id: SnapshotId,
+    snapshots_to_persist: Vec<Markdown>,
+    mut cancel_rx: watch::Receiver<CancelMode>,
+    ready_tx: oneshot::Sender<Result<ThreadTurnStream, CoordinatorError>>,
+    mut active_guard: ActiveTurnGuard,
+) {
+    if ready_tx.is_closed() || *cancel_rx.borrow() != CancelMode::Running {
+        return;
+    }
+
+    // Neutral placeholder WhatItRead while blind comparison is pending;
+    // replaced with the chosen variant's WhatItRead when the writer chooses.
+    let pending_what_it_read = WhatItRead {
+        sources: domain_sources.clone(),
+        reason: reason.clone(),
+        trigger,
+        model: "pending-ab-choice".to_owned(),
+        prompt_version: None,
+        total_words: u32::try_from(reading.total_words).unwrap_or(u32::MAX),
+        dropped_history_turns: u32::try_from(reading.dropped_history_turns).unwrap_or(u32::MAX),
+    };
+
+    let began = match repo
+        .begin_turn(NewTurn {
+            id: request.turn_id.clone(),
+            thread_id: request.thread_id.clone(),
+            initiator: request.initiator,
+            user_message: request.message.clone(),
+            document_title: Some(request.document_title),
+            document_snapshot_id: doc_snapshot_id.clone(),
+            draft_snapshot_id: draft_snapshot_id.clone(),
+            continued_against_current_draft,
+            selection,
+            added_documents: added_docs,
+            what_it_read: pending_what_it_read.clone(),
+            prompt_digest: None,
+            snapshots: snapshots_to_persist,
+        })
+        .await
+        .map_err(map_repo_err)
+    {
+        Ok(began) => began,
+        Err(err) => {
+            let _ = ready_tx.send(Err(err));
+            return;
+        }
+    };
+
+    let (sse_tx, sse_rx) = mpsc::channel(64);
+    let started_event = ThreadTurnEvent::Started(ThreadTurnStarted {
+        turn_id: began.id.clone(),
+        sequence: began.sequence,
+        continued_against_current_draft,
+        sources: domain_sources.clone(),
+    });
+    let _ = sse_tx.send(started_event).await;
+    let _ = ready_tx.send(Ok(ThreadTurnStream { rx: sse_rx }));
+
+    let thread_id = request.thread_id;
+    let turn_id = began.id;
+
+    // Randomize which side is Option A vs Option B.
+    let slot_a_is_baseline = random_bool();
+    let (variant_a, variant_b) = if slot_a_is_baseline {
+        (&trial.baseline, &trial.challenger)
+    } else {
+        (&trial.challenger, &trial.baseline)
+    };
+
+    // Run Option A, then Option B sequentially under the held single GPU permit.
+    let res_a = run_one_ab_variant(
+        &provider,
+        &prompts,
+        variant_a,
+        AbSlot::A,
+        &reading,
+        &request.message,
+        num_ctx,
+        &sse_tx,
+        &mut cancel_rx,
+    )
+    .await;
+
+    let (reply_a, model_a, prompt_ver_a, prompt_dig_a, metrics_a) = match res_a {
+        AbVariantRunResult::Completed {
+            reply,
+            model,
+            prompt_version,
+            prompt_digest,
+            metrics,
+        } => (reply, model, prompt_version, prompt_digest, metrics),
+        AbVariantRunResult::Cancelled(mode) => {
+            if mode == CancelMode::Stop
+                && let Ok(finished) = repo
+                    .finish_turn(TurnCompletion {
+                        thread_id,
+                        turn_id,
+                        assistant_reply: String::new(),
+                        status: TurnStatus::Stopped,
+                        error_code: None,
+                        what_it_read: pending_what_it_read,
+                        prompt_digest: None,
+                        metrics: None,
+                        document_snapshot_id: doc_snapshot_id,
+                        draft_snapshot_id,
+                    })
+                    .await
+            {
+                let _ = sse_tx
+                    .send(ThreadTurnEvent::Done {
+                        turn: Box::new(finished),
+                        unread: false,
+                    })
+                    .await;
+            }
+            active_guard.release_now();
+            return;
+        }
+        AbVariantRunResult::Failed(err) => {
+            let code = map_reply_error_code(err.kind);
+            let _ = repo
+                .finish_turn(TurnCompletion {
+                    thread_id,
+                    turn_id,
+                    assistant_reply: String::new(),
+                    status: TurnStatus::Failed,
+                    error_code: Some(code),
+                    what_it_read: pending_what_it_read,
+                    prompt_digest: None,
+                    metrics: None,
+                    document_snapshot_id: doc_snapshot_id,
+                    draft_snapshot_id,
+                })
+                .await;
+            let _ = sse_tx.send(ThreadTurnEvent::Error(err)).await;
+            active_guard.release_now();
+            return;
+        }
+    };
+
+    let res_b = run_one_ab_variant(
+        &provider,
+        &prompts,
+        variant_b,
+        AbSlot::B,
+        &reading,
+        &request.message,
+        num_ctx,
+        &sse_tx,
+        &mut cancel_rx,
+    )
+    .await;
+
+    let (reply_b, model_b, prompt_ver_b, prompt_dig_b, metrics_b) = match res_b {
+        AbVariantRunResult::Completed {
+            reply,
+            model,
+            prompt_version,
+            prompt_digest,
+            metrics,
+        } => (reply, model, prompt_version, prompt_digest, metrics),
+        AbVariantRunResult::Cancelled(mode) => {
+            if mode == CancelMode::Stop
+                && let Ok(finished) = repo
+                    .finish_turn(TurnCompletion {
+                        thread_id,
+                        turn_id,
+                        assistant_reply: String::new(),
+                        status: TurnStatus::Stopped,
+                        error_code: None,
+                        what_it_read: pending_what_it_read,
+                        prompt_digest: None,
+                        metrics: None,
+                        document_snapshot_id: doc_snapshot_id,
+                        draft_snapshot_id,
+                    })
+                    .await
+            {
+                let _ = sse_tx
+                    .send(ThreadTurnEvent::Done {
+                        turn: Box::new(finished),
+                        unread: false,
+                    })
+                    .await;
+            }
+            active_guard.release_now();
+            return;
+        }
+        AbVariantRunResult::Failed(err) => {
+            let code = map_reply_error_code(err.kind);
+            let _ = repo
+                .finish_turn(TurnCompletion {
+                    thread_id,
+                    turn_id,
+                    assistant_reply: String::new(),
+                    status: TurnStatus::Failed,
+                    error_code: Some(code),
+                    what_it_read: pending_what_it_read,
+                    prompt_digest: None,
+                    metrics: None,
+                    document_snapshot_id: doc_snapshot_id,
+                    draft_snapshot_id,
+                })
+                .await;
+            let _ = sse_tx.send(ThreadTurnEvent::Error(err)).await;
+            active_guard.release_now();
+            return;
+        }
+    };
+
+    let what_it_read_a = WhatItRead {
+        sources: domain_sources.clone(),
+        reason: reason.clone(),
+        trigger,
+        model: model_a,
+        prompt_version: prompt_ver_a,
+        total_words: u32::try_from(reading.total_words).unwrap_or(u32::MAX),
+        dropped_history_turns: u32::try_from(reading.dropped_history_turns).unwrap_or(u32::MAX),
+    };
+    let what_it_read_b = WhatItRead {
+        sources: domain_sources,
+        reason,
+        trigger,
+        model: model_b,
+        prompt_version: prompt_ver_b,
+        total_words: u32::try_from(reading.total_words).unwrap_or(u32::MAX),
+        dropped_history_turns: u32::try_from(reading.dropped_history_turns).unwrap_or(u32::MAX),
+    };
+
+    let record = PendingAbComparisonRecord {
+        comparison_id: random_uuid_v4(),
+        trial_id: Some(trial.trial_id),
+        thread_id: thread_id.clone(),
+        turn_id,
+        slot_a_is_baseline,
+        baseline: trial.baseline,
+        challenger: trial.challenger,
+        reply_a,
+        reply_b,
+        what_it_read_a,
+        what_it_read_b,
+        prompt_digest_a: prompt_dig_a,
+        prompt_digest_b: prompt_dig_b,
+        metrics_a,
+        metrics_b,
+        document_snapshot_id: doc_snapshot_id,
+        draft_snapshot_id,
+    };
+    let blind_view = record.blind_view();
+    {
+        let mut map = pending_comparisons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.insert(thread_id, record);
+    }
+    let _ = sse_tx.send(ThreadTurnEvent::AbReady(blind_view)).await;
     active_guard.release_now();
 }
 

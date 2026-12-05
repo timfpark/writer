@@ -5,6 +5,7 @@
 //! No type here comes from axum, Tower, or utoipa, and nothing logs request,
 //! document, or reply text.
 
+pub mod ab;
 pub mod artifacts;
 pub mod coordinator;
 pub mod diff;
@@ -22,6 +23,14 @@ use std::pin::Pin;
 
 #[cfg(test)]
 use tokio::sync::mpsc;
+
+pub use ab::{
+    AbChoice, AbChoiceResolution, AbSlot, AbTrialConfigureError, AbTrialConfigureRequest,
+    AbTrialCostEstimate, AbTrialView, MAX_TRIAL_DURATION_HOURS, MAX_TRIAL_SAMPLES,
+    PairWriterAbTrialSnapshot, PendingAbComparison, PendingAbComparisonRecord, SampleDecision,
+    build_trial_cost_estimate, build_trial_view, evaluate_trial_sampling, random_bool,
+    random_uuid_v4, validate_and_build_ab_trial,
+};
 
 pub use artifacts::{
     compute_entry_id, continuity_dedup_key, continuity_finding_id, continuity_schema,
@@ -60,8 +69,11 @@ pub use power::{
     PowerPolicyStatus, PowerSource, RawPowerReading,
 };
 pub use prompt::{
-    CONVERSATION_GROUNDED_NAME, PromptMessage, PromptRegistry, PromptTemplate,
-    conversation_grounded_prompt,
+    AvailablePromptInfo, CONVERSATION_CONCISE_NAME, CONVERSATION_GROUNDED_NAME,
+    CONVERSATION_SHARP_NAME, CatalogPrompt, ModePromptInfo, PairWriterPromptsSnapshot,
+    PromptMessage, PromptMode, PromptRegistry, PromptSettings, PromptSettingsUpdate,
+    PromptSettingsView, PromptSource, PromptTemplate, PromptUpdateError,
+    conversation_concise_prompt, conversation_grounded_prompt, conversation_sharp_prompt,
 };
 pub use quietness::{
     CHAPTER_MIN_WORDS, CapCandidate, DocumentShape, MAX_FINDINGS_PER_CHAPTER,

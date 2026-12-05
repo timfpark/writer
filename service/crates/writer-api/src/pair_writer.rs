@@ -896,6 +896,26 @@ impl Stream for WorkspaceEventsSseStream {
                             .event("modelsChanged")
                             .data(serde_json::to_string(&payload).unwrap_or_default())
                     }
+                    WorkspaceAgentEvent::PromptsChanged {
+                        conversation,
+                        pause_review,
+                        review,
+                    } => {
+                        let payload = crate::ab::PromptsChangedEvent {
+                            conversation,
+                            pause_review,
+                            review,
+                        };
+                        Event::default()
+                            .event("promptsChanged")
+                            .data(serde_json::to_string(&payload).unwrap_or_default())
+                    }
+                    WorkspaceAgentEvent::AbTrialChanged { active } => {
+                        let payload = crate::ab::AbTrialChangedEvent { active };
+                        Event::default()
+                            .event("abTrialChanged")
+                            .data(serde_json::to_string(&payload).unwrap_or_default())
+                    }
                 };
                 Poll::Ready(Some(Ok(sse)))
             }

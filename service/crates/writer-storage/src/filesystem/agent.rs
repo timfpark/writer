@@ -13,14 +13,16 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use writer_domain::{
-    AgentSettings, AgentStateDump, ArtifactCitation, ArtifactEntryId, ArtifactEntryRef,
-    ArtifactKind, ArtifactOverlays, ArtifactOverride, ArtifactSlice, ArtifactSliceEntry,
-    ArtifactSuppression, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent, BlockKind,
-    BookArtifactsDump, BookScopeChange, Conflict, CreatedDismissal, CreatedThread, Dismissal,
-    DismissalId, DocumentFindings, DocumentFindingsDump, Finding, FindingCategory, FindingId,
-    FindingPassage, FindingWithAudit, FindingsUpdate, ItemId, Markdown, NewDismissal, NewThread,
-    NewTurn, OpenThreadState, OpenThreadStatus, Page, PageQuery, PinnedFinding, PinnedPassage,
-    ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics, ReviewedPassageHash, SnapshotId,
+    AbLatencyTotals, AbMatchupStats, AbOutcome, AbStats, AbTrialConfig, AbTrialEndedReason,
+    AbTrialMode, AbVariant, AbVariantStats, AgentSettings, AgentStateDump, ArtifactCitation,
+    ArtifactEntryId, ArtifactEntryRef, ArtifactKind, ArtifactOverlays, ArtifactOverride,
+    ArtifactSlice, ArtifactSliceEntry, ArtifactSuppression, AuditErrorCode, AuditOutcome,
+    AuditRecord, BackgroundAgent, BlockKind, BookArtifactsDump, BookScopeChange, Conflict,
+    CreatedDismissal, CreatedThread, Dismissal, DismissalId, DocumentFindings,
+    DocumentFindingsDump, Finding, FindingCategory, FindingId, FindingPassage, FindingWithAudit,
+    FindingsUpdate, ItemId, Markdown, NewAbOutcome, NewDismissal, NewThread, NewTurn,
+    OpenThreadState, OpenThreadStatus, Page, PageQuery, PinnedFinding, PinnedPassage, ReadSource,
+    ReadSourceKind, ReadingScope, ReplyMetrics, ReviewedPassageHash, SnapshotId,
     SuppressedCitation, TextSnapshot, Thread, ThreadCursor, ThreadDump, ThreadId, ThreadListQuery,
     ThreadSummary, Title, TriggerKind, Turn, TurnAddedDocument, TurnAudit, TurnCompletion,
     TurnCursor, TurnId, TurnInitiator, TurnSelection, TurnStatus, TurnWithAudit, WhatItRead,
@@ -33,6 +35,7 @@ use crate::{Cause, OpenError, Operation, StoreError, artifact_entry_id_of, snaps
 const AGENT_FORMAT: u64 = 1;
 const FORMAT_FILE: &str = "format.json";
 const SETTINGS_FILE: &str = "settings.json";
+const AB_STATS_FILE: &str = "ab-stats.json";
 const SNAPSHOTS_DIR: &str = "snapshots";
 const REFS_FILE: &str = "refs.json";
 const THREADS_DIR: &str = "threads";
@@ -52,6 +55,8 @@ pub(crate) struct AgentState {
     entry_refs: BTreeMap<ArtifactEntryId, ArtifactEntryRef>,
     /// In-memory mirror of `settings.json`.
     settings: AgentSettings,
+    /// In-memory mirror of zero-prose `ab-stats.json`.
+    ab_stats: AbStats,
     /// In-memory mirror of `snapshots/refs.json`, keyed by snapshot id.
     refs: BTreeMap<SnapshotId, SnapshotRefEntry>,
     /// Last emitted timestamp so rapid writes stay strictly monotonic.
@@ -288,6 +293,100 @@ struct StoredAuditRecord {
     metrics: Option<StoredReplyMetrics>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredAbVariant {
+    model: String,
+    prompt_name: String,
+    prompt_digest: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredAbTrialConfig {
+    trial_id: String,
+    mode: String,
+    baseline: StoredAbVariant,
+    challenger: StoredAbVariant,
+    sampling_percent: u8,
+    #[serde(default)]
+    max_samples: Option<u32>,
+    #[serde(default)]
+    ends_at: Option<String>,
+    #[serde(default)]
+    completed_samples: u32,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    ended_reason: Option<String>,
+    started_at: String,
+    #[serde(default)]
+    ended_at: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredAbLatencyTotals {
+    #[serde(default)]
+    sum_ms: u64,
+    #[serde(default)]
+    count: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredAbVariantStats {
+    mode: String,
+    variant: StoredAbVariant,
+    #[serde(default)]
+    wins: u64,
+    #[serde(default)]
+    losses: u64,
+    #[serde(default)]
+    ties: u64,
+    #[serde(default)]
+    samples: u64,
+    #[serde(default)]
+    first_token_ms: StoredAbLatencyTotals,
+    #[serde(default)]
+    total_ms: StoredAbLatencyTotals,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredAbMatchupStats {
+    mode: String,
+    baseline: StoredAbVariant,
+    challenger: StoredAbVariant,
+    #[serde(default)]
+    baseline_wins: u64,
+    #[serde(default)]
+    challenger_wins: u64,
+    #[serde(default)]
+    ties: u64,
+    #[serde(default)]
+    samples: u64,
+    #[serde(default)]
+    baseline_first_token_ms: StoredAbLatencyTotals,
+    #[serde(default)]
+    baseline_total_ms: StoredAbLatencyTotals,
+    #[serde(default)]
+    challenger_first_token_ms: StoredAbLatencyTotals,
+    #[serde(default)]
+    challenger_total_ms: StoredAbLatencyTotals,
+    first_recorded_at: String,
+    last_recorded_at: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredAbStatsFile {
+    #[serde(default)]
+    variants: Vec<StoredAbVariantStats>,
+    #[serde(default)]
+    matchups: Vec<StoredAbMatchupStats>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredAgentSettings {
@@ -299,6 +398,14 @@ struct StoredAgentSettings {
     pause_review_model: Option<String>,
     #[serde(default)]
     review_model: Option<String>,
+    #[serde(default)]
+    conversation_prompt: Option<String>,
+    #[serde(default)]
+    pause_review_prompt: Option<String>,
+    #[serde(default)]
+    review_prompt: Option<String>,
+    #[serde(default)]
+    active_ab_trial: Option<StoredAbTrialConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -485,6 +592,10 @@ fn quote_sha256_hex(quote: &str) -> String {
 
 fn settings_path(disk: &Disk) -> PathBuf {
     disk.agent.join(SETTINGS_FILE)
+}
+
+fn ab_stats_path(disk: &Disk) -> PathBuf {
+    disk.agent.join(AB_STATS_FILE)
 }
 
 fn findings_dir(disk: &Disk) -> PathBuf {
@@ -776,10 +887,34 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
                 serde_json::from_slice(&bytes).map_err(|_| OpenError::InvalidIndex {
                     path: settings_file.clone(),
                 })?;
-            stored.to_domain()
+            stored.to_domain().ok_or_else(|| OpenError::InvalidIndex {
+                path: settings_file.clone(),
+            })?
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => AgentSettings::default(),
         Err(error) => return Err(io_err(&settings_file)(error)),
+    };
+
+    // Load zero-prose ab-stats.json (defaults if absent).
+    let ab_stats_file = ab_stats_path(&disk);
+    let ab_stats = match fs::read(&ab_stats_file) {
+        Ok(bytes) => {
+            let stored: StoredAbStatsFile =
+                serde_json::from_slice(&bytes).map_err(|_| OpenError::InvalidIndex {
+                    path: ab_stats_file.clone(),
+                })?;
+            let stats = stored.to_domain().ok_or_else(|| OpenError::InvalidIndex {
+                path: ab_stats_file.clone(),
+            })?;
+            for m in &stats.matchups {
+                if m.last_recorded_at > last_ts {
+                    last_ts = m.last_recorded_at.clone();
+                }
+            }
+            stats
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => AbStats::default(),
+        Err(error) => return Err(io_err(&ab_stats_file)(error)),
     };
 
     // Verify snapshots/refs.json matches scanned thread and finding references; if missing,
@@ -1035,6 +1170,7 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
         finding_docs,
         entry_refs,
         settings,
+        ab_stats,
         refs,
         last_ts,
     })
@@ -2102,6 +2238,90 @@ impl AgentState {
             .map_err(|error| StoreError::io(OP, None, &error))?;
         self.settings = settings.clone();
         Ok(settings)
+    }
+
+    pub fn get_ab_stats(&self) -> AbStats {
+        self.ab_stats.clone()
+    }
+
+    fn save_ab_stats(&self, op: Operation) -> Result<(), StoreError> {
+        let stored = StoredAbStatsFile::from_domain(&self.ab_stats);
+        self.disk
+            .step("agent.ab_stats_write")
+            .and_then(|()| write_json_atomic(&self.disk, &ab_stats_path(&self.disk), &stored))
+            .map_err(|error| StoreError::io(op, None, &error))
+    }
+
+    pub fn record_ab_outcome(&mut self, input: NewAbOutcome) -> Result<AbStats, StoreError> {
+        const OP: Operation = Operation::RecordAbOutcome;
+        let now = self.next_timestamp();
+
+        let mut next_stats = self.ab_stats.clone();
+        // Update baseline variant aggregate.
+        let (base_w, base_l, base_t, chal_w, chal_l, chal_t) = match input.outcome {
+            AbOutcome::Baseline => (1, 0, 0, 0, 1, 0),
+            AbOutcome::Challenger => (0, 1, 0, 1, 0, 0),
+            AbOutcome::Tie => (0, 0, 1, 0, 0, 1),
+        };
+        update_variant_stats(
+            &mut next_stats.variants,
+            input.mode,
+            &input.baseline,
+            base_w,
+            base_l,
+            base_t,
+            input.baseline_first_token_ms,
+            input.baseline_total_ms,
+        );
+        update_variant_stats(
+            &mut next_stats.variants,
+            input.mode,
+            &input.challenger,
+            chal_w,
+            chal_l,
+            chal_t,
+            input.challenger_first_token_ms,
+            input.challenger_total_ms,
+        );
+        update_matchup_stats(&mut next_stats.matchups, &input, &now);
+
+        let stored = StoredAbStatsFile::from_domain(&next_stats);
+        self.disk
+            .step("agent.ab_stats_write")
+            .and_then(|()| write_json_atomic(&self.disk, &ab_stats_path(&self.disk), &stored))
+            .map_err(|error| StoreError::io(OP, None, &error))?;
+        self.ab_stats = next_stats;
+
+        // If this outcome belongs to the active persisted trial, increment its completed count
+        // and stop it automatically if it reached `max_samples` or `ends_at`.
+        if let Some(ref trial_id) = input.trial_id
+            && let Some(ref mut trial) = self.settings.active_ab_trial
+            && trial.trial_id == *trial_id
+        {
+            trial.completed_samples = trial.completed_samples.saturating_add(1);
+            if trial.active {
+                if trial
+                    .max_samples
+                    .is_some_and(|max| trial.completed_samples >= max)
+                {
+                    trial.active = false;
+                    trial.ended_reason = Some(AbTrialEndedReason::CountReached);
+                    trial.ended_at = Some(now);
+                } else if trial
+                    .ends_at
+                    .as_deref()
+                    .is_some_and(|ends| now.as_str() >= ends)
+                {
+                    trial.active = false;
+                    trial.ended_reason = Some(AbTrialEndedReason::PeriodEnded);
+                    trial.ended_at = Some(now);
+                }
+            }
+            let updated_settings = self.settings.clone();
+            self.replace_settings(updated_settings)?;
+        }
+
+        Ok(self.ab_stats.clone())
     }
 
     pub fn delete_thread(&mut self, id: &ThreadId) -> Result<(), StoreError> {
@@ -3206,6 +3426,7 @@ impl AgentState {
             findings,
             artifacts,
             settings: self.settings.clone(),
+            ab_stats: self.ab_stats.clone(),
         })
     }
 
@@ -3399,6 +3620,13 @@ impl AgentState {
         }
 
         self.replace_settings(dump.settings)?;
+        for m in &dump.ab_stats.matchups {
+            if m.last_recorded_at > self.last_ts {
+                self.last_ts = m.last_recorded_at.clone();
+            }
+        }
+        self.ab_stats = dump.ab_stats;
+        self.save_ab_stats(OP)?;
         self.save_threads_index(OP, None)?;
         self.save_refs(OP, None)?;
         Ok(())
@@ -3875,6 +4103,258 @@ impl StoredAuditRecord {
     }
 }
 
+impl StoredAbVariant {
+    fn from_domain(v: &AbVariant) -> Self {
+        Self {
+            model: v.model.clone(),
+            prompt_name: v.prompt_name.clone(),
+            prompt_digest: v.prompt_digest.clone(),
+        }
+    }
+
+    fn to_domain(&self) -> AbVariant {
+        AbVariant {
+            model: self.model.clone(),
+            prompt_name: self.prompt_name.clone(),
+            prompt_digest: self.prompt_digest.clone(),
+        }
+    }
+}
+
+impl StoredAbTrialConfig {
+    fn from_domain(c: &AbTrialConfig) -> Self {
+        Self {
+            trial_id: c.trial_id.clone(),
+            mode: c.mode.as_str().to_owned(),
+            baseline: StoredAbVariant::from_domain(&c.baseline),
+            challenger: StoredAbVariant::from_domain(&c.challenger),
+            sampling_percent: c.sampling_percent,
+            max_samples: c.max_samples,
+            ends_at: c.ends_at.clone(),
+            completed_samples: c.completed_samples,
+            active: c.active,
+            ended_reason: c.ended_reason.map(|r| r.as_str().to_owned()),
+            started_at: c.started_at.clone(),
+            ended_at: c.ended_at.clone(),
+        }
+    }
+
+    fn to_domain(&self) -> Option<AbTrialConfig> {
+        let ended_reason = match self.ended_reason.as_deref() {
+            Some(raw) => Some(AbTrialEndedReason::parse(raw)?),
+            None => None,
+        };
+        Some(AbTrialConfig {
+            trial_id: self.trial_id.clone(),
+            mode: AbTrialMode::parse(&self.mode)?,
+            baseline: self.baseline.to_domain(),
+            challenger: self.challenger.to_domain(),
+            sampling_percent: self.sampling_percent,
+            max_samples: self.max_samples,
+            ends_at: self.ends_at.clone(),
+            completed_samples: self.completed_samples,
+            active: self.active,
+            ended_reason,
+            started_at: self.started_at.clone(),
+            ended_at: self.ended_at.clone(),
+        })
+    }
+}
+
+impl StoredAbLatencyTotals {
+    fn from_domain(t: AbLatencyTotals) -> Self {
+        Self {
+            sum_ms: t.sum_ms,
+            count: t.count,
+        }
+    }
+
+    fn to_domain(self) -> AbLatencyTotals {
+        AbLatencyTotals {
+            sum_ms: self.sum_ms,
+            count: self.count,
+        }
+    }
+}
+
+impl StoredAbStatsFile {
+    fn from_domain(s: &AbStats) -> Self {
+        Self {
+            variants: s
+                .variants
+                .iter()
+                .map(|v| StoredAbVariantStats {
+                    mode: v.mode.as_str().to_owned(),
+                    variant: StoredAbVariant::from_domain(&v.variant),
+                    wins: v.wins,
+                    losses: v.losses,
+                    ties: v.ties,
+                    samples: v.samples,
+                    first_token_ms: StoredAbLatencyTotals::from_domain(v.first_token_ms),
+                    total_ms: StoredAbLatencyTotals::from_domain(v.total_ms),
+                })
+                .collect(),
+            matchups: s
+                .matchups
+                .iter()
+                .map(|m| StoredAbMatchupStats {
+                    mode: m.mode.as_str().to_owned(),
+                    baseline: StoredAbVariant::from_domain(&m.baseline),
+                    challenger: StoredAbVariant::from_domain(&m.challenger),
+                    baseline_wins: m.baseline_wins,
+                    challenger_wins: m.challenger_wins,
+                    ties: m.ties,
+                    samples: m.samples,
+                    baseline_first_token_ms: StoredAbLatencyTotals::from_domain(
+                        m.baseline_first_token_ms,
+                    ),
+                    baseline_total_ms: StoredAbLatencyTotals::from_domain(m.baseline_total_ms),
+                    challenger_first_token_ms: StoredAbLatencyTotals::from_domain(
+                        m.challenger_first_token_ms,
+                    ),
+                    challenger_total_ms: StoredAbLatencyTotals::from_domain(m.challenger_total_ms),
+                    first_recorded_at: m.first_recorded_at.clone(),
+                    last_recorded_at: m.last_recorded_at.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    fn to_domain(&self) -> Option<AbStats> {
+        let mut variants = Vec::with_capacity(self.variants.len());
+        for v in &self.variants {
+            variants.push(AbVariantStats {
+                mode: AbTrialMode::parse(&v.mode)?,
+                variant: v.variant.to_domain(),
+                wins: v.wins,
+                losses: v.losses,
+                ties: v.ties,
+                samples: v.samples,
+                first_token_ms: v.first_token_ms.to_domain(),
+                total_ms: v.total_ms.to_domain(),
+            });
+        }
+        let mut matchups = Vec::with_capacity(self.matchups.len());
+        for m in &self.matchups {
+            matchups.push(AbMatchupStats {
+                mode: AbTrialMode::parse(&m.mode)?,
+                baseline: m.baseline.to_domain(),
+                challenger: m.challenger.to_domain(),
+                baseline_wins: m.baseline_wins,
+                challenger_wins: m.challenger_wins,
+                ties: m.ties,
+                samples: m.samples,
+                baseline_first_token_ms: m.baseline_first_token_ms.to_domain(),
+                baseline_total_ms: m.baseline_total_ms.to_domain(),
+                challenger_first_token_ms: m.challenger_first_token_ms.to_domain(),
+                challenger_total_ms: m.challenger_total_ms.to_domain(),
+                first_recorded_at: m.first_recorded_at.clone(),
+                last_recorded_at: m.last_recorded_at.clone(),
+            });
+        }
+        Some(AbStats { variants, matchups })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_variant_stats(
+    variants: &mut Vec<AbVariantStats>,
+    mode: AbTrialMode,
+    variant: &AbVariant,
+    wins: u64,
+    losses: u64,
+    ties: u64,
+    first_token_ms: Option<u64>,
+    total_ms: Option<u64>,
+) {
+    if let Some(existing) = variants
+        .iter_mut()
+        .find(|v| v.mode == mode && v.variant == *variant)
+    {
+        existing.wins = existing.wins.saturating_add(wins);
+        existing.losses = existing.losses.saturating_add(losses);
+        existing.ties = existing.ties.saturating_add(ties);
+        existing.samples = existing.samples.saturating_add(1);
+        existing.first_token_ms.record(first_token_ms);
+        existing.total_ms.record(total_ms);
+        return;
+    }
+    let mut ft = AbLatencyTotals::default();
+    ft.record(first_token_ms);
+    let mut tot = AbLatencyTotals::default();
+    tot.record(total_ms);
+    variants.push(AbVariantStats {
+        mode,
+        variant: variant.clone(),
+        wins,
+        losses,
+        ties,
+        samples: 1,
+        first_token_ms: ft,
+        total_ms: tot,
+    });
+    variants.sort_by(|a, b| a.mode.cmp(&b.mode).then_with(|| a.variant.cmp(&b.variant)));
+}
+
+fn update_matchup_stats(matchups: &mut Vec<AbMatchupStats>, input: &NewAbOutcome, now: &str) {
+    let (base_w, chal_w, ties) = match input.outcome {
+        AbOutcome::Baseline => (1, 0, 0),
+        AbOutcome::Challenger => (0, 1, 0),
+        AbOutcome::Tie => (0, 0, 1),
+    };
+    if let Some(existing) = matchups.iter_mut().find(|m| {
+        m.mode == input.mode && m.baseline == input.baseline && m.challenger == input.challenger
+    }) {
+        existing.baseline_wins = existing.baseline_wins.saturating_add(base_w);
+        existing.challenger_wins = existing.challenger_wins.saturating_add(chal_w);
+        existing.ties = existing.ties.saturating_add(ties);
+        existing.samples = existing.samples.saturating_add(1);
+        existing
+            .baseline_first_token_ms
+            .record(input.baseline_first_token_ms);
+        existing.baseline_total_ms.record(input.baseline_total_ms);
+        existing
+            .challenger_first_token_ms
+            .record(input.challenger_first_token_ms);
+        existing
+            .challenger_total_ms
+            .record(input.challenger_total_ms);
+        existing.last_recorded_at = now.to_owned();
+        return;
+    }
+    // Check reverse order (challenger vs baseline) so opposite directions combine cleanly?
+    // Keep directed (baseline vs challenger) distinct so the summary matches configured trials.
+    let mut b_ft = AbLatencyTotals::default();
+    b_ft.record(input.baseline_first_token_ms);
+    let mut b_tot = AbLatencyTotals::default();
+    b_tot.record(input.baseline_total_ms);
+    let mut c_ft = AbLatencyTotals::default();
+    c_ft.record(input.challenger_first_token_ms);
+    let mut c_tot = AbLatencyTotals::default();
+    c_tot.record(input.challenger_total_ms);
+    matchups.push(AbMatchupStats {
+        mode: input.mode,
+        baseline: input.baseline.clone(),
+        challenger: input.challenger.clone(),
+        baseline_wins: base_w,
+        challenger_wins: chal_w,
+        ties,
+        samples: 1,
+        baseline_first_token_ms: b_ft,
+        baseline_total_ms: b_tot,
+        challenger_first_token_ms: c_ft,
+        challenger_total_ms: c_tot,
+        first_recorded_at: now.to_owned(),
+        last_recorded_at: now.to_owned(),
+    });
+    matchups.sort_by(|a, b| {
+        a.mode
+            .cmp(&b.mode)
+            .then_with(|| a.baseline.cmp(&b.baseline))
+            .then_with(|| a.challenger.cmp(&b.challenger))
+    });
+}
+
 impl StoredAgentSettings {
     fn from_domain(s: &AgentSettings) -> Self {
         Self {
@@ -3882,16 +4362,31 @@ impl StoredAgentSettings {
             conversation_model: s.conversation_model.clone(),
             pause_review_model: s.pause_review_model.clone(),
             review_model: s.review_model.clone(),
+            conversation_prompt: s.conversation_prompt.clone(),
+            pause_review_prompt: s.pause_review_prompt.clone(),
+            review_prompt: s.review_prompt.clone(),
+            active_ab_trial: s
+                .active_ab_trial
+                .as_ref()
+                .map(StoredAbTrialConfig::from_domain),
         }
     }
 
-    fn to_domain(&self) -> AgentSettings {
-        AgentSettings {
+    fn to_domain(&self) -> Option<AgentSettings> {
+        let active_ab_trial = match self.active_ab_trial.as_ref() {
+            Some(raw) => Some(raw.to_domain()?),
+            None => None,
+        };
+        Some(AgentSettings {
             paused: self.paused,
             conversation_model: self.conversation_model.clone(),
             pause_review_model: self.pause_review_model.clone(),
             review_model: self.review_model.clone(),
-        }
+            conversation_prompt: self.conversation_prompt.clone(),
+            pause_review_prompt: self.pause_review_prompt.clone(),
+            review_prompt: self.review_prompt.clone(),
+            active_ab_trial,
+        })
     }
 }
 

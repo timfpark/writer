@@ -116,6 +116,30 @@ impl ConversationRepository for AgentStoreAdapter {
                 .map_err(map_store_to_repo_err)
         })
     }
+
+    fn expire_ab_trial(
+        &self,
+        trial_id: String,
+        reason: domain::AbTrialEndedReason,
+        ended_at: String,
+    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
+        Box::pin(async move {
+            let mut settings = self.0.get_settings().await.map_err(map_store_to_repo_err)?;
+            if let Some(ref mut trial) = settings.active_ab_trial
+                && trial.trial_id == trial_id
+                && trial.active
+            {
+                trial.active = false;
+                trial.ended_reason = Some(reason);
+                trial.ended_at = Some(ended_at);
+                self.0
+                    .replace_settings(settings)
+                    .await
+                    .map_err(map_store_to_repo_err)?;
+            }
+            Ok(())
+        })
+    }
 }
 
 // --- Transport types ---
@@ -1104,6 +1128,119 @@ pub(crate) async fn list_thread_turns(
     }))
 }
 
+/// Which blind side-by-side slot a candidate occupies during a sampled Chat A/B turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AbSlot {
+    A,
+    B,
+}
+
+impl From<writer_agent::AbSlot> for AbSlot {
+    fn from(slot: writer_agent::AbSlot) -> Self {
+        match slot {
+            writer_agent::AbSlot::A => Self::A,
+            writer_agent::AbSlot::B => Self::B,
+        }
+    }
+}
+
+/// The writer's blind preference on a sampled Chat A/B turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AbChoice {
+    A,
+    B,
+    Tie,
+}
+
+impl From<AbChoice> for writer_agent::AbChoice {
+    fn from(choice: AbChoice) -> Self {
+        match choice {
+            AbChoice::A => Self::A,
+            AbChoice::B => Self::B,
+            AbChoice::Tie => Self::Tie,
+        }
+    }
+}
+
+/// Resolved preference outcome against baseline vs challenger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AbOutcome {
+    Baseline,
+    Challenger,
+    Tie,
+}
+
+impl From<domain::AbOutcome> for AbOutcome {
+    fn from(outcome: domain::AbOutcome) -> Self {
+        match outcome {
+            domain::AbOutcome::Baseline => Self::Baseline,
+            domain::AbOutcome::Challenger => Self::Challenger,
+            domain::AbOutcome::Tie => Self::Tie,
+        }
+    }
+}
+
+/// Payload of an `abDelta` SSE event streaming one blind candidate reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AbTurnDeltaEvent {
+    pub slot: AbSlot,
+    pub text: String,
+}
+
+/// Blind candidate pair emitted by `abReady` and returned by
+/// `GET /api/v1/threads/{threadId}/pending-comparison`. Contains no model
+/// names, prompt names, or prompt digests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAbComparison {
+    pub comparison_id: String,
+    pub thread_id: String,
+    pub turn_id: String,
+    pub reply_a: String,
+    pub reply_b: String,
+}
+
+impl From<writer_agent::PendingAbComparison> for PendingAbComparison {
+    fn from(c: writer_agent::PendingAbComparison) -> Self {
+        Self {
+            comparison_id: c.comparison_id,
+            thread_id: c.thread_id.as_str().to_owned(),
+            turn_id: c.turn_id.as_str().to_owned(),
+            reply_a: c.reply_a,
+            reply_b: c.reply_b,
+        }
+    }
+}
+
+/// Response returned by `GET /api/v1/threads/{threadId}/pending-comparison`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAbComparisonResponse {
+    #[schema(required = true)]
+    pub comparison: Option<PendingAbComparison>,
+}
+
+/// Request body for `PUT /api/v1/threads/{threadId}/turns/{turnId}/choice`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReplaceThreadTurnChoiceRequest {
+    pub choice: AbChoice,
+}
+
+/// Response returned by `PUT /api/v1/threads/{threadId}/turns/{turnId}/choice`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadTurnChoiceResponse {
+    pub turn: Turn,
+    pub outcome: AbOutcome,
+    pub trial_completed: bool,
+    pub trial_active: bool,
+}
+
 struct SseThreadTurnStream {
     inner: ThreadTurnStream,
 }
@@ -1133,6 +1270,17 @@ impl Stream for SseThreadTurnStream {
                         .unwrap_or_else(|_| {
                             Event::default().event("delta").data("{\"text\":\"\"}")
                         }),
+                    ThreadTurnEvent::AbDelta { slot, text } => Event::default()
+                        .event("abDelta")
+                        .json_data(AbTurnDeltaEvent {
+                            slot: slot.into(),
+                            text,
+                        })
+                        .unwrap_or_else(|_| Event::default().event("abDelta").data("{}")),
+                    ThreadTurnEvent::AbReady(comparison) => Event::default()
+                        .event("abReady")
+                        .json_data(PendingAbComparison::from(comparison))
+                        .unwrap_or_else(|_| Event::default().event("abReady").data("{}")),
                     ThreadTurnEvent::Done { turn, unread } => Event::default()
                         .event("done")
                         .json_data(TurnDoneEvent {
@@ -1391,7 +1539,203 @@ pub(crate) async fn delete_thread_stream(
     // Verify the thread exists first.
     let _ = agent_store.get_thread(id.clone()).await?;
     agent.stop_thread_stream(&id).await;
+    if let Some(pending) = agent.cancel_pending_comparison(&id) {
+        let _ = agent_store
+            .finish_turn(domain::TurnCompletion {
+                thread_id: pending.thread_id,
+                turn_id: pending.turn_id,
+                assistant_reply: String::new(),
+                status: domain::TurnStatus::Stopped,
+                error_code: None,
+                what_it_read: pending.what_it_read_a,
+                prompt_digest: None,
+                metrics: None,
+                document_snapshot_id: pending.document_snapshot_id,
+                draft_snapshot_id: pending.draft_snapshot_id,
+            })
+            .await;
+    }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Return any pending blind A/B candidate pair awaiting the writer's choice on
+/// `threadId`, omitting model names, prompt names, and prompt digests.
+#[utoipa::path(
+    get,
+    path = "/threads/{threadId}/pending-comparison",
+    operation_id = "getThreadPendingComparison",
+    tag = "threads",
+    params(("threadId" = String, Path, description = "The thread's identifier.")),
+    responses(
+        (
+            status = 200,
+            description = "Pending blind A/B comparison for this thread, or null when none awaits choice.",
+            body = PendingAbComparisonResponse
+        ),
+        (
+            status = 404,
+            description = "No thread has the identifier.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
+            status = 500,
+            description = "The service failed unexpectedly.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+    )
+)]
+pub(crate) async fn get_thread_pending_comparison(
+    State(agent_store): State<AgentStoreHandle>,
+    State(agent): State<Agent>,
+    Path(thread_id): Path<String>,
+) -> Result<Json<PendingAbComparisonResponse>, Problem> {
+    let id = path_thread_id(&thread_id)?;
+    let _ = agent_store.get_thread(id.clone()).await?;
+    Ok(Json(PendingAbComparisonResponse {
+        comparison: agent.pending_comparison(&id).map(Into::into),
+    }))
+}
+
+/// Record the writer's blind A/B preference (`a`, `b`, or `tie`) for a sampled
+/// turn, commit only the chosen reply (or baseline on a tie) into thread
+/// history, and update zero-prose A/B statistics.
+#[utoipa::path(
+    put,
+    path = "/threads/{threadId}/turns/{turnId}/choice",
+    operation_id = "replaceThreadTurnChoice",
+    tag = "threads",
+    params(
+        ("threadId" = String, Path, description = "The thread's identifier."),
+        ("turnId" = String, Path, description = "The sampled turn's identifier.")
+    ),
+    request_body = ReplaceThreadTurnChoiceRequest,
+    responses(
+        (
+            status = 200,
+            description = "Committed the winning reply to thread history and recorded zero-prose A/B statistics.",
+            body = ThreadTurnChoiceResponse
+        ),
+        (
+            status = 404,
+            description = "No pending A/B comparison matches the thread and turn identifiers.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
+            status = 500,
+            description = "The service failed unexpectedly.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        BodyProblems,
+    )
+)]
+pub(crate) async fn replace_thread_turn_choice(
+    State(agent_store): State<AgentStoreHandle>,
+    State(agent): State<Agent>,
+    Path((thread_id, turn_id)): Path<(String, String)>,
+    Json(body): Json<ReplaceThreadTurnChoiceRequest>,
+) -> Result<Json<ThreadTurnChoiceResponse>, Problem> {
+    let thread_id = path_thread_id(&thread_id)?;
+    let turn_id = TurnId::parse(&turn_id).map_err(|_| Problem::from(StoreError::NotFound))?;
+    let thread = agent_store.get_thread(thread_id.clone()).await?;
+
+    let Some(record) = agent.take_pending_comparison(&thread_id, &turn_id) else {
+        return Err(Problem::from(StoreError::NotFound));
+    };
+
+    let choice: writer_agent::AbChoice = body.choice.into();
+    let outcome = record.resolve_outcome(choice);
+    let winning_slot = record.winning_slot(choice);
+
+    let (winning_reply, winning_what_it_read, winning_prompt_digest, winning_metrics) =
+        match winning_slot {
+            writer_agent::AbSlot::A => (
+                record.reply_a.clone(),
+                record.what_it_read_a.clone(),
+                record.prompt_digest_a.clone(),
+                record.metrics_a.clone(),
+            ),
+            writer_agent::AbSlot::B => (
+                record.reply_b.clone(),
+                record.what_it_read_b.clone(),
+                record.prompt_digest_b.clone(),
+                record.metrics_b.clone(),
+            ),
+        };
+
+    let (baseline_metrics, challenger_metrics) = if record.slot_a_is_baseline {
+        (&record.metrics_a, &record.metrics_b)
+    } else {
+        (&record.metrics_b, &record.metrics_a)
+    };
+
+    let completion = domain::TurnCompletion {
+        thread_id: thread_id.clone(),
+        turn_id: turn_id.clone(),
+        assistant_reply: winning_reply,
+        status: domain::TurnStatus::Completed,
+        error_code: None,
+        what_it_read: winning_what_it_read,
+        prompt_digest: winning_prompt_digest,
+        metrics: winning_metrics,
+        document_snapshot_id: record.document_snapshot_id.clone(),
+        draft_snapshot_id: record.draft_snapshot_id.clone(),
+    };
+
+    let finished = match agent_store.finish_turn(completion).await {
+        Ok(turn) => turn,
+        Err(err) => {
+            agent.restore_pending_comparison(record);
+            return Err(Problem::from(err));
+        }
+    };
+
+    let (trial_completed, trial_active) = {
+        let _guard = agent.lock_settings().await;
+        let was_active = agent
+            .ab_trial_config()
+            .as_ref()
+            .is_some_and(|t| t.active && Some(&t.trial_id) == record.trial_id.as_ref());
+        agent_store
+            .record_ab_outcome(domain::NewAbOutcome {
+                trial_id: record.trial_id.clone(),
+                mode: domain::AbTrialMode::Conversation,
+                baseline: record.baseline.clone(),
+                challenger: record.challenger.clone(),
+                outcome,
+                baseline_first_token_ms: baseline_metrics.as_ref().and_then(|m| m.first_token_ms),
+                baseline_total_ms: baseline_metrics.as_ref().and_then(|m| m.total_ms),
+                challenger_first_token_ms: challenger_metrics
+                    .as_ref()
+                    .and_then(|m| m.first_token_ms),
+                challenger_total_ms: challenger_metrics.as_ref().and_then(|m| m.total_ms),
+            })
+            .await?;
+        let updated_settings = agent_store.get_settings().await?;
+        let now_active = updated_settings
+            .active_ab_trial
+            .as_ref()
+            .is_some_and(|t| t.active);
+        agent.set_ab_trial_config(updated_settings.active_ab_trial);
+        (was_active && !now_active, now_active)
+    };
+
+    agent.notify_thread_activity(
+        thread_id,
+        thread.document_id,
+        true,
+        domain::TurnStatus::Completed,
+    );
+
+    Ok(Json(ThreadTurnChoiceResponse {
+        turn: finished.into(),
+        outcome: outcome.into(),
+        trial_completed,
+        trial_active,
+    }))
 }
 
 /// Mark a conversation thread read (`unread = false`) or unread.

@@ -245,7 +245,13 @@ impl ModelProvider for ScriptedProvider {
             let (total_words, is_followup, reply_text) = match request.scripted_hint {
                 Some(hint) => {
                     let is_followup = !hint.reading.history.is_empty();
-                    let reply_text = compose_scripted_reply(&hint.message, &hint.reading);
+                    let reply_text = compose_scripted_reply_for_variant(
+                        &hint.message,
+                        &hint.reading,
+                        &model,
+                        &config.model,
+                        hint.prompt_name.as_deref(),
+                    );
                     (hint.reading.total_words, is_followup, reply_text)
                 }
                 None => (
@@ -531,6 +537,69 @@ fn brief_alternative(sentence: &str, variant: usize) -> String {
         0 => format!("*{subject}, pared back to one concrete detail*"),
         1 => format!("*{subject}, with the physical pause made explicit*"),
         _ => format!("*{subject}, held a beat longer before the turn*"),
+    }
+}
+
+/// Derives a deterministic, advice-only numbered reply, subtly varying phrasing
+/// across distinct `(model, prompt)` variants without ever naming the model or
+/// prompt so blind A/B comparisons remain genuinely blind.
+fn compose_scripted_reply_for_variant(
+    message: &str,
+    reading: &AssembledReading,
+    model: &str,
+    default_model: &str,
+    prompt_name: Option<&str>,
+) -> String {
+    let is_default_model = model == default_model;
+    let is_default_prompt =
+        prompt_name.is_none() || prompt_name == Some(crate::prompt::CONVERSATION_GROUNDED_NAME);
+    if is_default_model && is_default_prompt {
+        return compose_scripted_reply(message, reading);
+    }
+
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(model.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(prompt_name.unwrap_or("default").as_bytes());
+    let digest = hasher.finalize();
+    let style = digest[0] % 3;
+
+    let doc_sentences = extract_sentences(&reading.document_text);
+    let selection_sentences = reading
+        .selection
+        .as_deref()
+        .map(extract_sentences)
+        .unwrap_or_default();
+    let quote = selection_sentences
+        .first()
+        .or_else(|| doc_sentences.first())
+        .cloned();
+
+    match (quote, style) {
+        (Some(q), 0) => format!(
+            "1. In \"{q}\", trim the explanatory beat and let the physical gesture carry the tension, such as {}.\n2. Hold the turn one sentence later so the scene's quieter pressure registers before the character reacts.",
+            brief_alternative(&q, 1)
+        ),
+        (Some(q), 1) => format!(
+            "1. Anchor the scene's pacing around \"{q}\" by contrasting its stillness with one sharper sensory detail, like {}.\n2. Test cutting the transitional phrase right after it so the dialogue or action lands directly.",
+            brief_alternative(&q, 2)
+        ),
+        (Some(q), _) => format!(
+            "1. \"{q}\" sets the register clearly; tighten the surrounding beat so that image carries the paragraph, for instance {}.\n2. Surface the unspoken stake in the next line rather than naming the feeling outright.",
+            brief_alternative(&q, 0)
+        ),
+        (None, 0) => {
+            "1. Open on one concrete physical action to establish the room before explaining the stake."
+                .to_owned()
+        }
+        (None, 1) => {
+            "1. Trim the setup sentence and start directly on the moment of friction.".to_owned()
+        }
+        (None, _) => {
+            "1. Keep the scene grounded in a single sensory detail and let the subtext carry the turn."
+                .to_owned()
+        }
     }
 }
 

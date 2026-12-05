@@ -7,6 +7,7 @@ import {
 } from "./conversation";
 import type { EditorBridge } from "./editorBridge";
 import { FindingsStore } from "./findings";
+import { ModelSettingsDialog } from "./ModelSettingsDialog";
 
 export interface AssistantRuntime {
   conversation: ConversationStore;
@@ -119,6 +120,11 @@ export function createAssistantRuntime(
             hasConnectedOnce = true;
             void conversation.checkReadiness();
           },
+          onAbTrialChanged: (ev) => {
+            reconnectAttempt = 0;
+            hasConnectedOnce = true;
+            conversation.applyAbTrialChanged(ev.active);
+          },
         },
         eventsController.signal,
       );
@@ -152,4 +158,4 @@ export function createAssistantRuntime(
   return { conversation, findings, artifacts, dispose };
 }
 
-export { AssistantPane };
+export { AssistantPane, ModelSettingsDialog };

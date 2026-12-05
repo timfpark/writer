@@ -507,7 +507,7 @@ session recap records two cleanly separated views of execution metadata:
     `promptEvalMs`, `evalMs`, `promptTokens`, `outputTokens`, all required
     nullable integers matching `writer-agent`'s `ReplyMetrics`).
   * Because `AuditRecord` keys cleanly on `(model, promptDigest)` without
-    coupling to prose, [backlog 55](../backlog/0055-compare-models-in-use.md)
+    coupling to prose, backlog 55
     can attach per-model trial preferences and act/dismiss counters cleanly.
 
 ### Findings, dismissals, and reviewed-passage hashes

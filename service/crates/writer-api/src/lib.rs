@@ -4,6 +4,7 @@
 //! The served router and the contract come from one `OpenApiRouter`
 //! registration, so every served route is documented.
 
+mod ab;
 mod artifacts;
 mod documents;
 mod extract;
@@ -28,6 +29,15 @@ use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
 use utoipa_axum::routes;
 use writer_agent::AgentCoordinator;
 use writer_storage::{AgentStore, WorkspaceStore};
+
+pub use ab::{
+    AbMatchupStatsView, AbStatsExport, AbStatsExportKind, AbTrial, AbTrialChangedEvent,
+    AbTrialCostEstimate, AbTrialEndedReason, AbTrialMode, AbTrialVariation, AbVariantInfo,
+    AbVariantStatsView, AvailablePrompt, ModePromptSetting, PairWriterAbStatsResponse,
+    PairWriterAbTrialResponse, PairWriterPromptSettings, PairWriterPromptsResponse, PromptMode,
+    PromptSource, PromptsChangedEvent, ReplacePairWriterAbTrialRequest,
+    ReplacePairWriterPromptsRequest,
+};
 
 pub use artifacts::{
     ArtifactCitation, ArtifactEntry, ArtifactKind, ArtifactList, ArtifactProvenance,
@@ -54,11 +64,13 @@ pub use reviews::{
 };
 pub use snapshots::TextSnapshot;
 pub use threads::{
-    AuditOutcome, AuditRecord, CreateThreadRequest, CreateThreadTurnRequest, PinnedFinding,
+    AbChoice, AbOutcome, AbSlot, AbTurnDeltaEvent, AuditOutcome, AuditRecord, CreateThreadRequest,
+    CreateThreadTurnRequest, PendingAbComparison, PendingAbComparisonResponse, PinnedFinding,
     PinnedFindingInput, PinnedPassage, PinnedPassageInput, ReadSource, ReadSourceKind,
-    ReplaceThreadReadRequest, Thread, ThreadAudit, ThreadExport, ThreadExportFormat, ThreadList,
-    TriggerKind, Turn, TurnAddedDocument, TurnAudit, TurnDocumentInput, TurnDoneEvent,
-    TurnInitiator, TurnList, TurnSelection, TurnStartedEvent, TurnStatus, WhatItRead,
+    ReplaceThreadReadRequest, ReplaceThreadTurnChoiceRequest, Thread, ThreadAudit, ThreadExport,
+    ThreadExportFormat, ThreadList, ThreadTurnChoiceResponse, TriggerKind, Turn, TurnAddedDocument,
+    TurnAudit, TurnDocumentInput, TurnDoneEvent, TurnInitiator, TurnList, TurnSelection,
+    TurnStartedEvent, TurnStatus, WhatItRead,
 };
 pub use workspace::{ItemKind, Store, Workspace, WorkspaceItem};
 
@@ -135,7 +147,12 @@ impl FromRef<AppState> for Agent {
         PauseChangedEvent,
         PowerChangedEvent,
         ThreadActivityEvent,
-        ModelsChangedEvent
+        ModelsChangedEvent,
+        PromptsChangedEvent,
+        AbTrialChangedEvent,
+        AbTurnDeltaEvent,
+        AbSlot,
+        PendingAbComparison
     ))
 )]
 struct ApiDoc;
@@ -186,6 +203,17 @@ fn v1() -> OpenApiRouter<AppState> {
             pair_writer::list_pair_writer_models,
             pair_writer::replace_pair_writer_models
         ))
+        .routes(routes!(
+            ab::list_pair_writer_prompts,
+            ab::replace_pair_writer_prompts
+        ))
+        .routes(routes!(
+            ab::get_pair_writer_ab_trial,
+            ab::replace_pair_writer_ab_trial,
+            ab::delete_pair_writer_ab_trial
+        ))
+        .routes(routes!(ab::get_pair_writer_ab_stats))
+        .routes(routes!(ab::export_pair_writer_ab_stats))
         .routes(routes!(pair_writer::replace_pair_writer_pause))
         .routes(routes!(pair_writer::get_pair_writer_events))
         .routes(routes!(threads::list_threads, threads::create_thread))
@@ -194,6 +222,8 @@ fn v1() -> OpenApiRouter<AppState> {
             routes!(threads::list_thread_turns, threads::create_thread_turn)
                 .layer(DefaultBodyLimit::max(CONTENT_BODY_LIMIT)),
         )
+        .routes(routes!(threads::get_thread_pending_comparison))
+        .routes(routes!(threads::replace_thread_turn_choice))
         .routes(routes!(threads::delete_thread_stream))
         .routes(routes!(threads::replace_thread_read))
         .routes(routes!(threads::get_thread_audit))

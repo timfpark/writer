@@ -71,7 +71,7 @@ const ShortcutsDialog = lazy(() =>
 );
 
 const ModelSettingsDialog = lazy(() =>
-  import("../workspace/ModelSettingsDialog").then((module) => ({
+  loadAssistantRuntime().then((module) => ({
     default: module.ModelSettingsDialog,
   })),
 );
@@ -478,6 +478,9 @@ export function WorkspaceShell() {
               onClose={() => setShowingModelSettings(false)}
               onModelsUpdated={() => {
                 void conversation?.checkReadiness();
+              }}
+              onAbTrialUpdated={(active) => {
+                conversation?.applyAbTrialChanged(active);
               }}
             />
           </Suspense>

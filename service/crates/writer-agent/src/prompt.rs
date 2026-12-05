@@ -4,17 +4,25 @@
 //! Prompts live in `service/prompts/` (kept separate from coding-agent files)
 //! and follow the `[system]` / `[user]` format used by `evals/prompts/`.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
+use writer_domain::AgentSettings;
 
 use crate::reading::AssembledReading;
 use crate::{HistoryRole, reading::strip_markdown_inline};
 
 /// Name of ADR 0010's chosen conversation prompt.
 pub const CONVERSATION_GROUNDED_NAME: &str = "conversation-grounded";
+
+/// Name of the concise conversation prompt template embedded in `service/prompts/`.
+pub const CONVERSATION_CONCISE_NAME: &str = "conversation-concise";
+
+/// Name of the sharp conversation prompt template embedded in `service/prompts/`.
+pub const CONVERSATION_SHARP_NAME: &str = "conversation-sharp";
 
 /// Name of ADR 0010's chosen short-pause background review prompt.
 pub const PAUSE_REVIEW_PROMPT_NAME: &str = "pause-combined-focused";
@@ -29,6 +37,8 @@ pub const TIMELINE_PROMPT_NAME: &str = "timeline-focused";
 pub const CONTINUITY_PROMPT_NAME: &str = "continuity-focused";
 
 const CONVERSATION_GROUNDED_RAW: &str = include_str!("../../../prompts/conversation-grounded.txt");
+const CONVERSATION_CONCISE_RAW: &str = include_str!("../../../prompts/conversation-concise.txt");
+const CONVERSATION_SHARP_RAW: &str = include_str!("../../../prompts/conversation-sharp.txt");
 const PAUSE_REVIEW_RAW: &str = include_str!("../../../prompts/pause-combined-focused.txt");
 const STORY_NOTES_RAW: &str = include_str!("../../../prompts/story-notes-focused.txt");
 const TIMELINE_RAW: &str = include_str!("../../../prompts/timeline-focused.txt");
@@ -267,8 +277,219 @@ impl PromptTemplate {
     }
 }
 
+/// Execution mode that a prompt template serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PromptMode {
+    Conversation,
+    PauseReview,
+    Review,
+}
+
+impl PromptMode {
+    pub const fn json_pointer(self) -> &'static str {
+        match self {
+            Self::Conversation => "/conversation",
+            Self::PauseReview => "/pauseReview",
+            Self::Review => "/review",
+        }
+    }
+
+    pub const fn default_name(self) -> &'static str {
+        match self {
+            Self::Conversation => CONVERSATION_GROUNDED_NAME,
+            Self::PauseReview => PAUSE_REVIEW_PROMPT_NAME,
+            Self::Review => CONTINUITY_PROMPT_NAME,
+        }
+    }
+}
+
+/// Where a cataloged prompt template was loaded from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PromptSource {
+    Embedded,
+    Directory,
+}
+
+/// One parsed prompt template registered in [`PromptRegistry`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogPrompt {
+    pub template: PromptTemplate,
+    pub mode: PromptMode,
+    pub source: PromptSource,
+}
+
+/// Zero-prose metadata for one available prompt template exposed via the API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvailablePromptInfo {
+    pub name: String,
+    pub digest: String,
+    pub version: String,
+    pub mode: PromptMode,
+    pub source: PromptSource,
+    pub is_default: bool,
+}
+
+/// Active per-mode prompt names held behind `Arc<RwLock<PromptSettings>>` in
+/// [`crate::AgentCoordinator`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptSettings {
+    pub conversation: String,
+    pub pause_review: String,
+    pub review: String,
+}
+
+impl Default for PromptSettings {
+    fn default() -> Self {
+        Self {
+            conversation: CONVERSATION_GROUNDED_NAME.to_owned(),
+            pause_review: PAUSE_REVIEW_PROMPT_NAME.to_owned(),
+            review: CONTINUITY_PROMPT_NAME.to_owned(),
+        }
+    }
+}
+
+impl PromptSettings {
+    pub fn for_mode(&self, mode: PromptMode) -> &str {
+        match mode {
+            PromptMode::Conversation => &self.conversation,
+            PromptMode::PauseReview => &self.pause_review,
+            PromptMode::Review => &self.review,
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: PromptMode, name: String) {
+        match mode {
+            PromptMode::Conversation => self.conversation = name,
+            PromptMode::PauseReview => self.pause_review = name,
+            PromptMode::Review => self.review = name,
+        }
+    }
+
+    /// Merges persisted [`AgentSettings`] prompt overrides over registry
+    /// defaults, ignoring any override whose prompt name is not registered for
+    /// that mode.
+    pub fn with_persisted_overrides(
+        &self,
+        persisted: &AgentSettings,
+        registry: &PromptRegistry,
+    ) -> Self {
+        let pick = |override_val: &Option<String>, default_val: &str, mode: PromptMode| -> String {
+            override_val
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| {
+                    !name.is_empty() && registry.get(name).is_some_and(|entry| entry.mode == mode)
+                })
+                .map(str::to_owned)
+                .unwrap_or_else(|| default_val.to_owned())
+        };
+        Self {
+            conversation: pick(
+                &persisted.conversation_prompt,
+                &self.conversation,
+                PromptMode::Conversation,
+            ),
+            pause_review: pick(
+                &persisted.pause_review_prompt,
+                &self.pause_review,
+                PromptMode::PauseReview,
+            ),
+            review: pick(&persisted.review_prompt, &self.review, PromptMode::Review),
+        }
+    }
+
+    /// Updates persisted [`AgentSettings`] prompt overrides, clearing a mode
+    /// back to `None` whenever it matches the default prompt.
+    pub fn apply_persisted_update(
+        &self,
+        persisted: &mut AgentSettings,
+        update: &PromptSettingsUpdate,
+    ) {
+        let override_value = |requested: &str, default: &str| -> Option<String> {
+            if requested == default {
+                None
+            } else {
+                Some(requested.to_owned())
+            }
+        };
+        if let Some(ref prompt) = update.conversation {
+            persisted.conversation_prompt = override_value(prompt, &self.conversation);
+        }
+        if let Some(ref prompt) = update.pause_review {
+            persisted.pause_review_prompt = override_value(prompt, &self.pause_review);
+        }
+        if let Some(ref prompt) = update.review {
+            persisted.review_prompt = override_value(prompt, &self.review);
+        }
+    }
+}
+
+/// Partial runtime prompt update submitted to `PUT /api/v1/pair-writer/prompts`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptSettingsUpdate {
+    pub conversation: Option<String>,
+    pub pause_review: Option<String>,
+    pub review: Option<String>,
+}
+
+impl PromptSettingsUpdate {
+    pub fn is_empty(&self) -> bool {
+        self.conversation.is_none() && self.pause_review.is_none() && self.review.is_none()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (PromptMode, &str)> {
+        [
+            self.conversation
+                .as_deref()
+                .map(|p| (PromptMode::Conversation, p)),
+            self.pause_review
+                .as_deref()
+                .map(|p| (PromptMode::PauseReview, p)),
+            self.review.as_deref().map(|p| (PromptMode::Review, p)),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+/// Active prompt metadata for one pair-writer mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModePromptInfo {
+    pub prompt: String,
+    pub default_prompt: String,
+    pub digest: String,
+    pub version: String,
+    pub customized: bool,
+}
+
+/// All three modes' active prompt metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptSettingsView {
+    pub conversation: ModePromptInfo,
+    pub pause_review: ModePromptInfo,
+    pub review: ModePromptInfo,
+}
+
+/// Snapshot returned by `GET /api/v1/pair-writer/prompts` and
+/// `PUT /api/v1/pair-writer/prompts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairWriterPromptsSnapshot {
+    pub settings: PromptSettingsView,
+    pub items: Vec<AvailablePromptInfo>,
+}
+
+/// Validation failure when updating active prompts at runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptUpdateError {
+    EmptyUpdate,
+    InvalidPromptName { mode: PromptMode },
+    PromptNotFound { mode: PromptMode },
+    WrongMode { mode: PromptMode },
+}
+
 /// Central registry of product prompts (ADR 0013), embedded at compile time by
-/// default and optionally overridden from `WRITER_PROMPTS_DIR` at startup.
+/// default and optionally extended/overridden from `WRITER_PROMPTS_DIR` at
+/// startup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptRegistry {
     conversation: PromptTemplate,
@@ -276,23 +497,54 @@ pub struct PromptRegistry {
     story_notes: PromptTemplate,
     timeline: PromptTemplate,
     continuity: PromptTemplate,
+    catalog: BTreeMap<String, CatalogPrompt>,
 }
 
 impl PromptRegistry {
     /// Loads every committed prompt template embedded via `include_str!`.
     pub fn embedded() -> Self {
+        let conversation = conversation_grounded_prompt();
+        let concise = conversation_concise_prompt();
+        let sharp = conversation_sharp_prompt();
+        let pause_review = pause_review_prompt();
+        let story_notes = story_notes_prompt();
+        let timeline = timeline_prompt();
+        let continuity = continuity_prompt();
+
+        let mut catalog = BTreeMap::new();
+        for (template, mode) in [
+            (conversation.clone(), PromptMode::Conversation),
+            (concise, PromptMode::Conversation),
+            (sharp, PromptMode::Conversation),
+            (pause_review.clone(), PromptMode::PauseReview),
+            (story_notes.clone(), PromptMode::Review),
+            (timeline.clone(), PromptMode::Review),
+            (continuity.clone(), PromptMode::Review),
+        ] {
+            catalog.insert(
+                template.name.clone(),
+                CatalogPrompt {
+                    template,
+                    mode,
+                    source: PromptSource::Embedded,
+                },
+            );
+        }
+
         Self {
-            conversation: conversation_grounded_prompt(),
-            pause_review: pause_review_prompt(),
-            story_notes: story_notes_prompt(),
-            timeline: timeline_prompt(),
-            continuity: continuity_prompt(),
+            conversation,
+            pause_review,
+            story_notes,
+            timeline,
+            continuity,
+            catalog,
         }
     }
 
-    /// Loads and eagerly validates required prompts from `dir` (for
-    /// `WRITER_PROMPTS_DIR`), returning a clear error naming the failing file
-    /// if any template is missing, unreadable, or malformed.
+    /// Loads and eagerly validates required prompts plus any additional `*.txt`
+    /// templates from `dir` (for `WRITER_PROMPTS_DIR`), returning a clear error
+    /// naming the failing file if any template is missing, unreadable, or
+    /// malformed.
     pub fn from_dir(dir: &Path) -> Result<Self, String> {
         if !dir.is_dir() {
             return Err(format!(
@@ -300,51 +552,218 @@ impl PromptRegistry {
                 dir.display()
             ));
         }
+        let mut registry = Self::embedded();
         let conversation = load_override_prompt(dir, CONVERSATION_GROUNDED_NAME)?;
-        let load_optional = |name: &str, fallback: fn() -> PromptTemplate| {
-            let path = dir.join(format!("{name}.txt"));
-            if path.exists() {
-                load_override_prompt(dir, name)
-            } else {
-                Ok(fallback())
+        registry.conversation = conversation.clone();
+        registry.catalog.insert(
+            conversation.name.clone(),
+            CatalogPrompt {
+                template: conversation,
+                mode: PromptMode::Conversation,
+                source: PromptSource::Directory,
+            },
+        );
+
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .map_err(|error| {
+                format!(
+                    "WRITER_PROMPTS_DIR '{}' cannot be read: {error}",
+                    dir.display()
+                )
+            })?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| {
+                format!(
+                    "WRITER_PROMPTS_DIR '{}' cannot be read: {error}",
+                    dir.display()
+                )
+            })?;
+        entries.sort_by_key(|e| e.file_name());
+
+        for entry in entries {
+            let path = entry.path();
+            if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("txt") {
+                continue;
             }
-        };
-        let pause_review = load_optional(PAUSE_REVIEW_PROMPT_NAME, pause_review_prompt)?;
-        let story_notes = load_optional(STORY_NOTES_PROMPT_NAME, story_notes_prompt)?;
-        let timeline = load_optional(TIMELINE_PROMPT_NAME, timeline_prompt)?;
-        let continuity = load_optional(CONTINUITY_PROMPT_NAME, continuity_prompt)?;
-        Ok(Self {
-            conversation,
-            pause_review,
-            story_notes,
-            timeline,
-            continuity,
-        })
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if stem == CONVERSATION_GROUNDED_NAME || stem.trim().is_empty() {
+                continue;
+            }
+            let template = load_override_prompt(dir, stem)?;
+            let mode = registry
+                .catalog
+                .get(stem)
+                .map(|existing| existing.mode)
+                .unwrap_or_else(|| classify_prompt_mode(&template));
+            match stem {
+                PAUSE_REVIEW_PROMPT_NAME => registry.pause_review = template.clone(),
+                STORY_NOTES_PROMPT_NAME => registry.story_notes = template.clone(),
+                TIMELINE_PROMPT_NAME => registry.timeline = template.clone(),
+                CONTINUITY_PROMPT_NAME => registry.continuity = template.clone(),
+                _ => {}
+            }
+            registry.catalog.insert(
+                stem.to_owned(),
+                CatalogPrompt {
+                    template,
+                    mode,
+                    source: PromptSource::Directory,
+                },
+            );
+        }
+
+        Ok(registry)
     }
 
-    /// The active conversation prompt template.
+    /// The default conversation prompt template.
     pub fn conversation(&self) -> &PromptTemplate {
         &self.conversation
     }
 
-    /// The active short-pause background review prompt template.
+    /// Resolves a conversation prompt template by name, falling back to the
+    /// default `conversation-grounded` template if unknown or wrong mode.
+    pub fn resolve_conversation(&self, name: &str) -> &PromptTemplate {
+        self.catalog
+            .get(name)
+            .filter(|entry| entry.mode == PromptMode::Conversation)
+            .map(|entry| &entry.template)
+            .unwrap_or(&self.conversation)
+    }
+
+    /// Resolves a short-pause background review prompt template by name.
+    pub fn resolve_pause_review(&self, name: &str) -> &PromptTemplate {
+        self.catalog
+            .get(name)
+            .filter(|entry| entry.mode == PromptMode::PauseReview)
+            .map(|entry| &entry.template)
+            .unwrap_or(&self.pause_review)
+    }
+
+    /// Resolves a chapter-settled continuity prompt template by name.
+    pub fn resolve_continuity(&self, name: &str) -> &PromptTemplate {
+        self.catalog
+            .get(name)
+            .filter(|entry| entry.mode == PromptMode::Review)
+            .map(|entry| &entry.template)
+            .unwrap_or(&self.continuity)
+    }
+
+    /// The default short-pause background review prompt template.
     pub fn pause_review(&self) -> &PromptTemplate {
         &self.pause_review
     }
 
-    /// The active chapter-settled Story notes extraction prompt template.
+    /// The default chapter-settled Story notes extraction prompt template.
     pub fn story_notes(&self) -> &PromptTemplate {
         &self.story_notes
     }
 
-    /// The active chapter-settled Timeline extraction prompt template.
+    /// The default chapter-settled Timeline extraction prompt template.
     pub fn timeline(&self) -> &PromptTemplate {
         &self.timeline
     }
 
-    /// The active chapter-settled Continuity check prompt template.
+    /// The default chapter-settled Continuity check prompt template.
     pub fn continuity(&self) -> &PromptTemplate {
         &self.continuity
+    }
+
+    /// Looks up any cataloged prompt template by name.
+    pub fn get(&self, name: &str) -> Option<&CatalogPrompt> {
+        self.catalog.get(name)
+    }
+
+    /// Lists all available prompt templates sorted by mode and name.
+    pub fn list_catalog(&self) -> Vec<AvailablePromptInfo> {
+        let mut items: Vec<AvailablePromptInfo> = self
+            .catalog
+            .values()
+            .map(|entry| AvailablePromptInfo {
+                name: entry.template.name.clone(),
+                digest: entry.template.digest.clone(),
+                version: entry.template.version(),
+                mode: entry.mode,
+                source: entry.source,
+                is_default: entry.template.name == entry.mode.default_name(),
+            })
+            .collect();
+        items.sort_by(|a, b| a.mode.cmp(&b.mode).then_with(|| a.name.cmp(&b.name)));
+        items
+    }
+
+    /// Validates a partial prompt update against the catalog.
+    pub fn validate_update(
+        &self,
+        update: &PromptSettingsUpdate,
+    ) -> Result<PromptSettingsUpdate, PromptUpdateError> {
+        if update.is_empty() {
+            return Err(PromptUpdateError::EmptyUpdate);
+        }
+        let mut normalized = PromptSettingsUpdate::default();
+        for (mode, raw) in update.iter() {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 128
+                || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+            {
+                return Err(PromptUpdateError::InvalidPromptName { mode });
+            }
+            let Some(entry) = self.catalog.get(trimmed) else {
+                return Err(PromptUpdateError::PromptNotFound { mode });
+            };
+            if entry.mode != mode {
+                return Err(PromptUpdateError::WrongMode { mode });
+            }
+            match mode {
+                PromptMode::Conversation => normalized.conversation = Some(trimmed.to_owned()),
+                PromptMode::PauseReview => normalized.pause_review = Some(trimmed.to_owned()),
+                PromptMode::Review => normalized.review = Some(trimmed.to_owned()),
+            }
+        }
+        Ok(normalized)
+    }
+
+    /// Builds a [`PairWriterPromptsSnapshot`] from the active prompt settings.
+    pub fn build_snapshot(&self, active: &PromptSettings) -> PairWriterPromptsSnapshot {
+        let build_mode = |mode: PromptMode, name: &str| -> ModePromptInfo {
+            let tpl = match mode {
+                PromptMode::Conversation => self.resolve_conversation(name),
+                PromptMode::PauseReview => self.resolve_pause_review(name),
+                PromptMode::Review => self.resolve_continuity(name),
+            };
+            let default_prompt = mode.default_name().to_owned();
+            ModePromptInfo {
+                prompt: tpl.name.clone(),
+                customized: tpl.name != default_prompt,
+                default_prompt,
+                digest: tpl.digest.clone(),
+                version: tpl.version(),
+            }
+        };
+
+        PairWriterPromptsSnapshot {
+            settings: PromptSettingsView {
+                conversation: build_mode(PromptMode::Conversation, &active.conversation),
+                pause_review: build_mode(PromptMode::PauseReview, &active.pause_review),
+                review: build_mode(PromptMode::Review, &active.review),
+            },
+            items: self.list_catalog(),
+        }
+    }
+}
+
+fn classify_prompt_mode(template: &PromptTemplate) -> PromptMode {
+    if template.user.contains("{{changed_paragraph}}") {
+        PromptMode::PauseReview
+    } else if template.user.contains("{{story_notes}}")
+        || template.user.contains("{{timeline}}")
+        || (template.user.contains("{{document}}") && !template.user.contains("{{request}}"))
+    {
+        PromptMode::Review
+    } else {
+        PromptMode::Conversation
     }
 }
 
@@ -370,6 +789,18 @@ impl Default for PromptRegistry {
 pub fn conversation_grounded_prompt() -> PromptTemplate {
     PromptTemplate::parse(CONVERSATION_GROUNDED_NAME, CONVERSATION_GROUNDED_RAW)
         .expect("committed service/prompts/conversation-grounded.txt must be valid")
+}
+
+/// Loads the built-in `conversation-concise` prompt template.
+pub fn conversation_concise_prompt() -> PromptTemplate {
+    PromptTemplate::parse(CONVERSATION_CONCISE_NAME, CONVERSATION_CONCISE_RAW)
+        .expect("committed service/prompts/conversation-concise.txt must be valid")
+}
+
+/// Loads the built-in `conversation-sharp` prompt template.
+pub fn conversation_sharp_prompt() -> PromptTemplate {
+    PromptTemplate::parse(CONVERSATION_SHARP_NAME, CONVERSATION_SHARP_RAW)
+        .expect("committed service/prompts/conversation-sharp.txt must be valid")
 }
 
 /// Loads ADR 0010's built-in short-pause background review prompt template.
@@ -628,12 +1059,26 @@ mod tests {
         )
         .unwrap();
 
+        std::fs::write(
+            dir.join("conversation-custom.txt"),
+            "[system]\nCustom voice prompt.\n[user]\n{{documents}}\n{{selection}}\nThe writer asks: {{request}}\n",
+        )
+        .unwrap();
+
         let overridden = PromptRegistry::from_dir(&dir).unwrap();
         assert_eq!(overridden.conversation().system, "Custom system prompt.");
         assert_ne!(
             overridden.conversation().digest,
             embedded.conversation().digest
         );
+        let catalog = overridden.list_catalog();
+        assert!(catalog.iter().any(|p| {
+            p.name == "conversation-custom"
+                && p.mode == PromptMode::Conversation
+                && p.source == PromptSource::Directory
+        }));
+        assert!(catalog.iter().any(|p| p.name == CONVERSATION_CONCISE_NAME));
+        assert!(catalog.iter().any(|p| p.name == CONVERSATION_SHARP_NAME));
 
         std::fs::write(dir.join("conversation-grounded.txt"), "not valid").unwrap();
         assert!(PromptRegistry::from_dir(&dir).is_err());

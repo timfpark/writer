@@ -36,8 +36,7 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 
 | #  | Work item                                                                                                         | Subsystems                       | Outcome                                                                                      | Prerequisite   |
 |----|-------------------------------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|----------------|
-| 55 | [Compare conversation models and prompts while writing](./0055-compare-models-in-use.md)                          | `service`, `webapp`, `evals`     | Writers run blind Chat A/B trials varying model or prompt and build preference statistics.   | None           |
-| 71 | [Compare background reviews and track implicit outcomes](./0071-review-ab-and-implicit-outcomes.md)               | `service`, `webapp`, `evals`     | Background reviews support blind A/B trials, and act, dismiss, and edit stats accumulate.    | 55             |
+| 71 | [Compare background reviews and track implicit outcomes](./0071-review-ab-and-implicit-outcomes.md)               | `service`, `webapp`, `evals`     | Background reviews support blind A/B trials, and act, dismiss, and edit stats accumulate.    | None           |
 | 67 | [Add transcript inspection and reference-solution validation](./0067-eval-transcripts-and-reference-solutions.md) | `evals`                          | An inspect command renders local transcripts, and cases carry verified references.           | None           |
 | 69 | [Add balanced negative and boundary cases for conversation and review](./0069-balanced-negative-eval-cases.md)    | `evals`                          | Conversation and review cases test restraint, missing facts, and non-contradictions.         | None           |
 | 70 | [Add multi-turn and stateful service evals through ServiceRuntime](./0070-multi-turn-stateful-service-evals.md)   | `evals`, `service`               | Service evals test multi-turn threads, history budgets, handoffs, and edit state.            | None           |
@@ -210,11 +209,14 @@ agreement, added lightweight local blind spot-check calibration
 calibration pass in
 [ADR 0010](../adrs/0010-pair-writing-models.md#per-dimension-judge-calibration-2026-12-03).
 
-Item 49 comes next: it delivers chapter-settled story notes, the timeline,
+Item 49 delivered chapter-settled story notes, the timeline,
 and continuity checks in the service and webapp (building on item 56's
-measurements and adding timeline evals inline). Item 55 follows immediately
-with the multi-prompt catalog, zero-prose statistics store, blind Chat A/B
-trials varying model, prompt, or both, winner adoption, and `evals/` export.
+measurements and adding timeline evals inline). Item 55 added
+the multi-prompt catalog (`conversation-grounded`, `conversation-concise`,
+`conversation-sharp`, and `WRITER_PROMPTS_DIR` discovery), runtime per-mode
+prompt selection, opt-in blind Chat A/B trials varying model, prompt, or both
+with host-memory enforcement and single-reply history commits, zero-prose
+`AgentStore` statistics, winner adoption, and `evals/` `report` export.
 Item 71 then extends that A/B engine to background reviews and adds durable
 implicit act, dismiss, and suggestion-adoption outcome counters.
 

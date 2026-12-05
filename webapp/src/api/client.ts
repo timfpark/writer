@@ -103,6 +103,45 @@ export type PairWriterModelsResponse =
   components["schemas"]["PairWriterModelsResponse"];
 export type ReplacePairWriterModelsRequest =
   components["schemas"]["ReplacePairWriterModelsRequest"];
+export type PromptMode = components["schemas"]["PromptMode"];
+export type PromptSource = components["schemas"]["PromptSource"];
+export type AvailablePrompt = components["schemas"]["AvailablePrompt"];
+export type ModePromptSetting = components["schemas"]["ModePromptSetting"];
+export type PairWriterPromptSettings =
+  components["schemas"]["PairWriterPromptSettings"];
+export type PairWriterPromptsResponse =
+  components["schemas"]["PairWriterPromptsResponse"];
+export type ReplacePairWriterPromptsRequest =
+  components["schemas"]["ReplacePairWriterPromptsRequest"];
+export type PromptsChangedEvent = components["schemas"]["PromptsChangedEvent"];
+export type AbTrialChangedEvent = components["schemas"]["AbTrialChangedEvent"];
+export type AbTrialMode = components["schemas"]["AbTrialMode"];
+export type AbTrialVariation = components["schemas"]["AbTrialVariation"];
+export type AbTrialEndedReason = components["schemas"]["AbTrialEndedReason"];
+export type AbVariantInfo = components["schemas"]["AbVariantInfo"];
+export type AbTrialCostEstimate = components["schemas"]["AbTrialCostEstimate"];
+export type AbTrial = components["schemas"]["AbTrial"];
+export type PairWriterAbTrialResponse =
+  components["schemas"]["PairWriterAbTrialResponse"];
+export type ReplacePairWriterAbTrialRequest =
+  components["schemas"]["ReplacePairWriterAbTrialRequest"];
+export type AbVariantStatsView = components["schemas"]["AbVariantStatsView"];
+export type AbMatchupStatsView = components["schemas"]["AbMatchupStatsView"];
+export type PairWriterAbStatsResponse =
+  components["schemas"]["PairWriterAbStatsResponse"];
+export type AbStatsExportKind = components["schemas"]["AbStatsExportKind"];
+export type AbStatsExport = components["schemas"]["AbStatsExport"];
+export type AbSlot = components["schemas"]["AbSlot"];
+export type AbChoice = components["schemas"]["AbChoice"];
+export type AbOutcome = components["schemas"]["AbOutcome"];
+export type AbTurnDeltaEvent = components["schemas"]["AbTurnDeltaEvent"];
+export type PendingAbComparison = components["schemas"]["PendingAbComparison"];
+export type PendingAbComparisonResponse =
+  components["schemas"]["PendingAbComparisonResponse"];
+export type ReplaceThreadTurnChoiceRequest =
+  components["schemas"]["ReplaceThreadTurnChoiceRequest"];
+export type ThreadTurnChoiceResponse =
+  components["schemas"]["ThreadTurnChoiceResponse"];
 
 // The only way components reach the service. Paths are same-origin, so the
 // development server's /api/ proxy, or any host that routes /api/ to the

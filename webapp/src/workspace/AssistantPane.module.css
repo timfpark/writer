@@ -959,6 +959,100 @@
   font-size: var(--text-sm);
 }
 
+.abTrialBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--color-accent);
+  border-radius: 999px;
+  background: var(--color-chrome-raised);
+  color: var(--color-accent);
+  font: inherit;
+  font-size: var(--text-xs, var(--text-sm));
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+
+.abTrialBadge[data-hovered] {
+  background: var(--color-current);
+}
+
+.abTrialBadge[data-focus-visible] {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.abCompare {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.abBanner {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.abGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: var(--space-2);
+}
+
+.abColumn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-chrome);
+}
+
+.abColumnTitle {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.abActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.abChoiceButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: var(--control-size);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-chrome);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+
+.abChoiceButton[data-hovered] {
+  background: var(--color-current);
+}
+
+.abChoiceButton[data-focus-visible] {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.abChoiceButton[data-disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .chip[data-kind="selection"] {
   background: var(--color-current);
 }
