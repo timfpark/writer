@@ -1,0 +1,377 @@
+{
+  "schema": 1,
+  "kind": "run",
+  "id": "2026-12-03-qwen3.8-27b-mlx-concise-10a9",
+  "started": "2026-12-04T00:24:49Z",
+  "machine": {
+    "chip": "Apple M5 Max",
+    "model": "Mac17,7",
+    "memoryGb": 128,
+    "os": "macOS 26.7.3"
+  },
+  "runtime": {
+    "name": "ollama",
+    "version": "0.40.19"
+  },
+  "harness": {
+    "commit": "3426080b2ad5-dirty",
+    "digest": "12901ebb4c90"
+  },
+  "cases": {
+    "digest": "9a2c347b8c62"
+  },
+  "prompts": {
+    "clarity": "7d5dff7b58ac",
+    "clarity-examples": "61816e9c52f6",
+    "continuity": "c22bff24c360",
+    "conversation": "48035782578d",
+    "conversation-concise": "dc48e533876b",
+    "conversation-grounded": "c0a3c0b9f874",
+    "conversation-sharp": "bee8b5f0cc3d",
+    "judge-agent-coverage": "ae47485d9abc",
+    "judge-agent-grounding": "7c9ded29bab3",
+    "judge-agent-restraint": "2cd46d2fa5fc",
+    "judge-agent-usefulness": "39741e234653",
+    "judge-continuity-coverage": "04fb69bf595c",
+    "judge-continuity-grounding": "74f47de50483",
+    "judge-continuity-restraint": "7afcaea29f61",
+    "judge-continuity-usefulness": "7e962e2016cc",
+    "judge-conversation-grounding": "0062dc577d91",
+    "judge-conversation-restraint": "5b04caf52171",
+    "judge-conversation-usefulness": "4fb4175d606e",
+    "judge-review-coverage": "3a041268264e",
+    "judge-review-grounding": "0e1f36568d90",
+    "judge-review-restraint": "e6937855c97a",
+    "judge-review-usefulness": "6733bb09036a",
+    "open-questions": "17842d74c238",
+    "open-questions-examples": "7e4f23804a0c",
+    "pause-combined-focused": "f0900ff22d82",
+    "pov-tense": "0c4cb268a730",
+    "pov-tense-examples": "4bc73cee32bf",
+    "repetition": "20486d134b22",
+    "repetition-focused": "d70002e24294",
+    "review": "1edf7c91d081",
+    "story-notes": "139258aabb5b",
+    "weak-prose": "8885cce1c9f6",
+    "weak-prose-examples": "04ce18866a2d"
+  },
+  "config": {
+    "name": "qwen3.8-27b-mlx-concise",
+    "model": {
+      "name": "qwen3.8:27b-mlx",
+      "digest": "5642e97495e1a088883805981563dcdc4a040c2f53388b7a41d1f24d3622cf7e",
+      "family": "qwen3_5",
+      "parameter_size": "27.8B",
+      "quantization": "nvfp4",
+      "format": "safetensors",
+      "runner": "",
+      "context_length": 262144,
+      "license_head": "Apache License Version 2.0, January 2004 http://www.apache.org/licenses/ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION 1. Definitions. \"License\" ",
+      "thinking": [
+        false,
+        "low",
+        "medium",
+        "xhigh"
+      ],
+      "sampling": "min_p 0 presence_penalty 0 repeat_penalty 1 temperature 1 top_k 20 top_p 0.95"
+    },
+    "hypothesis": "Finalist on Qwen 3.8 MLX: tight length and format limits cut thinking time and reply tokens nearly in half",
+    "conversation": {
+      "prompt": "conversation-concise",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 2000
+      },
+      "promptDigest": "dc48e533876b"
+    },
+    "review": {
+      "prompt": "review",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "1edf7c91d081"
+    }
+  },
+  "coldLoadSeconds": 2.72,
+  "items": [
+    {
+      "case": "conv-harbor-improve",
+      "task": "conversation",
+      "split": "tune",
+      "length": "scene",
+      "words": 582,
+      "prompt": "conversation-concise",
+      "promptDigest": "dc48e533876b",
+      "numCtx": 8192,
+      "think": "low",
+      "ttftSeconds": 12.63,
+      "firstTokenSeconds": 1.5,
+      "totalSeconds": 29.08,
+      "loadSeconds": 0.0,
+      "promptTokens": 1083,
+      "promptTokensPerSecond": 784.7,
+      "outputTokens": 851,
+      "tokensPerSecond": 30.7,
+      "thinkingWords": 267,
+      "doneReason": "stop",
+      "modelGb": 17.3,
+      "gpuGb": 17.3,
+      "loadedModels": [
+        "qwen3.8:27b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 94.1,
+        "maxWatts": 94.1,
+        "energyJoules": 2745.6,
+        "energyWh": 0.7627,
+        "maxMemoryUsedGb": 77.2,
+        "maxRunnerGb": 15.0,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "cf08f5aa1587",
+      "scores": {
+        "words": 393,
+        "quotes": 14,
+        "quotesGrounded": 12
+      },
+      "judges": {
+        "judge-qwen3.8-flash-next": {
+          "config": "judge-qwen3.8-flash-next",
+          "model": "qwen3.8-flash-next:125b-mlx",
+          "family": "qwen",
+          "digest": "5fcb32f20cb4",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 4
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        },
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "review-grafting-coherent",
+      "task": "review",
+      "split": "tune",
+      "length": "scene",
+      "words": 533,
+      "prompt": "review",
+      "promptDigest": "1edf7c91d081",
+      "numCtx": 8192,
+      "think": "low",
+      "ttftSeconds": 128.71,
+      "firstTokenSeconds": 2.53,
+      "totalSeconds": 144.42,
+      "loadSeconds": 0.0,
+      "promptTokens": 1031,
+      "promptTokensPerSecond": 429.9,
+      "outputTokens": 3778,
+      "tokensPerSecond": 26.6,
+      "thinkingWords": 2546,
+      "doneReason": "stop",
+      "modelGb": 18.1,
+      "gpuGb": 18.1,
+      "loadedModels": [
+        "qwen3.8:27b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 66.3,
+        "maxWatts": 94.1,
+        "energyJoules": 9477.3,
+        "energyWh": 2.6326,
+        "maxMemoryUsedGb": 80.9,
+        "maxRunnerGb": 15.0,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "4a16c72c6f3b",
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 3,
+        "byKind": {
+          "suggestion": 1,
+          "question": 2,
+          "disconnect": 0
+        },
+        "anchors": 4,
+        "anchorsResolved": 4,
+        "findingsFullyAnchored": 3,
+        "planted": {},
+        "falseAlarms": {
+          "disconnect": 0
+        }
+      },
+      "judges": {
+        "judge-qwen3.8-flash-next": {
+          "config": "judge-qwen3.8-flash-next",
+          "model": "qwen3.8-flash-next:125b-mlx",
+          "family": "qwen",
+          "digest": "5fcb32f20cb4",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 3,
+            "grounding": 5,
+            "restraint": 2,
+            "coverage": 4
+          },
+          "prompts": {
+            "usefulness": "6733bb09036a",
+            "grounding": "0e1f36568d90",
+            "restraint": "e6937855c97a",
+            "coverage": "3a041268264e"
+          },
+          "unknownCount": 0
+        },
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 5,
+            "grounding": 5,
+            "restraint": 5,
+            "coverage": 3
+          },
+          "prompts": {
+            "usefulness": "6733bb09036a",
+            "grounding": "0e1f36568d90",
+            "restraint": "e6937855c97a",
+            "coverage": "3a041268264e"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "review-harbor",
+      "task": "review",
+      "split": "tune",
+      "length": "scene",
+      "words": 582,
+      "prompt": "review",
+      "promptDigest": "1edf7c91d081",
+      "numCtx": 8192,
+      "think": "low",
+      "ttftSeconds": 46.32,
+      "firstTokenSeconds": 3.24,
+      "totalSeconds": 62.13,
+      "loadSeconds": 0.0,
+      "promptTokens": 1118,
+      "promptTokensPerSecond": 369.6,
+      "outputTokens": 1490,
+      "tokensPerSecond": 25.2,
+      "thinkingWords": 787,
+      "doneReason": "stop",
+      "modelGb": 18.8,
+      "gpuGb": 18.8,
+      "loadedModels": [
+        "qwen3.8:27b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 51.5,
+        "maxWatts": 53.3,
+        "energyJoules": 3213.2,
+        "energyWh": 0.8925,
+        "maxMemoryUsedGb": 80.8,
+        "maxRunnerGb": 15.0,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "060b4496f197",
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "suggestion": 1,
+          "question": 1,
+          "disconnect": 0
+        },
+        "anchors": 5,
+        "anchorsResolved": 5,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "weak-paragraph": true,
+          "unopened-letter": true
+        },
+        "falseAlarms": {
+          "disconnect": 0
+        }
+      },
+      "judges": {
+        "judge-qwen3.8-flash-next": {
+          "config": "judge-qwen3.8-flash-next",
+          "model": "qwen3.8-flash-next:125b-mlx",
+          "family": "qwen",
+          "digest": "5fcb32f20cb4",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 5,
+            "grounding": 5,
+            "restraint": 4,
+            "coverage": 5
+          },
+          "prompts": {
+            "usefulness": "6733bb09036a",
+            "grounding": "0e1f36568d90",
+            "restraint": "e6937855c97a",
+            "coverage": "3a041268264e"
+          },
+          "unknownCount": 0
+        },
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 5,
+            "grounding": 5,
+            "restraint": 5,
+            "coverage": 5
+          },
+          "prompts": {
+            "usefulness": "6733bb09036a",
+            "grounding": "0e1f36568d90",
+            "restraint": "e6937855c97a",
+            "coverage": "3a041268264e"
+          },
+          "unknownCount": 0
+        }
+      }
+    }
+  ],
+  "finished": "2026-12-04T00:28:49Z"
+}

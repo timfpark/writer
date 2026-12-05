@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import cases as cases_mod
+from .calibration import CalibrationError, export_spot_check, score_spot_check
 from .judge import judge_results, rescore
 from .prompts import PromptError, load_templates
 from .report import report
@@ -93,6 +94,22 @@ def _parser() -> argparse.ArgumentParser:
     rep.add_argument("results", nargs="*", type=Path)
     rep.add_argument("--split", choices=cases_mod.SPLITS)
     rep.add_argument("--task", choices=cases_mod.TASKS + ("pause-agents",))
+
+    cal = sub.add_parser("calibrate", help="export blind spot-check samples and compute human-to-judge agreement")
+    cal_sub = cal.add_subparsers(dest="cal_command", required=True)
+    cal_exp = cal_sub.add_parser("export", help="export a small blind sample of local outputs to .local/evals/calibration/")
+    cal_exp.add_argument("results", nargs="+", type=Path)
+    cal_exp.add_argument("--sample", type=int, default=8, help="maximum outputs in the blind sample (default: 8)")
+    cal_exp.add_argument("--seed", type=int, default=66, help="shuffle seed for reproducible sampling")
+    cal_exp.add_argument("--split", choices=cases_mod.SPLITS)
+    cal_exp.add_argument("--task", choices=cases_mod.TASKS + ("pause-agents",))
+    cal_exp.add_argument("--out-dir", type=Path, default=REPO / ".local" / "evals" / "calibration")
+    cal_exp.add_argument("--name", default=None, help="optional filename slug for the blind sheet and key")
+
+    cal_score = cal_sub.add_parser("score", help="compute human-to-judge agreement from a filled blind sheet or JSON ratings")
+    cal_score.add_argument("ratings", type=Path)
+    cal_score.add_argument("--key", type=Path, default=None, help="companion *-key.json path (inferred by default)")
+    cal_score.add_argument("--json-out", type=Path, default=None, help="optional path to write sanitized agreement JSON")
     return p
 
 
@@ -191,6 +208,22 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
                           cases_digest=cases_mod.tree_digest(args.cases_dir), results_dir=args.results_dir,
                           raw_dir=args.raw_dir, repo_root=REPO, log=out)
         out(f"rescored {rescore(env, args.results, by_id)} outputs")
+        return 0
+    if args.command == "calibrate":
+        try:
+            if args.cal_command == "export":
+                blind_path, key_path = export_spot_check(
+                    args.results, by_id, args.raw_dir, args.out_dir,
+                    sample_size=args.sample, seed=args.seed,
+                    split=args.split, task=args.task, name=args.name,
+                )
+                out(f"wrote blind sheet {blind_path}")
+                out(f"wrote key {key_path}")
+            elif args.cal_command == "score":
+                out(score_spot_check(args.ratings, key_path=args.key, json_out=args.json_out).rstrip("\n"))
+        except CalibrationError as error:
+            err(f"writer_evals: {error}")
+            return 2
         return 0
 
     def make_env(cfg_runtime: str) -> Environment:

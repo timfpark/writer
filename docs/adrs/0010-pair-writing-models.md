@@ -23,8 +23,8 @@ estimated_reading_time: 26
 Accepted on 2026-11-23; amended on 2026-11-26 with the conversation prompt
 sweep, on 2026-11-28 with the story-notes continuity chaining evaluation,
 on 2026-12-02 with the five pause-triggered background agent evaluations,
-and on 2026-12-03 with the pause-agent prompt sweep and service-level
-verification.
+and on 2026-12-03 with the pause-agent prompt sweep, service-level
+verification, and calibrated per-dimension LLM judging.
 
 The initial measurements ran unattended overnight on the reference machine,
 and the maintainer then scored a blind sheet of the leading configurations,
@@ -77,11 +77,18 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding the
   ways, the MLX build ran faster than the GGUF build at 4-bit, often by 70%
   or more, in less memory. Gemma 4 31B's MLX build found more planted issues;
   Muse Glimmer's found one or two fewer.
-* Use automatic checks and an out-of-candidate LLM judge for offline
-  evaluation sweeps, and defer human scoring to in-app comparisons on
-  writers' own prose in backlog 55. Offline blind scoring on synthetic prose
-  was difficult to differentiate once outputs were all strong, so `sheet`
-  and `ingest` were removed from the harness after the initial model survey.
+* Use automatic checks and isolated per-dimension out-of-candidate LLM judges
+  for offline evaluation sweeps, paired with cross-family second-judge
+  checks (`judge-qwen3.8-flash-next` alongside `judge-gpt-oss-120b` or
+  `judge-mistral-medium-3.5`) and on-demand lightweight blind spot-checks
+  (`calibrate export` / `calibrate score` under `.local/evals/calibration/`),
+  while full human feedback remains in in-app comparisons on writers' own
+  prose in backlog 55. Each judge call scores one criterion at a time
+  (`usefulness`, `grounding`, `restraint`, and `coverage` on `review`,
+  per-agent reviews, and `continuity`) with explicit 1 to 5 behavioral
+  anchors and an `unknown` escape hatch, and `report` surfaces per-dimension
+  scores, `unknown` counts, same-family flags, and pairwise inter-judge
+  agreement.
 * Chain chapter-by-chapter story notes into continuity checking to close the
   disconnect gap on local models. On four synthetic four-chapter manuscripts
   (two tuning, two unseen holdout), chaining `story-notes` extraction
@@ -670,9 +677,8 @@ background agents first for backlog 35:
 constrained to each agent's finding kind, a verbatim `changedParagraph`
 payload inside each scene, domain tagging (`fiction` versus
 `technical-nonfiction`) so false alarms report separately by domain, and an
-agent-aware judge prompt
-([judge-agent.txt](../../evals/prompts/judge-agent.txt), digest
-`f1c2ec317a66`).
+agent-aware judge prompt (`judge-agent.txt`, digest `f1c2ec317a66`, since
+replaced by the per-dimension `judge-agent-*.txt` rubrics).
 
 Forty synthetic cases (8 per agent: 4 tuning, 4 unseen holdout) were frozen
 before running any model, each marking a verbatim changed paragraph inside
@@ -815,8 +821,8 @@ budgets in backlog 35 to finish inside 20 s):
   `muse-glimmer:30b-mlx` caught 40/40 planted issues while tying overall
   judge quality (4.9 tune, 4.8 holdout) and outscoring `gemma4:31b-mlx` per
   agent on holdout `clarity` (5.0 vs. 4.7) and `repetition` (5.0 vs. 4.3)
-  under a judge that favors restraint (documented in
-  [backlog 66](../backlog/0066-calibrated-per-dimension-judge.md)), the
+  under a judge that favors restraint (addressed in
+  [per-dimension judge calibration](#per-dimension-judge-calibration-2026-12-03)), the
   pause-model split stays provisional while `muse-glimmer:30b-mlx` remains
   the default for slower chapter-settled review (`Story notes` and
   `Continuity check`).
@@ -970,6 +976,119 @@ Decision from the sweep:
   multi-trial runs and
   [backlog 68](../backlog/0068-capability-regression-eval-suites.md)'s
   harder capability cases.
+
+### Per-dimension judge calibration (2026-12-03)
+
+To address the judge-versus-maintainer mismatch recorded in the initial survey
+(where the combined judge rewarded brevity and restraint, saturated
+conversation outputs at 5, undervalued review coverage, skipped `continuity`
+runs, and used a single Qwen-family model), the harness replaced the three
+monolithic judge templates with fifteen isolated per-dimension rubrics under
+[evals/prompts/](../../evals/prompts/) (`judge-conversation-*.txt`,
+`judge-review-*.txt`, `judge-agent-*.txt`, and `judge-continuity-*.txt`),
+scoring one criterion per call with concrete 1 to 5 behavioral anchors and an
+`unknown` escape hatch, extended `judge` and `report` to `continuity` runs
+and multi-judge agreement, added cross-family local judge configs
+(`judge-gpt-oss-120b` and `judge-mistral-medium-3.5`), and added
+`calibrate export` / `calibrate score` for lightweight blind spot-checks
+under ignored `.local/evals/calibration/`.
+
+A first dual-judge calibration pass ran current conversation
+(`conv-harbor-improve`), planted review (`review-harbor`), clean-prose
+control (`review-grafting-coherent`), and continuity
+(`continuity-bellfoundry`, `whole` and `chain`) outputs across
+`gemma4-31b-mlx-grounded`, `muse-glimmer-30b-mlx-sharp`,
+`qwen3.8-27b-mlx-concise`, and `gemma4-31b-mlx`, scoring all 11 outputs with
+both `judge-qwen3.8-flash-next` (Qwen family) and `judge-gpt-oss-120b`
+(non-Qwen `gpt-oss` family). Sanitized summaries are committed in
+[2026-12-03-gemma4-31b-mlx-grounded-49ea.json](../../evals/results/2026-12-03-gemma4-31b-mlx-grounded-49ea.json),
+[2026-12-03-muse-glimmer-30b-mlx-sharp-e8dc.json](../../evals/results/2026-12-03-muse-glimmer-30b-mlx-sharp-e8dc.json),
+[2026-12-03-qwen3.8-27b-mlx-concise-10a9.json](../../evals/results/2026-12-03-qwen3.8-27b-mlx-concise-10a9.json),
+and
+[2026-12-03-gemma4-31b-mlx-continuity-3b03.json](../../evals/results/2026-12-03-gemma4-31b-mlx-continuity-3b03.json).
+
+Per-dimension judge scores across the calibration sample:
+
+| Config                     | Task               | Judge                    | Family      | Items | Usefulness | Grounding | Restraint | Coverage | Mean | Unknowns        |
+|----------------------------|--------------------|--------------------------|-------------|-------|------------|-----------|-----------|----------|------|-----------------|
+| gemma4-31b-mlx             | continuity (chain) | judge-gpt-oss-120b       | gpt-oss     | 1     | 5.0        | 5.0       | 5.0       | 5.0      | 5.0  | 0               |
+| gemma4-31b-mlx             | continuity (chain) | judge-qwen3.8-flash-next | qwen        | 1     | 5.0        | 5.0       | 5.0       | 4.0      | 4.8  | 0               |
+| gemma4-31b-mlx             | continuity (whole) | judge-gpt-oss-120b       | gpt-oss     | 1     | 5.0        | 5.0       | 5.0       | 5.0      | 5.0  | 0               |
+| gemma4-31b-mlx             | continuity (whole) | judge-qwen3.8-flash-next | qwen        | 1     | 5.0        | 5.0       | 5.0       | 5.0      | 5.0  | 0               |
+| gemma4-31b-mlx-grounded    | conversation       | judge-gpt-oss-120b       | gpt-oss     | 1     | 3.0        | 5.0       | 5.0       | n/a      | 4.3  | 0               |
+| gemma4-31b-mlx-grounded    | conversation       | judge-qwen3.8-flash-next | qwen        | 1     | 3.0        | 4.0       | 5.0       | n/a      | 4.0  | 0               |
+| gemma4-31b-mlx-grounded    | review             | judge-gpt-oss-120b       | gpt-oss     | 2     | 3.0        | 5.0       | 4.0       | 5.0      | 4.1  | 1 (grounding:1) |
+| gemma4-31b-mlx-grounded    | review             | judge-qwen3.8-flash-next | qwen        | 2     | 4.5        | 5.0       | 4.5       | 5.0      | 4.8  | 1 (grounding:1) |
+| muse-glimmer-30b-mlx-sharp | conversation       | judge-gpt-oss-120b       | gpt-oss     | 1     | 4.0        | 5.0       | 5.0       | n/a      | 4.7  | 0               |
+| muse-glimmer-30b-mlx-sharp | conversation       | judge-qwen3.8-flash-next | qwen        | 1     | 3.0        | 5.0       | 5.0       | n/a      | 4.3  | 0               |
+| muse-glimmer-30b-mlx-sharp | review             | judge-gpt-oss-120b       | gpt-oss     | 2     | 5.0        | 5.0       | 5.0       | 4.0      | 4.8  | 0               |
+| muse-glimmer-30b-mlx-sharp | review             | judge-qwen3.8-flash-next | qwen        | 2     | 3.0        | 4.5       | 2.5       | 4.5      | 3.6  | 0               |
+| qwen3.8-27b-mlx-concise    | conversation       | judge-gpt-oss-120b       | gpt-oss     | 1     | 4.0        | 5.0       | 5.0       | n/a      | 4.7  | 0               |
+| qwen3.8-27b-mlx-concise    | conversation       | judge-qwen3.8-flash-next | qwen (same) | 1     | 4.0        | 5.0       | 4.0       | n/a      | 4.3  | 0               |
+| qwen3.8-27b-mlx-concise    | review             | judge-gpt-oss-120b       | gpt-oss     | 2     | 5.0        | 5.0       | 5.0       | 4.0      | 4.8  | 0               |
+| qwen3.8-27b-mlx-concise    | review             | judge-qwen3.8-flash-next | qwen (same) | 2     | 4.0        | 5.0       | 3.0       | 4.5      | 4.1  | 0               |
+
+Inter-judge agreement (`judge-gpt-oss-120b` vs. `judge-qwen3.8-flash-next`,
+40 numeric pairs plus 1 shared `unknown` abstention):
+
+| Judge A            | Judge B                  | Dimension  | Pairs | Unknowns | Exact % | Adj (+/-1) % | Spearman | MAE  | Bias (A-B) |
+|--------------------|--------------------------|------------|-------|----------|---------|--------------|----------|------|------------|
+| judge-gpt-oss-120b | judge-qwen3.8-flash-next | usefulness | 11    | 0        | 45%     | 73%          | 0.08     | 1.09 | +0.36      |
+| judge-gpt-oss-120b | judge-qwen3.8-flash-next | grounding  | 10    | 1        | 80%     | 100%         | n/a      | 0.20 | +0.20      |
+| judge-gpt-oss-120b | judge-qwen3.8-flash-next | restraint  | 11    | 0        | 45%     | 73%          | 0.11     | 1.00 | +0.82      |
+| judge-gpt-oss-120b | judge-qwen3.8-flash-next | coverage   | 8     | 0        | 62%     | 100%         | 0.75     | 0.38 | -0.12      |
+| judge-gpt-oss-120b | judge-qwen3.8-flash-next | all        | 40    | 1        | 57%     | 85%          | 0.30     | 0.70 | +0.35      |
+
+Family self-preference check (`Bias = judge-gpt-oss-120b - judge-qwen3.8-flash-next`):
+
+| Judge A            | Judge B                  | Family relation                         | Pairs | Unknowns | Exact % | Adj (+/-1) % | MAE  | Bias (A-B) |
+|--------------------|--------------------------|-----------------------------------------|-------|----------|---------|--------------|------|------------|
+| judge-gpt-oss-120b | judge-qwen3.8-flash-next | cross-family                            | 29    | 1        | 59%     | 86%          | 0.69 | +0.28      |
+| judge-gpt-oss-120b | judge-qwen3.8-flash-next | same as judge-qwen3.8-flash-next (qwen) | 11    | 0        | 55%     | 82%          | 0.73 | +0.55      |
+
+Calibration findings on coverage versus restraint and judge behavior:
+
+* Separating `coverage` from `restraint` directly resolves the earlier
+  blind-scoring tension on planted reviews (`review-harbor`, where all three
+  models caught 2/2 planted issues): `muse-glimmer-30b-mlx-sharp`'s 5-finding
+  review now scores `coverage = 5` from both judges rather than having its
+  coverage buried under a restraint penalty, while `judge-qwen3.8-flash-next`
+  transparently separates the extra findings as `restraint = 3` (versus `4`
+  on Gemma 4's 3 findings and Qwen's 2 findings).
+* Tightening the conversation `usefulness` rubric (reserving 5 for standout
+  editorial insight rather than mere competence) stopped the ceiling
+  saturation seen in the initial survey: on `conv-harbor-improve`, both
+  judges spread scores across 3 and 4 and ranked `qwen3.8-27b-mlx-concise`
+  first (`usefulness = 4`, vs. `3` on `gemma4-31b-mlx-grounded`), matching
+  the maintainer's 2026-11-23 blind ranking.
+* The `unknown` escape hatch worked cleanly on silent reviews: when
+  `gemma4-31b-mlx-grounded` returned `(no findings)` on the coherent control
+  `review-grafting-coherent`, both judges abstained with
+  `grounding = unknown` rather than inflating grounding with a vacuous 5.
+* On `continuity-bellfoundry`, `judge-qwen3.8-flash-next` distinguished
+  `whole` (6/6 planted disconnects, `coverage = 5`) from `chain` (5/6
+  planted disconnects, `coverage = 4`) while keeping `usefulness`,
+  `grounding`, and `restraint` at 5; `judge-gpt-oss-120b` scored both 5.
+* Cross-family comparison exposed a clear secondary-judge bias rather than
+  Qwen self-preference: `judge-qwen3.8-flash-next` did not inflate scores
+  for `qwen3.8-27b-mlx-concise` (it scored Qwen stricter than
+  `judge-gpt-oss-120b` did, `Bias = +0.55` vs. `+0.28` cross-family),
+  whereas `judge-gpt-oss-120b` systematically favored non-empty reviews
+  (`restraint` bias `+0.82`), even scoring `(no findings)` on the clean
+  control `usefulness = 1` despite the rubric's explicit clean-draft anchor.
+  `judge-qwen3.8-flash-next` therefore remains the primary local judge, with
+  `judge-gpt-oss-120b` (and later cloud frontier judges once backlog 45
+  lands) serving as a cross-family audit check where `grounding` (100%
+  adjacent, MAE 0.20) and `coverage` (100% adjacent, Spearman 0.75, MAE
+  0.38) agree tightly.
+* A blind 11-item calibration sheet was exported locally with
+  `calibrate export`, and the maintainer opted not to hand-score synthetic
+  prose during this pass because manual synthetic grading remains too
+  time-consuming. The `calibrate export` / `calibrate score` workflow stays
+  ready for targeted spot-checks whenever rubrics or new agent families
+  change, as [evals/README.md](../../evals/README.md#calibration-cadence)
+  documents, while primary human preference stays in in-app comparisons in
+  backlog 55.
 
 ### Two models together
 
@@ -1262,6 +1381,14 @@ Trade-offs and risks:
   `pause-combined-focused` (`f0900ff22d82`) prompt (6.8 s holdout / 8.3 s
   tune median, 0 false alarms, 100% anchoring, 5.0 tune / 4.9 holdout judge,
   verified end to end through `writer-server`).
+* Per-dimension judge calibration (settled on 2026-12-03, item 66): replaced
+  the monolithic judge prompts with fifteen isolated per-dimension rubrics
+  (`usefulness`, `grounding`, `restraint`, and `coverage` where applicable)
+  with 1 to 5 anchors and an `unknown` escape hatch, extended `judge` and
+  `report` to `continuity` runs and multi-judge cross-family agreement,
+  added `calibrate export` / `calibrate score` for lightweight local blind
+  spot-checks, and verified coverage-versus-restraint separation across
+  `judge-qwen3.8-flash-next` and `judge-gpt-oss-120b`.
 * [Backlog 63](../backlog/0063-remaining-background-agent-evals.md): measure
   the remaining ten Wave 1 background agents on local models, reusing the
   synthetic technical nonfiction controls added by item 48, and give each a

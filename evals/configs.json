@@ -330,7 +330,19 @@
       "name": "judge-qwen3.8-flash-next",
       "runtime": "ollama",
       "model": "qwen3.8-flash-next:125b-mlx",
-      "hypothesis": "Judge only: not a candidate, so it never scores itself"
+      "hypothesis": "Judge only (Qwen family): not a candidate, so it never scores itself"
+    },
+    {
+      "name": "judge-gpt-oss-120b",
+      "runtime": "ollama",
+      "model": "gpt-oss:120b",
+      "hypothesis": "Cross-family local judge (gpt-oss MoE) to check Qwen judge self-preference; never scores gpt-oss candidates"
+    },
+    {
+      "name": "judge-mistral-medium-3.5",
+      "runtime": "ollama",
+      "model": "mistral-medium-3.5:128b-q4_K_M",
+      "hypothesis": "Cross-family dense local judge (Mistral 3) to check Qwen judge self-preference; never scores mistral candidates"
     }
   ]
 }

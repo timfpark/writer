@@ -36,7 +36,6 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 
 | #  | Work item                                                                                                         | Subsystems                       | Outcome                                                                                      | Prerequisite       |
 |----|-------------------------------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|--------------------|
-| 66 | [Calibrate per-dimension LLM judges against human spot-checks](./0066-calibrated-per-dimension-judge.md)          | `evals`                          | Judges grade one criterion per call with an unknown option and human calibration.            | None               |
 | 67 | [Add transcript inspection and reference-solution validation](./0067-eval-transcripts-and-reference-solutions.md) | `evals`                          | An inspect command renders local transcripts, and cases carry verified references.           | None               |
 | 69 | [Add balanced negative and boundary cases for conversation and review](./0069-balanced-negative-eval-cases.md)    | `evals`                          | Conversation and review cases test restraint, missing facts, and non-contradictions.         | None               |
 | 70 | [Add multi-turn and stateful service evals through ServiceRuntime](./0070-multi-turn-stateful-service-evals.md)   | `evals`, `service`               | Service evals test multi-turn threads, history budgets, handoffs, and edit state.            | None               |
@@ -201,15 +200,23 @@ Item 65 added multi-trial execution (`--trials`, `--seed-step`, and
 pass criteria (including zero-false-alarm `expectNone` checks), and `pass@k`,
 `pass^k`, and dispersion reporting to `evals/`.
 
-Items 66 through 70 continue strengthening the `evals/` harness before scaling
-up to the remaining ten first-wave agents: item 66 splits LLM judges into
-calibrated per-dimension rubrics with an `unknown` option and periodic human
-spot-checks, item 67 adds local transcript inspection and verified reference
-solutions while cleaning noisy LLM-drafted cases, item 69 adds balanced
-negative and boundary cases across conversation, review, and continuity, item
-68 separates saturated regression suites with baseline diffing from harder
-capability cases, and item 70 adds isolated multi-turn and stateful
-service-level evals through `ServiceRuntime`.
+Item 66 replaced the monolithic judge prompts with fifteen isolated
+per-dimension rubrics (`usefulness`, `grounding`, `restraint`, and
+`coverage` where applicable) featuring 1 to 5 behavioral anchors and an
+`unknown` escape hatch, extended `judge` and `report` to `continuity` runs,
+per-dimension scores, `unknown` counts, and cross-family multi-judge
+agreement, added lightweight local blind spot-check calibration
+(`calibrate export` / `calibrate score`), and recorded the first dual-judge
+calibration pass in
+[ADR 0010](../adrs/0010-pair-writing-models.md#per-dimension-judge-calibration-2026-12-03).
+
+Items 67 through 70 continue strengthening the `evals/` harness before scaling
+up to the remaining ten first-wave agents: item 67 adds local transcript
+inspection and verified reference solutions while cleaning noisy LLM-drafted
+cases, item 69 adds balanced negative and boundary cases across conversation,
+review, and continuity, item 68 separates saturated regression suites with
+baseline diffing from harder capability cases, and item 70 adds isolated
+multi-turn and stateful service-level evals through `ServiceRuntime`.
 
 Item 63 then measures the other ten first-wave agents ahead of the stories
 that build them, and items 49 to 53 add the remaining first-wave agents on

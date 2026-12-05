@@ -8,8 +8,19 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from .cases import BASE_RUN_TASKS, PAUSE_AGENTS
-from .judge import CRITERIA
+from .calibration import inter_judge_agreement, iter_judged_units
+from .judge import CRITERIA, UNKNOWN, item_judges, record_numeric_mean
 from .scoring import summarize_case_trials
+
+
+def _container_judge_mean(container: Dict) -> Optional[float]:
+    judges = item_judges(container)
+    if not judges:
+        return None
+    # Use the primary (first recorded) judge so adding a cross-family audit judge
+    # does not shift headline judge columns; per-judge scores appear in the detail table.
+    primary = next(iter(judges.values()))
+    return record_numeric_mean(primary["scores"])
 
 
 def _median(values: Iterable[Optional[float]]) -> Optional[float]:
@@ -186,9 +197,12 @@ def summarize_run(result: Dict, split: Optional[str] = None,
     def by_length(length: str) -> Optional[float]:
         return _median(i.get("totalSeconds") for i in review if i["length"] == length)
 
-    def judged(block: str, only_task: Optional[str] = None) -> Optional[float]:
-        scores = [statistics.mean(i[block][c] for c in CRITERIA) for i in items
-                  if block in i and (only_task is None or i["task"] == only_task)]
+    def judged(only_task: Optional[str] = None) -> Optional[float]:
+        scores = [
+            _container_judge_mean(i)
+            for i in items
+            if only_task is None or i["task"] == only_task
+        ]
         return _mean(scores)
 
     model = result["config"]["model"]
@@ -211,7 +225,7 @@ def summarize_run(result: Dict, split: Optional[str] = None,
         "falseAlarms": false_alarms,
         "grounded": _mean((i["scores"]["quotesGrounded"] / i["scores"]["quotes"]) for i in conv
                           if i["scores"].get("quotes")),
-        "judgeConv": judged("judge", "conversation"), "judgeReview": judged("judge", "review"),
+        "judgeConv": judged("conversation"), "judgeReview": judged("review"),
         "watts": _median((i.get("resources") or {}).get("meanWatts") for i in items),
         "costUsd": (
             round(sum(float(i["costUsd"]) for i in items if isinstance(i.get("costUsd"), (int, float))), 6)
@@ -276,6 +290,7 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> Li
             scored = [b["scores"] for b in blocks if "scores" in b]
             anchors = sum(s.get("anchors", 0) for s in scored)
             resolved = sum(s.get("anchorsResolved", 0) for s in scored)
+            judge_mean = _mean(_container_judge_mean(b) for b in blocks)
             if trials > 1:
                 scored_groups = [
                     [b["scores"] for b in grp if "scores" in b]
@@ -332,6 +347,7 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> Li
                 _fmt(tot_time, 1),
                 str(int(round(tot_tok))) if tot_tok is not None else "n/a",
                 _fmt(tot_energy, 3),
+                _fmt(judge_mean, 1),
             ]
             if multi_trial:
                 phase_summaries = [cs[phase] for cs in case_summaries if isinstance(cs.get(phase), dict)]
@@ -430,7 +446,7 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> Li
     sections: List[str] = []
     if comp_rows:
         header = ["Config", "Mode", "Cases", "Disconnects", "Within-ch", "Cross-ch", "False alarms",
-                  "Anchored %", "Total s", "Tokens", "Energy Wh"]
+                  "Anchored %", "Total s", "Tokens", "Energy Wh", "Judge"]
         if multi_trial:
             header.extend(["Trials", "Pass rate %", "pass@k %", "pass^k %", "IQR s"])
         sections.append(_table(header, comp_rows))
@@ -452,7 +468,18 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> Li
 
 def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
                           task: Optional[str] = None) -> List[str]:
-    target_agents = [task] if task in PAUSE_AGENTS else list(PAUSE_AGENTS)
+    extra_agents = sorted({
+        str(i.get("task"))
+        for r in runs
+        for i in r.get("items", [])
+        if i.get("task") and i.get("task") not in BASE_RUN_TASKS and i.get("task") not in PAUSE_AGENTS
+    })
+    if task == "pause-agents":
+        target_agents = list(PAUSE_AGENTS)
+    elif task is not None and task not in BASE_RUN_TASKS:
+        target_agents = [task]
+    else:
+        target_agents = list(PAUSE_AGENTS) + extra_agents
     agent_rows: List[List[str]] = []
     rollup_rows: List[List[str]] = []
     reliability_rows: List[List[str]] = []
@@ -542,10 +569,7 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
                 per_agent_med_s.append(med_s)
             if med_wh is not None:
                 per_agent_med_wh.append(med_wh)
-            judge_scores = [
-                statistics.mean(i["judge"][c] for c in CRITERIA)
-                for i in items if "judge" in i
-            ]
+            judge_scores = [_container_judge_mean(i) for i in items]
             prompts = sorted({_item_prompt(result, i) for i in raw_items})
             row = [
                 cfg_name, agent, ", ".join(prompts),
@@ -578,10 +602,7 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
                 _pause_counts(items, trials)
             )
             mean_w = _mean((i.get("resources") or {}).get("meanWatts") for i in items)
-            judge_scores = [
-                statistics.mean(i["judge"][c] for c in CRITERIA)
-                for i in items if "judge" in i
-            ]
+            judge_scores = [_container_judge_mean(i) for i in items]
             row = [
                 cfg_name, str(len(present_agents)),
                 str(case_count),
@@ -624,6 +645,94 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
             ["Config", "Case", "Task", "Trials", "Pass rate %", "pass@k %", "pass^k %",
              "Med s", "Range s", "IQR s", "Metric", "Score med", "Score IQR"],
             reliability_rows))
+    return sections
+
+
+def _judge_sections(results: List[Dict], split: Optional[str] = None,
+                    task: Optional[str] = None) -> List[str]:
+    units = iter_judged_units(results, split=split, task=task)
+    if not units:
+        return []
+    grouped: Dict[tuple, List[Dict]] = {}
+    for unit in units:
+        for jkey, jrec in unit["judges"].items():
+            mode = jrec.get("mode") or "per-dimension"
+            grouped.setdefault((unit["config"], unit["displayTask"], jkey, mode), []).append({
+                "candidateFamily": unit["candidateFamily"],
+                "record": jrec,
+            })
+    dim_rows: List[List[str]] = []
+    for (cfg_name, display_task, jkey, mode), entries in sorted(grouped.items()):
+        jrec0 = entries[0]["record"]
+        j_family = jrec0["family"]
+        same_family = any(
+            e["candidateFamily"] == j_family and j_family not in ("", "unknown")
+            for e in entries
+        )
+        fam_label = f"{j_family} (same)" if same_family else j_family
+        judge_label = f"{jkey} (legacy)" if mode == "legacy" else jkey
+        dim_cells: List[str] = []
+        unk_parts: List[str] = []
+        unk_total = 0
+        for criterion in CRITERIA:
+            vals = [e["record"]["scores"].get(criterion) for e in entries if criterion in e["record"]["scores"]]
+            nums = [v for v in vals if isinstance(v, int) and not isinstance(v, bool)]
+            unks = sum(1 for v in vals if v == UNKNOWN)
+            unk_total += unks
+            if unks:
+                unk_parts.append(f"{criterion}:{unks}")
+            dim_cells.append(_fmt(_mean(nums), 1))
+        item_means = [record_numeric_mean(e["record"]["scores"]) for e in entries]
+        unk_label = f"{unk_total} ({', '.join(unk_parts)})" if unk_total else "0"
+        dim_rows.append([
+            cfg_name, display_task, judge_label, fam_label, str(len(entries)),
+            *dim_cells, _fmt(_mean(item_means), 1), unk_label,
+        ])
+
+    sections: List[str] = []
+    if dim_rows:
+        sections.append(_table(
+            ["Config", "Task", "Judge", "Family", "Items",
+             "Usefulness", "Grounding", "Restraint", "Coverage", "Mean", "Unknowns"],
+            dim_rows,
+        ))
+
+    agreement_rows, family_rows = inter_judge_agreement(units)
+    if agreement_rows:
+        rows = [
+            [
+                str(r["judgeA"]), str(r["judgeB"]), str(r["dimension"]),
+                str(r["pairs"]), str(r["unknownEither"]),
+                "n/a" if r["exact"] is None else f"{r['exact'] * 100:.0f}%",
+                "n/a" if r["adjacent"] is None else f"{r['adjacent'] * 100:.0f}%",
+                _fmt(r["spearman"], 2),
+                _fmt(r["mae"], 2),
+                "n/a" if r["bias"] is None else f"{r['bias']:+.2f}",
+            ]
+            for r in agreement_rows
+        ]
+        sections.append(_table(
+            ["Judge A", "Judge B", "Dimension", "Pairs", "Unknowns",
+             "Exact %", "Adj (+/-1) %", "Spearman", "MAE", "Bias (A-B)"],
+            rows,
+        ))
+    if family_rows:
+        f_rows = [
+            [
+                str(r["judgeA"]), str(r["judgeB"]), str(r["relation"]),
+                str(r["pairs"]), str(r["unknownEither"]),
+                "n/a" if r["exact"] is None else f"{r['exact'] * 100:.0f}%",
+                "n/a" if r["adjacent"] is None else f"{r['adjacent'] * 100:.0f}%",
+                _fmt(r["mae"], 2),
+                "n/a" if r["bias"] is None else f"{r['bias']:+.2f}",
+            ]
+            for r in family_rows
+        ]
+        sections.append(_table(
+            ["Judge A", "Judge B", "Family relation", "Pairs", "Unknowns",
+             "Exact %", "Adj (+/-1) %", "MAE", "Bias (A-B)"],
+            f_rows,
+        ))
     return sections
 
 
@@ -712,7 +821,7 @@ def report(paths: List[Path], split: Optional[str] = None,
                         ["Config", "Case", "Task", "Trials", "Pass rate %", "pass@k %", "pass^k %",
                          "Med s", "Range s", "IQR s", "Metric", "Score med", "Score IQR"],
                         rel_rows))
-    if runs and (task is None or task == "pause-agents" or task in PAUSE_AGENTS):
+    if runs and (task is None or task == "pause-agents" or task not in BASE_RUN_TASKS):
         sections.extend(_pause_agent_sections(runs, split=split, task=task))
     if pairs and split is None and task is None:
         rows = []
@@ -748,4 +857,6 @@ def report(paths: List[Path], split: Optional[str] = None,
                                 "Max thermal warning", "Power", "Battery used %", "Battery used Wh"], rows))
     if continuity and (task is None or task == "continuity"):
         sections.extend(_continuity_sections(continuity, split=split))
+    if runs or continuity:
+        sections.extend(_judge_sections(runs + continuity, split=split, task=task))
     return ("\n\n".join(sections) + "\n") if sections else ""

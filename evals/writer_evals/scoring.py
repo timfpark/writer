@@ -619,6 +619,45 @@ def dispersion(values: Iterable[Optional[float]], places: int = 2) -> Optional[D
     }
 
 
+def _numeric_judge_mean(record: Dict[str, object]) -> Optional[float]:
+    raw_scores = record.get("scores")
+    if isinstance(raw_scores, dict):
+        values = raw_scores.values()
+    else:
+        values = [record[k] for k in ("usefulness", "grounding", "restraint", "coverage") if k in record]
+    nums = [
+        v for v in values
+        if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 5
+    ]
+    return statistics.mean(nums) if nums else None
+
+
+def _primary_judge_mean(container: Dict[str, object]) -> Optional[float]:
+    """Mean numeric score for the primary (first recorded) judge, supporting legacy and per-dimension records."""
+    raw_judges = container.get("judges")
+    seen_models = set()
+    first_new: Optional[float] = None
+    if isinstance(raw_judges, dict):
+        for rec in raw_judges.values():
+            if not isinstance(rec, dict):
+                continue
+            mean = _numeric_judge_mean(rec)
+            if mean is not None:
+                if first_new is None:
+                    first_new = mean
+                model = str(rec.get("model") or "")
+                if model:
+                    seen_models.add(model)
+    legacy = container.get("judge")
+    if isinstance(legacy, dict):
+        legacy_model = str(legacy.get("model") or "")
+        if not legacy_model or legacy_model not in seen_models:
+            legacy_mean = _numeric_judge_mean(legacy)
+            if legacy_mean is not None:
+                return legacy_mean
+    return first_new
+
+
 def _summarize_findings_blocks(
     blocks: List[Dict[str, object]],
     recall_threshold: float = PLANTED_RECALL_THRESHOLD,
@@ -664,6 +703,10 @@ def _summarize_findings_blocks(
     notes_disp = dispersion(notes_recalls, places=4)
     if notes_disp is not None:
         summary["storyNotesRecall"] = notes_disp
+    judge_means = [_primary_judge_mean(b) for b in ok]
+    judge_disp = dispersion(judge_means, places=2)
+    if judge_disp is not None:
+        summary["judgeMean"] = judge_disp
     return summary
 
 
@@ -762,11 +805,7 @@ def summarize_case_trials(
             if fa_disp is not None:
                 entry["falseAlarms"] = fa_disp
 
-        judge_means = [
-            statistics.mean(i["judge"][k] for k in ("usefulness", "grounding", "restraint"))
-            for i in ok if isinstance(i.get("judge"), dict)
-            and all(k in i["judge"] for k in ("usefulness", "grounding", "restraint"))
-        ]
+        judge_means = [_primary_judge_mean(i) for i in ok]
         judge_disp = dispersion(judge_means, places=2)
         if judge_disp is not None:
             entry["judgeMean"] = judge_disp

@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,13 +9,17 @@ from writer_evals.runner import resolve_think
 from writer_evals.runtimes import FakeRuntime, Generation, ModelInfo
 
 EVALS = Path(__file__).resolve().parent.parent
+_CRIT_RE = re.compile(r"judging ONLY ONE criterion[\s—(]+(\w+)")
 
 
 def scripted(model, messages):
     system = messages[0]["content"]
     user = messages[1]["content"]
-    if "judging" in system:
-        return json.dumps({"usefulness": 4, "grounding": 5, "restraint": 3, "rationale": "Fine."})
+    crit_match = _CRIT_RE.search(system)
+    if crit_match:
+        criterion = crit_match.group(1)
+        scores = {"usefulness": "4", "grounding": "5", "restraint": "3", "coverage": "4"}
+        return json.dumps({"score": scores.get(criterion, "unknown"), "rationale": f"{criterion} ok."})
     if "Weak prose background agent" in system:
         if "tech-storage-engine" in user or "grafting" in user:
             return json.dumps({"findings": []})
@@ -237,8 +242,11 @@ class CliTest(unittest.TestCase):
         def flaky_reply(model, messages):
             system = messages[0]["content"]
             user = messages[1]["content"]
-            if "judging" in system:
-                return json.dumps({"usefulness": 4, "grounding": 5, "restraint": 4, "rationale": "Solid."})
+            crit_match = _CRIT_RE.search(system)
+            if crit_match:
+                criterion = crit_match.group(1)
+                scores = {"usefulness": "4", "grounding": "5", "restraint": "4", "coverage": "4"}
+                return json.dumps({"score": scores.get(criterion, "unknown"), "rationale": "Solid."})
             seed = self.runtime.calls[-1]["options"]["seed"]
             # Make latency vary deterministically with seed to verify dispersion metrics.
             latency = 1.0 + (seed - 1) * 0.5
@@ -333,7 +341,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.cli("judge", "judge", str(path)), 0)
         self.assertIn("judged 6 outputs", self.lines[-1])
         for trial in (1, 2, 3):
-            self.assertTrue((self.raw / result["id"] / f"trial-{trial}" / "cl-grafting-coherent.judge.json").exists())
+            self.assertTrue((self.raw / result["id"] / f"trial-{trial}" / "cl-grafting-coherent.judge.judge.json").exists())
         judged = json.loads(path.read_text())
         judged_ctrl = next(cs for cs in judged["caseSummaries"] if cs["case"] == "cl-grafting-coherent")
         self.assertIn("judgeMean", judged_ctrl)

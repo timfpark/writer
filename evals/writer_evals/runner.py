@@ -203,11 +203,13 @@ def raw_judge_path(
     case_id: str,
     trial: Optional[int] = None,
     trials: int = 1,
+    judge_name: Optional[str] = None,
 ) -> Path:
     """Return the raw judge verdict file path alongside its corresponding raw output."""
+    suffix = f".judge.{judge_name}.json" if judge_name else ".judge.json"
     if trials > 1 and trial is not None:
-        return raw_dir / run_id / f"trial-{trial}" / f"{case_id}.judge.json"
-    return raw_dir / run_id / f"{case_id}.judge.json"
+        return raw_dir / run_id / f"trial-{trial}" / f"{case_id}{suffix}"
+    return raw_dir / run_id / f"{case_id}{suffix}"
 
 
 def resolve_think(requested: Any, info: Any) -> Any:
