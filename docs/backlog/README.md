@@ -2,7 +2,7 @@
 title: Backlog
 description: Prioritized index of planned work for the Writer service and clients
 author: Tim Park
-ms.date: 2026-12-03
+ms.date: 2026-12-04
 ms.topic: reference
 keywords:
   - backlog
@@ -36,13 +36,15 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 
 | #  | Work item                                                                                                         | Subsystems                       | Outcome                                                                                      | Prerequisite       |
 |----|-------------------------------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|--------------------|
+| 49 | [Keep story notes and check continuity](./0049-story-notes-continuity.md)                                         | `service`, `webapp`, `evals`     | Story notes and a timeline stay current, and contradictions are flagged against them.        | None               |
+| 55 | [Compare conversation models and prompts while writing](./0055-compare-models-in-use.md)                          | `service`, `webapp`, `evals`     | Writers run blind Chat A/B trials varying model or prompt and build preference statistics.   | None               |
+| 71 | [Compare background reviews and track implicit outcomes](./0071-review-ab-and-implicit-outcomes.md)               | `service`, `webapp`, `evals`     | Background reviews support blind A/B trials, and act, dismiss, and edit stats accumulate.    | 55                 |
 | 66 | [Calibrate per-dimension LLM judges against human spot-checks](./0066-calibrated-per-dimension-judge.md)          | `evals`                          | Judges grade one criterion per call with an unknown option and human calibration.            | None               |
 | 67 | [Add transcript inspection and reference-solution validation](./0067-eval-transcripts-and-reference-solutions.md) | `evals`                          | An inspect command renders local transcripts, and cases carry verified references.           | None               |
 | 69 | [Add balanced negative and boundary cases for conversation and review](./0069-balanced-negative-eval-cases.md)    | `evals`                          | Conversation and review cases test restraint, missing facts, and non-contradictions.         | None               |
 | 70 | [Add multi-turn and stateful service evals through ServiceRuntime](./0070-multi-turn-stateful-service-evals.md)   | `evals`, `service`               | Service evals test multi-turn threads, history budgets, handoffs, and edit state.            | None               |
 | 68 | [Separate capability and regression suites with baseline diffing](./0068-capability-regression-eval-suites.md)    | `evals`                          | Saturated tasks move to a regression suite with diffing, and harder cases add headroom.      | None               |
-| 63 | [Measure the remaining background agents](./0063-remaining-background-agent-evals.md)                             | `evals`                          | The other ten first-wave agents are measured on local models with a first prompt.            | None               |
-| 49 | [Keep story notes and check continuity](./0049-story-notes-continuity.md)                                         | `service`, `webapp`, `evals`     | Story notes and a timeline stay current, and contradictions are flagged against them.        | 63                 |
+| 63 | [Measure the remaining background agents](./0063-remaining-background-agent-evals.md)                             | `evals`                          | The remaining seven first-wave agents are measured on local models with a first prompt.      | None               |
 | 50 | [Track open threads and keep a reverse outline](./0050-threads-and-outline.md)                                    | `service`, `webapp`, `evals`     | Writers see what each scene does and which setups have no payoff.                            | 49                 |
 | 51 | [Review finished chapters](./0051-chapter-review.md)                                                              | `service`, `webapp`, `evals`     | Settled chapters get pacing, voice, and first-reader reviews from story notes and outline.   | 49, 50             |
 | 53 | [Check the writer's own rules](./0053-writer-rules.md)                                                            | `service`, `webapp`, `evals`     | Writers set style rules, and background review flags text that breaks them.                  | 63                 |
@@ -50,7 +52,6 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 | 54 | [Turn background agents on and off across the workspace tree](./0054-agent-settings-tree.md)                      | `service`, `webapp`              | Writers turn agents on or off for folders and documents, inherited down the tree.            | 49, 50, 51, 52, 53 |
 | 59 | [Measure battery drain and host typing during review](./0059-battery-and-typing-check.md)                         | `evals`, `webapp`                | ADR 0010 records unplugged battery drain and host-browser typing during review.              | None               |
 | 58 | [Check technical nonfiction](./0058-nonfiction-agents.md)                                                         | `service`, `webapp`, `evals`     | Technical books get terminology, concept order, code, and cross-reference checks.            | 54                 |
-| 55 | [Compare models while writing](./0055-compare-models-in-use.md)                                                   | `service`, `webapp`, `evals`     | Writers trial new models side by side on their own work and adopt the better one.            | None               |
 | 43 | [Measure cloud models for pair writing](./0043-cloud-model-evals.md)                                              | `evals`                          | Cheap and frontier cloud models are measured beside local ones for quality and price.        | None               |
 | 40 | [Record the cloud model fallback ADR](./0040-cloud-model-fallback-adr.md)                                         | `service`, `webapp`              | An accepted ADR decides whether and where a cloud model backs up the local one.              | 43                 |
 | 28 | [Build the SQLite backend and copy command](./0028-sqlite-backend.md)                                             | `service`                        | The workspace persists in SQLite and copies between backends intact.                         | None               |
@@ -201,22 +202,30 @@ Item 65 added multi-trial execution (`--trials`, `--seed-step`, and
 pass criteria (including zero-false-alarm `expectNone` checks), and `pass@k`,
 `pass^k`, and dispersion reporting to `evals/`.
 
-Items 66 through 70 continue strengthening the `evals/` harness before scaling
-up to the remaining ten first-wave agents: item 66 splits LLM judges into
-calibrated per-dimension rubrics with an `unknown` option and periodic human
-spot-checks, item 67 adds local transcript inspection and verified reference
-solutions while cleaning noisy LLM-drafted cases, item 69 adds balanced
-negative and boundary cases across conversation, review, and continuity, item
-68 separates saturated regression suites with baseline diffing from harder
-capability cases, and item 70 adds isolated multi-turn and stateful
-service-level evals through `ServiceRuntime`.
+Item 49 comes next: it delivers chapter-settled story notes, the timeline,
+and continuity checks in the service and webapp (building on item 56's
+measurements and adding timeline evals inline). Item 55 follows immediately
+with the multi-prompt catalog, zero-prose statistics store, blind Chat A/B
+trials varying model, prompt, or both, winner adoption, and `evals/` export.
+Item 71 then extends that A/B engine to background reviews and adds durable
+implicit act, dismiss, and suggestion-adoption outcome counters.
 
-Item 63 then measures the other ten first-wave agents ahead of the stories
-that build them, and items 49 to 53 add the remaining first-wave agents on
-that plumbing, each tuning its own prompts: story notes and continuity
-checks, open threads and a reverse outline, chapter reviews, the writer's
-own rules, and a session recap. Item 54 then lets writers turn each agent on
-or off for a folder or document, inherited down the tree.
+Items 66 through 70 then continue strengthening the `evals/` harness before
+scaling up to the remaining seven first-wave agents: item 66 splits LLM
+judges into calibrated per-dimension rubrics with an `unknown` option and
+periodic human spot-checks, item 67 adds local transcript inspection and
+verified reference solutions while cleaning noisy LLM-drafted cases, item 69
+adds balanced negative and boundary cases across conversation, review, and
+continuity, item 68 separates saturated regression suites with baseline
+diffing from harder capability cases, and item 70 adds isolated multi-turn
+and stateful service-level evals through `ServiceRuntime`.
+
+Item 63 then measures the remaining seven first-wave agents ahead of the
+stories that build them, and items 50 to 53 add those agents on that
+plumbing, each tuning its own prompts: open threads and a reverse outline,
+chapter reviews, the writer's own rules, and a session recap. Item 54 then
+lets writers turn each agent on or off for a folder or document, inherited
+down the tree.
 
 Item 57 added runtime per-mode model settings backed by Ollama `/api/tags`,
 ADR 0010 measured memory and speed badges, host memory warnings, persisted
@@ -225,9 +234,8 @@ invalidation through `GET` and `PUT /api/v1/pair-writer/models`.
 
 Follow-on tuning and nonfiction coverage come after the first wave is in
 place. Item 59 runs the unplugged battery and host-browser typing check ADR
-0010 left open without blocking background review delivery, item 58 adds the
-nonfiction agents a technical book needs, and item 55 trials candidate models
-side by side in real use.
+0010 left open without blocking background review delivery, and item 58 adds
+the nonfiction agents a technical book needs.
 
 Cloud models follow only after writers have used the local pair writer. They
 are hosted in Azure AI Foundry and reached only through a host-loopback

@@ -2,7 +2,7 @@
 title: Keep story notes and check continuity
 description: Maintain story notes and a timeline from the writer's documents in the background, let the writer read and correct them, and flag contradictions against them.
 author: Tim Park
-ms.date: 2026-11-30
+ms.date: 2026-12-04
 ms.topic: reference
 subsystems:
   - service
@@ -26,9 +26,11 @@ book-scoped `Reference` tab with full-width `Expand`, plain `Save` with
 `Edited by you` provenance and `Revert to extracted`, and immediate
 downstream continuity re-evaluation. Item 56
 ([ADR 0010](../adrs/0010-pair-writing-models.md#story-notes-and-continuity-chaining-2026-11-28))
-tested the story notes and continuity chain on local models, and
-[backlog 63](./0063-remaining-background-agent-evals.md) added cases and a first
-prompt for the timeline. The service's
+already validated the story notes and continuity chain on local models.
+Because this story is prioritized ahead of
+[backlog 63](./0063-remaining-background-agent-evals.md), it also adds
+synthetic timeline cases, a first timeline prompt, and technical nonfiction
+false-alarm checks alongside prompt tuning. The service's
 background review from backlog 35 and
 the findings view from backlog 36
 provide the review plumbing and the way findings appear.
@@ -91,10 +93,14 @@ staleness are persisted behind `AgentStore` and exposed under
   continuity findings by sorted `(documentId, normalizedQuote)` pair into
   one finding carrying both entries in `passages[]`, and surface them
   through backlog 36's view.
-* Tune the extraction, timeline, and continuity prompts on the cases from
-  backlog 56 and backlog 63, as backlog 35 tunes its agents, and amend
-  [ADR 0010](../adrs/0010-pair-writing-models.md) with the chosen prompts.
-  Add the prompts and cases, and extend the fake provider for tests.
+* Add synthetic timeline cases (including holdout cases and item 48's
+  technical nonfiction controls) and a first timeline prompt in `evals/`,
+  measure false alarms for story notes, timeline, and continuity on
+  technical nonfiction, tune all three prompts on item 56's and the new
+  timeline cases as backlog 35 tunes its agents, and amend
+  [ADR 0010](../adrs/0010-pair-writing-models.md) with the timeline
+  measurements and chosen prompts. Add the prompts and cases, and extend the
+  fake provider for tests.
 
 ## Acceptance criteria
 
@@ -104,9 +110,13 @@ staleness are persisted behind `AgentStore` and exposed under
 * [ ] A writer's correction to an entry survives later extractions.
 * [ ] A chat message about one chapter carries the active book's story notes
   and timeline, and `What it read` lists them.
+* [ ] Synthetic timeline cases (including holdout and technical nonfiction
+  controls) and tuned story-notes, timeline, and continuity prompts are
+  committed in `evals/` and `service/prompts/`, with results recorded in
+  [ADR 0010](../adrs/0010-pair-writing-models.md).
 * [ ] No document text appears in a log line or error response.
 * [ ] `tools/check` exits 0.
 
 ## Prerequisites
 
-* [Measure the remaining background agents](./0063-remaining-background-agent-evals.md)
+None.

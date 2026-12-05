@@ -2,7 +2,7 @@
 title: Calibrate per-dimension LLM judges against human spot-checks
 description: Split monolithic judge prompts into isolated per-dimension rubrics with concrete anchors and an unknown escape hatch, extend judging to continuity runs, add cross-family judge checks, and restore periodic human calibration.
 author: Tim Park
-ms.date: 2026-12-01
+ms.date: 2026-12-04
 ms.topic: reference
 subsystems:
   - evals
@@ -22,12 +22,10 @@ automated sweeps do not optimize for uncalibrated judge biases.
 maintainer and the single judge model (`qwen3.8-flash-next:125b-mlx`) agreed
 on little: the judge rewarded brevity and restraint, while the maintainer
 valued coverage. Item 46 removed offline blind sheets in favor of LLM
-judging during sweeps and deferred human feedback to in-app comparisons in
-[backlog 55](./0055-compare-models-in-use.md), which lands only after all
-fifteen background agents are measured and tuned (after item 48's first five
-in [ADR 0010](../adrs/0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02))
-in backlog 35,
-[backlog 63](./0063-remaining-background-agent-evals.md), and
+judging during sweeps and deferred human feedback to in-app A/B comparisons
+in [backlog 55](./0055-compare-models-in-use.md), which gather real-use
+preferences in Writer rather than during offline sweeps across
+[backlog 63](./0063-remaining-background-agent-evals.md) and
 [backlog 49](./0049-story-notes-continuity.md) through
 [backlog 53](./0053-writer-rules.md).
 
