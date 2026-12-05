@@ -1,8 +1,8 @@
 ---
 title: Measure the remaining background agents
-description: Add cases, first prompts, and scoring for the ten background agents that ship after the first five, and measure whether the leading local models can do each before backlog 49 to 53 build them.
+description: Add cases, first prompts, and scoring for the seven background agents that follow story notes and continuity, and measure whether the leading local models can do each before backlog 50 to 53 build them.
 author: Tim Park
-ms.date: 2026-11-28
+ms.date: 2026-12-04
 ms.topic: reference
 subsystems:
   - evals
@@ -11,9 +11,9 @@ estimated_reading_time: 2
 
 ## Story
 
-As the maintainer, I want each background agent that ships after the first
-five measured on local models before it is built so that only agents a
-writer's machine can do well reach backlog 49 to 53.
+As the maintainer, I want each remaining Wave 1 background agent measured on
+local models before it is built so that only agents a writer's machine can
+do well reach backlog 50 to 53.
 
 ## Context
 
@@ -22,11 +22,11 @@ shipping agents, their shapes, triggers, structural quietness gates, and
 ranked order. Item 48
 ([ADR 0010](../adrs/0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02))
 measured the five pause-triggered agents that
-backlog 35 ships first. This story
-measures the other ten, which the later delivery stories build:
+backlog 35 ships first, and item 56 plus
+[backlog 49](./0049-story-notes-continuity.md) measure and tune
+`Story notes`, `Continuity check`, and `Timeline`. This story
+measures the remaining seven, which the later delivery stories build:
 
-* `Story notes`, `Continuity check`, and `Timeline` in
-  [backlog 49](./0049-story-notes-continuity.md)
 * `Open threads` and `Reverse outline` in
   [backlog 50](./0050-threads-and-outline.md)
 * `Scene purpose and pacing`, `Character voice`, and `Reader reaction` in
@@ -41,22 +41,19 @@ Item 56
 tested the story notes and continuity chain and added scoring for living
 artifacts against expected
 content, and item 48 added synthetic technical nonfiction for scoring
-false alarms. This story builds on both. It runs beside backlog 35 and
-backlog 36, off the path to the first agents.
+false alarms. This story builds on both.
 
 This story measures feasibility with a first prompt per agent. Each
-delivery story, backlog 49 to 53, tunes its own agents' prompts on these
+delivery story, backlog 50 to 53, tunes its own agents' prompts on these
 cases when it builds them, so prompts are tuned against the models and
 experience current at the time.
 
 ## Scope
 
-* For each of the ten agents, write synthetic cases with expected results:
+* For each of the seven agents, write synthetic cases with expected results:
   planted issues for findings, and expected entries for artifacts, such as
   the scenes and goals a reverse outline should list. Include coherent cases
   that should produce no finding, and holdout cases.
-* For `Story notes` and `Continuity check`, start from backlog 56's cases,
-  scoring, and prompts rather than writing new ones.
 * Since every agent runs on every document at first, run each agent on
   item 48's synthetic technical nonfiction, and score its false alarms
   there.
@@ -76,10 +73,10 @@ experience current at the time.
 
 ## Acceptance criteria
 
-* [ ] Each of the ten agents has committed cases, a first prompt, and a
+* [ ] Each of the seven agents has committed cases, a first prompt, and a
   result summary on at least two models, with holdout scores reported
   separately.
-* [ ] Each of the ten agents has a false-alarm score on synthetic technical
+* [ ] Each of the seven agents has a false-alarm score on synthetic technical
   nonfiction.
 * [ ] The ADRs record which agents are feasible, on which model, at what
   cost, and which are deferred.
