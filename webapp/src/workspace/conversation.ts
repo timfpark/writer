@@ -2,6 +2,10 @@ import { createContext } from "react";
 import {
   client,
   type ApiPinnedFinding,
+  type ArtifactEntry,
+  type ArtifactKind,
+  type ArtifactList,
+  type ArtifactsUpdatedEvent,
   type BackgroundAgent,
   type BlockKind,
   type ChatReplyDelta,
@@ -11,6 +15,7 @@ import {
   type CreateThreadTurnRequest,
   type Dismissal,
   type DocumentFindings,
+  type DocumentSettlement,
   type Finding,
   type FindingPassage,
   type FindingsUpdatedEvent,
@@ -28,6 +33,7 @@ import {
   type Problem,
   type ReadingScope,
   type ReadSource,
+  type ReplaceArtifactOverrideRequest,
   type ReplacePairWriterPauseRequest,
   type ReviewDoneEvent,
   type ReviewDoneStatus,
@@ -86,6 +92,7 @@ export interface DocumentReviewStreamHandlers {
 
 export interface PairWriterEventHandlers {
   onFindingsUpdated?: (event: FindingsUpdatedEvent) => void;
+  onArtifactsUpdated?: (event: ArtifactsUpdatedEvent) => void;
   onPauseChanged?: (event: PauseChangedEvent) => void;
   onPowerChanged?: (event: PowerChangedEvent) => void;
   onThreadActivity?: (event: ThreadActivityEvent) => void;
@@ -149,6 +156,21 @@ export interface Assistant {
     request: ReplacePairWriterPauseRequest,
     signal?: AbortSignal,
   ): Promise<PairWriterPauseStatus>;
+  listArtifacts?(
+    params?: { bookRootId?: string; kind?: ArtifactKind },
+    signal?: AbortSignal,
+  ): Promise<ArtifactList>;
+  replaceArtifactOverride?(
+    entryId: string,
+    request: ReplaceArtifactOverrideRequest,
+    signal?: AbortSignal,
+  ): Promise<ArtifactEntry>;
+  deleteArtifactOverride?(entryId: string, signal?: AbortSignal): Promise<void>;
+  deleteArtifactEntry?(entryId: string, signal?: AbortSignal): Promise<void>;
+  createDocumentSettlement?(
+    documentId: string,
+    signal?: AbortSignal,
+  ): Promise<DocumentSettlement>;
   subscribePairWriterEvents(
     handlers: PairWriterEventHandlers,
     signal: AbortSignal,
@@ -1133,6 +1155,65 @@ export const serviceAssistant: Assistant = {
     );
   },
 
+  listArtifacts(
+    params?: { bookRootId?: string; kind?: ArtifactKind },
+    signal?: AbortSignal,
+  ): Promise<ArtifactList> {
+    const query: { bookRootId?: string; kind?: ArtifactKind } = {};
+    if (params?.bookRootId !== undefined) query.bookRootId = params.bookRootId;
+    if (params?.kind !== undefined) query.kind = params.kind;
+    return read(
+      client.GET("/api/v1/artifacts", {
+        params: { query },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  replaceArtifactOverride(
+    entryId: string,
+    request: ReplaceArtifactOverrideRequest,
+    signal?: AbortSignal,
+  ): Promise<ArtifactEntry> {
+    return read(
+      client.PUT("/api/v1/artifacts/{entryId}/override", {
+        params: { path: { entryId } },
+        body: request,
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  deleteArtifactOverride(entryId: string, signal?: AbortSignal): Promise<void> {
+    return send(
+      client.DELETE("/api/v1/artifacts/{entryId}/override", {
+        params: { path: { entryId } },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  deleteArtifactEntry(entryId: string, signal?: AbortSignal): Promise<void> {
+    return send(
+      client.DELETE("/api/v1/artifacts/{entryId}", {
+        params: { path: { entryId } },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  createDocumentSettlement(
+    documentId: string,
+    signal?: AbortSignal,
+  ): Promise<DocumentSettlement> {
+    return read(
+      client.POST("/api/v1/documents/{documentId}/settlements", {
+        params: { path: { documentId } },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
   async subscribePairWriterEvents(
     handlers: PairWriterEventHandlers,
     signal: AbortSignal,
@@ -1157,6 +1238,10 @@ export const serviceAssistant: Assistant = {
       if (event.event === "findingsUpdated") {
         const ev = parseFindingsUpdatedEvent(parsed);
         if (ev) handlers.onFindingsUpdated?.(ev);
+      } else if (event.event === "artifactsUpdated") {
+        if (isRecord(parsed) && typeof parsed["bookRootId"] === "string") {
+          handlers.onArtifactsUpdated?.({ bookRootId: parsed["bookRootId"] });
+        }
       } else if (event.event === "pauseChanged") {
         const ev = parsePauseChangedEvent(parsed);
         if (ev) handlers.onPauseChanged?.(ev);

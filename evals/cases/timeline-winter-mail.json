@@ -1,0 +1,67 @@
+{
+  "id": "timeline-winter-mail",
+  "task": "timeline",
+  "split": "tune",
+  "length": "chapter",
+  "documents": [
+    "winter-mail-ch1",
+    "winter-mail-ch2"
+  ],
+  "expectedNotes": [
+    {
+      "id": "ch1-thursday-jan8-jetty",
+      "category": "timeline",
+      "entity": "Thursday, January 8, six-forty",
+      "aliases": ["Thursday, January 8", "January 8", "6:40"],
+      "document": "winter-mail-ch1",
+      "passage": "Thursday, January 8, began under a low pewter sky that pressed against the spruce ridges of Heron Sound. At six-forty in the morning, Clara Nordin carried two waxed canvas mailbags",
+      "terms": [["thursday", "january 8"], ["clara", "mailbags", "6:40", "six-forty", "six forty"]]
+    },
+    {
+      "id": "ch1-nine-fifty-north-cove",
+      "category": "timeline",
+      "entity": "Nine-fifty",
+      "aliases": ["9:50", "Thursday morning"],
+      "document": "winter-mail-ch1",
+      "passage": "The *Ptarmigan* bumped against the timber pilings of North Cove wharf at nine-fifty",
+      "terms": [["9:50", "nine-fifty", "nine fifty"], ["north cove", "ptarmigan", "wharf"]]
+    },
+    {
+      "id": "ch1-one-fifteen-return",
+      "category": "timeline",
+      "entity": "One-fifteen in the afternoon",
+      "aliases": ["1:15", "Thursday afternoon"],
+      "document": "winter-mail-ch1",
+      "passage": "By one-fifteen in the afternoon, the northeast wind had sharpened into a steady howl across the breakwater",
+      "terms": [["1:15", "one-fifteen", "one fifteen"], ["wind", "return", "tarpaulin", "pushed off"]]
+    },
+    {
+      "id": "ch2-three-thirty-rook-point",
+      "category": "timeline",
+      "entity": "Three-thirty on Thursday afternoon",
+      "aliases": ["3:30", "Thursday afternoon"],
+      "document": "winter-mail-ch2",
+      "passage": "By three-thirty on Thursday afternoon, the squall had hidden the far headland in driven snow. Owen swung the *Ptarmigan* behind the stone breakwater at Rook Point",
+      "terms": [["3:30", "three-thirty", "three thirty"], ["rook point", "anchor", "breakwater", "squall"]]
+    },
+    {
+      "id": "ch2-friday-five-thirty-calm",
+      "category": "timeline",
+      "entity": "Five-thirty on Friday morning",
+      "aliases": ["Friday morning", "5:30"],
+      "document": "winter-mail-ch2",
+      "passage": "Clara slept in her wool coat on the bench beside the stove until five-thirty on Friday morning, when the sudden quiet woke her.",
+      "terms": [["friday", "5:30", "five-thirty", "five thirty"], ["woke", "snow", "quiet", "stopped"]]
+    },
+    {
+      "id": "ch2-friday-nine-harbor",
+      "category": "timeline",
+      "entity": "Before nine on Friday morning",
+      "aliases": ["9:00", "seven-fifteen", "Friday morning"],
+      "document": "winter-mail-ch2",
+      "passage": "They weighed anchor at seven-fifteen under a clear pink sky and slid into Heron Sound harbor just before nine in the morning.",
+      "terms": [["7:15", "seven-fifteen", "9", "nine"], ["heron sound", "harbor", "patel", "anchor"]]
+    }
+  ],
+  "note": "Two-chapter winter storm timeline tuning case tracking progression across Thursday and Friday."
+}

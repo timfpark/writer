@@ -23,7 +23,7 @@ ranked order. Item 48
 ([ADR 0010](../adrs/0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02))
 measured the five pause-triggered agents that
 backlog 35 ships first, and item 56 plus
-[backlog 49](./0049-story-notes-continuity.md) measure and tune
+backlog 49 measured and tuned
 `Story notes`, `Continuity check`, and `Timeline`. This story
 measures the remaining seven, which the later delivery stories build:
 

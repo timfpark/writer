@@ -15,16 +15,20 @@ mod values;
 mod tests;
 
 pub use agent::{
-    AgentSettings, AgentStateDump, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent,
-    BlockKind, CreatedDismissal, CreatedThread, CursorError, DEFAULT_PAGE_LIMIT, Dismissal,
-    DismissalId, DocumentFindings, DocumentFindingsDump, Finding, FindingCategory, FindingId,
-    FindingPassage, FindingWithAudit, FindingsUpdate, MAX_MESSAGE_BYTES, MAX_PAGE_LIMIT,
-    NewDismissal, NewThread, NewTurn, Page, PageQuery, PinnedFinding, PinnedPassage, ReadSource,
+    AgentSettings, AgentStateDump, ArtifactCitation, ArtifactEntry, ArtifactEntryId,
+    ArtifactEntryRef, ArtifactKind, ArtifactOverlays, ArtifactOverride, ArtifactProvenance,
+    ArtifactSlice, ArtifactSliceEntry, ArtifactSuppression, AuditErrorCode, AuditOutcome,
+    AuditRecord, BackgroundAgent, BlockKind, BookArtifactsDump, BookScopeChange, CreatedDismissal,
+    CreatedThread, CursorError, DEFAULT_PAGE_LIMIT, Dismissal, DismissalId, DocumentFindings,
+    DocumentFindingsDump, Finding, FindingCategory, FindingId, FindingPassage, FindingWithAudit,
+    FindingsUpdate, MAX_MESSAGE_BYTES, MAX_PAGE_LIMIT, NewDismissal, NewThread, NewTurn,
+    OpenThreadState, OpenThreadStatus, Page, PageQuery, PinnedFinding, PinnedPassage, ReadSource,
     ReadSourceKind, ReaderReaction, ReadingScope, ReplyMetrics, ReviewedPassageHash, SnapshotId,
-    TextSnapshot, Thread, ThreadCursor, ThreadDump, ThreadId, ThreadListQuery, ThreadSummary,
-    TriggerKind, Turn, TurnAddedDocument, TurnAudit, TurnCompletion, TurnCursor, TurnId,
-    TurnInitiator, TurnSelection, TurnStatus, TurnWithAudit, WhatItRead, count_words,
-    derive_thread_title, format_utc_rfc3339, resolve_page_limit, utc_rfc3339_now,
+    SuppressedCitation, TextSnapshot, Thread, ThreadCursor, ThreadDump, ThreadId, ThreadListQuery,
+    ThreadSummary, TriggerKind, Turn, TurnAddedDocument, TurnAudit, TurnCompletion, TurnCursor,
+    TurnId, TurnInitiator, TurnSelection, TurnStatus, TurnWithAudit, WhatItRead,
+    artifact_entry_id_preimage, book_root_map, count_words, derive_thread_title,
+    format_utc_rfc3339, resolve_book_root_id, resolve_page_limit, utc_rfc3339_now,
 };
 pub use error::{Conflict, DomainError, Violation};
 pub use item::{

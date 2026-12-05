@@ -33,6 +33,15 @@ def scripted(model, messages):
             return json.dumps({"findings": []})
         return json.dumps({"findings": [{"kind": "clarity", "text": "Clarify pronouns.", "passages": [
             {"document": "cl-bridge-survey", "quote": "Martin handed Devon his notebook before he climbed down to check his harness"}]}]})
+    if "living Timeline" in system:
+        if "tech-storage-engine" in user or "tech-sync-protocol" in user:
+            return json.dumps({"entries": []})
+        if "salt-canal-ch1" in user:
+            return json.dumps({"entries": [
+                {"when": "Tuesday, October 14, 7:30 a.m.", "event": "Jonas brought the mail satchel.",
+                 "quote": "At seven-thirty, Jonas Bell climbed the stone steps carrying the canvas mail satchel from Port Alder."},
+            ]})
+        return json.dumps({"entries": []})
     if "living Story Notes" in system:
         if "bellfoundry-ch1" in user:
             return json.dumps({"entries": [
@@ -543,6 +552,23 @@ class CliTest(unittest.TestCase):
         self.assertIn("pass^k %", table)
         self.assertIn("| fake-a ", table)
         self.assertIn("| gemma4-31b-mlx ", table)
+
+    def test_timeline_task_runs_and_checks_technical_nonfiction_controls(self):
+        rc = self.cli(
+            "run", "fake-a",
+            "--task", "timeline",
+            "--case", "timeline-salt-canal",
+            "--case", "timeline-tech-storage-engine",
+            "--prompt", "timeline-focused",
+        )
+        self.assertEqual(rc, 0)
+        [path] = self.results.glob("*.json")
+        result = json.loads(path.read_text())
+        by_case = {item["case"]: item for item in result["items"]}
+        self.assertEqual(by_case["timeline-tech-storage-engine"]["scores"]["falseAlarms"], {"timeline": 0})
+        self.assertTrue(by_case["timeline-tech-storage-engine"]["scores"]["passed"])
+        self.assertEqual(by_case["timeline-salt-canal"]["scores"]["entries"], 1)
+        self.assertTrue(by_case["timeline-salt-canal"]["scores"]["matched"]["ch1-seven-thirty-mail"])
 
 
 class ThinkTest(unittest.TestCase):

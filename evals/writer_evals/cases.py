@@ -11,9 +11,9 @@ from typing import Dict, List, Optional
 KINDS = ("suggestion", "question", "disconnect")
 PAUSE_AGENTS = ("weak-prose", "clarity", "open-questions", "pov-tense", "repetition")
 ALL_KINDS = KINDS + PAUSE_AGENTS
-TASKS = ("conversation", "review", "continuity") + PAUSE_AGENTS
+TASKS = ("conversation", "review", "continuity", "timeline") + PAUSE_AGENTS
 BASE_RUN_TASKS = ("conversation", "review")
-RUN_TASKS = BASE_RUN_TASKS + PAUSE_AGENTS
+RUN_TASKS = BASE_RUN_TASKS + ("timeline",) + PAUSE_AGENTS
 SPLITS = ("tune", "holdout")
 DOMAINS = ("fiction", "technical-nonfiction")
 LENGTHS = ("paragraph", "scene", "chapter", "manuscript")
@@ -155,7 +155,11 @@ def load_cases(cases_dir: Path) -> List[Case]:
                      "'changedParagraph' must appear verbatim in a document")
         domain = data.get("domain", "fiction")
         _require(domain in DOMAINS, path, f"'domain' must be one of {', '.join(DOMAINS)}")
-        valid_kinds = (task,) if task in PAUSE_AGENTS else KINDS
+        valid_kinds = (
+            (task,)
+            if task in PAUSE_AGENTS or task == "timeline"
+            else (KINDS + ("story-notes", "timeline") if task == "continuity" else KINDS)
+        )
         expected = []
         for item in data.get("expected", []):
             _require(item.get("kind") in valid_kinds, path,
@@ -215,7 +219,7 @@ def load_cases(cases_dir: Path) -> List[Case]:
         if incremental_chapter:
             _require(incremental_chapter in doc_by_id, path,
                      f"'incrementalChapter' {incremental_chapter!r} is not in documents")
-        elif task == "continuity":
+        elif task == "continuity" and len(documents) > 1:
             incremental_chapter = documents[min(2, len(documents) - 1)].id
         length = data.get("length", "")
         _require(length in LENGTHS, path,

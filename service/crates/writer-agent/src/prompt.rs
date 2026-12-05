@@ -19,8 +19,20 @@ pub const CONVERSATION_GROUNDED_NAME: &str = "conversation-grounded";
 /// Name of ADR 0010's chosen short-pause background review prompt.
 pub const PAUSE_REVIEW_PROMPT_NAME: &str = "pause-combined-focused";
 
+/// Name of ADR 0010's chosen chapter-settled Story notes extraction prompt.
+pub const STORY_NOTES_PROMPT_NAME: &str = "story-notes-focused";
+
+/// Name of ADR 0010's chosen chapter-settled Timeline extraction prompt.
+pub const TIMELINE_PROMPT_NAME: &str = "timeline-focused";
+
+/// Name of ADR 0010's chosen chapter-settled Continuity check prompt.
+pub const CONTINUITY_PROMPT_NAME: &str = "continuity-focused";
+
 const CONVERSATION_GROUNDED_RAW: &str = include_str!("../../../prompts/conversation-grounded.txt");
 const PAUSE_REVIEW_RAW: &str = include_str!("../../../prompts/pause-combined-focused.txt");
+const STORY_NOTES_RAW: &str = include_str!("../../../prompts/story-notes-focused.txt");
+const TIMELINE_RAW: &str = include_str!("../../../prompts/timeline-focused.txt");
+const CONTINUITY_RAW: &str = include_str!("../../../prompts/continuity-focused.txt");
 
 /// One message in a chat-completion request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,6 +209,62 @@ impl PromptTemplate {
             },
         ]
     }
+
+    /// Renders a chapter-settled living-artifact extraction prompt (`story-notes`
+    /// or `timeline`) with one `<document>` block.
+    pub fn render_chapter_extraction(
+        &self,
+        document_id: &str,
+        title: &str,
+        document_content: &str,
+    ) -> Vec<PromptMessage> {
+        let document = render_one_document(document_id, title, document_content);
+        let user = self
+            .user
+            .replace("{{document}}", &document)
+            .replace("{{document_id}}", document_id)
+            .replace("{{document_title}}", title);
+        vec![
+            PromptMessage {
+                role: "system",
+                content: self.system.clone(),
+            },
+            PromptMessage {
+                role: "user",
+                content: user,
+            },
+        ]
+    }
+
+    /// Renders the chapter-settled Continuity check prompt against merged Story
+    /// notes and Timeline from the book.
+    pub fn render_continuity_check(
+        &self,
+        document_id: &str,
+        title: &str,
+        document_content: &str,
+        story_notes: &str,
+        timeline: &str,
+    ) -> Vec<PromptMessage> {
+        let document = render_one_document(document_id, title, document_content);
+        let user = self
+            .user
+            .replace("{{story_notes}}", story_notes)
+            .replace("{{timeline}}", timeline)
+            .replace("{{document}}", &document)
+            .replace("{{document_id}}", document_id)
+            .replace("{{document_title}}", title);
+        vec![
+            PromptMessage {
+                role: "system",
+                content: self.system.clone(),
+            },
+            PromptMessage {
+                role: "user",
+                content: user,
+            },
+        ]
+    }
 }
 
 /// Central registry of product prompts (ADR 0013), embedded at compile time by
@@ -205,6 +273,9 @@ impl PromptTemplate {
 pub struct PromptRegistry {
     conversation: PromptTemplate,
     pause_review: PromptTemplate,
+    story_notes: PromptTemplate,
+    timeline: PromptTemplate,
+    continuity: PromptTemplate,
 }
 
 impl PromptRegistry {
@@ -213,6 +284,9 @@ impl PromptRegistry {
         Self {
             conversation: conversation_grounded_prompt(),
             pause_review: pause_review_prompt(),
+            story_notes: story_notes_prompt(),
+            timeline: timeline_prompt(),
+            continuity: continuity_prompt(),
         }
     }
 
@@ -227,15 +301,24 @@ impl PromptRegistry {
             ));
         }
         let conversation = load_override_prompt(dir, CONVERSATION_GROUNDED_NAME)?;
-        let pause_path = dir.join(format!("{PAUSE_REVIEW_PROMPT_NAME}.txt"));
-        let pause_review = if pause_path.exists() {
-            load_override_prompt(dir, PAUSE_REVIEW_PROMPT_NAME)?
-        } else {
-            pause_review_prompt()
+        let load_optional = |name: &str, fallback: fn() -> PromptTemplate| {
+            let path = dir.join(format!("{name}.txt"));
+            if path.exists() {
+                load_override_prompt(dir, name)
+            } else {
+                Ok(fallback())
+            }
         };
+        let pause_review = load_optional(PAUSE_REVIEW_PROMPT_NAME, pause_review_prompt)?;
+        let story_notes = load_optional(STORY_NOTES_PROMPT_NAME, story_notes_prompt)?;
+        let timeline = load_optional(TIMELINE_PROMPT_NAME, timeline_prompt)?;
+        let continuity = load_optional(CONTINUITY_PROMPT_NAME, continuity_prompt)?;
         Ok(Self {
             conversation,
             pause_review,
+            story_notes,
+            timeline,
+            continuity,
         })
     }
 
@@ -247,6 +330,21 @@ impl PromptRegistry {
     /// The active short-pause background review prompt template.
     pub fn pause_review(&self) -> &PromptTemplate {
         &self.pause_review
+    }
+
+    /// The active chapter-settled Story notes extraction prompt template.
+    pub fn story_notes(&self) -> &PromptTemplate {
+        &self.story_notes
+    }
+
+    /// The active chapter-settled Timeline extraction prompt template.
+    pub fn timeline(&self) -> &PromptTemplate {
+        &self.timeline
+    }
+
+    /// The active chapter-settled Continuity check prompt template.
+    pub fn continuity(&self) -> &PromptTemplate {
+        &self.continuity
     }
 }
 
@@ -278,6 +376,24 @@ pub fn conversation_grounded_prompt() -> PromptTemplate {
 pub fn pause_review_prompt() -> PromptTemplate {
     PromptTemplate::parse(PAUSE_REVIEW_PROMPT_NAME, PAUSE_REVIEW_RAW)
         .expect("committed service/prompts/pause-combined-focused.txt must be valid")
+}
+
+/// Loads ADR 0010's built-in chapter-settled Story notes prompt template.
+pub fn story_notes_prompt() -> PromptTemplate {
+    PromptTemplate::parse(STORY_NOTES_PROMPT_NAME, STORY_NOTES_RAW)
+        .expect("committed service/prompts/story-notes-focused.txt must be valid")
+}
+
+/// Loads ADR 0010's built-in chapter-settled Timeline prompt template.
+pub fn timeline_prompt() -> PromptTemplate {
+    PromptTemplate::parse(TIMELINE_PROMPT_NAME, TIMELINE_RAW)
+        .expect("committed service/prompts/timeline-focused.txt must be valid")
+}
+
+/// Loads ADR 0010's built-in chapter-settled Continuity check prompt template.
+pub fn continuity_prompt() -> PromptTemplate {
+    PromptTemplate::parse(CONTINUITY_PROMPT_NAME, CONTINUITY_RAW)
+        .expect("committed service/prompts/continuity-focused.txt must be valid")
 }
 
 fn fill_user_template(template: &str, documents: &str, selection: &str, request: &str) -> String {

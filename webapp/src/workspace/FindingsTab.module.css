@@ -139,6 +139,43 @@
   border-block-end-color: var(--color-finding-question);
 }
 
+.agentRule[data-style="continuity"] {
+  border-block-end-style: solid;
+  border-block-end-color: var(--color-finding-continuity);
+}
+
+.compareList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.compareLink {
+  align-self: flex-start;
+  max-inline-size: 100%;
+  padding: 2px var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-conflict);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.compareLink[data-hovered] {
+  text-decoration: underline;
+}
+
+.compareLink[data-focus-visible] {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
 .changedBadge {
   padding: 1px var(--space-2);
   border: 1px solid var(--color-border);

@@ -21,17 +21,19 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from . import monitor
 from .cases import PAUSE_AGENTS, Case, Document, contains, tree_digest
 from .prompts import (CONTINUITY_SCHEMA, PAUSE_COMBINED_SCHEMA, REVIEW_SCHEMA, STORY_NOTES_SCHEMA,
-                      Template, agent_schema, case_values, chapter_values, continuity_values,
-                      is_combined_pause_prompt, render_story_notes)
-from .scoring import (apply_review_pass, deduplicate_findings, merge_story_notes, parse_findings,
-                      parse_story_notes, score_conversation, score_findings_list, score_review,
-                      score_story_notes, summarize_case_trials)
+                      TIMELINE_SCHEMA, Template, agent_schema, case_values, chapter_values,
+                      continuity_values, is_combined_pause_prompt, render_story_notes,
+                      render_timeline)
+from .scoring import (apply_review_pass, deduplicate_findings, merge_story_notes, merge_timeline,
+                      parse_findings, parse_story_notes, parse_timeline, score_conversation,
+                      score_findings_list, score_review, score_story_notes, score_timeline,
+                      summarize_case_trials)
 
 SCHEMA_VERSION = 1
 CONTEXTS = (8192, 16384, 32768, 65536, 131072)
 TOKENS_PER_WORD = 1.5
 PROMPT_OVERHEAD = 1500
-CONFIG_TASKS = ("conversation", "review", "story-notes", "continuity") + PAUSE_AGENTS
+CONFIG_TASKS = ("conversation", "review", "story-notes", "timeline", "continuity") + PAUSE_AGENTS
 
 
 class ConfigError(Exception):
@@ -315,10 +317,103 @@ def _parse_prompt_version(
     return None, short_digest
 
 
+def _generate_timeline(env: Environment, config: Config, case: Case, info: Any,
+                       run_id: str, trial: Optional[int] = None, trials: int = 1,
+                       seed_offset: int = 0) -> Dict[str, Any]:
+    """Extract per-chapter timeline slices, merge deterministically, and score."""
+    template = prompt_for(config, "timeline", env.templates)
+    settings = config.task("timeline")
+    fmt = TIMELINE_SCHEMA if settings.get("structured", True) else None
+    trial_label = f" (trial {trial}/{trials})" if trials > 1 and trial is not None else ""
+    chapter_entries: Dict[str, List[dict]] = {}
+    steps: List[Dict[str, Any]] = []
+    raw_chapters: Dict[str, Any] = {}
+    valid_chapters = 0
+    for doc in case.documents:
+        msgs = template.render(chapter_values(doc))
+        step = _call_step(
+            env, config, "timeline", msgs, doc.words, info, fmt,
+            seed_offset=seed_offset, multi_trial=trials > 1,
+        )
+        rec = _strip_gen(step)
+        rec["document"] = doc.id
+        if "error" not in step:
+            gen = step["gen"]
+            entries, note = parse_timeline(gen.text)
+            raw_chapters[doc.id] = {"text": gen.text, "thinking": gen.thinking, "note": note}
+            if entries is not None:
+                valid_chapters += 1
+                chapter_entries[doc.id] = entries
+                rec["valid"] = True
+                rec["entries"] = len(entries)
+            else:
+                chapter_entries[doc.id] = []
+                rec["valid"] = False
+                rec["parseError"] = note
+        else:
+            chapter_entries[doc.id] = []
+            rec["valid"] = False
+        steps.append(rec)
+    t_merge = time.monotonic()
+    merged = merge_timeline(chapter_entries, case.documents)
+    merge_ms = round((time.monotonic() - t_merge) * 1000, 2)
+    scores = score_timeline(case, merged, valid_chapters, len(case.documents))
+    total_s = _sum_opt([s.get("totalSeconds") for s in steps])
+    prompt_tok = sum(s.get("promptTokens") or 0 for s in steps)
+    out_tok = sum(s.get("outputTokens") or 0 for s in steps)
+    item: Dict[str, Any] = {
+        "case": case.id,
+        "task": case.task,
+        "split": case.split,
+        "length": case.length,
+        "words": case.words,
+        "chapters": len(case.documents),
+        "prompt": template.name,
+        "promptDigest": template.digest,
+        "totalSeconds": total_s,
+        "mergeMs": merge_ms,
+        "promptTokens": prompt_tok,
+        "outputTokens": out_tok,
+        "chaptersDetail": steps,
+        "scores": scores,
+        "outputDigest": hashlib.sha256(
+            json.dumps(merged, sort_keys=True).encode("utf-8")
+        ).hexdigest()[:12],
+    }
+    if trial is not None:
+        item["trial"] = trial
+    if case.domain != "fiction":
+        item["domain"] = case.domain
+    raw = raw_output_path(env.raw_dir, run_id, case.id, trial=trial, trials=trials)
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    raw.write_text(
+        json.dumps({
+            "case": case.id,
+            "model": config.model,
+            "prompt": template.name,
+            "promptDigest": template.digest,
+            "chapters": raw_chapters,
+            "merged": merged,
+        }, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    env.log(
+        f"  {case.id}{trial_label}: timeline entries={scores['entries']} "
+        f"R={scores['recall']} sup={scores['supportRate']} FA={scores['falseAlarms']}, "
+        f"{total_s}s, {prompt_tok + out_tok} tok"
+    )
+    return item
+
+
 def generate(env: Environment, config: Config, case: Case, info: Any,
              run_id: str, trial: Optional[int] = None, trials: int = 1,
              seed_offset: int = 0) -> Dict[str, Any]:
     """Run one case and return its result item; raw output goes to the raw folder."""
+    if case.task == "timeline":
+        return _generate_timeline(
+            env, config, case, info, run_id,
+            trial=trial, trials=trials, seed_offset=seed_offset,
+        )
     via_service_chat = hasattr(env.runtime, "chat_case") and case.task == "conversation"
     via_service_review = hasattr(env.runtime, "review_case") and case.task in PAUSE_AGENTS
     via_service = via_service_chat or via_service_review
@@ -478,7 +573,7 @@ def run_config(env: Environment, config: Config, cases: List[Case],
         "conversation": _task_summary(config, "conversation", env.templates),
         "review": _task_summary(config, "review", env.templates),
     }
-    for task in sorted({c.task for c in cases if c.task in PAUSE_AGENTS}):
+    for task in sorted({c.task for c in cases if c.task in PAUSE_AGENTS or c.task == "timeline"}):
         cfg_block[task] = _task_summary(config, task, env.templates)
     result["config"] = cfg_block
     env.log(f"{config.name}: unloading models, then loading {config.model}")
@@ -672,6 +767,7 @@ def _continuity_slug(config: Config) -> str:
 
 def run_continuity(env: Environment, config: Config, cases: List[Case],
                    include_whole: bool = True, include_incremental: bool = True,
+                   include_timeline: bool = False,
                    trials: int = 1, seed_step: Optional[int] = None,
                    seed_offsets: Optional[List[int]] = None) -> Path:
     """Compare whole-manuscript review against chapter-by-chapter story-notes continuity checking."""
@@ -683,7 +779,17 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
         seed_step=config.seed_step if seed_step is None else seed_step,
         seed_offsets=effective_offsets,
     )
-    active_tasks = (("review",) if include_whole else ()) + ("story-notes", "continuity")
+    review_tpl = prompt_for(config, "review", env.templates)
+    extract_tpl = prompt_for(config, "story-notes", env.templates)
+    timeline_tpl = prompt_for(config, "timeline", env.templates)
+    check_tpl = prompt_for(config, "continuity", env.templates)
+    use_timeline = include_timeline or ("{{timeline}}" in check_tpl.user)
+    active_tasks = (
+        (("review",) if include_whole else ())
+        + ("story-notes",)
+        + (("timeline",) if use_timeline else ())
+        + ("continuity",)
+    )
     is_service = env.runtime.name == "service"
     if is_service:
         if seed_step is not None or seed_offsets is not None:
@@ -694,9 +800,6 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
     else:
         _validate_trial_seeds(config, list(active_tasks), offsets, multi_trial=trials > 1)
     info = env.runtime.info(config.model)
-    review_tpl = prompt_for(config, "review", env.templates)
-    extract_tpl = prompt_for(config, "story-notes", env.templates)
-    check_tpl = prompt_for(config, "continuity", env.templates)
     result = _header(env, "continuity", _continuity_slug(config))
     if hasattr(env.runtime, "set_run_id"):
         env.runtime.set_run_id(result["id"])
@@ -711,6 +814,8 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
         "story-notes": _task_summary(config, "story-notes", env.templates),
         "continuity": _task_summary(config, "continuity", env.templates),
     }
+    if use_timeline:
+        result["config"]["timeline"] = _task_summary(config, "timeline", env.templates)
     env.log(f"{config.name}: unloading models, then loading {config.model} for continuity")
     env.runtime.unload_all()
     max_ctx = max(context_for(c, int(config.task("review")["options"].get("num_predict", 4000)),
@@ -815,6 +920,46 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
             notes_scores = score_story_notes(case, merged, valid_extract, len(case.documents))
             merged_words = len(render_story_notes(merged).split())
 
+            timeline_entries: Dict[str, List[dict]] = {}
+            timeline_steps: List[Dict[str, Any]] = []
+            raw_timeline: Dict[str, Any] = {}
+            valid_timeline = 0
+            merged_timeline: List[dict] = []
+            timeline_scores: Optional[Dict[str, Any]] = None
+            timeline_words = 0
+            if use_timeline:
+                tl_fmt = TIMELINE_SCHEMA if config.task("timeline").get("structured", True) else None
+                for doc in case.documents:
+                    tl_msgs = timeline_tpl.render(chapter_values(doc))
+                    tl_step = _call_step(
+                        env, config, "timeline", tl_msgs, doc.words, info, tl_fmt,
+                        seed_offset=offset, multi_trial=trials > 1,
+                    )
+                    tl_rec = _strip_gen(tl_step)
+                    tl_rec["document"] = doc.id
+                    if "error" not in tl_step:
+                        tl_gen = tl_step["gen"]
+                        tl_parsed, tl_note = parse_timeline(tl_gen.text)
+                        raw_timeline[doc.id] = {
+                            "text": tl_gen.text, "thinking": tl_gen.thinking, "note": tl_note,
+                        }
+                        if tl_parsed is not None:
+                            valid_timeline += 1
+                            timeline_entries[doc.id] = tl_parsed
+                            tl_rec["valid"] = True
+                            tl_rec["entries"] = len(tl_parsed)
+                        else:
+                            timeline_entries[doc.id] = []
+                            tl_rec["valid"] = False
+                            tl_rec["parseError"] = tl_note
+                    else:
+                        timeline_entries[doc.id] = []
+                        tl_rec["valid"] = False
+                    timeline_steps.append(tl_rec)
+                merged_timeline = merge_timeline(timeline_entries, case.documents)
+                timeline_scores = score_timeline(case, merged_timeline, valid_timeline, len(case.documents))
+                timeline_words = len(render_timeline(merged_timeline).split())
+
             check_steps: List[Dict[str, Any]] = []
             raw_check: Dict[str, Any] = {}
             all_findings: List[dict] = []
@@ -822,9 +967,9 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
             any_stray = False
             check_fmt = CONTINUITY_SCHEMA if config.task("continuity").get("structured", True) else None
             for doc in case.documents:
-                msgs = check_tpl.render(continuity_values(doc, merged))
+                msgs = check_tpl.render(continuity_values(doc, merged, merged_timeline))
                 step = _call_step(
-                    env, config, "continuity", msgs, doc.words + merged_words, info, check_fmt,
+                    env, config, "continuity", msgs, doc.words + merged_words + timeline_words, info, check_fmt,
                     seed_offset=offset, multi_trial=trials > 1,
                 )
                 rec = _strip_gen(step)
@@ -853,21 +998,21 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
             chain_scores["rawFindingsBeforeDedup"] = len(all_findings)
             apply_review_pass(chain_scores)
 
-            ext_s = _sum_opt([s.get("totalSeconds") for s in extract_steps])
+            ext_s = _sum_opt([s.get("totalSeconds") for s in extract_steps + timeline_steps])
             chk_s = _sum_opt([s.get("totalSeconds") for s in check_steps])
             tot_s = _sum_opt([ext_s, chk_s])
-            ext_pt = sum(s.get("promptTokens") or 0 for s in extract_steps)
-            ext_ot = sum(s.get("outputTokens") or 0 for s in extract_steps)
+            ext_pt = sum(s.get("promptTokens") or 0 for s in extract_steps + timeline_steps)
+            ext_ot = sum(s.get("outputTokens") or 0 for s in extract_steps + timeline_steps)
             chk_pt = sum(s.get("promptTokens") or 0 for s in check_steps)
             chk_ot = sum(s.get("outputTokens") or 0 for s in check_steps)
-            ext_ej = _sum_opt([(s.get("resources") or {}).get("energyJoules") for s in extract_steps], 1)
+            ext_ej = _sum_opt([(s.get("resources") or {}).get("energyJoules") for s in extract_steps + timeline_steps], 1)
             chk_ej = _sum_opt([(s.get("resources") or {}).get("energyJoules") for s in check_steps], 1)
             tot_ej = _sum_opt([ext_ej, chk_ej], 1)
             ext_ewh = round(ext_ej / 3600, 4) if ext_ej is not None else None
             chk_ewh = round(chk_ej / 3600, 4) if chk_ej is not None else None
             tot_ewh = round(tot_ej / 3600, 4) if tot_ej is not None else None
-            all_steps = extract_steps + check_steps
-            item["chain"] = {
+            all_steps = extract_steps + timeline_steps + check_steps
+            chain_block: Dict[str, Any] = {
                 "extractPrompt": extract_tpl.name,
                 "extractPromptDigest": extract_tpl.digest,
                 "continuityPrompt": check_tpl.name,
@@ -897,11 +1042,22 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
                 "extractChapters": extract_steps,
                 "checkChapters": check_steps,
             }
+            if use_timeline and timeline_scores is not None:
+                chain_block["timelinePrompt"] = timeline_tpl.name
+                chain_block["timelinePromptDigest"] = timeline_tpl.digest
+                chain_block["timeline"] = timeline_scores
+                chain_block["timelineChapters"] = timeline_steps
+            item["chain"] = chain_block
             raw_case["chain"] = {
                 "extractPrompt": extract_tpl.name, "extractPromptDigest": extract_tpl.digest,
                 "continuityPrompt": check_tpl.name, "continuityPromptDigest": check_tpl.digest,
                 "extract": raw_extract, "merged": merged, "check": raw_check,
             }
+            if use_timeline:
+                raw_case["chain"]["timelinePrompt"] = timeline_tpl.name
+                raw_case["chain"]["timelinePromptDigest"] = timeline_tpl.digest
+                raw_case["chain"]["timeline"] = raw_timeline
+                raw_case["chain"]["mergedTimeline"] = merged_timeline
             found_c = sum(1 for v in chain_scores.get("planted", {}).values() if v)
             total_pc = len(chain_scores.get("planted", {}))
             fa_c = sum(chain_scores.get("falseAlarms", {}).values())
@@ -928,8 +1084,8 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
                 inc_merge_ms = round((time.monotonic() - t_inc_merge) * 1000, 2)
                 inc_merged_words = len(render_story_notes(inc_merged).split())
                 inc_chk_step = _call_step(
-                    env, config, "continuity", check_tpl.render(continuity_values(inc_doc, inc_merged)),
-                    inc_doc.words + inc_merged_words, info, check_fmt,
+                    env, config, "continuity", check_tpl.render(continuity_values(inc_doc, inc_merged, merged_timeline)),
+                    inc_doc.words + inc_merged_words + timeline_words, info, check_fmt,
                     seed_offset=offset, multi_trial=trials > 1,
                 )
                 inc_chk_raw: Dict[str, Any] = {}

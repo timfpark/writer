@@ -6,10 +6,10 @@ from pathlib import Path
 from writer_evals.cases import PAUSE_AGENTS, CaseError, Case, Document, Expected, ExpectedNote, load_cases
 from writer_evals.scoring import (PLANTED_RECALL_THRESHOLD, deduplicate_findings, dispersion,
                                   entry_supported, evaluate_conversation_pass, evaluate_review_pass,
-                                  item_passed, merge_story_notes, overlaps, parse_findings,
-                                  parse_story_notes, pass_at_k, pass_pow_k, resolves,
-                                  score_conversation, score_review, score_story_notes,
-                                  summarize_case_trials)
+                                  item_passed, merge_story_notes, merge_timeline, overlaps,
+                                  parse_findings, parse_story_notes, parse_timeline, pass_at_k,
+                                  pass_pow_k, resolves, score_conversation, score_review,
+                                  score_story_notes, score_timeline, summarize_case_trials)
 
 EVALS = Path(__file__).resolve().parent.parent
 
@@ -282,6 +282,75 @@ class ScoringTest(unittest.TestCase):
         self.assertEqual(summary["totalSeconds"]["range"], 2.0)
         self.assertEqual(summary["totalSeconds"]["iqr"], 1.0)
         self.assertEqual(summary["falseAlarms"]["max"], 1.0)
+
+    def test_timeline_parse_merge_score_and_technical_nonfiction_false_alarms(self):
+        ch1 = Document(
+            "ch1",
+            "Chapter 1",
+            "Tuesday, October 14, opened with frost. At seven-thirty, Jonas climbed the steps with the mail.\n",
+        )
+        ch2 = Document(
+            "ch2",
+            "Chapter 2",
+            "Wednesday, October 15, broke clear as Inspector Greer arrived at six-thirty in the morning.\n",
+        )
+        c = Case(
+            id="tl-test",
+            task="timeline",
+            split="tune",
+            length="chapter",
+            documents=[ch1, ch2],
+            expected_notes=[
+                ExpectedNote(
+                    "t1",
+                    "timeline",
+                    "Tuesday, October 14",
+                    "ch1",
+                    "At seven-thirty, Jonas climbed the steps with the mail",
+                    terms=[["7:30", "seven-thirty"], ["jonas", "mail"]],
+                ),
+                ExpectedNote(
+                    "t2",
+                    "timeline",
+                    "Wednesday, October 15",
+                    "ch2",
+                    "Inspector Greer arrived at six-thirty in the morning",
+                    terms=[["wednesday", "october 15"], ["greer", "six-thirty"]],
+                ),
+            ],
+        )
+        e1, note1 = parse_timeline(json.dumps({"entries": [
+            {"when": "Tuesday, October 14, 7:30 a.m.", "event": "Jonas brought the mail.",
+             "quote": "At seven-thirty, Jonas climbed the steps with the mail."},
+        ]}))
+        e2, note2 = parse_timeline(json.dumps({"entries": [
+            {"when": "Wednesday, October 15, 6:30 a.m.", "event": "Inspector Greer arrived.",
+             "quote": "Wednesday, October 15, broke clear as Inspector Greer arrived at six-thirty in the morning."},
+        ]}))
+        self.assertEqual((note1, note2), ("", ""))
+        merged = merge_timeline({"ch1": e1, "ch2": e2}, [ch1, ch2])
+        scores = score_timeline(c, merged)
+        self.assertTrue(scores["passed"])
+        self.assertEqual(scores["recall"], 1.0)
+        self.assertEqual(scores["anchoredRate"], 1.0)
+
+        tech_doc = Document("tech", "WAL", "Every write appends a framed record before renaming.\n")
+        tech_case = Case(
+            id="tl-tech",
+            task="timeline",
+            split="tune",
+            length="scene",
+            domain="technical-nonfiction",
+            documents=[tech_doc],
+            expect_none=["timeline"],
+        )
+        clean = score_timeline(tech_case, [])
+        self.assertTrue(clean["passed"])
+        self.assertEqual(clean["falseAlarms"], {"timeline": 0})
+        noisy = score_timeline(tech_case, [{"document": "tech", "when": "Step 1", "event": "Append",
+                                            "quote": "Every write appends a framed record"}])
+        self.assertFalse(noisy["passed"])
+        self.assertEqual(noisy["falseAlarms"], {"timeline": 1})
 
     def test_committed_cases_cover_all_five_pause_agents_with_controls_and_holdouts(self):
         cases = load_cases(EVALS / "cases")

@@ -24,6 +24,13 @@
         "num_predict": 4000
       }
     },
+    "timeline": {
+      "prompt": "timeline",
+      "think": "lowest",
+      "options": {
+        "num_predict": 4000
+      }
+    },
     "continuity": {
       "prompt": "continuity",
       "think": "lowest",

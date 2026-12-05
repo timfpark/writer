@@ -79,10 +79,21 @@ export type ModeReadiness = components["schemas"]["ModeReadiness"];
 export type PairWriterModes = components["schemas"]["PairWriterModes"];
 export type FindingsUpdatedEvent =
   components["schemas"]["FindingsUpdatedEvent"];
+export type ArtifactsUpdatedEvent =
+  components["schemas"]["ArtifactsUpdatedEvent"];
 export type PauseChangedEvent = components["schemas"]["PauseChangedEvent"];
 export type PowerChangedEvent = components["schemas"]["PowerChangedEvent"];
 export type ThreadActivityEvent = components["schemas"]["ThreadActivityEvent"];
 export type ModelsChangedEvent = components["schemas"]["ModelsChangedEvent"];
+export type ArtifactKind = components["schemas"]["ArtifactKind"];
+export type ArtifactProvenance = components["schemas"]["ArtifactProvenance"];
+export type OpenThreadStatus = components["schemas"]["OpenThreadStatus"];
+export type ArtifactCitation = components["schemas"]["ArtifactCitation"];
+export type ArtifactEntry = components["schemas"]["ArtifactEntry"];
+export type ArtifactList = components["schemas"]["ArtifactList"];
+export type ReplaceArtifactOverrideRequest =
+  components["schemas"]["ReplaceArtifactOverrideRequest"];
+export type DocumentSettlement = components["schemas"]["DocumentSettlement"];
 export type MeasuredModelInfo = components["schemas"]["MeasuredModelInfo"];
 export type AvailableModel = components["schemas"]["AvailableModel"];
 export type ModeModelSetting = components["schemas"]["ModeModelSetting"];

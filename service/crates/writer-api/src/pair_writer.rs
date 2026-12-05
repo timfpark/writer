@@ -232,6 +232,13 @@ pub struct FindingsUpdatedEvent {
     pub count: usize,
 }
 
+/// Payload of an `artifactsUpdated` event on `GET /api/v1/pair-writer/events`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactsUpdatedEvent {
+    pub book_root_id: String,
+}
+
 /// Payload of a `pauseChanged` event on `GET /api/v1/pair-writer/events`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -787,7 +794,7 @@ pub(crate) async fn replace_pair_writer_models(
     responses(
         (
             status = 200,
-            description = "Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`, `modelsChanged`).",
+            description = "Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `artifactsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`, `modelsChanged`).",
             content_type = "text/event-stream",
             body = String
         ),
@@ -829,6 +836,14 @@ impl Stream for WorkspaceEventsSseStream {
                         };
                         Event::default()
                             .event("findingsUpdated")
+                            .data(serde_json::to_string(&payload).unwrap_or_default())
+                    }
+                    WorkspaceAgentEvent::ArtifactsUpdated { book_root_id } => {
+                        let payload = ArtifactsUpdatedEvent {
+                            book_root_id: book_root_id.as_str().to_owned(),
+                        };
+                        Event::default()
+                            .event("artifactsUpdated")
                             .data(serde_json::to_string(&payload).unwrap_or_default())
                     }
                     WorkspaceAgentEvent::PauseChanged {

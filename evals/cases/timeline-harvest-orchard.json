@@ -1,0 +1,85 @@
+{
+  "id": "timeline-harvest-orchard",
+  "task": "timeline",
+  "split": "holdout",
+  "length": "chapter",
+  "documents": [
+    "harvest-orchard-ch1",
+    "harvest-orchard-ch2"
+  ],
+  "expectedNotes": [
+    {
+      "id": "ch1-sat-sep27-six-thirty",
+      "category": "timeline",
+      "entity": "Saturday, September 27, half past six",
+      "aliases": ["Saturday, September 27", "September 27", "6:30"],
+      "document": "harvest-orchard-ch1",
+      "passage": "Saturday, September 27, arrived with woodsmoke drifting down from the cider press above Meadowbrook. At half past six in the morning, Hannah Morales wheeled two empty bushel barrows",
+      "terms": [["saturday", "september 27"], ["hannah", "6:30", "six-thirty", "half past six", "barrows"]]
+    },
+    {
+      "id": "ch1-eight-fifteen-crates",
+      "category": "timeline",
+      "entity": "Eight-fifteen",
+      "aliases": ["8:15", "Saturday morning"],
+      "document": "harvest-orchard-ch1",
+      "passage": "At eight-fifteen, her brother Diego drove the flatbed truck up the gravel lane carrying forty wooden crates",
+      "terms": [["8:15", "eight-fifteen", "eight fifteen"], ["diego", "crates", "truck"]]
+    },
+    {
+      "id": "ch1-two-pm-press-house",
+      "category": "timeline",
+      "entity": "Two in the afternoon",
+      "aliases": ["2:00", "2 p.m."],
+      "document": "harvest-orchard-ch1",
+      "passage": "At two in the afternoon, the first load rolled down to the press house.",
+      "terms": [["2", "two"], ["press house", "first load", "load"]]
+    },
+    {
+      "id": "ch1-six-thirty-evening",
+      "category": "timeline",
+      "entity": "Six-thirty evening",
+      "aliases": ["6:30", "Saturday evening"],
+      "document": "harvest-orchard-ch1",
+      "passage": "When the evening chill settled around six-thirty, she latched the barn door and logged thirty-eight harvested bushels",
+      "terms": [["6:30", "six-thirty", "six thirty", "evening"], ["barn", "38", "thirty-eight", "bushels"]]
+    },
+    {
+      "id": "ch2-sun-sep28-seven",
+      "category": "timeline",
+      "entity": "Sunday, September 28, seven",
+      "aliases": ["Sunday, September 28", "September 28", "7:00"],
+      "document": "harvest-orchard-ch2",
+      "passage": "Sunday, September 28, opened under thick grey clouds and a damp breeze smelling of rain. Hannah reached the press house at seven in the morning",
+      "terms": [["sunday", "september 28"], ["press house", "7", "seven", "walter"]]
+    },
+    {
+      "id": "ch2-one-fifteen-finished-press",
+      "category": "timeline",
+      "entity": "One-fifteen in the afternoon",
+      "aliases": ["1:15", "Sunday afternoon"],
+      "document": "harvest-orchard-ch2",
+      "passage": "At one-fifteen in the afternoon, Walter shut off the hydraulic screw and rolled the last filled cask onto the loading dock.",
+      "terms": [["1:15", "one-fifteen", "one fifteen"], ["walter", "cask", "hydraulic", "screw"]]
+    },
+    {
+      "id": "ch2-three-forty-rain",
+      "category": "timeline",
+      "entity": "Three-forty",
+      "aliases": ["3:40", "Sunday afternoon"],
+      "document": "harvest-orchard-ch2",
+      "passage": "They covered the bed of the flatbed with heavy canvas just as the first cold drops struck the corrugated roof at three-forty.",
+      "terms": [["3:40", "three-forty", "three forty"], ["rain", "drops", "canvas", "roof"]]
+    },
+    {
+      "id": "ch2-five-thirty-cellar",
+      "category": "timeline",
+      "entity": "Five-thirty",
+      "aliases": ["5:30", "Sunday evening"],
+      "document": "harvest-orchard-ch2",
+      "passage": "By five-thirty, all six casks sat chocked in the cool cellar beneath the farmhouse.",
+      "terms": [["5:30", "five-thirty", "five thirty"], ["casks", "cellar", "farmhouse", "november"]]
+    }
+  ],
+  "note": "Holdout two-chapter fiction timeline extraction case across Saturday and Sunday of an autumn harvest."
+}

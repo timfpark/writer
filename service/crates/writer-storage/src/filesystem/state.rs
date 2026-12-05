@@ -1,15 +1,16 @@
 //! The backend's operations. Each runs inside one blocking task that owns the
 //! lock guard over [`State`].
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
 use tempfile::NamedTempFile;
 use writer_domain::{
-    Conflict, CreateCheck, Document, DocumentContent, Folder, Item, ItemId, ItemKind, Language,
-    MAX_CONTENT_BYTES, Markdown, NewItem, Node, Placement, Position, Revision, Title, Tree,
-    WorkspaceItem,
+    BookScopeChange, Conflict, CreateCheck, Document, DocumentContent, Folder, Item, ItemId,
+    ItemKind, Language, MAX_CONTENT_BYTES, Markdown, NewItem, Node, Placement, Position, Revision,
+    Title, Tree, WorkspaceItem, book_root_map,
 };
 
 use super::disk::{self, Disk, FileIdentity, ReadFailure, identity, new_id, sync_dir};
@@ -41,6 +42,25 @@ impl DeletedItems {
     }
 }
 
+/// Book-scope changes and retired book roots queued by `place`, drained into
+/// `AgentState::on_items_moved` before releasing the workspace lock.
+#[derive(Debug, Default)]
+pub(crate) struct MovedItems {
+    pub changes: Vec<BookScopeChange>,
+    pub retired_book_roots: Vec<ItemId>,
+}
+
+impl MovedItems {
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.retired_book_roots.is_empty()
+    }
+
+    pub fn extend(&mut self, other: MovedItems) {
+        self.changes.extend(other.changes);
+        self.retired_book_roots.extend(other.retired_book_roots);
+    }
+}
+
 fn collect_subtree_documents(node: &Node<String>, out: &mut Vec<ItemId>) {
     if node.kind == ItemKind::Document {
         out.push(node.id.clone());
@@ -59,6 +79,9 @@ pub(crate) struct State {
     /// Documents and book roots removed during this operation, drained into
     /// `AgentState::on_documents_deleted` before releasing the workspace lock.
     pub deleted: DeletedItems,
+    /// Documents whose `book_root_id` changed during this operation, drained
+    /// into `AgentState::on_items_moved` before releasing the workspace lock.
+    pub moved: MovedItems,
     /// Held for the life of the store, including blocking tasks that outlive
     /// a dropped request.
     pub _lock: File,
@@ -78,6 +101,18 @@ fn io_error(operation: Operation, id: Option<&ItemId>) -> impl Fn(io::Error) -> 
 impl State {
     pub fn take_deleted(&mut self) -> DeletedItems {
         std::mem::take(&mut self.deleted)
+    }
+
+    pub fn take_moved(&mut self) -> MovedItems {
+        std::mem::take(&mut self.moved)
+    }
+
+    pub fn top_level_ids(&self) -> BTreeSet<ItemId> {
+        self.index
+            .roots()
+            .iter()
+            .map(|node| node.id.clone())
+            .collect()
     }
 
     /// The item's path as names relative to the workspace root.
@@ -491,6 +526,8 @@ impl State {
             return self.item_now(id, kind, OP);
         }
 
+        let old_roots = book_root_map(&self.index.items());
+        let old_top_level = self.top_level_ids();
         let node = self.index.find(id, kind)?;
         let previous_entry = index::entry(node);
         let title = node.title.clone();
@@ -520,8 +557,28 @@ impl State {
                 entry: previous_entry,
             }),
         };
-        self.commit(pending, before, &mut |from, to| fs::rename(from, to))
-            .map_err(io_error(OP, Some(id)))?;
+        let commit_result = self.commit(pending, before, &mut |from, to| fs::rename(from, to));
+        if commit_result.is_ok() || self.pending.is_some() {
+            let new_roots = book_root_map(&self.index.items());
+            let new_top_level = self.top_level_ids();
+            for (doc_id, old_root) in &old_roots {
+                if let Some(new_root) = new_roots.get(doc_id)
+                    && new_root != old_root
+                {
+                    self.moved.changes.push(BookScopeChange {
+                        document_id: doc_id.clone(),
+                        old_book_root_id: old_root.clone(),
+                        new_book_root_id: new_root.clone(),
+                    });
+                }
+            }
+            for root_id in old_top_level {
+                if !new_top_level.contains(&root_id) {
+                    self.moved.retired_book_roots.push(root_id);
+                }
+            }
+        }
+        commit_result.map_err(io_error(OP, Some(id)))?;
         self.item_now(id, kind, OP)
     }
 

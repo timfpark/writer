@@ -299,7 +299,7 @@ pub(crate) async fn replace_document_content(
     let document = store
         .replace_content(id.clone(), markdown, Revision::new(body.base_revision))
         .await?;
-    agent.notify_document_updated(&id, &updated_text);
+    agent.notify_document_saved(id, document.revision.as_str().to_owned(), &updated_text);
     Ok(Json(document.into()))
 }
 
@@ -407,10 +407,34 @@ pub(crate) async fn replace_document_language(
 )]
 pub(crate) async fn replace_document_position(
     State(store): State<Store>,
+    State(agent): State<Agent>,
     Path(document_id): Path<String>,
     Json(body): Json<ReplacePositionRequest>,
 ) -> Result<Json<Document>, Problem> {
+    let before = store
+        .workspace()
+        .await
+        .ok()
+        .map(|items| domain::book_root_map(&items));
     let item = place(&store, &document_id, ItemKind::Document, body).await?;
+    if let (Some(old_roots), Ok(after_items)) = (before, store.workspace().await) {
+        let new_roots = domain::book_root_map(&after_items);
+        let mut affected = std::collections::BTreeSet::new();
+        let mut moved_docs = Vec::new();
+        for (doc_id, old_root) in &old_roots {
+            if let Some(new_root) = new_roots.get(doc_id)
+                && new_root != old_root
+            {
+                affected.insert(old_root.clone());
+                affected.insert(new_root.clone());
+                moved_docs.push(doc_id.clone());
+            }
+        }
+        agent.notify_documents_moved(&moved_docs);
+        for root in affected {
+            agent.notify_artifacts_updated(root);
+        }
+    }
     Ok(Json(item.try_into()?))
 }
 

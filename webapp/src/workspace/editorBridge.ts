@@ -37,7 +37,7 @@ export interface PassageDescriptor {
   text: string;
 }
 
-export type FindingUnderlineStyle = "prose" | "question";
+export type FindingUnderlineStyle = "prose" | "question" | "continuity";
 
 export interface FindingDecorationRange {
   findingId: string;
@@ -118,6 +118,7 @@ export interface EditorHandle {
 export class EditorBridge {
   private handle: EditorHandle | null = null;
   private currentSummary: EditorSummary | null = null;
+  private pendingQuoteJump: { documentId: string; quote: string } | null = null;
   private readonly quoteCache = new Map<string, boolean>();
   private readonly listeners = new Set<() => void>();
   private readonly handleListeners = new Set<
@@ -170,6 +171,14 @@ export class EditorBridge {
     if (initial) {
       this.currentSummary = initial;
       this.emit();
+    }
+    if (
+      this.pendingQuoteJump &&
+      this.pendingQuoteJump.documentId === handle.documentId
+    ) {
+      const { quote } = this.pendingQuoteJump;
+      this.pendingQuoteJump = null;
+      handle.highlightQuote(quote);
     }
     for (const listener of this.handleListeners) listener(handle.documentId);
     return () => {
@@ -232,7 +241,11 @@ export class EditorBridge {
   }
 
   highlightQuote(documentId: string, quote: string): boolean {
-    if (this.handle?.documentId !== documentId) return false;
+    if (this.handle?.documentId !== documentId) {
+      this.pendingQuoteJump = { documentId, quote };
+      return false;
+    }
+    this.pendingQuoteJump = null;
     return this.handle.highlightQuote(quote);
   }
 

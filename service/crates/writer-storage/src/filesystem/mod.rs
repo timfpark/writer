@@ -22,18 +22,20 @@ use std::sync::Arc;
 
 use tokio::sync::{RwLock, Semaphore};
 use writer_domain::{
-    AgentSettings, AgentStateDump, AuditRecord, CreatedDismissal, CreatedThread, Dismissal,
-    DismissalId, Document, DocumentContent, DocumentFindings, Finding, FindingId, FindingsUpdate,
-    Item, ItemId, ItemKind, Language, Markdown, NewDismissal, NewItem, NewThread, NewTurn, Page,
+    AgentSettings, AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
+    ArtifactOverlays, ArtifactOverride, ArtifactSlice, ArtifactSuppression, AuditRecord,
+    BookScopeChange, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
+    DocumentContent, DocumentFindings, Finding, FindingId, FindingsUpdate, Item, ItemId, ItemKind,
+    Language, Markdown, NewDismissal, NewItem, NewThread, NewTurn, OpenThreadState, Page,
     PageQuery, Placement, ReviewedPassageHash, Revision, SnapshotId, TextSnapshot, Thread,
     ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion,
-    WorkspaceItem,
+    WorkspaceItem, book_root_map,
 };
 
 use self::agent::{AgentState, open_agent};
 use self::disk::Disk;
 use self::index::LoadError;
-use self::state::{DeletedItems, Lookup, State};
+use self::state::{DeletedItems, Lookup, MovedItems, State};
 use crate::{AgentStore, Cause, Created, Operation, StoreError, StoreFuture, WorkspaceStore};
 
 /// Blocking tasks the backend runs at once.
@@ -153,14 +155,23 @@ impl FilesystemStore {
             let _permit = permit;
             let result = f(&mut guard);
             let deleted = guard.take_deleted();
-            if !deleted.is_empty() {
+            let moved = guard.take_moved();
+            if !deleted.is_empty() || !moved.is_empty() {
                 let mut agent_guard = agent.blocking_write();
-                if let Err(error) =
-                    agent_guard.on_documents_deleted(&deleted.documents, &deleted.book_roots)
+                if !deleted.is_empty()
+                    && let Err(error) =
+                        agent_guard.on_documents_deleted(&deleted.documents, &deleted.book_roots)
                 {
                     tracing::warn!(%error, "failed to propagate document deletion to agent store");
                     // Retain the pending deletions so the next exclusive operation retries them.
                     guard.deleted.extend(deleted);
+                }
+                if !moved.is_empty()
+                    && let Err(error) =
+                        agent_guard.on_items_moved(&moved.changes, &moved.retired_book_roots)
+                {
+                    tracing::warn!(%error, "failed to propagate book-root move to agent store");
+                    guard.moved.extend(moved);
                 }
             }
             result
@@ -297,6 +308,7 @@ fn open_blocking(disk: Disk) -> Result<(State, AgentState), OpenError> {
         index,
         pending: None,
         deleted: recovered_deleted,
+        moved: MovedItems::default(),
         _lock: lock,
     };
     let data = state.disk.data.clone();
@@ -316,6 +328,12 @@ fn open_blocking(disk: Disk) -> Result<(State, AgentState), OpenError> {
     {
         tracing::warn!(%error, "failed to propagate recovered document deletions on startup");
         state.deleted.extend(deleted);
+    }
+    let current_book_roots = book_root_map(&state.index.items());
+    let active_top_level = state.top_level_ids();
+    if let Err(error) = agent.reconcile_artifact_book_roots(&current_book_roots, &active_top_level)
+    {
+        tracing::warn!(%error, "failed to reconcile artifact book roots on startup");
     }
     Ok((state, agent))
 }
@@ -630,6 +648,133 @@ impl AgentStore for FilesystemStore {
         Box::pin(async move {
             self.agent_exclusive(Operation::ReplaceSettings, None, move |agent| {
                 agent.replace_settings(settings)
+            })
+            .await
+        })
+    }
+
+    fn list_artifact_book_roots(&self) -> StoreFuture<'_, Vec<ItemId>> {
+        Box::pin(async move {
+            self.agent_shared(Operation::ListArtifactBookRoots, None, |agent| {
+                agent.list_artifact_book_roots()
+            })
+            .await
+        })
+    }
+
+    fn list_artifact_slices(
+        &self,
+        book_root_id: ItemId,
+        kind: Option<ArtifactKind>,
+    ) -> StoreFuture<'_, Vec<ArtifactSlice>> {
+        Box::pin(async move {
+            let id_str = book_root_id.as_str().to_owned();
+            self.agent_shared(Operation::ListArtifactSlices, Some(&id_str), move |agent| {
+                agent.list_artifact_slices(&book_root_id, kind)
+            })
+            .await
+        })
+    }
+
+    fn replace_artifact_slice(&self, slice: ArtifactSlice) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            let id_str = slice.document_id.as_str().to_owned();
+            self.agent_exclusive(
+                Operation::ReplaceArtifactSlice,
+                Some(&id_str),
+                move |agent| agent.replace_artifact_slice(slice),
+            )
+            .await
+        })
+    }
+
+    fn list_artifact_overlays(&self, book_root_id: ItemId) -> StoreFuture<'_, ArtifactOverlays> {
+        Box::pin(async move {
+            let id_str = book_root_id.as_str().to_owned();
+            self.agent_shared(
+                Operation::ListArtifactOverlays,
+                Some(&id_str),
+                move |agent| agent.list_artifact_overlays(&book_root_id),
+            )
+            .await
+        })
+    }
+
+    fn resolve_artifact_entry(
+        &self,
+        entry_id: &ArtifactEntryId,
+    ) -> StoreFuture<'_, ArtifactEntryRef> {
+        let owned = entry_id.clone();
+        Box::pin(async move {
+            let id_str = owned.as_str().to_owned();
+            self.agent_shared(
+                Operation::ResolveArtifactEntry,
+                Some(&id_str),
+                move |agent| agent.resolve_artifact_entry(&owned),
+            )
+            .await
+        })
+    }
+
+    fn replace_artifact_override(&self, entry: ArtifactOverride) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            let id_str = entry.entry_id.as_str().to_owned();
+            self.agent_exclusive(
+                Operation::ReplaceArtifactOverride,
+                Some(&id_str),
+                move |agent| agent.replace_artifact_override(entry),
+            )
+            .await
+        })
+    }
+
+    fn delete_artifact_override(&self, entry_id: &ArtifactEntryId) -> StoreFuture<'_, ()> {
+        let owned = entry_id.clone();
+        Box::pin(async move {
+            let id_str = owned.as_str().to_owned();
+            self.agent_exclusive(
+                Operation::DeleteArtifactOverride,
+                Some(&id_str),
+                move |agent| agent.delete_artifact_override(&owned),
+            )
+            .await
+        })
+    }
+
+    fn suppress_artifact_entry(&self, suppression: ArtifactSuppression) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            let id_str = suppression.entry_id.as_str().to_owned();
+            self.agent_exclusive(
+                Operation::SuppressArtifactEntry,
+                Some(&id_str),
+                move |agent| agent.suppress_artifact_entry(suppression),
+            )
+            .await
+        })
+    }
+
+    fn replace_open_thread_state(&self, state: OpenThreadState) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            let id_str = state.entry_id.as_str().to_owned();
+            self.agent_exclusive(
+                Operation::ReplaceOpenThreadState,
+                Some(&id_str),
+                move |agent| agent.replace_open_thread_state(state),
+            )
+            .await
+        })
+    }
+
+    fn on_items_moved(
+        &self,
+        moves: &[BookScopeChange],
+        retired_book_roots: &[ItemId],
+    ) -> StoreFuture<'_, ()> {
+        let moves = moves.to_vec();
+        let retired = retired_book_roots.to_vec();
+        Box::pin(async move {
+            self.agent_exclusive(Operation::OnItemsMoved, None, move |agent| {
+                agent.on_items_moved(&moves, &retired)
             })
             .await
         })

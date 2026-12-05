@@ -12,6 +12,7 @@ const timed = /responsiveness\.spec\.ts$/;
 // them on the remaining workers.
 const assistantTests = /assistant\.spec\.ts$/;
 const findingsTests = /findings\.spec\.ts$/;
+const referenceTests = /reference\.spec\.ts$/;
 // Tests that drag and delete live tree rows; they run together after the
 // per-test-cleanup specs finish so no sibling worker removes a row mid-drag
 // or mid-focus, followed by a single workspace cleanup before persistence.
@@ -112,12 +113,41 @@ export default defineConfig({
       fullyParallel: false,
       dependencies: ["assistant-ipad-landscape"],
     },
+    {
+      name: "reference-chromium",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: referenceTests,
+      fullyParallel: false,
+      dependencies: ["findings-ipad-landscape"],
+    },
+    {
+      name: "reference-webkit",
+      use: { ...devices["Desktop Safari"] },
+      testMatch: referenceTests,
+      fullyParallel: false,
+      dependencies: ["reference-chromium"],
+    },
+    {
+      name: "reference-ipad-portrait",
+      use: iPadPortrait,
+      testMatch: referenceTests,
+      fullyParallel: false,
+      dependencies: ["reference-webkit"],
+    },
+    {
+      name: "reference-ipad-landscape",
+      use: { ...devices["iPad Pro 11 landscape"] },
+      testMatch: referenceTests,
+      fullyParallel: false,
+      dependencies: ["reference-ipad-portrait"],
+    },
     ...browserDevices.map((project) => ({
       ...project,
       testIgnore: [
         timed,
         assistantTests,
         findingsTests,
+        referenceTests,
         navigatorTests,
         workspaceCleanup,
         restart,
@@ -132,7 +162,7 @@ export default defineConfig({
         "webkit",
         "ipad-portrait",
         "ipad-landscape",
-        "findings-ipad-landscape",
+        "reference-ipad-landscape",
       ],
     })),
     {

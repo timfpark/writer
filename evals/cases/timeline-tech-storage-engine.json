@@ -1,0 +1,14 @@
+{
+  "id": "timeline-tech-storage-engine",
+  "task": "timeline",
+  "split": "tune",
+  "domain": "technical-nonfiction",
+  "length": "scene",
+  "documents": [
+    "tech-storage-engine"
+  ],
+  "expectNone": [
+    "timeline"
+  ],
+  "note": "Technical nonfiction control: timeline extraction must stay silent and return no story timeline entries."
+}

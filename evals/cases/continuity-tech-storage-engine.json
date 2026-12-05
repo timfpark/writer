@@ -1,0 +1,16 @@
+{
+  "id": "continuity-tech-storage-engine",
+  "task": "continuity",
+  "split": "tune",
+  "domain": "technical-nonfiction",
+  "length": "scene",
+  "documents": [
+    "tech-storage-engine"
+  ],
+  "expectNone": [
+    "disconnect",
+    "story-notes",
+    "timeline"
+  ],
+  "note": "Technical nonfiction control for story notes, timeline, and continuity: all three must stay silent."
+}

@@ -2,11 +2,12 @@
 //! ADR 0014 agent conversations, content-addressed snapshots, and audit
 //! records. Free of I/O and external dependencies.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::values::is_lowercase_uuid;
-use crate::{InvalidId, ItemId, MAX_TITLE_CHARS, Markdown, Title};
+use crate::{InvalidId, ItemId, ItemKind, MAX_TITLE_CHARS, Markdown, Title, WorkspaceItem};
 
 /// Maximum UTF-8 bytes in a writer's chat message (64 KiB, per ADR 0014).
 pub const MAX_MESSAGE_BYTES: usize = 65_536;
@@ -757,12 +758,319 @@ pub struct DocumentFindingsDump {
     pub reviewed_hashes: Vec<ReviewedPassageHash>,
 }
 
+/// Book-scoped living artifact kinds across Wave 1 and ADR 0011's nonfiction seam (ADR 0014).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ArtifactKind {
+    StoryNotes,
+    Timeline,
+    ReverseOutline,
+    OpenThreads,
+    Terminology,
+    ConceptOrder,
+}
+
+impl ArtifactKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::StoryNotes => "storyNotes",
+            Self::Timeline => "timeline",
+            Self::ReverseOutline => "reverseOutline",
+            Self::OpenThreads => "openThreads",
+            Self::Terminology => "terminology",
+            Self::ConceptOrder => "conceptOrder",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "storyNotes" => Some(Self::StoryNotes),
+            "timeline" => Some(Self::Timeline),
+            "reverseOutline" => Some(Self::ReverseOutline),
+            "openThreads" => Some(Self::OpenThreads),
+            "terminology" => Some(Self::Terminology),
+            "conceptOrder" => Some(Self::ConceptOrder),
+            _ => None,
+        }
+    }
+}
+
+/// An opaque living-artifact entry identifier: 64 lowercase hexadecimal
+/// characters representing `SHA-256("writer-artifact-entry-v1\0" + bookRootId
+/// + "\0" + artifactKind + "\0" + entryKey)` (ADR 0014).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ArtifactEntryId(String);
+
+impl ArtifactEntryId {
+    pub fn parse(value: &str) -> Result<Self, InvalidId> {
+        let bytes = value.as_bytes();
+        let valid = bytes.len() == 64
+            && bytes
+                .iter()
+                .all(|&byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        if valid {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(InvalidId)
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ArtifactEntryId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Builds the canonical byte payload hashed with SHA-256 to derive an
+/// [`ArtifactEntryId`] (ADR 0014).
+pub fn artifact_entry_id_preimage(
+    book_root_id: &ItemId,
+    artifact_kind: ArtifactKind,
+    entry_key: &str,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        25 + book_root_id.as_str().len() + artifact_kind.as_str().len() + entry_key.len() + 3,
+    );
+    out.extend_from_slice(b"writer-artifact-entry-v1\0");
+    out.extend_from_slice(book_root_id.as_str().as_bytes());
+    out.push(0);
+    out.extend_from_slice(artifact_kind.as_str().as_bytes());
+    out.push(0);
+    out.extend_from_slice(entry_key.as_bytes());
+    out
+}
+
+/// Ownership and conflict provenance of a merged living-artifact entry (ADR 0011 / ADR 0014).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArtifactProvenance {
+    Extracted,
+    EditedByYou,
+    Conflict,
+}
+
+impl ArtifactProvenance {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Extracted => "extracted",
+            Self::EditedByYou => "editedByYou",
+            Self::Conflict => "conflict",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "extracted" => Some(Self::Extracted),
+            "editedByYou" => Some(Self::EditedByYou),
+            "conflict" => Some(Self::Conflict),
+            _ => None,
+        }
+    }
+}
+
+/// Writer-controlled status on an `openThreads` living-artifact entry (ADR 0014).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OpenThreadStatus {
+    Open,
+    Resolved,
+    IntentionallyOpen,
+}
+
+impl OpenThreadStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Resolved => "resolved",
+            Self::IntentionallyOpen => "intentionallyOpen",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "open" => Some(Self::Open),
+            "resolved" => Some(Self::Resolved),
+            "intentionallyOpen" => Some(Self::IntentionallyOpen),
+            _ => None,
+        }
+    }
+}
+
+/// One verbatim passage citation supporting a living-artifact entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactCitation {
+    pub document_id: ItemId,
+    /// SHA-256 hash of the citing passage block (distinct from `ArtifactSlice.content_hash`).
+    pub content_hash: String,
+    pub quote: String,
+}
+
+/// One passage citation captured when a writer deletes an extracted entry (ADR 0014).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SuppressedCitation {
+    pub document_id: ItemId,
+    /// SHA-256 hash of the citing passage block when deleted.
+    pub content_hash: String,
+    /// Full 64-char SHA-256 hex digest of the exact verbatim `quote`.
+    pub quote_sha256: String,
+    pub quote: String,
+}
+
+/// One extracted entry inside a per-chapter [`ArtifactSlice`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactSliceEntry {
+    pub entry_id: ArtifactEntryId,
+    pub entry_key: String,
+    pub category: String,
+    pub title: String,
+    pub fields: BTreeMap<String, String>,
+    pub citations: Vec<ArtifactCitation>,
+}
+
+/// Per-chapter extracted living-artifact slice keyed by `(book_root_id, document_id, artifact_kind)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactSlice {
+    pub book_root_id: ItemId,
+    pub document_id: ItemId,
+    pub artifact_kind: ArtifactKind,
+    /// The chapter's ADR 0006 `revision` when extracted.
+    pub content_hash: String,
+    pub extracted_at: String,
+    pub what_it_read: WhatItRead,
+    pub audit: AuditRecord,
+    pub entries: Vec<ArtifactSliceEntry>,
+}
+
+/// Authoritative writer override (`Edited by you`), reversible via `Revert to extracted`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactOverride {
+    pub entry_id: ArtifactEntryId,
+    pub book_root_id: ItemId,
+    pub artifact_kind: ArtifactKind,
+    pub entry_key: String,
+    pub title: String,
+    pub fields: BTreeMap<String, String>,
+    pub edited_at: String,
+}
+
+/// Deleted-entry suppression keyed to citing passage hashes and verbatim quotes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactSuppression {
+    pub entry_id: ArtifactEntryId,
+    pub book_root_id: ItemId,
+    pub artifact_kind: ArtifactKind,
+    pub entry_key: String,
+    pub suppressed_citations: Vec<SuppressedCitation>,
+    pub deleted_at: String,
+}
+
+/// Persisted `openThreads` status overlay (`open`, `resolved`, or `intentionallyOpen`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenThreadState {
+    pub entry_id: ArtifactEntryId,
+    pub book_root_id: ItemId,
+    pub entry_key: String,
+    pub status: OpenThreadStatus,
+    pub updated_at: String,
+}
+
+/// All writer overlays stored for one `book_root_id`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArtifactOverlays {
+    pub overrides: Vec<ArtifactOverride>,
+    pub suppressions: Vec<ArtifactSuppression>,
+    pub open_thread_states: Vec<OpenThreadState>,
+}
+
+/// Resolution of an opaque external `entry_id` back to its internal identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactEntryRef {
+    pub entry_id: ArtifactEntryId,
+    pub book_root_id: ItemId,
+    pub artifact_kind: ArtifactKind,
+    pub entry_key: String,
+}
+
+/// One merged living-artifact entry returned by `GET /api/v1/artifacts`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactEntry {
+    pub entry_id: ArtifactEntryId,
+    pub book_root_id: ItemId,
+    pub artifact_kind: ArtifactKind,
+    pub category: String,
+    pub title: String,
+    pub fields: BTreeMap<String, String>,
+    pub provenance: ArtifactProvenance,
+    pub stale: bool,
+    pub citations: Vec<ArtifactCitation>,
+    pub thread_state: Option<OpenThreadStatus>,
+}
+
+/// One document whose `book_root_id` changed during a workspace move or external reconciliation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookScopeChange {
+    pub document_id: ItemId,
+    pub old_book_root_id: ItemId,
+    pub new_book_root_id: ItemId,
+}
+
+/// Per-book living artifact slices and overlays exported in [`AgentStateDump`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookArtifactsDump {
+    pub book_root_id: ItemId,
+    pub slices: Vec<ArtifactSlice>,
+    pub overlays: ArtifactOverlays,
+}
+
+/// Resolves every document's `book_root_id` from a pre-order workspace tree (ADR 0014):
+/// top-level ancestor folder (`parent_id == None`), or the document's own ID if top-level.
+pub fn book_root_map(items: &[WorkspaceItem]) -> BTreeMap<ItemId, ItemId> {
+    let parent_by_id: BTreeMap<&ItemId, Option<&ItemId>> = items
+        .iter()
+        .map(|item| (&item.id, item.parent_id.as_ref()))
+        .collect();
+    let mut roots = BTreeMap::new();
+    for item in items {
+        if item.kind != ItemKind::Document {
+            continue;
+        }
+        let mut current = &item.id;
+        while let Some(Some(parent)) = parent_by_id.get(current) {
+            current = parent;
+        }
+        roots.insert(item.id.clone(), current.clone());
+    }
+    roots
+}
+
+/// Resolves one document's `book_root_id` from a workspace tree.
+pub fn resolve_book_root_id(items: &[WorkspaceItem], document_id: &ItemId) -> Option<ItemId> {
+    let parent_by_id: BTreeMap<&ItemId, Option<&ItemId>> = items
+        .iter()
+        .map(|item| (&item.id, item.parent_id.as_ref()))
+        .collect();
+    if !items
+        .iter()
+        .any(|item| item.kind == ItemKind::Document && &item.id == document_id)
+    {
+        return None;
+    }
+    let mut current = document_id;
+    while let Some(Some(parent)) = parent_by_id.get(current) {
+        current = parent;
+    }
+    Some(current.clone())
+}
+
 /// Backend-agnostic export of persisted agent state for copy/migration.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AgentStateDump {
     pub snapshots: Vec<TextSnapshot>,
     pub threads: Vec<ThreadDump>,
     pub findings: Vec<DocumentFindingsDump>,
+    pub artifacts: Vec<BookArtifactsDump>,
     pub settings: AgentSettings,
 }
 

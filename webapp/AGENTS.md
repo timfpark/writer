@@ -11,7 +11,8 @@ header with the open document's editable title, save status, language picker,
 and a keyboard shortcut reference above a collapsible navigator holding the
 workspace tree, the writing region editing the open document with autosave,
 and a collapsible assistant holding ADR 0011, ADR 0012, ADR 0013, and
-ADR 0014's `Findings` and `Chat` tabs, passage underlines, persisted global
+ADR 0014's `Findings`, `Reference` (book-scoped `Story notes` and `Timeline`
+with inline editing and full-width `Expand`), and `Chat` tabs, passage underlines, persisted global
 `Pause` and OS power-state battery policy, persisted findings and dismissals
 restored on open, workspace SSE events, and persisted chat threads answered
 through the service's conversation, review, and snapshot endpoints. Browser tests in `e2e/`
@@ -85,11 +86,11 @@ People start with [README.md](./README.md), which maps the source folders.
   [src/api/sse.ts](./src/api/sse.ts) behind the `Assistant` interface in
   [conversation.ts](./src/workspace/conversation.ts), never calling `fetch`
   directly in components.
-* Keep `ConversationStore`, `FindingsStore`, and `EditorBridge` owned by
+* Keep `ConversationStore`, `FindingsStore`, `ArtifactsStore`, and `EditorBridge` owned by
   `WorkspaceShell`, never in the pane, because an overlaid pane unmounts while
-  it is closed and `useSyncExternalStore` keeps streamed token and review
-  updates from re-rendering the editor. Load `ConversationStore`,
-  `FindingsStore`, and `AssistantPane` together through the lazy
+  it is closed and `useSyncExternalStore` keeps streamed token, review, and
+  artifact updates from re-rendering the editor. Load `ConversationStore`,
+  `FindingsStore`, `ArtifactsStore`, and `AssistantPane` together through the lazy
   [assistantRuntime.ts](./src/workspace/assistantRuntime.ts) chunk so they stay
   out of the eager shell bundle. Bridge the editor only through
   [editorBridge.ts](./src/workspace/editorBridge.ts), which imports nothing

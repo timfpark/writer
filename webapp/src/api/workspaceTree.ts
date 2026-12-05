@@ -1,6 +1,31 @@
 import type { ItemKind, WorkspaceItem } from "./client";
 import { defaultLanguage } from "./languages";
 
+// Resolves the top-level ancestor folder UUID (or the document's own UUID if
+// top-level) for `documentId`, matching ADR 0014's book-scope resolution.
+export function resolveBookRootId(
+  items: readonly WorkspaceItem[] | undefined,
+  documentId: string | null,
+): string | null {
+  if (!items || !documentId) return null;
+  const byId = new Map<string, WorkspaceItem>();
+  for (const item of items) {
+    byId.set(item.id, item);
+  }
+  const doc = byId.get(documentId);
+  if (!doc || doc.kind !== "document") return null;
+  let current: WorkspaceItem = doc;
+  const seen = new Set<string>([current.id]);
+  while (current.parentId) {
+    if (seen.has(current.parentId)) break;
+    seen.add(current.parentId);
+    const parent = byId.get(current.parentId);
+    if (!parent) break;
+    current = parent;
+  }
+  return current.id;
+}
+
 // A change the writer makes to the tree. Each one is applied to the cached
 // tree by applyChange while its request is pending, and again when it
 // succeeds, so applying a change that has already taken effect changes nothing.

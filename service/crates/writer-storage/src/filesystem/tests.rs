@@ -1361,3 +1361,194 @@ async fn document_deletion_hook_retries_after_transient_agent_write_failure() {
             .document_deleted
     );
 }
+
+#[tokio::test]
+async fn place_and_external_move_rescope_artifact_slices_and_overlays() {
+    use std::collections::BTreeMap;
+    use writer_domain::{
+        ArtifactCitation, ArtifactEntryId, ArtifactKind, ArtifactOverride, ArtifactSlice,
+        ArtifactSliceEntry, AuditOutcome, AuditRecord, ItemId, ReadSource, ReadSourceKind,
+        ReadingScope, TriggerKind, WhatItRead,
+    };
+
+    let make_slice = |book_root: ItemId, doc: ItemId, key: &str, quote: &str| {
+        let mut fields = BTreeMap::new();
+        fields.insert("fact".to_owned(), "green glass lantern".to_owned());
+        let wir = WhatItRead {
+            sources: vec![ReadSource {
+                kind: ReadSourceKind::Document,
+                document_id: Some(doc.clone()),
+                title: Some("Chapter".to_owned()),
+                scope: Some(ReadingScope::Whole),
+                snapshot_id: None,
+                artifact_kind: None,
+                word_count: 10,
+                label: "Chapter · whole · 10 words".to_owned(),
+            }],
+            reason: "Chapter settled Story notes extraction".to_owned(),
+            trigger: TriggerKind::ChapterSettled,
+            model: "scripted".to_owned(),
+            prompt_version: None,
+            total_words: 10,
+            dropped_history_turns: 0,
+        };
+        ArtifactSlice {
+            book_root_id: book_root,
+            document_id: doc.clone(),
+            artifact_kind: ArtifactKind::StoryNotes,
+            content_hash: "rev-1".to_owned(),
+            extracted_at: String::new(),
+            what_it_read: wir.clone(),
+            audit: AuditRecord {
+                what_it_read: wir,
+                prompt_digest: None,
+                outcome: AuditOutcome::Completed,
+                error_code: None,
+                started_at: "2026-12-05T00:00:00.000000Z".to_owned(),
+                completed_at: Some("2026-12-05T00:00:01.000000Z".to_owned()),
+                metrics: None,
+            },
+            entries: vec![ArtifactSliceEntry {
+                entry_id: ArtifactEntryId::parse(&"a".repeat(64)).unwrap(),
+                entry_key: key.to_owned(),
+                category: "object".to_owned(),
+                title: "Brass Lantern".to_owned(),
+                fields,
+                citations: vec![ArtifactCitation {
+                    document_id: doc,
+                    content_hash: "block-1".to_owned(),
+                    quote: quote.to_owned(),
+                }],
+            }],
+        }
+    };
+
+    // 1. Moving a chapter across books via WorkspaceStore::place wires on_items_moved.
+    let fs_store = Fs::open().await;
+    let store = &fs_store.store;
+    folder(store, 1, "Book A", at(None, None)).await;
+    folder(store, 2, "Book B", at(None, None)).await;
+    document(
+        store,
+        3,
+        "Chapter 1",
+        at(Some(1), None),
+        "The brass lantern threw a pale green light.\n",
+    )
+    .await;
+
+    store
+        .replace_artifact_slice(make_slice(
+            id(1),
+            id(3),
+            "object:brass lantern",
+            "The brass lantern threw a pale green light.",
+        ))
+        .await
+        .unwrap();
+    let old_slices = store.list_artifact_slices(id(1), None).await.unwrap();
+    assert_eq!(old_slices.len(), 1);
+    let old_entry_id = old_slices[0].entries[0].entry_id.clone();
+
+    let mut ov_fields = BTreeMap::new();
+    ov_fields.insert("fact".to_owned(), "blue glass lantern".to_owned());
+    store
+        .replace_artifact_override(ArtifactOverride {
+            entry_id: old_entry_id.clone(),
+            book_root_id: id(1),
+            artifact_kind: ArtifactKind::StoryNotes,
+            entry_key: "object:brass lantern".to_owned(),
+            title: "Brass Lantern".to_owned(),
+            fields: ov_fields,
+            edited_at: String::new(),
+        })
+        .await
+        .unwrap();
+
+    // Move Chapter 1 from Book A into Book B via WorkspaceStore::place.
+    store
+        .place(id(3), ItemKind::Document, at(Some(2), None))
+        .await
+        .unwrap();
+
+    assert!(
+        store
+            .list_artifact_slices(id(1), None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let book_b_slices = store.list_artifact_slices(id(2), None).await.unwrap();
+    assert_eq!(book_b_slices.len(), 1);
+    assert_eq!(book_b_slices[0].book_root_id, id(2));
+    assert_eq!(book_b_slices[0].document_id, id(3));
+    assert_ne!(book_b_slices[0].entries[0].entry_id, old_entry_id);
+
+    let book_a_overlays = store.list_artifact_overlays(id(1)).await.unwrap();
+    assert!(book_a_overlays.overrides.is_empty());
+    let book_b_overlays = store.list_artifact_overlays(id(2)).await.unwrap();
+    assert_eq!(book_b_overlays.overrides.len(), 1);
+    assert_eq!(
+        book_b_overlays.overrides[0].entry_id,
+        book_b_slices[0].entries[0].entry_id
+    );
+
+    // 2. Startup reconciliation (`reconcile_artifact_book_roots`): if stored
+    //    artifacts sit under an outdated book root (e.g. after a crash between
+    //    workspace move and agent update), reopening `FilesystemStore` rescopes
+    //    them to the document's current book root automatically.
+    let data = fs_store.data();
+    let root = fs_store.root();
+    let agent_artifacts = root.join(".writer/agent/artifacts");
+    drop(fs_store.store);
+
+    // Move Chapter 1's artifact directory back under Book A on disk while
+    // workspace index still places Chapter 1 in Book B, then reopen.
+    fs::rename(
+        agent_artifacts.join(id(2).as_str()),
+        agent_artifacts.join(id(1).as_str()),
+    )
+    .unwrap();
+
+    let reopened = FilesystemStore::open(&data).await.unwrap();
+    assert!(
+        reopened
+            .list_artifact_slices(id(1), None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let reconciled_b = reopened.list_artifact_slices(id(2), None).await.unwrap();
+    assert_eq!(reconciled_b.len(), 1);
+    assert_eq!(reconciled_b[0].book_root_id, id(2));
+    assert_eq!(reconciled_b[0].document_id, id(3));
+    let reconciled_b_overlays = reopened.list_artifact_overlays(id(2)).await.unwrap();
+    assert_eq!(reconciled_b_overlays.overrides.len(), 1);
+    assert_eq!(
+        reconciled_b_overlays.overrides[0].entry_id,
+        reconciled_b[0].entries[0].entry_id
+    );
+
+    // 3. Moving the Markdown file itself outside Writer drops the old book's
+    //    stale slice cleanly on reopen and adopts the moved file in Book A.
+    drop(reopened);
+    fs::rename(
+        root.join("Book B").join("Chapter 1.md"),
+        root.join("Book A").join("Chapter 1.md"),
+    )
+    .unwrap();
+    let after_ext = FilesystemStore::open(&data).await.unwrap();
+    assert!(
+        after_ext
+            .list_artifact_slices(id(2), None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let items = after_ext.workspace().await.unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|item| item.kind == ItemKind::Document && item.parent_id == Some(id(1)))
+    );
+}

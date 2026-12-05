@@ -5,6 +5,7 @@
 //! No type here comes from axum, Tower, or utoipa, and nothing logs request,
 //! document, or reply text.
 
+pub mod artifacts;
 pub mod coordinator;
 pub mod diff;
 pub mod models;
@@ -22,11 +23,20 @@ use std::pin::Pin;
 #[cfg(test)]
 use tokio::sync::mpsc;
 
+pub use artifacts::{
+    compute_entry_id, continuity_dedup_key, continuity_finding_id, continuity_schema,
+    deduplicate_continuity_candidates, facts_indicate_conflict, format_story_notes_for_prompt,
+    format_timeline_for_prompt, living_artifacts_for_chat, merge_book_artifacts,
+    parse_continuity_response, parse_story_notes_response, parse_timeline_response,
+    scripted_check_continuity, scripted_extract_story_notes, scripted_extract_timeline,
+    story_notes_schema, timeline_schema,
+};
 pub use coordinator::{
-    AgentCoordinator, ConversationRepository, CoordinatorError, DocumentReviewDoneStatus,
-    DocumentReviewEvent, DocumentReviewPassageInput, DocumentReviewStream, FindingsRepository,
-    LiveFindingAnchor, LiveReviewFinding, ModelChatRequest, ModelProvider, ModelReplyStream,
-    ModelStreamEvent, ModelStructuredRequest, PauseState, RepositoryError, ScriptedChatHint,
+    AgentCoordinator, ChapterArtifactsContext, ConversationRepository, CoordinatorError,
+    DEFAULT_CHAPTER_SETTLE_DELAY, DocumentReviewDoneStatus, DocumentReviewEvent,
+    DocumentReviewPassageInput, DocumentReviewStream, FindingsRepository, LiveFindingAnchor,
+    LiveReviewFinding, ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent,
+    ModelStructuredRequest, PauseState, RepositoryError, ScriptedChatHint,
     StartDocumentReviewRequest, StartThreadTurnRequest, StartTurnContextDocument,
     StructuredCompletion, ThreadTurnEvent, ThreadTurnStarted, ThreadTurnStream,
     WorkspaceAgentEvent, WorkspaceEventStream,

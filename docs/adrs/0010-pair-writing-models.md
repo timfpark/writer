@@ -643,7 +643,7 @@ Findings from the continuity chain evaluation:
   (such as claiming Thursday, April 16 conflicts with Wednesday, April 15).
   `muse-glimmer-30b-mlx` held false alarms to 1 total (0 on tune, 1 on
   holdout, flagging stone stairway vs. concrete steps). False-alarm restraint
-  therefore belongs in [backlog 49](../backlog/0049-story-notes-continuity.md)'s
+  therefore belonged in backlog 49's
   prompt tuning, and `muse-glimmer:30b-mlx` remains the stronger continuity
   reviewer.
 * Full-book rebuilds are expensive; incremental updates make the chain
@@ -1090,6 +1090,102 @@ Calibration findings on coverage versus restraint and judge behavior:
   documents, while primary human preference stays in in-app comparisons in
   backlog 55.
 
+### Timeline and continuity prompt tuning (2026-12-04)
+
+Because backlog 49 shipped ahead of
+[backlog 63](../backlog/0063-remaining-background-agent-evals.md), `evals/`
+added six synthetic timeline cases (two two-chapter fiction tuning cases,
+`timeline-salt-canal` and `timeline-winter-mail`; two unseen two-chapter
+fiction holdout cases, `timeline-harvest-orchard` and `timeline-cliff-signal`;
+and item 48's two technical nonfiction controls,
+`timeline-tech-storage-engine` and `timeline-tech-sync-protocol`) plus two
+technical nonfiction continuity controls (`continuity-tech-storage-engine` on
+tune and `continuity-tech-sync-protocol` on holdout) to measure prompt-level
+false alarms for story notes, timeline, and continuity before ADR 0011's
+zero-cost structural quietness gate runs.
+
+Starting from item 56's baseline `story-notes` (`139258aabb5b`) and
+`continuity` (`c22bff24c360`) prompts and a first `timeline` prompt
+(`5be018836624`), tuning on the `tune` split established two improvements:
+
+* Carrying the chapter's established day and calendar date into each timeline
+  entry's `when` field alongside subsequent clock times (`timeline-focused`,
+  `f01d24ddbffe`) raised tune timeline recall from 12/14 (85.7%) to 14/14
+  (100%) on both `gemma4-31b-mlx` and `muse-glimmer-30b-mlx` with 100%
+  verbatim quote anchoring.
+* Adding explicit technical nonfiction restraint (`story-notes-focused`,
+  `a7c6944a9f95`; `timeline-focused`, `f01d24ddbffe`; `continuity-focused`,
+  `ff05b68c6d2a`) and explicit non-contradiction examples to
+  `continuity-focused` (reading both merged `{{story_notes}}` and
+  `{{timeline}}`) held technical nonfiction false alarms to 0 across all three
+  agents on both splits.
+
+Committed summaries:
+[2026-12-04-gemma4-31b-mlx-cf5c.json](../../evals/results/2026-12-04-gemma4-31b-mlx-cf5c.json)
+(baseline `timeline`, tune),
+[2026-12-04-muse-glimmer-30b-mlx-8174.json](../../evals/results/2026-12-04-muse-glimmer-30b-mlx-8174.json)
+(baseline `timeline`, tune),
+[2026-12-04-gemma4-31b-mlx-timeline-focused-62db.json](../../evals/results/2026-12-04-gemma4-31b-mlx-timeline-focused-62db.json)
+and
+[2026-12-04-muse-glimmer-30b-mlx-timeline-focused-334c.json](../../evals/results/2026-12-04-muse-glimmer-30b-mlx-timeline-focused-334c.json)
+(`timeline-focused`, tune),
+[2026-12-04-gemma4-31b-mlx-timeline-focused-b96f.json](../../evals/results/2026-12-04-gemma4-31b-mlx-timeline-focused-b96f.json)
+and
+[2026-12-04-muse-glimmer-30b-mlx-timeline-focused-13d2.json](../../evals/results/2026-12-04-muse-glimmer-30b-mlx-timeline-focused-13d2.json)
+(`timeline-focused`, holdout),
+[2026-12-04-gemma4-31b-mlx-continuity-story-notes-focused-continuity-focused-6ce5.json](../../evals/results/2026-12-04-gemma4-31b-mlx-continuity-story-notes-focused-continuity-focused-6ce5.json)
+and
+[2026-12-04-muse-glimmer-30b-mlx-continuity-story-notes-focused-continuity-focused-e160.json](../../evals/results/2026-12-04-muse-glimmer-30b-mlx-continuity-story-notes-focused-continuity-focused-e160.json)
+(tuned chain, tune), and
+[2026-12-04-gemma4-31b-mlx-continuity-story-notes-focused-continuity-focused-2ce7.json](../../evals/results/2026-12-04-gemma4-31b-mlx-continuity-story-notes-focused-continuity-focused-2ce7.json)
+and
+[2026-12-04-muse-glimmer-30b-mlx-continuity-story-notes-focused-continuity-focused-b768.json](../../evals/results/2026-12-04-muse-glimmer-30b-mlx-continuity-story-notes-focused-continuity-focused-b768.json)
+(tuned chain, holdout).
+
+Timeline extraction results (fiction recall, anchoring, support, and technical
+nonfiction false alarms):
+
+| Config               | Split   | Prompt (`digest`)                  | Fiction recall | Anchored % | Support % | Tech NF FA | Fiction total s |
+|----------------------|---------|------------------------------------|----------------|------------|-----------|------------|-----------------|
+| gemma4-31b-mlx       | tune    | `timeline` (`5be018836624`)        | 12/14 (86%)    | 97         | 94        | 0          | 59.8            |
+| muse-glimmer-30b-mlx | tune    | `timeline` (`5be018836624`)        | 12/14 (86%)    | 100        | 100       | 0          | 70.4            |
+| gemma4-31b-mlx       | tune    | `timeline-focused` (`f01d24ddbffe`)| 14/14 (100%)   | 100        | 100       | 0          | 56.4            |
+| muse-glimmer-30b-mlx | tune    | `timeline-focused` (`f01d24ddbffe`)| 14/14 (100%)   | 100        | 96        | 0          | 95.8            |
+| gemma4-31b-mlx       | holdout | `timeline-focused` (`f01d24ddbffe`)| 14/14 (100%)   | 100        | 96        | 0          | 30.2            |
+| muse-glimmer-30b-mlx | holdout | `timeline-focused` (`f01d24ddbffe`)| 14/14 (100%)   | 100        | 96        | 0          | 86.0            |
+
+Tuned story-notes + timeline + continuity chain (`story-notes-focused`
+`a7c6944a9f95`, `timeline-focused` `f01d24ddbffe`, `continuity-focused`
+`ff05b68c6d2a`):
+
+| Config               | Split   | Disconnects | Coherent FA | Tech NF FA (SN / TL / Cont) | Anchored % | Notes support % | Inc s |
+|----------------------|---------|-------------|-------------|-----------------------------|------------|-----------------|-------|
+| gemma4-31b-mlx       | tune    | 6/6         | 2           | 0 / 0 / 0                   | 100        | 96              | 14.8  |
+| muse-glimmer-30b-mlx | tune    | 6/6         | 0           | 0 / 0 / 0                   | 100        | 98              | 57.8  |
+| gemma4-31b-mlx       | holdout | 4/6         | 1           | 0 / 0 / 0                   | 100        | 91              | 15.8  |
+| muse-glimmer-30b-mlx | holdout | 4/6         | 1           | 0 / 0 / 0                   | 100        | 100             | 63.1  |
+
+Decision from the sweep:
+
+* Ship
+  [story-notes-focused.txt](../../service/prompts/story-notes-focused.txt)
+  (`a7c6944a9f95`),
+  [timeline-focused.txt](../../service/prompts/timeline-focused.txt)
+  (`f01d24ddbffe`), and
+  [continuity-focused.txt](../../service/prompts/continuity-focused.txt)
+  (`ff05b68c6d2a`) in `service/prompts/`, keeping `muse-glimmer:30b-mlx` as
+  `WRITER_REVIEW_MODEL` for chapter-settled work (0 tune false alarms, 100%
+  holdout story-notes support, 100% timeline recall and anchoring, and 0
+  technical nonfiction false alarms across all three agents).
+* Keep baseline `story-notes.txt`, `timeline.txt`, and `continuity.txt` in
+  `evals/prompts/` for historical comparisons. Note that tightening
+  `continuity-focused` reduced holdout planted disconnect recall on
+  `continuity-observatory` on both models (from 6/6 to 4/6 on the shipped
+  `muse-glimmer-30b-mlx` while holding 1 holdout coherent false alarm, and
+  from 5/6 to 4/6 on `gemma4-31b-mlx` while cutting holdout coherent false
+  alarms from 3 to 1), which remains a candidate to revisit under
+  [backlog 68](../backlog/0068-capability-regression-eval-suites.md).
+
 ### Two models together
 
 | Chat model        | Reviewer                   | Both loaded | Peak GB | TTFT idle s | TTFT during review s | Tok/s idle | Tok/s during review | Reviews |
@@ -1215,7 +1311,7 @@ notes into a continuity check closes that disconnect gap on local models
 stays in [ADR 0011](./0011-background-agents-ux.md)'s Wave 1 plan on a
 chapter-settled cadence rather than a short typing pause, using
 `muse-glimmer:30b-mlx` on 48 GB+ machines and tuning false-alarm restraint in
-[backlog 49](../backlog/0049-story-notes-continuity.md).
+backlog 49.
 
 ### Requirements on the agent architecture
 
