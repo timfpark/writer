@@ -87,6 +87,15 @@ test("Story notes, timeline, continuity contradictions, writer overrides, expand
     },
   });
   expect(ch1Res.status()).toBe(201);
+  const ch1Json: unknown = await ch1Res.json();
+  const ch1Revision =
+    typeof ch1Json === "object" &&
+    ch1Json !== null &&
+    "revision" in ch1Json &&
+    typeof ch1Json.revision === "string"
+      ? ch1Json.revision
+      : "";
+  expect(ch1Revision).not.toBe("");
 
   const ch2Md = padFictionChapter([
     "Tuesday afternoon arrived with salt spray sweeping across the stone quay.",
@@ -142,23 +151,25 @@ test("Story notes, timeline, continuity contradictions, writer overrides, expand
     pane.getByRole("heading", { name: "Tuesday afternoon" }),
   ).toBeVisible({ timeout: 15_000 });
 
-  // Expand full-width Reference view in the center region and return with Back to document.
+  // Expand full-width Reference view in the center region and verify focus moves
+  // to Back to document on open and back to the writing editor on close.
   await press(pane.getByRole("button", { name: /^Story notes/ }), hasTouch);
   await press(pane.getByRole("button", { name: "Expand" }), hasTouch);
   const expanded = page.getByRole("region", { name: "Expanded story notes" });
   await expect(expanded).toBeVisible();
+  const backButton = expanded.getByRole("button", { name: "Back to document" });
+  await expect(backButton).toBeFocused();
   await expect(expanded.getByRole("table")).toBeVisible();
   await expect(
     expanded.getByRole("cell", { name: "Brass Lantern", exact: true }),
   ).toBeVisible();
   await expectAccessible(page);
 
-  await press(
-    expanded.getByRole("button", { name: "Back to document" }),
-    hasTouch,
-  );
+  await press(backButton, hasTouch);
   await expect(expanded).toBeHidden();
-  await expect(page.getByRole("textbox", { name: ch2Title })).toBeVisible();
+  const editor = page.getByRole("textbox", { name: ch2Title });
+  await expect(editor).toBeVisible();
+  await expect(editor).toBeFocused();
 
   // Check Findings tab on Chapter 2: planted Brass Lantern contradiction cites BOTH chapters!
   await openAssistant(page, viewport, hasTouch);
@@ -175,7 +186,7 @@ test("Story notes, timeline, continuity contradictions, writer overrides, expand
   ).toBeVisible();
 
   // Edit Brass Lantern in Reference to blue glass (`Save` -> `Edited by you`),
-  // verify it survives reload and clears Chapter 2's continuity flag!
+  // verify it clears Chapter 2's continuity flag and survives a fresh re-extraction!
   await press(pane.getByRole("tab", { name: /^Reference/ }), hasTouch);
   const lanternCard = pane
     .locator("li")
@@ -196,14 +207,46 @@ test("Story notes, timeline, continuity contradictions, writer overrides, expand
     timeout: 15_000,
   });
 
-  // Reload and verify the writer's correction survived.
+  // Make a new edit to Chapter 1 and re-settle it so a fresh extraction runs,
+  // then reload and verify the writer's `Edited by you` correction survived extraction!
+  const ch1EditedRes = await page.request.put(
+    `/api/v1/documents/${ch1Id}/content`,
+    {
+      data: {
+        markdown: `${ch1Md}\nWednesday dawn brought calm water inside the outer stone breakwater.\n`,
+        baseRevision: ch1Revision,
+      },
+    },
+  );
+  expect(ch1EditedRes.status()).toBe(200);
+  expect(
+    (
+      await page.request.post(`/api/v1/documents/${ch1Id}/settlements`)
+    ).status(),
+  ).toBe(200);
+
+  // Wait for the fresh extraction to land (Wednesday dawn appears in Timeline),
+  // then reload and confirm Brass Lantern kept its `Edited by you` override.
+  await press(pane.getByRole("tab", { name: /^Reference/ }), hasTouch);
+  await press(pane.getByRole("button", { name: /^Timeline/ }), hasTouch);
+  await expect(
+    pane.getByRole("heading", { name: "Wednesday dawn" }),
+  ).toBeVisible({ timeout: 15_000 });
+
   await page.reload();
   await expect(page.getByRole("textbox", { name: ch2Title })).toBeVisible();
   await openAssistant(page, viewport, hasTouch);
   await press(pane.getByRole("tab", { name: /^Reference/ }), hasTouch);
-  await expect(pane.getByText("Edited by you", { exact: true })).toBeVisible({
-    timeout: 15_000,
-  });
+  const reloadedLanternCard = pane
+    .locator("li")
+    .filter({ has: page.getByRole("heading", { name: "Brass Lantern" }) })
+    .first();
+  await expect(
+    reloadedLanternCard.getByText("Edited by you", { exact: true }),
+  ).toBeVisible({ timeout: 15_000 });
+  await expect(
+    reloadedLanternCard.getByText("blue glass lantern"),
+  ).toBeVisible();
 
   // Switch to Chat tab: reading summary lists Story notes & Timeline, and
   // sending a message lists them in `What it read`.
@@ -221,4 +264,37 @@ test("Story notes, timeline, continuity contradictions, writer overrides, expand
   await press(audit.locator("summary"), hasTouch);
   await expect(audit.getByText(/Story notes/)).toBeVisible();
   await expect(audit.getByText(/Timeline/)).toBeVisible();
+
+  // Exercise Revert to extracted -> Conflict returns and Chapter 2's continuity flag returns!
+  await press(pane.getByRole("tab", { name: /^Reference/ }), hasTouch);
+  const revertCard = pane
+    .locator("li")
+    .filter({ has: page.getByRole("heading", { name: "Brass Lantern" }) })
+    .first();
+  await press(
+    revertCard.getByRole("button", { name: "Revert to extracted" }),
+    hasTouch,
+  );
+  await expect(revertCard.getByText("Conflict", { exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+  await press(pane.getByRole("tab", { name: /^Findings/ }), hasTouch);
+  await expect(pane.getByText("Continuity check", { exact: true })).toBeVisible(
+    { timeout: 15_000 },
+  );
+
+  // Exercise Delete -> Brass Lantern is suppressed and Chapter 2's continuity flag clears!
+  await press(pane.getByRole("tab", { name: /^Reference/ }), hasTouch);
+  const deleteCard = pane
+    .locator("li")
+    .filter({ has: page.getByRole("heading", { name: "Brass Lantern" }) })
+    .first();
+  await press(deleteCard.getByRole("button", { name: "Delete" }), hasTouch);
+  await expect(pane.getByRole("heading", { name: "Brass Lantern" })).toBeHidden(
+    { timeout: 15_000 },
+  );
+  await press(pane.getByRole("tab", { name: /^Findings/ }), hasTouch);
+  await expect(pane.getByText("Continuity check", { exact: true })).toBeHidden({
+    timeout: 15_000,
+  });
 });

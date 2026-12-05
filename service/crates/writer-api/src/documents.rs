@@ -420,14 +420,17 @@ pub(crate) async fn replace_document_position(
     if let (Some(old_roots), Ok(after_items)) = (before, store.workspace().await) {
         let new_roots = domain::book_root_map(&after_items);
         let mut affected = std::collections::BTreeSet::new();
+        let mut moved_docs = Vec::new();
         for (doc_id, old_root) in &old_roots {
             if let Some(new_root) = new_roots.get(doc_id)
                 && new_root != old_root
             {
                 affected.insert(old_root.clone());
                 affected.insert(new_root.clone());
+                moved_docs.push(doc_id.clone());
             }
         }
+        agent.notify_documents_moved(&moved_docs);
         for root in affected {
             agent.notify_artifacts_updated(root);
         }

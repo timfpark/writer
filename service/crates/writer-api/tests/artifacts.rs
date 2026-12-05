@@ -573,3 +573,758 @@ async fn story_notes_timeline_continuity_overrides_suppression_chat_and_privacy(
         "synthetic marker leaked into logs: {log_text}"
     );
 }
+
+#[tokio::test]
+async fn sibling_recheck_deduplicates_continuity_finding_to_single_owner() {
+    let dir = TempDir::new().unwrap();
+    let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let scripted = ScriptedProvider::new(ScriptedConfig {
+        first_token_delay: Duration::ZERO,
+        per_1000_words_delay: Duration::ZERO,
+        followup_first_token_delay: Duration::ZERO,
+        tokens_per_second: 500,
+        review_delay: Duration::ZERO,
+        ..ScriptedConfig::default()
+    });
+    let agent = Arc::new(AgentCoordinator::new(
+        Arc::new(scripted),
+        PromptRegistry::embedded(),
+    ));
+    let app = router_with_agent(store.clone(), store.clone(), Arc::clone(&agent));
+
+    let book_id = "11000000-0000-4000-8000-000000000001";
+    let ch1_id = "11000000-0000-4000-8000-000000000011";
+    let ch2_id = "11000000-0000-4000-8000-000000000012";
+
+    assert_eq!(
+        send_json(
+            &app,
+            "POST",
+            "/api/v1/folders",
+            Some(json!({
+                "folderId": book_id,
+                "parentId": null,
+                "beforeId": null,
+                "title": "Dedup Book"
+            })),
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        send_json(
+            &app,
+            "POST",
+            "/api/v1/documents",
+            Some(json!({
+                "documentId": ch1_id,
+                "parentId": book_id,
+                "beforeId": null,
+                "title": "Chapter 1",
+                "markdown": pad_fiction_chapter(&[
+                    "The brass lantern threw a pale green light through its green glass chimney."
+                ])
+            })),
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        send_json(
+            &app,
+            "POST",
+            "/api/v1/documents",
+            Some(json!({
+                "documentId": ch2_id,
+                "parentId": book_id,
+                "beforeId": null,
+                "title": "Chapter 2",
+                "markdown": pad_fiction_chapter(&[
+                    "The brass lantern threw a cold blue light through its blue glass chimney."
+                ])
+            })),
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+
+    // Settle Chapter 1, then settle Chapter 2 (which triggers a sibling recheck on Chapter 1).
+    let ch1_item = writer_domain::ItemId::parse(ch1_id).unwrap();
+    let ch2_item = writer_domain::ItemId::parse(ch2_id).unwrap();
+    assert!(agent.settle_document_now(ch1_item.clone(), true).await);
+    assert!(agent.settle_document_now(ch2_item.clone(), true).await);
+    // Allow the queued sibling recheck on Chapter 1 to run to completion too.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let (_, f1_body) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/documents/{ch1_id}/findings"),
+        None,
+    )
+    .await;
+    let (_, f2_body) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/documents/{ch2_id}/findings"),
+        None,
+    )
+    .await;
+    let f1: DocumentFindings = serde_json::from_str(&f1_body).unwrap();
+    let f2: DocumentFindings = serde_json::from_str(&f2_body).unwrap();
+
+    // Exactly ONE canonical finding across both chapters (owned by later Chapter 2),
+    // carrying both passages in `passages[]`.
+    assert_eq!(f2.items.len(), 1);
+    assert!(
+        f1.items.is_empty(),
+        "sibling recheck must not store a duplicate copy under Chapter 1: {:?}",
+        f1.items
+    );
+    let fid = &f2.items[0].id;
+    assert_eq!(f2.items[0].passages.len(), 2);
+
+    // Audit lookup and single DELETE reach the sole copy cleanly without leaving orphans.
+    let (audit_status, _) =
+        send_json(&app, "GET", &format!("/api/v1/findings/{fid}/audit"), None).await;
+    assert_eq!(audit_status, StatusCode::OK);
+    let (del_status, _) = send_json(&app, "DELETE", &format!("/api/v1/findings/{fid}"), None).await;
+    assert_eq!(del_status, StatusCode::NO_CONTENT);
+    let (del_again, _) = send_json(&app, "DELETE", &format!("/api/v1/findings/{fid}"), None).await;
+    assert_eq!(del_again, StatusCode::NOT_FOUND);
+
+    let (_, f1_after) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/documents/{ch1_id}/findings"),
+        None,
+    )
+    .await;
+    let (_, f2_after) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/documents/{ch2_id}/findings"),
+        None,
+    )
+    .await;
+    assert!(
+        serde_json::from_str::<DocumentFindings>(&f1_after)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(
+        serde_json::from_str::<DocumentFindings>(&f2_after)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn unparseable_model_output_preserves_existing_slices_and_allows_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use writer_agent::{
+        AgentFuture, ModelChatRequest, ModelProvider, ModelReplyStream, ModelStructuredRequest,
+        ReplyError, ReplyErrorKind, StructuredCompletion,
+    };
+
+    struct ScriptedJsonProvider {
+        responses: Mutex<std::collections::VecDeque<String>>,
+        calls: AtomicUsize,
+    }
+
+    impl ModelProvider for ScriptedJsonProvider {
+        fn status(&self) -> AgentFuture<'_, writer_agent::PairWriterStatus> {
+            Box::pin(async {
+                ScriptedProvider::new(ScriptedConfig::default())
+                    .status()
+                    .await
+            })
+        }
+        fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
+            Box::pin(async { Ok(vec!["test-model".to_owned()]) })
+        }
+        fn stream_chat(
+            &self,
+            _request: ModelChatRequest,
+        ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
+            Box::pin(async {
+                Err(ReplyError {
+                    kind: ReplyErrorKind::Unavailable,
+                    detail: "unused".to_owned(),
+                })
+            })
+        }
+        fn complete_structured(
+            &self,
+            _request: ModelStructuredRequest,
+        ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let content = self
+                .responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| "{\"findings\": []}".to_owned());
+            Box::pin(async move {
+                Ok(StructuredCompletion {
+                    content,
+                    model: "test-model".to_owned(),
+                    metrics: None,
+                })
+            })
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let book_id = "12000000-0000-4000-8000-000000000001";
+    let ch1_id = "12000000-0000-4000-8000-000000000011";
+
+    let valid_notes_v1 = json!({
+        "entries": [{
+            "category": "object",
+            "entity": "Brass Lantern",
+            "fact": "green glass chimney",
+            "quote": "The brass lantern threw a pale green light through its green glass chimney."
+        }]
+    })
+    .to_string();
+    let valid_timeline_v1 = json!({
+        "entries": [{
+            "when": "Monday morning",
+            "event": "Maren reached the lockhouse.",
+            "quote": "Monday morning broke grey over the harbor pier as Maren Lind reached the lockhouse."
+        }]
+    })
+    .to_string();
+    let valid_notes_v2 = json!({
+        "entries": [{
+            "category": "object",
+            "entity": "Brass Lantern",
+            "fact": "amber glass chimney",
+            "quote": "The brass lantern threw a warm amber light through its amber glass chimney."
+        }]
+    })
+    .to_string();
+    let valid_timeline_v2 = valid_timeline_v1.clone();
+
+    let provider = Arc::new(ScriptedJsonProvider {
+        responses: Mutex::new(std::collections::VecDeque::from([
+            // Settle 1: valid notes, valid timeline, valid continuity
+            valid_notes_v1,
+            valid_timeline_v1,
+            "{\"findings\": []}".to_owned(),
+            // Settle 2 (after edit): truncated invalid JSON on story notes -> must NOT wipe slice!
+            "{\"entries\": [{\"category\": \"object\", \"name\": \"Br".to_owned(),
+            // Settle 3 (retry on same revision): valid notes, truncated timeline -> notes saved, old timeline kept!
+            valid_notes_v2,
+            "{\"entries\": [{\"when\": \"Mon".to_owned(),
+            // Settle 4 (retry): story notes already at current rev (skipped!), timeline succeeds, continuity succeeds.
+            valid_timeline_v2,
+            "{\"findings\": []}".to_owned(),
+        ])),
+        calls: AtomicUsize::new(0),
+    });
+    let agent = Arc::new(AgentCoordinator::new(
+        provider.clone(),
+        PromptRegistry::embedded(),
+    ));
+    let app = router_with_agent(store.clone(), store.clone(), Arc::clone(&agent));
+
+    assert_eq!(
+        send_json(
+            &app,
+            "POST",
+            "/api/v1/folders",
+            Some(json!({
+                "folderId": book_id,
+                "parentId": null,
+                "beforeId": null,
+                "title": "Parse Safety Book"
+            })),
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let ch1_v1 = pad_fiction_chapter(&[
+        "Monday morning broke grey over the harbor pier as Maren Lind reached the lockhouse.",
+        "The brass lantern threw a pale green light through its green glass chimney.",
+    ]);
+    let (st, ch1_body) = send_json(
+        &app,
+        "POST",
+        "/api/v1/documents",
+        Some(json!({
+            "documentId": ch1_id,
+            "parentId": book_id,
+            "beforeId": null,
+            "title": "Chapter 1",
+            "markdown": ch1_v1
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let ch1_doc: Document = serde_json::from_str(&ch1_body).unwrap();
+    let ch1_item = writer_domain::ItemId::parse(ch1_id).unwrap();
+
+    // Settle 1 populates Story notes + Timeline.
+    assert!(agent.settle_document_now(ch1_item.clone(), true).await);
+    let (_, list_body) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/artifacts?bookRootId={book_id}"),
+        None,
+    )
+    .await;
+    let list: ArtifactList = serde_json::from_str(&list_body).unwrap();
+    assert_eq!(list.items.len(), 2);
+
+    // Edit chapter so revision changes, then settle with truncated JSON response.
+    let ch1_v2 = pad_fiction_chapter(&[
+        "Monday morning broke grey over the harbor pier as Maren Lind reached the lockhouse.",
+        "The brass lantern threw a warm amber light through its amber glass chimney.",
+    ]);
+    assert_eq!(
+        send_json(
+            &app,
+            "PUT",
+            &format!("/api/v1/documents/{ch1_id}/content"),
+            Some(json!({
+                "markdown": ch1_v2,
+                "baseRevision": ch1_doc.revision
+            })),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    // Settle 2 fails to parse -> returns false, preserves BOTH previous slices untouched!
+    assert!(!agent.settle_document_now(ch1_item.clone(), true).await);
+    let (_, after_bad_body) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/artifacts?bookRootId={book_id}"),
+        None,
+    )
+    .await;
+    let after_bad: ArtifactList = serde_json::from_str(&after_bad_body).unwrap();
+    assert_eq!(after_bad.items.len(), 2);
+    assert!(after_bad.items.iter().any(|e| {
+        e.artifact_kind == ArtifactKind::StoryNotes
+            && e.fields.get("fact").map(String::as_str) == Some("green glass chimney")
+    }));
+
+    // Settle 3 retries on the SAME revision: story notes updates, timeline parse fails -> old timeline preserved!
+    assert!(!agent.settle_document_now(ch1_item.clone(), true).await);
+    let (_, after_partial_body) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/artifacts?bookRootId={book_id}"),
+        None,
+    )
+    .await;
+    let after_partial: ArtifactList = serde_json::from_str(&after_partial_body).unwrap();
+    assert_eq!(after_partial.items.len(), 2);
+    assert!(after_partial.items.iter().any(|e| {
+        e.artifact_kind == ArtifactKind::StoryNotes
+            && e.fields.get("fact").map(String::as_str) == Some("amber glass chimney")
+    }));
+    assert!(
+        after_partial
+            .items
+            .iter()
+            .any(|e| e.artifact_kind == ArtifactKind::Timeline)
+    );
+
+    // Settle 4 retries on the SAME revision: story notes is already current, timeline finishes!
+    assert!(agent.settle_document_now(ch1_item, true).await);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 8);
+}
+
+#[tokio::test]
+async fn move_during_extraction_writes_slice_only_under_new_book() {
+    use writer_storage::{AgentStore, WorkspaceStore};
+
+    let dir = TempDir::new().unwrap();
+    let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let scripted = ScriptedProvider::new(ScriptedConfig {
+        first_token_delay: Duration::ZERO,
+        per_1000_words_delay: Duration::ZERO,
+        followup_first_token_delay: Duration::ZERO,
+        tokens_per_second: 500,
+        review_delay: Duration::from_millis(120),
+        ..ScriptedConfig::default()
+    });
+    let agent = Arc::new(AgentCoordinator::new(
+        Arc::new(scripted),
+        PromptRegistry::embedded(),
+    ));
+    let app = router_with_agent(store.clone(), store.clone(), Arc::clone(&agent));
+
+    let book_a = "13000000-0000-4000-8000-000000000001";
+    let book_b = "13000000-0000-4000-8000-000000000002";
+    let ch1 = "13000000-0000-4000-8000-000000000011";
+
+    for (fid, title) in [(book_a, "Book A"), (book_b, "Book B")] {
+        assert_eq!(
+            send_json(
+                &app,
+                "POST",
+                "/api/v1/folders",
+                Some(json!({
+                    "folderId": fid,
+                    "parentId": null,
+                    "beforeId": null,
+                    "title": title
+                })),
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    assert_eq!(
+        send_json(
+            &app,
+            "POST",
+            "/api/v1/documents",
+            Some(json!({
+                "documentId": ch1,
+                "parentId": book_a,
+                "beforeId": null,
+                "title": "Chapter 1",
+                "markdown": pad_fiction_chapter(&[
+                    "Monday morning broke grey over the harbor pier as Maren Lind reached the lockhouse.",
+                    "The brass lantern threw a pale green light through its green glass chimney."
+                ])
+            })),
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+
+    let ch1_id = writer_domain::ItemId::parse(ch1).unwrap();
+    let book_a_id = writer_domain::ItemId::parse(book_a).unwrap();
+    let book_b_id = writer_domain::ItemId::parse(book_b).unwrap();
+
+    // Start extraction while in Book A, then move Chapter 1 to Book B mid-extraction.
+    let agent_task = Arc::clone(&agent);
+    let ch1_for_task = ch1_id.clone();
+    let settle_handle =
+        tokio::spawn(async move { agent_task.settle_document_now(ch1_for_task, true).await });
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    store
+        .place(
+            ch1_id.clone(),
+            writer_domain::ItemKind::Document,
+            writer_domain::Placement {
+                parent_id: Some(book_b_id.clone()),
+                before_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(settle_handle.await.unwrap());
+
+    assert!(
+        store
+            .list_artifact_slices(book_a_id, None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "stale Book A must not receive slices after mid-extraction move"
+    );
+    let book_b_slices = store.list_artifact_slices(book_b_id, None).await.unwrap();
+    assert_eq!(book_b_slices.len(), 2);
+}
+
+#[tokio::test]
+async fn chapter_settle_debounce_cancel_battery_chat_preemption_and_restart_recovery() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use writer_agent::{AgentFuture, PowerMonitor, PowerSource, RawPowerReading};
+    use writer_storage::AgentStore;
+
+    struct SwitchablePowerMonitor {
+        on_battery: AtomicBool,
+    }
+
+    impl PowerMonitor for SwitchablePowerMonitor {
+        fn read(&self) -> AgentFuture<'_, RawPowerReading> {
+            let on_battery = self.on_battery.load(Ordering::SeqCst);
+            Box::pin(async move {
+                RawPowerReading {
+                    source: if on_battery {
+                        PowerSource::Battery
+                    } else {
+                        PowerSource::Ac
+                    },
+                    battery_percent: Some(if on_battery { 75 } else { 100 }),
+                    low_power_mode: false,
+                }
+            })
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
+    let power = Arc::new(SwitchablePowerMonitor {
+        on_battery: AtomicBool::new(false),
+    });
+    let scripted = ScriptedProvider::new(ScriptedConfig {
+        first_token_delay: Duration::ZERO,
+        per_1000_words_delay: Duration::ZERO,
+        followup_first_token_delay: Duration::ZERO,
+        tokens_per_second: 500,
+        review_delay: Duration::from_millis(90),
+        ..ScriptedConfig::default()
+    });
+    let agent = Arc::new(AgentCoordinator::new_with_power(
+        Arc::new(scripted),
+        PromptRegistry::embedded(),
+        power.clone(),
+    ));
+    agent.set_chapter_settle_delay(Duration::from_millis(80));
+    let app = router_with_agent(store.clone(), store.clone(), Arc::clone(&agent));
+
+    let book_id = "14000000-0000-4000-8000-000000000001";
+    let ch1_id = "14000000-0000-4000-8000-000000000011";
+    let ch2_id = "14000000-0000-4000-8000-000000000012";
+
+    assert_eq!(
+        send_json(
+            &app,
+            "POST",
+            "/api/v1/folders",
+            Some(json!({
+                "folderId": book_id,
+                "parentId": null,
+                "beforeId": null,
+                "title": "Scheduling Book"
+            })),
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let (st, ch1_body) = send_json(
+        &app,
+        "POST",
+        "/api/v1/documents",
+        Some(json!({
+            "documentId": ch1_id,
+            "parentId": book_id,
+            "beforeId": null,
+            "title": "Chapter 1",
+            "markdown": "Short draft.\n"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let doc1: Document = serde_json::from_str(&ch1_body).unwrap();
+
+    // 1. Debounce + cancel on newer edit: first save schedules debounce, second save cancels it
+    //    and settles only the newer revision's content ("amber glass").
+    let md_v1 = pad_fiction_chapter(&[
+        "The brass lantern threw a pale green light through its green glass chimney.",
+    ]);
+    let (st, v1_body) = send_json(
+        &app,
+        "PUT",
+        &format!("/api/v1/documents/{ch1_id}/content"),
+        Some(json!({
+            "markdown": md_v1,
+            "baseRevision": doc1.revision
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let doc1_v1: Document = serde_json::from_str(&v1_body).unwrap();
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let md_v2 = pad_fiction_chapter(&[
+        "The brass lantern threw a warm amber light through its amber glass chimney.",
+    ]);
+    assert_eq!(
+        send_json(
+            &app,
+            "PUT",
+            &format!("/api/v1/documents/{ch1_id}/content"),
+            Some(json!({
+                "markdown": md_v2,
+                "baseRevision": doc1_v1.revision
+            })),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    wait_for(|| async {
+        let (_, body) = send_json(
+            &app,
+            "GET",
+            &format!("/api/v1/artifacts?bookRootId={book_id}"),
+            None,
+        )
+        .await;
+        let list: ArtifactList = serde_json::from_str(&body).unwrap();
+        list.items.iter().any(|e| {
+            e.title == "Brass Lantern"
+                && e.fields
+                    .get("fact")
+                    .is_some_and(|f| f.contains("amber glass"))
+        })
+    })
+    .await;
+
+    // 2. Battery deferral: switch to battery, settle Chapter 2 -> stays deferred until AC returns.
+    power.on_battery.store(true, Ordering::SeqCst);
+    assert_eq!(
+        send_json(
+            &app,
+            "POST",
+            "/api/v1/documents",
+            Some(json!({
+                "documentId": ch2_id,
+                "parentId": book_id,
+                "beforeId": null,
+                "title": "Chapter 2",
+                "markdown": pad_fiction_chapter(&[
+                    "Tuesday afternoon arrived with salt spray sweeping the outer quay.",
+                    "Maren tucked her jet-black hair behind her ear beside the steps."
+                ])
+            })),
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        send_json(
+            &app,
+            "POST",
+            &format!("/api/v1/documents/{ch2_id}/settlements"),
+            None,
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    tokio::time::sleep(Duration::from_millis(160)).await;
+    let ch2_item = writer_domain::ItemId::parse(ch2_id).unwrap();
+    let book_item = writer_domain::ItemId::parse(book_id).unwrap();
+    assert!(
+        !store
+            .list_artifact_slices(book_item.clone(), None)
+            .await
+            .unwrap()
+            .iter()
+            .any(|s| s.document_id == ch2_item),
+        "chapter settle must defer while on battery"
+    );
+
+    // 3. Switch back to AC + wake worker, then immediately start a Chat turn so Chat preempts
+    //    the in-flight chapter extraction and the chapter job re-enqueues and finishes afterward!
+    power.on_battery.store(false, Ordering::SeqCst);
+    agent.wake_chapter_worker();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let thread_id = "24000000-0000-4000-8000-000000000001";
+    let turn_id = "24000000-0000-4000-8000-000000000002";
+    assert_eq!(
+        send_json(
+            &app,
+            "POST",
+            "/api/v1/threads",
+            Some(json!({
+                "threadId": thread_id,
+                "documentId": ch1_id,
+                "documentTitle": "Chapter 1"
+            })),
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let (chat_st, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/threads/{thread_id}/turns"),
+        Some(json!({
+            "turnId": turn_id,
+            "message": "Check the tone.",
+            "document": {
+                "title": "Chapter 1",
+                "content": md_v2
+            }
+        })),
+    )
+    .await;
+    assert_eq!(chat_st, StatusCode::OK);
+
+    // Chapter 2 re-enqueues automatically after Chat releases the GPU permit and completes!
+    wait_for(|| async {
+        store
+            .list_artifact_slices(book_item.clone(), None)
+            .await
+            .unwrap()
+            .iter()
+            .any(|s| s.document_id == ch2_item)
+    })
+    .await;
+
+    // 4. Restart recovery: create Chapter 3 directly in WorkspaceStore without settling,
+    //    then attach a fresh AgentCoordinator -> startup recovery extracts Chapter 3 automatically!
+    let ch3_id = "14000000-0000-4000-8000-000000000013";
+    let ch3_item = writer_domain::ItemId::parse(ch3_id).unwrap();
+    {
+        use writer_storage::WorkspaceStore;
+        store
+            .create(writer_domain::NewItem::document(
+                ch3_item.clone(),
+                writer_domain::Title::parse("Chapter 3").unwrap(),
+                writer_domain::Placement {
+                    parent_id: Some(book_item.clone()),
+                    before_id: None,
+                },
+                writer_domain::Markdown::parse(pad_fiction_chapter(&[
+                    "Wednesday evening brought fog over the harbor lighthouse.",
+                ]))
+                .unwrap(),
+                writer_domain::Language::En,
+            ))
+            .await
+            .unwrap();
+    }
+    agent.shutdown();
+
+    let restarted_agent = Arc::new(AgentCoordinator::new(
+        Arc::new(ScriptedProvider::new(ScriptedConfig {
+            review_delay: Duration::ZERO,
+            ..ScriptedConfig::default()
+        })),
+        PromptRegistry::embedded(),
+    ));
+    let _restarted_app =
+        router_with_agent(store.clone(), store.clone(), Arc::clone(&restarted_agent));
+    wait_for(|| async {
+        store
+            .list_artifact_slices(book_item.clone(), None)
+            .await
+            .unwrap()
+            .iter()
+            .any(|s| s.document_id == ch3_item)
+    })
+    .await;
+    restarted_agent.shutdown();
+}

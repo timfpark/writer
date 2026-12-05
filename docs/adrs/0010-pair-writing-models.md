@@ -1179,10 +1179,11 @@ Decision from the sweep:
   technical nonfiction false alarms across all three agents).
 * Keep baseline `story-notes.txt`, `timeline.txt`, and `continuity.txt` in
   `evals/prompts/` for historical comparisons. Note that tightening
-  `continuity-focused` cut holdout coherent false alarms on `gemma4-31b-mlx`
-  from 3 to 1 while trading 2 planted disconnects on `continuity-observatory`
-  (4/6 vs. 6/6 on baseline `muse-glimmer-30b-mlx`), which remains a candidate
-  to revisit under
+  `continuity-focused` reduced holdout planted disconnect recall on
+  `continuity-observatory` on both models (from 6/6 to 4/6 on the shipped
+  `muse-glimmer-30b-mlx` while holding 1 holdout coherent false alarm, and
+  from 5/6 to 4/6 on `gemma4-31b-mlx` while cutting holdout coherent false
+  alarms from 3 to 1), which remains a candidate to revisit under
   [backlog 68](../backlog/0068-capability-regression-eval-suites.md).
 
 ### Two models together

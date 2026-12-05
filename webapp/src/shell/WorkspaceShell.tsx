@@ -156,12 +156,19 @@ function WritingRegionBody({
       ),
     [items],
   );
+  const activeBookRootId = useMemo(
+    () => resolveBookRootId(items, documentId ?? null),
+    [items, documentId],
+  );
   const scopeTitle = useMemo(() => {
-    const rootId = resolveBookRootId(items, documentId ?? null);
-    if (!rootId) return "Workspace overview";
-    const rootItem = items?.find((item) => item.id === rootId);
+    if (!activeBookRootId) {
+      return documentId
+        ? "Loading book…"
+        : "Open a document to view reference notes";
+    }
+    const rootItem = items?.find((item) => item.id === activeBookRootId);
     return rootItem ? `Book: ${rootItem.title}` : "Active book";
-  }, [items, documentId]);
+  }, [items, activeBookRootId, documentId]);
 
   if (failure) {
     return <ServiceUnavailable error={failure} onRetry={onRetry} />;
@@ -176,17 +183,25 @@ function WritingRegionBody({
           <ReadOnlySourceView
             key={`${viewingSource.documentId}:${viewingSource.subtitle}`}
             source={viewingSource}
-            onClose={() => store.closeSource()}
+            onClose={() => {
+              store.closeSource();
+              requestAnimationFrame(() => focusRegion("writing"));
+            }}
           />
         </Suspense>
       ) : referenceExpanded && artifactsStore ? (
         <Suspense fallback={null}>
           <ExpandedReferenceView
             store={artifactsStore}
+            bookRootId={activeBookRootId}
             scopeTitle={scopeTitle}
             documentTitles={docTitles}
-            onClose={() => artifactsStore.setExpanded(false)}
+            onClose={() => {
+              artifactsStore.setExpanded(false);
+              requestAnimationFrame(() => focusRegion("writing"));
+            }}
             onJumpToCitation={(targetDocId, quote) => {
+              artifactsStore.setExpanded(false);
               editorBridge.highlightQuote(targetDocId, quote);
               if (targetDocId !== (documentId ?? null)) {
                 void navigate({

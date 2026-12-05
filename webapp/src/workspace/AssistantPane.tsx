@@ -199,16 +199,25 @@ export function AssistantPane({
     [items, openDocumentId],
   );
   const scopeTitle = useMemo(() => {
-    if (!activeBookRootId) return "Workspace overview";
+    if (!activeBookRootId) {
+      return openDocumentId
+        ? "Loading book…"
+        : "Open a document to view reference notes";
+    }
     const rootItem = items?.find((item) => item.id === activeBookRootId);
     return rootItem ? `Book: ${rootItem.title}` : "Active book";
-  }, [items, activeBookRootId]);
+  }, [items, activeBookRootId, openDocumentId]);
+  const scopedArtifactEntries = useMemo(
+    () =>
+      activeBookRootId && artifactsSnapshot.bookRootId === activeBookRootId
+        ? artifactsSnapshot.entries
+        : [],
+    [activeBookRootId, artifactsSnapshot.bookRootId, artifactsSnapshot.entries],
+  );
   const chatArtifacts = useMemo(
     () =>
-      openDocumentId
-        ? chatLivingArtifactSummaries(artifactsSnapshot.entries)
-        : [],
-    [openDocumentId, artifactsSnapshot.entries],
+      openDocumentId ? chatLivingArtifactSummaries(scopedArtifactEntries) : [],
+    [openDocumentId, scopedArtifactEntries],
   );
 
   const activeThread = snapshot.activeThread;
@@ -1564,9 +1573,9 @@ export function AssistantPane({
           </Tab>
           <Tab id="reference" className={styles.tab}>
             <span>Reference</span>
-            {artifactsSnapshot.entries.length > 0 ? (
+            {scopedArtifactEntries.length > 0 ? (
               <span className={styles.tabCount}>
-                {artifactsSnapshot.entries.length}
+                {scopedArtifactEntries.length}
               </span>
             ) : null}
           </Tab>
@@ -1607,6 +1616,7 @@ export function AssistantPane({
         <TabPanel id="reference" className={styles.tabPanel}>
           <ReferenceTab
             store={artifactsStore}
+            bookRootId={activeBookRootId}
             scopeTitle={scopeTitle}
             documentTitles={docTitlesById}
             onJumpToCitation={handleJumpToPassage}

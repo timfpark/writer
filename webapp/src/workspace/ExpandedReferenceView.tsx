@@ -1,5 +1,11 @@
 import { ArrowLeft, Pencil, RotateCcw, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Button, Input, TextArea, ToggleButton } from "react-aria-components";
 import type { ArtifactEntry, ArtifactProvenance } from "../api/client";
 import type { ArtifactsStore, ReferenceSection } from "./artifacts";
@@ -7,6 +13,7 @@ import styles from "./ExpandedReferenceView.module.css";
 
 interface ExpandedReferenceViewProps {
   store: ArtifactsStore;
+  bookRootId?: string | null;
   scopeTitle: string;
   documentTitles: ReadonlyMap<string, string>;
   onClose: () => void;
@@ -36,6 +43,7 @@ function detailValue(entry: ArtifactEntry): string {
 // `Back to document` and `Escape` return straight to the open document.
 export function ExpandedReferenceView({
   store,
+  bookRootId,
   scopeTitle,
   documentTitles,
   onClose,
@@ -45,10 +53,34 @@ export function ExpandedReferenceView({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
   const [draftDetail, setDraftDetail] = useState("");
+  const containerRef = useRef<HTMLElement>(null);
+  const backButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    backButtonRef.current?.focus({ preventScroll: true });
+    // On narrow viewports, opening Expand also closes the overlaid Assistant
+    // modal, whose React Aria focus restoration runs on the next animation
+    // frame. Re-assert focus on the back button if it moved outside this view.
+    const frame = requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (
+        !containerRef.current?.contains(active) &&
+        !active?.closest("[role='dialog'], [role='alertdialog']")
+      ) {
+        backButtonRef.current?.focus({ preventScroll: true });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (
+        document.activeElement?.closest("[role='dialog'], [role='alertdialog']")
+      ) {
+        return;
+      }
       if (editingId) {
         event.preventDefault();
         setEditingId(null);
@@ -61,12 +93,20 @@ export function ExpandedReferenceView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [editingId, onClose]);
 
+  const scopeMatches =
+    bookRootId === undefined ||
+    (bookRootId !== null && snapshot.bookRootId === bookRootId);
+  const scopedEntries = useMemo(
+    () => (scopeMatches ? snapshot.entries : []),
+    [scopeMatches, snapshot.entries],
+  );
+
   const visibleEntries = useMemo(
     () =>
-      snapshot.entries.filter(
+      scopedEntries.filter(
         (entry) => entry.artifactKind === snapshot.activeSection,
       ),
-    [snapshot.entries, snapshot.activeSection],
+    [scopedEntries, snapshot.activeSection],
   );
 
   function startEdit(entry: ArtifactEntry) {
@@ -94,6 +134,7 @@ export function ExpandedReferenceView({
 
   return (
     <section
+      ref={containerRef}
       className={styles.view}
       aria-label={
         snapshot.activeSection === "timeline"
@@ -103,7 +144,12 @@ export function ExpandedReferenceView({
     >
       <div className={styles.header}>
         <div className={styles.headerLeft}>
-          <Button className={styles.backButton} onPress={onClose}>
+          <Button
+            ref={backButtonRef}
+            className={styles.backButton}
+            data-focus-target=""
+            onPress={onClose}
+          >
             <ArrowLeft size={16} aria-hidden="true" />
             <span>Back to document</span>
           </Button>
@@ -135,11 +181,19 @@ export function ExpandedReferenceView({
         </fieldset>
       </div>
 
+      {snapshot.error ? (
+        <p className={styles.errorNote} role="alert">
+          {snapshot.error}
+        </p>
+      ) : null}
+
       {visibleEntries.length === 0 ? (
         <p className={styles.emptyHint}>
-          {snapshot.activeSection === "timeline"
-            ? "No timeline entries yet for this scope."
-            : "No story notes yet for this scope."}
+          {snapshot.loading
+            ? "Loading reference notes…"
+            : snapshot.activeSection === "timeline"
+              ? "No timeline entries yet for this scope."
+              : "No story notes yet for this scope."}
         </p>
       ) : (
         <div className={styles.tableWrap}>
@@ -222,7 +276,6 @@ export function ExpandedReferenceView({
                             <Button
                               className={styles.citationLink}
                               onPress={() => {
-                                onClose();
                                 onJumpToCitation(cite.documentId, cite.quote);
                               }}
                             >

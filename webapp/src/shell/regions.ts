@@ -31,12 +31,13 @@ export function regionOf(element: Element | null): Region | null {
   return order.find((name) => name === region) ?? null;
 }
 
-// Focuses a region's target, or the region itself when it has none, such
-// as the writing region with no document open.
+// Focuses a region's visible target, or the region itself when it has none,
+// such as the writing region with no document open.
 export function focusRegion(region: Region): void {
   const element = regionElement(region);
   if (!element) return;
+  const targets = element.querySelectorAll<HTMLElement>("[data-focus-target]");
   const target =
-    element.querySelector<HTMLElement>("[data-focus-target]") ?? element;
+    Array.from(targets).find((el) => !el.closest("[hidden]")) ?? element;
   target.focus({ preventScroll: true });
 }

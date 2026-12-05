@@ -113,7 +113,22 @@ export class ArtifactsStore {
       void this.notifyDocumentSettled(prevDocId);
     }
 
-    if (prevBookRoot !== bookRootId || this.loadSeq === 0) {
+    if (prevBookRoot !== bookRootId) {
+      this.loadController?.abort();
+      this.loadController = null;
+      this.loadSeq += 1;
+      this.entries = [];
+      this.error = null;
+      if (bookRootId === null) {
+        this.loading = false;
+        this.emit();
+        return;
+      }
+      void this.refresh();
+      return;
+    }
+
+    if (bookRootId !== null && this.loadSeq === 0) {
       void this.refresh();
     }
   }
@@ -131,22 +146,35 @@ export class ArtifactsStore {
   }
 
   handleArtifactsUpdated(event: ArtifactsUpdatedEvent): void {
-    if (this.bookRootId === null || this.bookRootId === event.bookRootId) {
+    if (this.bookRootId !== null && this.bookRootId === event.bookRootId) {
       void this.refresh();
     }
   }
 
   resyncAfterReconnect(): void {
-    void this.refresh();
+    if (this.bookRootId !== null) {
+      void this.refresh();
+    }
   }
 
   async refresh(): Promise<void> {
     if (this.disposed || !this.assistant.listArtifacts) return;
+    const targetBook = this.bookRootId;
+    if (targetBook === null) {
+      this.loadController?.abort();
+      this.loadController = null;
+      this.loadSeq += 1;
+      this.entries = [];
+      this.loading = false;
+      this.error = null;
+      this.emit();
+      return;
+    }
+
     this.loadController?.abort();
     const controller = new AbortController();
     this.loadController = controller;
     const seq = ++this.loadSeq;
-    const targetBook = this.bookRootId;
 
     this.loading = true;
     this.error = null;
@@ -154,7 +182,7 @@ export class ArtifactsStore {
 
     try {
       const list = await this.assistant.listArtifacts(
-        targetBook ? { bookRootId: targetBook } : undefined,
+        { bookRootId: targetBook },
         controller.signal,
       );
       if (this.disposed || seq !== this.loadSeq) return;

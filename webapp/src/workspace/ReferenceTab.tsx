@@ -14,6 +14,7 @@ import styles from "./ReferenceTab.module.css";
 
 interface ReferenceTabProps {
   store: ArtifactsStore;
+  bookRootId?: string | null;
   scopeTitle: string;
   documentTitles: ReadonlyMap<string, string>;
   onJumpToCitation: (documentId: string, quote: string) => void;
@@ -49,6 +50,7 @@ function primaryFieldValue(entry: ArtifactEntry): string {
 // `Revert to extracted`, `Delete`, and `Expand` for full-width tables.
 export function ReferenceTab({
   store,
+  bookRootId,
   scopeTitle,
   documentTitles,
   onJumpToCitation,
@@ -60,22 +62,30 @@ export function ReferenceTab({
   const [draftDetail, setDraftDetail] = useState("");
   const [savingId, setSavingId] = useState<string | null>(null);
 
+  const scopeMatches =
+    bookRootId === undefined ||
+    (bookRootId !== null && snapshot.bookRootId === bookRootId);
+  const scopedEntries = useMemo(
+    () => (scopeMatches ? snapshot.entries : []),
+    [scopeMatches, snapshot.entries],
+  );
+
   const counts = useMemo(() => {
     let storyNotes = 0;
     let timeline = 0;
-    for (const entry of snapshot.entries) {
+    for (const entry of scopedEntries) {
       if (entry.artifactKind === "storyNotes") storyNotes += 1;
       else if (entry.artifactKind === "timeline") timeline += 1;
     }
     return { storyNotes, timeline };
-  }, [snapshot.entries]);
+  }, [scopedEntries]);
 
   const visibleEntries = useMemo(
     () =>
-      snapshot.entries.filter(
+      scopedEntries.filter(
         (entry) => entry.artifactKind === snapshot.activeSection,
       ),
-    [snapshot.entries, snapshot.activeSection],
+    [scopedEntries, snapshot.activeSection],
   );
 
   function startEdit(entry: ArtifactEntry) {

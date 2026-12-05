@@ -1881,13 +1881,23 @@ impl AgentState {
         self.save_findings_file(&doc_id, &stored, OP)?;
 
         for fid in &removed_finding_ids {
-            self.finding_docs.remove(fid);
+            if self.finding_docs.get(fid) == Some(&doc_id) {
+                self.finding_docs.remove(fid);
+            }
         }
         for (fid, _) in &added_owners {
             self.finding_docs.insert(fid.clone(), doc_id.clone());
         }
 
-        let removed_owners: Vec<String> = removed_finding_ids.iter().map(finding_owner).collect();
+        let removed_owners: Vec<String> = removed_finding_ids
+            .iter()
+            .filter(|fid| {
+                self.finding_docs
+                    .get(*fid)
+                    .is_none_or(|owner| owner == &doc_id)
+            })
+            .map(finding_owner)
+            .collect();
         self.release_snapshot_owners_except(
             &removed_owners,
             &retained_owners,

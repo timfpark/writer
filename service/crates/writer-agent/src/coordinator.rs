@@ -24,11 +24,11 @@ use writer_domain::{
 };
 
 use crate::artifacts::{
-    ResolvedContinuityCandidate, anchor_quote_in_blocks, continuity_finding_id, continuity_schema,
-    deduplicate_continuity_candidates, format_story_notes_for_prompt, format_timeline_for_prompt,
-    merge_book_artifacts, parse_continuity_response, parse_story_notes_response,
-    parse_timeline_response, scripted_check_continuity, scripted_extract_story_notes,
-    scripted_extract_timeline, story_notes_schema, timeline_schema,
+    ResolvedContinuityCandidate, anchor_quote_in_blocks, compute_entry_id, continuity_finding_id,
+    continuity_schema, deduplicate_continuity_candidates, format_story_notes_for_prompt,
+    format_timeline_for_prompt, merge_book_artifacts, parse_continuity_response,
+    parse_story_notes_response, parse_timeline_response, scripted_check_continuity,
+    scripted_extract_story_notes, scripted_extract_timeline, story_notes_schema, timeline_schema,
 };
 use crate::diff::compute_revival_diff;
 use crate::models::{
@@ -370,6 +370,7 @@ pub trait ChapterArtifactsContext: Send + Sync {
         &self,
         document_id: ItemId,
     ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>>;
+    fn delete_finding(&self, id: FindingId) -> AgentFuture<'_, Result<(), RepositoryError>>;
 }
 
 /// Workspace-wide asynchronous events broadcast on `GET /api/v1/pair-writer/events`.
@@ -685,6 +686,7 @@ enum ChapterCancelReason {
     PreemptedByChat,
     Paused,
     NewerEdit,
+    Moved,
     Deleted,
 }
 
@@ -1536,6 +1538,21 @@ impl AgentCoordinator {
             .send(WorkspaceAgentEvent::ArtifactsUpdated { book_root_id });
     }
 
+    /// Cancels any queued or in-flight chapter-settled jobs for documents whose
+    /// book root changed so stale extractions never write under an old book.
+    pub fn notify_documents_moved(&self, document_ids: &[ItemId]) {
+        if document_ids.is_empty() {
+            return;
+        }
+        self.cancel_chapter_jobs_for_documents(document_ids, ChapterCancelReason::Moved);
+    }
+
+    /// Wakes the background chapter worker immediately (for example after power
+    /// state transitions from battery to AC).
+    pub fn wake_chapter_worker(&self) {
+        self.chapter_notify.notify_one();
+    }
+
     /// Attaches the workspace + artifact persistence context and starts the
     /// bounded chapter-settled worker task with startup recovery from stored
     /// chapter content hashes (ADR 0013 / ADR 0014).
@@ -1760,8 +1777,24 @@ impl AgentCoordinator {
             }
             set.into_iter().collect()
         };
-        targets.sort();
+        let doc_order: HashMap<ItemId, usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.kind == ItemKind::Document)
+            .map(|(idx, item)| (item.id.clone(), idx))
+            .collect();
+        // Sort ascending by workspace order so `enqueue` (`push_front` for
+        // `force_immediate`) places later chapters at the front of the queue:
+        // when an override clears a later chapter's canonical continuity
+        // finding and flags an earlier chapter instead, the later chapter
+        // clears its finding before the earlier chapter runs.
+        targets.sort_by(|a, b| {
+            let ord_a = doc_order.get(a).copied().unwrap_or(usize::MAX);
+            let ord_b = doc_order.get(b).copied().unwrap_or(usize::MAX);
+            ord_a.cmp(&ord_b).then_with(|| a.cmp(b))
+        });
 
+        self.cancel_chapter_jobs_for_documents(&targets, ChapterCancelReason::NewerEdit);
         {
             let mut q = self
                 .chapter_queue
@@ -2115,10 +2148,10 @@ async fn execute_chapter_job(
         return ChapterJobOutcome::Deferred;
     }
 
-    let Ok(items) = ctx.workspace_items().await else {
+    let Ok(mut items) = ctx.workspace_items().await else {
         return ChapterJobOutcome::Skipped;
     };
-    let Some(book_root_id) = resolve_book_root_id(&items, &doc_id) else {
+    let Some(mut book_root_id) = resolve_book_root_id(&items, &doc_id) else {
         return ChapterJobOutcome::Skipped;
     };
     let doc_title = items
@@ -2183,7 +2216,7 @@ async fn execute_chapter_job(
         .unwrap_or_default();
 
     let mut changed_entity_keys: BTreeSet<String> = BTreeSet::new();
-    let mut artifacts_changed = false;
+    let mut timeline_changed = false;
 
     if matches!(job, ChapterJob::SettleChapter { .. }) {
         let prev_notes_slice = existing_slices
@@ -2208,10 +2241,28 @@ async fn execute_chapter_job(
                 &mut cancel_rx,
             )
             .await;
-            let (entries, model_name, prompt_version, prompt_digest, metrics) = match extract_res {
-                Ok(v) => v,
-                Err(outcome) => return outcome,
+            let (mut entries, model_name, prompt_version, prompt_digest, metrics) =
+                match extract_res {
+                    Ok(v) => v,
+                    Err(outcome) => return outcome,
+                };
+
+            // Re-resolve the chapter's current book root before writing so a move
+            // during extraction never writes a slice under the old book (ADR 0014).
+            let Ok(latest_items) = ctx.workspace_items().await else {
+                return ChapterJobOutcome::Skipped;
             };
+            let Some(current_book_root) = resolve_book_root_id(&latest_items, &doc_id) else {
+                return ChapterJobOutcome::Cancelled;
+            };
+            items = latest_items;
+            if current_book_root != book_root_id {
+                book_root_id = current_book_root;
+                for entry in &mut entries {
+                    entry.entry_id =
+                        compute_entry_id(&book_root_id, ArtifactKind::StoryNotes, &entry.entry_key);
+                }
+            }
 
             let old_map: BTreeMap<&str, &BTreeMap<String, String>> = prev_notes_slice
                 .into_iter()
@@ -2268,7 +2319,9 @@ async fn execute_chapter_job(
                 entries,
             };
             if ctx.replace_artifact_slice(slice).await.is_ok() {
-                artifacts_changed = true;
+                let _ = events_tx.send(WorkspaceAgentEvent::ArtifactsUpdated {
+                    book_root_id: book_root_id.clone(),
+                });
             }
         }
 
@@ -2287,10 +2340,26 @@ async fn execute_chapter_job(
                 &mut cancel_rx,
             )
             .await;
-            let (entries, model_name, prompt_version, prompt_digest, metrics) = match extract_res {
-                Ok(v) => v,
-                Err(outcome) => return outcome,
+            let (mut entries, model_name, prompt_version, prompt_digest, metrics) =
+                match extract_res {
+                    Ok(v) => v,
+                    Err(outcome) => return outcome,
+                };
+
+            let Ok(latest_items) = ctx.workspace_items().await else {
+                return ChapterJobOutcome::Skipped;
             };
+            let Some(current_book_root) = resolve_book_root_id(&latest_items, &doc_id) else {
+                return ChapterJobOutcome::Cancelled;
+            };
+            items = latest_items;
+            if current_book_root != book_root_id {
+                book_root_id = current_book_root;
+                for entry in &mut entries {
+                    entry.entry_id =
+                        compute_entry_id(&book_root_id, ArtifactKind::Timeline, &entry.entry_key);
+                }
+            }
 
             let old_map: BTreeMap<&str, &BTreeMap<String, String>> = prev_timeline_slice
                 .into_iter()
@@ -2299,7 +2368,12 @@ async fn execute_chapter_job(
                 .collect();
             for entry in &entries {
                 if old_map.get(entry.entry_key.as_str()) != Some(&&entry.fields) {
-                    changed_entity_keys.insert(entry.entry_key.clone());
+                    timeline_changed = true;
+                }
+            }
+            for old_key in old_map.keys() {
+                if !entries.iter().any(|e| e.entry_key == *old_key) {
+                    timeline_changed = true;
                 }
             }
 
@@ -2342,15 +2416,20 @@ async fn execute_chapter_job(
                 entries,
             };
             if ctx.replace_artifact_slice(slice).await.is_ok() {
-                artifacts_changed = true;
+                let _ = events_tx.send(WorkspaceAgentEvent::ArtifactsUpdated {
+                    book_root_id: book_root_id.clone(),
+                });
             }
         }
     }
 
-    if artifacts_changed {
-        let _ = events_tx.send(WorkspaceAgentEvent::ArtifactsUpdated {
-            book_root_id: book_root_id.clone(),
-        });
+    // Re-resolve the chapter's current book root before merging and checking continuity.
+    if let Ok(latest_items) = ctx.workspace_items().await {
+        let Some(current_book_root) = resolve_book_root_id(&latest_items, &doc_id) else {
+            return ChapterJobOutcome::Cancelled;
+        };
+        items = latest_items;
+        book_root_id = current_book_root;
     }
 
     // 3. Reload slices + overlays for the book and merge deterministically in Rust.
@@ -2501,6 +2580,16 @@ async fn execute_chapter_job(
         dropped_history_turns: 0,
     };
 
+    // Cross-document deduplication (ADR 0013): ensure each canonical continuity
+    // finding ID is stored under at most one owner document across the book,
+    // preferring the later chapter in workspace order when both chapters flag
+    // the same contradiction, and respecting cross-chapter dismissals.
+    let mut other_findings_cache: HashMap<ItemId, Vec<Finding>> = HashMap::new();
+    let mut other_dismissals_cache: HashMap<ItemId, Vec<Dismissal>> = HashMap::new();
+    let doc_rank = |id: &ItemId| -> (usize, ItemId) {
+        (doc_order.get(id).copied().unwrap_or(usize::MAX), id.clone())
+    };
+
     for cand in deduplicate_continuity_candidates(candidates) {
         // Order passages so the current document's passage comes FIRST (for primary_hash & editor underline)
         // followed by any cross-chapter comparison passages.
@@ -2513,6 +2602,63 @@ async fn execute_chapter_job(
             continue;
         }
         let finding_id = continuity_finding_id(&ordered_passages);
+
+        // Check referenced sibling chapters for dismissals or an existing copy
+        // of the same canonical FindingId.
+        let mut skip_candidate = false;
+        let mut displaced_owners: Vec<ItemId> = Vec::new();
+        for (pid, _, quote) in &ordered_passages {
+            if pid == &doc_id {
+                continue;
+            }
+            if !other_dismissals_cache.contains_key(pid) {
+                let list = ctx.list_dismissals(pid.clone()).await.unwrap_or_default();
+                other_dismissals_cache.insert(pid.clone(), list);
+            }
+            let qhash = sha256_hex(quote.as_bytes());
+            if other_dismissals_cache.get(pid).is_some_and(|list| {
+                list.iter()
+                    .any(|d| d.agent == BackgroundAgent::Continuity && d.quote_sha256 == qhash)
+            }) {
+                skip_candidate = true;
+                break;
+            }
+
+            if !other_findings_cache.contains_key(pid) {
+                let list = ctx
+                    .list_document_findings(pid.clone())
+                    .await
+                    .map(|df| df.items)
+                    .unwrap_or_default();
+                other_findings_cache.insert(pid.clone(), list);
+            }
+            if other_findings_cache
+                .get(pid)
+                .is_some_and(|list| list.iter().any(|f| f.id == finding_id))
+            {
+                if doc_rank(&doc_id) > doc_rank(pid) {
+                    displaced_owners.push(pid.clone());
+                } else {
+                    skip_candidate = true;
+                    break;
+                }
+            }
+        }
+        if skip_candidate {
+            continue;
+        }
+        for old_owner in displaced_owners {
+            if ctx.delete_finding(finding_id.clone()).await.is_ok()
+                && let Some(cached) = other_findings_cache.get_mut(&old_owner)
+            {
+                cached.retain(|f| f.id != finding_id);
+                let _ = events_tx.send(WorkspaceAgentEvent::FindingsUpdated {
+                    document_id: old_owner,
+                    count: cached.len(),
+                });
+            }
+        }
+
         let mut domain_passages = Vec::with_capacity(ordered_passages.len());
         for (pid, block_hash, quote) in ordered_passages {
             let snap_id = if pid == doc_id {
@@ -2576,19 +2722,23 @@ async fn execute_chapter_job(
     }
 
     // 6. Entity-aware sibling chapter rechecks: if this settle changed facts for
-    //    any entity E, enqueue incremental Continuity checks on sibling chapters
-    //    in the same book that reference E (ADR 0010 / ADR 0013).
-    if !changed_entity_keys.is_empty() {
+    //    any entity E (or timeline entries), enqueue incremental Continuity checks
+    //    on sibling chapters in the same book that reference E or timeline events
+    //    (ADR 0010 / ADR 0013).
+    if !changed_entity_keys.is_empty() || timeline_changed {
         let mut sibling_docs: BTreeSet<ItemId> = BTreeSet::new();
         for slice in &fresh_slices {
             if slice.document_id == doc_id {
                 continue;
             }
-            if slice
+            let entity_match = slice
                 .entries
                 .iter()
-                .any(|e| changed_entity_keys.contains(&e.entry_key))
-            {
+                .any(|e| changed_entity_keys.contains(&e.entry_key));
+            let timeline_match = timeline_changed
+                && slice.artifact_kind == ArtifactKind::Timeline
+                && !slice.entries.is_empty();
+            if entity_match || timeline_match {
                 sibling_docs.insert(slice.document_id.clone());
             }
         }
@@ -2681,9 +2831,11 @@ async fn run_story_notes_extraction(
             Err(_) => return Err(ChapterJobOutcome::Skipped),
         },
     };
-    let entries =
+    let Ok(entries) =
         parse_story_notes_response(&completion.content, book_root_id, document_id, markdown)
-            .unwrap_or_default();
+    else {
+        return Err(ChapterJobOutcome::Skipped);
+    };
     Ok((
         entries,
         completion.model,
@@ -2763,8 +2915,11 @@ async fn run_timeline_extraction(
             Err(_) => return Err(ChapterJobOutcome::Skipped),
         },
     };
-    let entries = parse_timeline_response(&completion.content, book_root_id, document_id, markdown)
-        .unwrap_or_default();
+    let Ok(entries) =
+        parse_timeline_response(&completion.content, book_root_id, document_id, markdown)
+    else {
+        return Err(ChapterJobOutcome::Skipped);
+    };
     Ok((
         entries,
         completion.model,
@@ -2857,7 +3012,9 @@ async fn run_continuity_check(
         },
     };
 
-    let raw_findings = parse_continuity_response(&completion.content).unwrap_or_default();
+    let Ok(raw_findings) = parse_continuity_response(&completion.content) else {
+        return Err(ChapterJobOutcome::Skipped);
+    };
     let mut blocks_by_doc: HashMap<ItemId, Vec<DocumentBlock>> = HashMap::new();
     for (id, md) in doc_contents {
         blocks_by_doc.insert(id.clone(), split_document_blocks(md.as_str()));

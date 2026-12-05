@@ -182,4 +182,58 @@ describe("ArtifactsStore", () => {
 
     store.dispose();
   });
+
+  it("skips fetches until bookRootId resolves and clears old book entries immediately on book switch or load failure", async () => {
+    const book1Entry = entry({ bookRootId: "book-1", title: "Book 1 Lantern" });
+    let resolveBook2: ((val: { items: ArtifactEntry[] }) => void) | null = null;
+    const listArtifacts = vi
+      .fn<NonNullable<ArtifactsAssistant["listArtifacts"]>>()
+      .mockResolvedValueOnce({ items: [book1Entry] })
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ items: ArtifactEntry[] }>((resolve) => {
+            resolveBook2 = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(new Error("network failure"));
+
+    const store = new ArtifactsStore({ listArtifacts });
+
+    // Before workspace tree resolves, bookRootId is null: must NOT fetch workspace-wide artifacts.
+    store.setScope("ch-1", null);
+    expect(listArtifacts).not.toHaveBeenCalled();
+    expect(store.getSnapshot().entries).toEqual([]);
+
+    // SSE event while bookRootId is null must also be ignored.
+    store.handleArtifactsUpdated({ bookRootId: "book-1" });
+    expect(listArtifacts).not.toHaveBeenCalled();
+
+    // Resolving book-1 fetches book-1 entries.
+    store.setScope("ch-1", "book-1");
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().entries).toHaveLength(1);
+    });
+    expect(store.getSnapshot().entries[0]?.title).toBe("Book 1 Lantern");
+
+    // Switching to book-2 clears book-1 entries immediately while book-2 is still loading.
+    store.setScope("ch-2", "book-2");
+    expect(store.getSnapshot().entries).toEqual([]);
+    expect(store.getSnapshot().loading).toBe(true);
+    expect(store.getSnapshot().bookRootId).toBe("book-2");
+
+    // Resolve book-2 with empty items.
+    resolveBook2!({ items: [] });
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().loading).toBe(false);
+    });
+
+    // Switch to book-3 whose fetch fails: entries stay empty and error is reported.
+    store.setScope("ch-3", "book-3");
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().error).toBe("Could not load reference notes.");
+    });
+    expect(store.getSnapshot().entries).toEqual([]);
+
+    store.dispose();
+  });
 });

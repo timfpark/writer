@@ -381,12 +381,14 @@ pub fn parse_timeline_response(
             continue;
         }
         let base_key = normalize_timeline_key(when);
-        let count = key_counts.entry(base_key.clone()).or_insert(0);
+        let short_hash = &block_hash[..block_hash.len().min(12)];
+        let scoped_base = format!("{base_key}:{document_id}:{short_hash}");
+        let count = key_counts.entry(scoped_base.clone()).or_insert(0);
         *count += 1;
         let entry_key = if *count == 1 {
-            base_key
+            scoped_base
         } else {
-            format!("{base_key}:{count}")
+            format!("{scoped_base}:{count}")
         };
         let entry_id = compute_entry_id(book_root_id, ArtifactKind::Timeline, &entry_key);
         let mut fields = BTreeMap::new();
@@ -683,6 +685,34 @@ where
             citations: acc.citations,
             thread_state,
         });
+    }
+
+    // Timeline entries stay distinct per chapter/passage; detect conflicts by
+    // explicitly comparing entries that share the same normalized `when` anchor.
+    let mut timeline_by_when: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, entry) in result.iter().enumerate() {
+        if entry.artifact_kind == ArtifactKind::Timeline {
+            timeline_by_when
+                .entry(normalize_text(&entry.title))
+                .or_default()
+                .push(idx);
+        }
+    }
+    for indices in timeline_by_when.values() {
+        if indices.len() < 2 {
+            continue;
+        }
+        let events: Vec<String> = indices
+            .iter()
+            .filter_map(|&idx| result[idx].fields.get("event").cloned())
+            .collect();
+        if facts_indicate_conflict(&events) {
+            for &idx in indices {
+                if result[idx].provenance != ArtifactProvenance::EditedByYou {
+                    result[idx].provenance = ArtifactProvenance::Conflict;
+                }
+            }
+        }
     }
 
     result
@@ -1528,7 +1558,8 @@ pub fn scripted_check_continuity(
         }
     }
 
-    // 2. Check within-chapter timeline season/month contradictions (e.g. November frost vs August humidity on same day).
+    // 2. Check within-chapter and cross-chapter timeline season/month contradictions
+    //    (e.g. November frost vs August humidity on the same day).
     if local_timeline.len() >= 2 {
         let events: Vec<String> = local_timeline
             .iter()
@@ -1557,6 +1588,57 @@ pub fn scripted_check_continuity(
                     ),
                 ],
             });
+        }
+    }
+    for local_tl in &local_timeline {
+        let Some(local_cite) = local_tl.citations.first() else {
+            continue;
+        };
+        let local_event = local_tl
+            .fields
+            .get("event")
+            .map(String::as_str)
+            .unwrap_or_default();
+        let local_when = normalize_text(&local_tl.title);
+        for merged in merged_entries
+            .iter()
+            .filter(|e| e.artifact_kind == ArtifactKind::Timeline)
+        {
+            if normalize_text(&merged.title) != local_when {
+                continue;
+            }
+            let Some(other_cite) = merged
+                .citations
+                .iter()
+                .find(|c| &c.document_id != document_id)
+            else {
+                continue;
+            };
+            let other_event = merged
+                .fields
+                .get("event")
+                .map(String::as_str)
+                .unwrap_or_default();
+            if facts_indicate_conflict(&[local_event.to_owned(), other_event.to_owned()]) {
+                candidates.push(ResolvedContinuityCandidate {
+                    note: format!(
+                        "Timeline entry ({}) conflicts with another chapter's timeline.",
+                        local_tl.title
+                    ),
+                    passages: vec![
+                        (
+                            other_cite.document_id.clone(),
+                            other_cite.content_hash.clone(),
+                            other_cite.quote.clone(),
+                        ),
+                        (
+                            local_cite.document_id.clone(),
+                            local_cite.content_hash.clone(),
+                            local_cite.quote.clone(),
+                        ),
+                    ],
+                });
+            }
         }
     }
 
@@ -1957,5 +2039,134 @@ mod tests {
         );
         let deduped = deduplicate_continuity_candidates(vec![f_ab, f_ba]);
         assert_eq!(deduped.len(), 1);
+    }
+
+    #[test]
+    fn timeline_entries_with_matching_when_across_chapters_stay_separate_and_detect_explicit_conflicts()
+     {
+        let book = id(1);
+        let ch1 = id(2);
+        let ch2 = id(3);
+
+        // Two distinct non-conflicting events sharing the label "Monday morning".
+        let md1 = "Monday morning broke grey over the harbor pier as Maren opened the lockhouse.";
+        let md2 = "Monday morning arrived while Jonah unloaded the timber crates along the wharf.";
+        let slice1 = make_slice(
+            &book,
+            &ch1,
+            ArtifactKind::Timeline,
+            "rev1",
+            scripted_extract_timeline(&book, &ch1, md1),
+        );
+        let slice2 = make_slice(
+            &book,
+            &ch2,
+            ArtifactKind::Timeline,
+            "rev2",
+            scripted_extract_timeline(&book, &ch2, md2),
+        );
+        assert_eq!(slice1.entries.len(), 1);
+        assert_eq!(slice2.entries.len(), 1);
+        assert_ne!(slice1.entries[0].entry_key, slice2.entries[0].entry_key);
+        assert_ne!(slice1.entries[0].entry_id, slice2.entries[0].entry_id);
+
+        let mut order = HashMap::new();
+        order.insert(ch1.clone(), 0);
+        order.insert(ch2.clone(), 1);
+        let mut revs = HashMap::new();
+        revs.insert(ch1.clone(), "rev1".to_owned());
+        revs.insert(ch2.clone(), "rev2".to_owned());
+
+        let merged = merge_book_artifacts(
+            &book,
+            &[slice1.clone(), slice2.clone()],
+            &ArtifactOverlays::default(),
+            &order,
+            &revs,
+            |_| None,
+        );
+        assert_eq!(merged.len(), 2);
+        assert!(
+            merged
+                .iter()
+                .all(|e| e.provenance == ArtifactProvenance::Extracted)
+        );
+        assert_eq!(merged[0].citations.len(), 1);
+        assert_eq!(merged[1].citations.len(), 1);
+
+        // An override on Chapter 1's Monday morning entry leaves Chapter 2's untouched.
+        let mut ov_fields = BTreeMap::new();
+        ov_fields.insert("when".to_owned(), "Monday morning".to_owned());
+        ov_fields.insert(
+            "event".to_owned(),
+            "Maren opened the south lockhouse.".to_owned(),
+        );
+        let overlays = ArtifactOverlays {
+            overrides: vec![ArtifactOverride {
+                entry_id: slice1.entries[0].entry_id.clone(),
+                book_root_id: book.clone(),
+                artifact_kind: ArtifactKind::Timeline,
+                entry_key: slice1.entries[0].entry_key.clone(),
+                title: "Monday morning".to_owned(),
+                fields: ov_fields,
+                edited_at: "2026-12-05T00:00:00.000000Z".to_owned(),
+            }],
+            suppressions: vec![],
+            open_thread_states: vec![],
+        };
+        let with_ov =
+            merge_book_artifacts(&book, &[slice1, slice2], &overlays, &order, &revs, |_| None);
+        assert_eq!(with_ov.len(), 2);
+        assert_eq!(with_ov[0].provenance, ArtifactProvenance::EditedByYou);
+        assert_eq!(with_ov[1].provenance, ArtifactProvenance::Extracted);
+
+        // Explicit conflict comparison: two entries on the same normalized `when`
+        // stating incompatible months stay separate entries and are flagged Conflict.
+        let raw_c1 = serde_json::json!({
+            "entries": [{
+                "when": "Monday morning",
+                "event": "November frost glazed the stone steps before dawn.",
+                "quote": "November frost glazed the stone steps before dawn."
+            }]
+        })
+        .to_string();
+        let raw_c2 = serde_json::json!({
+            "entries": [{
+                "when": "Monday morning",
+                "event": "August heat shimmered across the dry harbor stones.",
+                "quote": "August heat shimmered across the dry harbor stones."
+            }]
+        })
+        .to_string();
+        let c_md1 = "November frost glazed the stone steps before dawn.";
+        let c_md2 = "August heat shimmered across the dry harbor stones.";
+        let c_slice1 = make_slice(
+            &book,
+            &ch1,
+            ArtifactKind::Timeline,
+            "rev1",
+            parse_timeline_response(&raw_c1, &book, &ch1, c_md1).unwrap(),
+        );
+        let c_slice2 = make_slice(
+            &book,
+            &ch2,
+            ArtifactKind::Timeline,
+            "rev2",
+            parse_timeline_response(&raw_c2, &book, &ch2, c_md2).unwrap(),
+        );
+        let conflicted = merge_book_artifacts(
+            &book,
+            &[c_slice1, c_slice2],
+            &ArtifactOverlays::default(),
+            &order,
+            &revs,
+            |_| None,
+        );
+        assert_eq!(conflicted.len(), 2);
+        assert!(
+            conflicted
+                .iter()
+                .all(|e| e.provenance == ArtifactProvenance::Conflict)
+        );
     }
 }

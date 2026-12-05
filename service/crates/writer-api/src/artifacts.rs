@@ -140,6 +140,18 @@ impl ChapterArtifactsContext for StoreChapterArtifactsContext {
                 .map_err(map_store_err)
         })
     }
+
+    fn delete_finding(
+        &self,
+        id: domain::FindingId,
+    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
+        Box::pin(async move {
+            self.agent_store
+                .delete_finding(id)
+                .await
+                .map_err(map_store_err)
+        })
+    }
 }
 
 // --- Shared book artifact merge helper ---
