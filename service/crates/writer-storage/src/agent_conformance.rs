@@ -15,11 +15,12 @@ use std::future::Future;
 use std::sync::Arc;
 
 use writer_domain::{
-    AgentSettings, ArtifactCitation, ArtifactKind, ArtifactOverride, ArtifactSlice,
-    ArtifactSliceEntry, ArtifactSuppression, AuditErrorCode, AuditOutcome, AuditRecord,
-    BackgroundAgent, BlockKind, BookScopeChange, Conflict, CursorError, DismissalId, Finding,
-    FindingId, FindingPassage, FindingWithAudit, FindingsUpdate, ItemId, Markdown, NewDismissal,
-    NewThread, NewTurn, OpenThreadState, OpenThreadStatus, PageQuery, PinnedFinding, PinnedPassage,
+    AbOutcome, AbTrialConfig, AbTrialEndedReason, AbTrialMode, AbVariant, AgentSettings,
+    ArtifactCitation, ArtifactKind, ArtifactOverride, ArtifactSlice, ArtifactSliceEntry,
+    ArtifactSuppression, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent, BlockKind,
+    BookScopeChange, Conflict, CursorError, DismissalId, Finding, FindingId, FindingPassage,
+    FindingWithAudit, FindingsUpdate, ItemId, Markdown, NewAbOutcome, NewDismissal, NewThread,
+    NewTurn, OpenThreadState, OpenThreadStatus, PageQuery, PinnedFinding, PinnedPassage,
     ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics, ReviewedPassageHash,
     SuppressedCitation, ThreadId, ThreadListQuery, Title, TriggerKind, TurnAddedDocument,
     TurnCompletion, TurnId, TurnInitiator, TurnSelection, TurnStatus, WhatItRead,
@@ -58,6 +59,7 @@ macro_rules! agent_conformance_tests {
             dismissals_create_idempotently_clear_findings_and_suppress_replacements,
             reviewed_hashes_record_prune_and_survive_reopen,
             settings_persist_pause_across_reopen,
+            ab_stats_record_aggregate_survive_reopen_and_export_round_trip,
             artifacts_slices_overlays_opaque_ids_and_export_round_trip,
             on_items_moved_rescopes_slices_and_merges_retired_or_partial_books,
         );
@@ -1299,6 +1301,10 @@ pub async fn settings_persist_pause_across_reopen<H: AgentHarness>() {
             conversation_model: Some("gemma4:31b-mlx".to_owned()),
             pause_review_model: Some("gemma4:31b-mlx".to_owned()),
             review_model: Some("muse-glimmer:30b-mlx".to_owned()),
+            conversation_prompt: Some("conversation-concise".to_owned()),
+            pause_review_prompt: Some("pause-combined-focused".to_owned()),
+            review_prompt: Some("continuity-focused".to_owned()),
+            active_ab_trial: None,
         })
         .await
         .unwrap();
@@ -1314,6 +1320,123 @@ pub async fn settings_persist_pause_across_reopen<H: AgentHarness>() {
     let target = H::open().await;
     target.agent_store().import_agent_state(dump).await.unwrap();
     assert_eq!(target.agent_store().get_settings().await.unwrap(), updated);
+}
+
+pub async fn ab_stats_record_aggregate_survive_reopen_and_export_round_trip<H: AgentHarness>() {
+    let harness = H::open().await;
+    let store = harness.agent_store();
+
+    let empty = store.get_ab_stats().await.unwrap();
+    assert!(empty.variants.is_empty());
+    assert!(empty.matchups.is_empty());
+
+    let baseline = AbVariant {
+        model: "gemma4:31b-mlx".to_owned(),
+        prompt_name: "conversation-grounded".to_owned(),
+        prompt_digest: "c0a3c0b9f874".to_owned(),
+    };
+    let challenger = AbVariant {
+        model: "gemma4:31b-mlx".to_owned(),
+        prompt_name: "conversation-concise".to_owned(),
+        prompt_digest: "112233445566".to_owned(),
+    };
+
+    let trial_id = "e0000000-0000-4000-8000-000000000001".to_owned();
+    store
+        .replace_settings(AgentSettings {
+            active_ab_trial: Some(AbTrialConfig {
+                trial_id: trial_id.clone(),
+                mode: AbTrialMode::Conversation,
+                baseline: baseline.clone(),
+                challenger: challenger.clone(),
+                sampling_percent: 100,
+                max_samples: Some(2),
+                ends_at: None,
+                completed_samples: 0,
+                active: true,
+                ended_reason: None,
+                started_at: "2026-12-05T00:00:00.000000Z".to_owned(),
+                ended_at: None,
+            }),
+            ..AgentSettings::default()
+        })
+        .await
+        .unwrap();
+
+    store
+        .record_ab_outcome(NewAbOutcome {
+            trial_id: Some(trial_id.clone()),
+            mode: AbTrialMode::Conversation,
+            baseline: baseline.clone(),
+            challenger: challenger.clone(),
+            outcome: AbOutcome::Challenger,
+            baseline_first_token_ms: Some(1_000),
+            baseline_total_ms: Some(4_000),
+            challenger_first_token_ms: Some(800),
+            challenger_total_ms: Some(3_000),
+        })
+        .await
+        .unwrap();
+
+    // After 1 of 2 samples, trial is still active.
+    let mid_settings = store.get_settings().await.unwrap();
+    let mid_trial = mid_settings.active_ab_trial.as_ref().unwrap();
+    assert!(mid_trial.active);
+    assert_eq!(mid_trial.completed_samples, 1);
+
+    let stats = store
+        .record_ab_outcome(NewAbOutcome {
+            trial_id: Some(trial_id.clone()),
+            mode: AbTrialMode::Conversation,
+            baseline: baseline.clone(),
+            challenger: challenger.clone(),
+            outcome: AbOutcome::Tie,
+            baseline_first_token_ms: Some(1_200),
+            baseline_total_ms: Some(4_200),
+            challenger_first_token_ms: Some(900),
+            challenger_total_ms: Some(3_200),
+        })
+        .await
+        .unwrap();
+
+    // After 2 of 2 samples, trial ends automatically with CountReached.
+    let done_settings = store.get_settings().await.unwrap();
+    let done_trial = done_settings.active_ab_trial.as_ref().unwrap();
+    assert!(!done_trial.active);
+    assert_eq!(done_trial.completed_samples, 2);
+    assert_eq!(
+        done_trial.ended_reason,
+        Some(AbTrialEndedReason::CountReached)
+    );
+    assert!(done_trial.ended_at.is_some());
+
+    assert_eq!(stats.variants.len(), 2);
+    assert_eq!(stats.matchups.len(), 1);
+    let matchup = &stats.matchups[0];
+    assert_eq!(matchup.baseline_wins, 0);
+    assert_eq!(matchup.challenger_wins, 1);
+    assert_eq!(matchup.ties, 1);
+    assert_eq!(matchup.samples, 2);
+    assert_eq!(matchup.baseline_first_token_ms.mean_ms(), Some(1_100));
+    assert_eq!(matchup.challenger_total_ms.mean_ms(), Some(3_100));
+
+    // Survives reopen.
+    drop(store);
+    let harness = harness.reopen().await;
+    let store = harness.agent_store();
+    assert_eq!(store.get_ab_stats().await.unwrap(), stats);
+    assert_eq!(store.get_settings().await.unwrap(), done_settings);
+
+    // Survives export/import round-trip.
+    let dump = store.export_agent_state().await.unwrap();
+    assert_eq!(dump.ab_stats, stats);
+    let target = H::open().await;
+    target.agent_store().import_agent_state(dump).await.unwrap();
+    assert_eq!(target.agent_store().get_ab_stats().await.unwrap(), stats);
+    assert_eq!(
+        target.agent_store().get_settings().await.unwrap(),
+        done_settings
+    );
 }
 
 fn sample_slice(

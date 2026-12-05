@@ -799,3 +799,168 @@ test("opens model settings across layouts, shows ADR 0010 measurements, and refu
   await press(dialog.getByRole("button", { name: "Close" }), hasTouch);
   await expect(dialog).toBeHidden();
 });
+
+test("switches prompts, runs a blind Chat A/B trial, keeps only the chosen reply, and shows zero-prose statistics", async ({
+  page,
+  viewport,
+  hasTouch,
+}) => {
+  const canaryDoc = "SYNTHETIC-E2E-AB-DOC-CANARY-9c41";
+  const canaryMsg = "SYNTHETIC-E2E-AB-MSG-CANARY-6b20";
+  const title = unique("AB Trial Draft");
+  const docId = await createDocument(
+    page,
+    title,
+    `The brass lantern rattled above the stone quay near ${canaryDoc}.\n`,
+  );
+
+  try {
+    await page.goto(`/documents/${docId}`);
+    await expect(page.getByRole("textbox", { name: title })).toBeVisible();
+    await openAssistant(page, viewport, hasTouch);
+
+    // 1. Open Model settings -> Prompts tab -> switch conversation prompt and back.
+    await press(
+      assistantPane(page).getByRole("button", { name: "Model settings" }),
+      hasTouch,
+    );
+    const dialog = page.getByRole("dialog", { name: "Model settings" });
+    await expect(dialog).toBeVisible();
+
+    await press(dialog.getByRole("tab", { name: "Prompts" }), hasTouch);
+    const convPromptSection = dialog.getByRole("region", {
+      name: "Conversation prompt",
+    });
+    await expect(convPromptSection).toContainText("conversation-grounded@");
+    await expectAccessible(page);
+
+    // 2. Configure an opt-in prompt-only Chat A/B trial (100% share, 1 sample max).
+    await press(dialog.getByRole("tab", { name: "A/B trials" }), hasTouch);
+    const configSection = dialog.getByRole("region", {
+      name: "Configure Chat A/B trial",
+    });
+    await expect(configSection).toBeVisible();
+
+    await press(
+      configSection.getByRole("button", { name: /Challenger prompt/i }),
+      hasTouch,
+    );
+    await press(
+      page.getByRole("option", { name: /conversation-concise@/i }),
+      hasTouch,
+    );
+
+    const maxSamplesInput = configSection.getByRole("textbox", {
+      name: /Max samples/i,
+    });
+    await maxSamplesInput.fill("1");
+
+    await press(
+      configSection.getByRole("button", { name: "Start A/B trial" }),
+      hasTouch,
+    );
+    const currentSection = dialog.getByRole("region", {
+      name: "Current A/B trial",
+    });
+    await expect(currentSection).toContainText("Active Chat A/B trial");
+    await expect(currentSection).toContainText(
+      "Prompt-only trial reuses the active model",
+    );
+    await expectAccessible(page);
+
+    await press(dialog.getByRole("button", { name: "Close" }), hasTouch);
+    await expect(dialog).toBeHidden();
+
+    // 3. Send a Chat message -> see blind side-by-side Option A & Option B without model/prompt names.
+    await press(messageBox(page), hasTouch);
+    await page.keyboard.type(`How can I tighten ${canaryMsg}?`);
+    await press(
+      assistantPane(page).getByRole("button", { name: "Send" }),
+      hasTouch,
+    );
+
+    const optA = transcript(page).getByRole("region", { name: "Option A" });
+    const optB = transcript(page).getByRole("region", { name: "Option B" });
+    await expect(optA).toBeVisible({ timeout: 10_000 });
+    await expect(optB).toBeVisible({ timeout: 10_000 });
+    await expect(
+      transcript(page).getByRole("button", { name: "Prefer B" }),
+    ).toBeVisible({ timeout: 10_000 });
+
+    const textA = (await optA.innerText()).replace(/^Option A\s*/i, "").trim();
+    const textB = (await optB.innerText()).replace(/^Option B\s*/i, "").trim();
+    expect(textA).not.toEqual(textB);
+    // Blindness: no model or prompt identifiers appear while choosing.
+    const transcriptWhileBlind = await transcript(page).innerText();
+    expect(transcriptWhileBlind).not.toContain("scripted-pair-writer");
+    expect(transcriptWhileBlind).not.toContain("conversation-grounded");
+    expect(transcriptWhileBlind).not.toContain("conversation-concise");
+    await expectAccessible(page);
+
+    // 4. Prefer Option B -> commits ONLY Option B into chat history and completes the 1-sample trial.
+    await press(
+      transcript(page).getByRole("button", { name: "Prefer B" }),
+      hasTouch,
+    );
+    await expect(optA).toBeHidden({ timeout: 10_000 });
+    await expect(transcript(page)).toContainText(textB.slice(0, 32));
+    await expect(transcript(page)).not.toContainText(textA.slice(0, 32));
+
+    // 5. Follow-up turn runs normal single-reply mode now that maxSamples=1 was reached.
+    await press(messageBox(page), hasTouch);
+    await page.keyboard.type("One quick follow-up.");
+    await press(
+      assistantPane(page).getByRole("button", { name: "Send" }),
+      hasTouch,
+    );
+    await expect(transcript(page).getByText("What it read")).toHaveCount(2, {
+      timeout: 10_000,
+    });
+    await expect(
+      transcript(page).getByRole("button", { name: "Prefer A" }),
+    ).toHaveCount(0);
+
+    // 6. Open Statistics tab -> verify counts, win rates, Adopt, and zero-prose export.
+    await press(
+      assistantPane(page).getByRole("button", { name: "Model settings" }),
+      hasTouch,
+    );
+    await expect(dialog).toBeVisible();
+    await press(dialog.getByRole("tab", { name: "Statistics" }), hasTouch);
+    const variantStats = dialog.getByRole("region", {
+      name: "Per-variant statistics",
+    });
+    await expect(variantStats).toBeVisible();
+    await expect(variantStats).toContainText("conversation-concise@");
+    await expectAccessible(page);
+
+    // Verify zero-prose export endpoint carries zero document or message text.
+    const exportResp = await page.request.get(
+      "/api/v1/pair-writer/ab-stats/export",
+    );
+    expect(exportResp.status()).toBe(200);
+    const exportText = await exportResp.text();
+    expect(exportText).toContain('"kind":"abTrials"');
+    expect(exportText).not.toContain(canaryDoc);
+    expect(exportText).not.toContain(canaryMsg);
+    expect(exportText).not.toContain("brass lantern");
+
+    // Adopt a variant directly from the summary.
+    const adoptBtn = variantStats
+      .getByRole("row", { name: /conversation-concise@/i })
+      .getByRole("button", { name: "Adopt" });
+    await press(adoptBtn, hasTouch);
+    await expect(dialog).toContainText(/Adopted .*conversation-concise/i);
+
+    await press(dialog.getByRole("button", { name: "Close" }), hasTouch);
+  } finally {
+    // Restore shared test service defaults so sibling e2e tests are unaffected.
+    await page.request.delete("/api/v1/pair-writer/ab-trial");
+    await page.request.put("/api/v1/pair-writer/models", {
+      data: { conversation: "scripted-pair-writer" },
+    });
+    await page.request.put("/api/v1/pair-writer/prompts", {
+      data: { conversation: "conversation-grounded" },
+    });
+  }
+});

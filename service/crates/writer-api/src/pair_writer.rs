@@ -777,8 +777,23 @@ pub(crate) async fn replace_pair_writer_models(
         agent
             .default_models()
             .apply_persisted_update(&mut persisted, &normalized);
+        let next_conv_model = normalized
+            .conversation
+            .clone()
+            .or_else(|| agent.model_settings().conversation);
+        let conv_prompt = agent.prompts_snapshot().settings.conversation;
+        let ended_trial = agent::end_ab_trial_if_baseline_changed(
+            &mut persisted,
+            next_conv_model.as_deref(),
+            &conv_prompt.prompt,
+            &conv_prompt.digest,
+        );
+        let updated_trial = persisted.active_ab_trial.clone();
         agent_store.replace_settings(persisted).await?;
         agent.apply_model_update(&normalized);
+        if ended_trial {
+            agent.set_ab_trial_config(updated_trial);
+        }
     }
 
     Ok(AxumJson(agent.models_snapshot().await.into()))
@@ -894,6 +909,26 @@ impl Stream for WorkspaceEventsSseStream {
                         };
                         Event::default()
                             .event("modelsChanged")
+                            .data(serde_json::to_string(&payload).unwrap_or_default())
+                    }
+                    WorkspaceAgentEvent::PromptsChanged {
+                        conversation,
+                        pause_review,
+                        review,
+                    } => {
+                        let payload = crate::ab::PromptsChangedEvent {
+                            conversation,
+                            pause_review,
+                            review,
+                        };
+                        Event::default()
+                            .event("promptsChanged")
+                            .data(serde_json::to_string(&payload).unwrap_or_default())
+                    }
+                    WorkspaceAgentEvent::AbTrialChanged { active } => {
+                        let payload = crate::ab::AbTrialChangedEvent { active };
+                        Event::default()
+                            .event("abTrialChanged")
                             .data(serde_json::to_string(&payload).unwrap_or_default())
                     }
                 };

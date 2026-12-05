@@ -740,13 +740,265 @@ pub struct ReviewedPassageHash {
     pub reviewed_at: String,
 }
 
-/// Persisted pair-writer settings (global Pause and per-mode model choices).
+/// Execution mode covered by an A/B trial (extensible to background review in
+/// future stories).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AbTrialMode {
+    Conversation,
+}
+
+impl AbTrialMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Conversation => "conversation",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "conversation" => Some(Self::Conversation),
+            _ => None,
+        }
+    }
+}
+
+/// Identifies one `(model, promptName, promptDigest)` variant in A/B trials
+/// and statistics. Holds identifiers and digests only, never prose.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AbVariant {
+    pub model: String,
+    pub prompt_name: String,
+    /// First 12 lowercase hex characters of the prompt template's SHA-256.
+    pub prompt_digest: String,
+}
+
+impl AbVariant {
+    pub fn prompt_version(&self) -> String {
+        format!("{}@{}", self.prompt_name, self.prompt_digest)
+    }
+}
+
+/// Which dimension(s) differ between a trial's baseline and challenger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AbTrialVariation {
+    Model,
+    Prompt,
+    Both,
+}
+
+impl AbTrialVariation {
+    pub fn between(baseline: &AbVariant, challenger: &AbVariant) -> Option<Self> {
+        let model_differs = baseline.model != challenger.model;
+        let prompt_differs = baseline.prompt_name != challenger.prompt_name
+            || baseline.prompt_digest != challenger.prompt_digest;
+        match (model_differs, prompt_differs) {
+            (true, true) => Some(Self::Both),
+            (true, false) => Some(Self::Model),
+            (false, true) => Some(Self::Prompt),
+            (false, false) => None,
+        }
+    }
+}
+
+/// Writer preference resolved against baseline vs challenger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AbOutcome {
+    Baseline,
+    Challenger,
+    Tie,
+}
+
+impl AbOutcome {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Baseline => "baseline",
+            Self::Challenger => "challenger",
+            Self::Tie => "tie",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "baseline" => Some(Self::Baseline),
+            "challenger" => Some(Self::Challenger),
+            "tie" => Some(Self::Tie),
+            _ => None,
+        }
+    }
+}
+
+/// Why a configured A/B trial stopped sampling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AbTrialEndedReason {
+    Stopped,
+    CountReached,
+    PeriodEnded,
+    BaselineChanged,
+}
+
+impl AbTrialEndedReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stopped => "stopped",
+            Self::CountReached => "countReached",
+            Self::PeriodEnded => "periodEnded",
+            Self::BaselineChanged => "baselineChanged",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "stopped" => Some(Self::Stopped),
+            "countReached" => Some(Self::CountReached),
+            "periodEnded" => Some(Self::PeriodEnded),
+            "baselineChanged" => Some(Self::BaselineChanged),
+            _ => None,
+        }
+    }
+}
+
+/// Persisted configuration and progress for an opt-in blind A/B trial.
+/// Stores identifiers, counts, and timestamps only — never prose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AbTrialConfig {
+    pub trial_id: String,
+    pub mode: AbTrialMode,
+    pub baseline: AbVariant,
+    pub challenger: AbVariant,
+    /// Percentage of eligible turns sampled (1..=100).
+    pub sampling_percent: u8,
+    /// Optional cap on recorded blind choices.
+    pub max_samples: Option<u32>,
+    /// Optional RFC 3339 UTC timestamp after which the trial stops sampling.
+    pub ends_at: Option<String>,
+    pub completed_samples: u32,
+    pub active: bool,
+    pub ended_reason: Option<AbTrialEndedReason>,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+}
+
+/// Aggregated latency totals in milliseconds (zero prose).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AbLatencyTotals {
+    pub sum_ms: u64,
+    pub count: u64,
+}
+
+impl AbLatencyTotals {
+    pub fn record(&mut self, value_ms: Option<u64>) {
+        if let Some(ms) = value_ms {
+            self.sum_ms = self.sum_ms.saturating_add(ms);
+            self.count = self.count.saturating_add(1);
+        }
+    }
+
+    pub fn mean_ms(&self) -> Option<u64> {
+        self.sum_ms.checked_div(self.count)
+    }
+}
+
+/// Zero-prose aggregate statistics for one `(mode, model, promptName, promptDigest)` variant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AbVariantStats {
+    pub mode: AbTrialMode,
+    pub variant: AbVariant,
+    pub wins: u64,
+    pub losses: u64,
+    pub ties: u64,
+    pub samples: u64,
+    pub first_token_ms: AbLatencyTotals,
+    pub total_ms: AbLatencyTotals,
+}
+
+impl AbVariantStats {
+    pub fn win_rate(&self) -> Option<f64> {
+        if self.samples == 0 {
+            None
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            Some(self.wins as f64 / self.samples as f64)
+        }
+    }
+}
+
+/// Zero-prose head-to-head aggregate statistics for one `(mode, baseline, challenger)` matchup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AbMatchupStats {
+    pub mode: AbTrialMode,
+    pub baseline: AbVariant,
+    pub challenger: AbVariant,
+    pub baseline_wins: u64,
+    pub challenger_wins: u64,
+    pub ties: u64,
+    pub samples: u64,
+    pub baseline_first_token_ms: AbLatencyTotals,
+    pub baseline_total_ms: AbLatencyTotals,
+    pub challenger_first_token_ms: AbLatencyTotals,
+    pub challenger_total_ms: AbLatencyTotals,
+    pub first_recorded_at: String,
+    pub last_recorded_at: String,
+}
+
+impl AbMatchupStats {
+    pub fn baseline_win_rate(&self) -> Option<f64> {
+        if self.samples == 0 {
+            None
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            Some(self.baseline_wins as f64 / self.samples as f64)
+        }
+    }
+
+    pub fn challenger_win_rate(&self) -> Option<f64> {
+        if self.samples == 0 {
+            None
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            Some(self.challenger_wins as f64 / self.samples as f64)
+        }
+    }
+}
+
+/// Zero-prose A/B statistics persisted in `AgentStore` and `AgentStateDump`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AbStats {
+    pub variants: Vec<AbVariantStats>,
+    pub matchups: Vec<AbMatchupStats>,
+}
+
+impl AbStats {
+    pub fn total_samples(&self) -> u64 {
+        self.matchups.iter().map(|m| m.samples).sum()
+    }
+}
+
+/// One zero-prose blind choice outcome recorded into `AgentStore`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewAbOutcome {
+    pub trial_id: Option<String>,
+    pub mode: AbTrialMode,
+    pub baseline: AbVariant,
+    pub challenger: AbVariant,
+    pub outcome: AbOutcome,
+    pub baseline_first_token_ms: Option<u64>,
+    pub baseline_total_ms: Option<u64>,
+    pub challenger_first_token_ms: Option<u64>,
+    pub challenger_total_ms: Option<u64>,
+}
+
+/// Persisted pair-writer settings (global Pause, per-mode model and prompt
+/// choices, and opt-in A/B trial configuration).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentSettings {
     pub paused: bool,
     pub conversation_model: Option<String>,
     pub pause_review_model: Option<String>,
     pub review_model: Option<String>,
+    pub conversation_prompt: Option<String>,
+    pub pause_review_prompt: Option<String>,
+    pub review_prompt: Option<String>,
+    pub active_ab_trial: Option<AbTrialConfig>,
 }
 
 /// Per-document background review state exported in [`AgentStateDump`].
@@ -1072,6 +1324,7 @@ pub struct AgentStateDump {
     pub findings: Vec<DocumentFindingsDump>,
     pub artifacts: Vec<BookArtifactsDump>,
     pub settings: AgentSettings,
+    pub ab_stats: AbStats,
 }
 
 /// Pagination parameters for cursor-paginated queries.

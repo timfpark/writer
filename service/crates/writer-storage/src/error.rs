@@ -146,6 +146,8 @@ pub enum Operation {
     RecordReviewedHashes,
     GetSettings,
     ReplaceSettings,
+    GetAbStats,
+    RecordAbOutcome,
     ListArtifactSlices,
     ListArtifactBookRoots,
     ReplaceArtifactSlice,

@@ -35,7 +35,7 @@ starting conversation prompt (`conversation-grounded`), kept
 blind sheets (`sheet` / `ingest`) from the harness so offline sweeps use
 automatic metrics and LLM judging while human feedback waits for in-app
 comparisons on writers' own prose in
-[backlog 55](../backlog/0055-compare-models-in-use.md). One check remains as
+backlog 55. One check remains as
 a follow-up, which [backlog 59](../backlog/0059-battery-and-typing-check.md)
 runs: a battery run on the chosen models with the charger unplugged, and a
 check that typing in a browser on the host stays smooth while it runs. The
@@ -1251,7 +1251,7 @@ favor it.
 
 Qwen 3.8 27B's MLX build was the strongest conversation partner by quality
 but waits about 15 seconds to reply. The maintainer chose the 2-second reply;
-[backlog 55](../backlog/0055-compare-models-in-use.md) can test that choice
+backlog 55 can test that choice
 in real use.
 
 Off Apple silicon, where the MLX builds do not run, use the GGUF builds at
@@ -1445,7 +1445,7 @@ Trade-offs and risks:
 ## Follow-ups
 
 * Backlog 57 and
-  [backlog 55](../backlog/0055-compare-models-in-use.md): switch models,
+  backlog 55: switch models,
   then trial new releases side by side in real use. This record is the first
   model decision; the harness screens each new release and trials confirm
   it.

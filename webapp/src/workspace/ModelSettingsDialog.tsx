@@ -15,10 +15,15 @@ import {
   Popover,
   Select,
   SelectValue,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Text,
   TextField,
   type Key,
 } from "react-aria-components";
+import { pairWriterAbTrialQueryOptions } from "../api/abQueries";
 import type {
   AvailableModel,
   ModeModelSetting,
@@ -29,6 +34,11 @@ import {
   replacePairWriterModels,
   ServiceError,
 } from "../api/queries";
+import {
+  AbTrialTabPanel,
+  PromptsTabPanel,
+  StatisticsTabPanel,
+} from "./AbTrialSettingsTabs";
 import styles from "./ModelSettingsDialog.module.css";
 
 type ModeKey = "conversation" | "pauseReview" | "review";
@@ -171,15 +181,22 @@ function describeSwitchError(
 export interface ModelSettingsDialogProps {
   onClose: () => void;
   onModelsUpdated?: () => void;
+  onAbTrialUpdated?: (active: boolean) => void;
 }
 
+type SettingsTab = "models" | "prompts" | "abTrial" | "stats";
+
 // Keyboard-operable modal for viewing pulled local models (with ADR 0010
-// measured memory and speed) and switching each pair-writer mode at run time.
+// measured memory and speed), switching models and prompt templates at run
+// time, configuring opt-in blind Chat A/B trials, and reviewing/exporting
+// zero-prose A/B statistics.
 export function ModelSettingsDialog({
   onClose,
   onModelsUpdated,
+  onAbTrialUpdated,
 }: ModelSettingsDialogProps) {
   const queryClient = useQueryClient();
+  const [activeTab, setActiveTab] = useState<SettingsTab>("models");
   const modelsQuery = useQuery(pairWriterModelsQueryOptions);
   const switchMutation = useMutation({
     mutationFn: (body: ReplacePairWriterModelsRequest) =>
@@ -224,6 +241,11 @@ export function ModelSettingsDialog({
     try {
       const updated = await switchMutation.mutateAsync(body);
       queryClient.setQueryData(pairWriterModelsQueryOptions.queryKey, updated);
+      if (mode === "conversation") {
+        void queryClient.invalidateQueries({
+          queryKey: pairWriterAbTrialQueryOptions.queryKey,
+        });
+      }
       setAnnouncement(
         `Switched ${descriptor.label} model to ${trimmed}. Takes effect on the next request.`,
       );
@@ -291,342 +313,411 @@ export function ModelSettingsDialog({
             {announcement}
           </output>
 
-          {data && data.machineMemoryGb !== null ? (
-            <p className={styles.machineMeta}>
-              {data.availableModelMemoryGb !== null
-                ? `Machine memory: ${data.machineMemoryGb} GB · ADR 0010 model budget ~${data.availableModelMemoryGb.toFixed(1)} GB`
-                : `Machine memory: ${data.machineMemoryGb} GB`}
-            </p>
-          ) : null}
+          <Tabs
+            className={styles.settingsTabs}
+            selectedKey={activeTab}
+            onSelectionChange={(key) => {
+              if (
+                key === "models" ||
+                key === "prompts" ||
+                key === "abTrial" ||
+                key === "stats"
+              ) {
+                setActiveTab(key);
+              }
+            }}
+          >
+            <TabList
+              className={styles.settingsTabList}
+              aria-label="Pair-writer settings sections"
+            >
+              <Tab id="models" className={styles.settingsTab}>
+                Models
+              </Tab>
+              <Tab id="prompts" className={styles.settingsTab}>
+                Prompts
+              </Tab>
+              <Tab id="abTrial" className={styles.settingsTab}>
+                A/B trials
+              </Tab>
+              <Tab id="stats" className={styles.settingsTab}>
+                Statistics
+              </Tab>
+            </TabList>
 
-          {loadError ? (
-            <div className={styles.alertBanner} role="alert">
-              <AlertTriangle
-                aria-hidden
-                size={16}
-                className={styles.alertIcon}
-              />
-              <p className={styles.bannerText}>{loadError}</p>
-            </div>
-          ) : null}
+            <TabPanel id="models" className={styles.settingsTabPanel}>
+              {data && data.machineMemoryGb !== null ? (
+                <p className={styles.machineMeta}>
+                  {data.availableModelMemoryGb !== null
+                    ? `Machine memory: ${data.machineMemoryGb} GB · ADR 0010 model budget ~${data.availableModelMemoryGb.toFixed(1)} GB`
+                    : `Machine memory: ${data.machineMemoryGb} GB`}
+                </p>
+              ) : null}
 
-          {data && data.provider === null ? (
-            <output className={styles.warningBanner}>
-              <AlertTriangle
-                aria-hidden
-                size={16}
-                className={styles.alertIcon}
-              />
-              <p className={styles.bannerText}>
-                {data.runtimeDetail ??
-                  "No pair-writer provider is configured. Start the service with Ollama or the scripted provider."}
-              </p>
-            </output>
-          ) : data && !data.runtimeReachable ? (
-            <div className={styles.alertBanner} role="alert">
-              <AlertTriangle
-                aria-hidden
-                size={16}
-                className={styles.alertIcon}
-              />
-              <p className={styles.bannerText}>
-                {data.runtimeDetail ??
-                  "The local model runtime is unreachable. Start Ollama or check OLLAMA_HOST, then refresh."}
-              </p>
-            </div>
-          ) : data && pulledCount === 0 ? (
-            <output className={styles.warningBanner}>
-              <AlertTriangle
-                aria-hidden
-                size={16}
-                className={styles.alertIcon}
-              />
-              <p className={styles.bannerText}>
-                {data.provider === "ollama"
-                  ? `No models are pulled in Ollama yet. Pull a model with \`ollama pull ${data.settings.conversation.defaultModel ?? "gemma4:31b-mlx"}\`, then refresh.`
-                  : "No models are currently available in the active provider."}
-              </p>
-            </output>
-          ) : null}
+              {loadError ? (
+                <div className={styles.alertBanner} role="alert">
+                  <AlertTriangle
+                    aria-hidden
+                    size={16}
+                    className={styles.alertIcon}
+                  />
+                  <p className={styles.bannerText}>{loadError}</p>
+                </div>
+              ) : null}
 
-          {data?.combinedMemoryWarning ? (
-            <output className={styles.warningBanner}>
-              <AlertTriangle
-                aria-hidden
-                size={16}
-                className={styles.alertIcon}
-              />
-              <p className={styles.bannerText}>{data.combinedMemoryWarning}</p>
-            </output>
-          ) : null}
+              {data && data.provider === null ? (
+                <output className={styles.warningBanner}>
+                  <AlertTriangle
+                    aria-hidden
+                    size={16}
+                    className={styles.alertIcon}
+                  />
+                  <p className={styles.bannerText}>
+                    {data.runtimeDetail ??
+                      "No pair-writer provider is configured. Start the service with Ollama or the scripted provider."}
+                  </p>
+                </output>
+              ) : data && !data.runtimeReachable ? (
+                <div className={styles.alertBanner} role="alert">
+                  <AlertTriangle
+                    aria-hidden
+                    size={16}
+                    className={styles.alertIcon}
+                  />
+                  <p className={styles.bannerText}>
+                    {data.runtimeDetail ??
+                      "The local model runtime is unreachable. Start Ollama or check OLLAMA_HOST, then refresh."}
+                  </p>
+                </div>
+              ) : data && pulledCount === 0 ? (
+                <output className={styles.warningBanner}>
+                  <AlertTriangle
+                    aria-hidden
+                    size={16}
+                    className={styles.alertIcon}
+                  />
+                  <p className={styles.bannerText}>
+                    {data.provider === "ollama"
+                      ? `No models are pulled in Ollama yet. Pull a model with \`ollama pull ${data.settings.conversation.defaultModel ?? "gemma4:31b-mlx"}\`, then refresh.`
+                      : "No models are currently available in the active provider."}
+                  </p>
+                </output>
+              ) : null}
 
-          {switchError ? (
-            <div className={styles.alertBanner} role="alert">
-              <AlertTriangle
-                aria-hidden
-                size={16}
-                className={styles.alertIcon}
-              />
-              <p className={styles.bannerText}>{switchError}</p>
-            </div>
-          ) : null}
+              {data?.combinedMemoryWarning ? (
+                <output className={styles.warningBanner}>
+                  <AlertTriangle
+                    aria-hidden
+                    size={16}
+                    className={styles.alertIcon}
+                  />
+                  <p className={styles.bannerText}>
+                    {data.combinedMemoryWarning}
+                  </p>
+                </output>
+              ) : null}
 
-          {loading && !data ? (
-            <p className={styles.loadingText}>Checking installed models…</p>
-          ) : data ? (
-            <>
-              <div className={styles.modes}>
-                {MODES.map((descriptor) => {
-                  const setting = data.settings[descriptor.key];
-                  const matchedInstalled = setting.model
-                    ? data.items.find((item) =>
-                        modelMatchesName(item.name, setting.model ?? ""),
-                      )
-                    : undefined;
-                  const selectValue = matchedInstalled?.name ?? null;
-                  const selectDisabled =
-                    runtimeUnavailable ||
-                    pulledCount === 0 ||
-                    savingMode !== null;
+              {switchError ? (
+                <div className={styles.alertBanner} role="alert">
+                  <AlertTriangle
+                    aria-hidden
+                    size={16}
+                    className={styles.alertIcon}
+                  />
+                  <p className={styles.bannerText}>{switchError}</p>
+                </div>
+              ) : null}
 
-                  return (
-                    <section
-                      key={descriptor.key}
-                      className={styles.modeCard}
-                      aria-label={descriptor.label}
-                    >
-                      <div className={styles.modeHeader}>
-                        <div className={styles.modeTitleGroup}>
-                          <h3 className={styles.modeTitle}>
-                            {descriptor.label}
-                          </h3>
-                          <p className={styles.modeDescription}>
-                            {descriptor.description}
-                          </p>
-                        </div>
-                        <span
-                          className={styles.statusPill}
-                          data-ready={setting.ready ? "true" : "false"}
+              {loading && !data ? (
+                <p className={styles.loadingText}>Checking installed models…</p>
+              ) : data ? (
+                <>
+                  <div className={styles.modes}>
+                    {MODES.map((descriptor) => {
+                      const setting = data.settings[descriptor.key];
+                      const matchedInstalled = setting.model
+                        ? data.items.find((item) =>
+                            modelMatchesName(item.name, setting.model ?? ""),
+                          )
+                        : undefined;
+                      const selectValue = matchedInstalled?.name ?? null;
+                      const selectDisabled =
+                        runtimeUnavailable ||
+                        pulledCount === 0 ||
+                        savingMode !== null;
+
+                      return (
+                        <section
+                          key={descriptor.key}
+                          className={styles.modeCard}
+                          aria-label={descriptor.label}
                         >
-                          {modeStatusText(setting)}
-                        </span>
-                      </div>
+                          <div className={styles.modeHeader}>
+                            <div className={styles.modeTitleGroup}>
+                              <h3 className={styles.modeTitle}>
+                                {descriptor.label}
+                              </h3>
+                              <p className={styles.modeDescription}>
+                                {descriptor.description}
+                              </p>
+                            </div>
+                            <span
+                              className={styles.statusPill}
+                              data-ready={setting.ready ? "true" : "false"}
+                            >
+                              {modeStatusText(setting)}
+                            </span>
+                          </div>
 
-                      <Select
-                        className={styles.select}
-                        selectedKey={selectValue}
-                        isDisabled={selectDisabled}
-                        onSelectionChange={(key) =>
-                          handleSelectChange(descriptor.key, key)
-                        }
-                      >
-                        <Label className={styles.srOnly}>
-                          {`${descriptor.label} model`}
-                        </Label>
-                        <Button className={styles.selectTrigger}>
-                          <SelectValue className={styles.selectValue}>
-                            {({ isPlaceholder }) =>
-                              isPlaceholder
-                                ? setting.model
-                                  ? `${setting.model} (not pulled)`
-                                  : "No model selected"
-                                : (matchedInstalled?.name ??
-                                  setting.model ??
-                                  "")
+                          <Select
+                            className={styles.select}
+                            selectedKey={selectValue}
+                            isDisabled={selectDisabled}
+                            onSelectionChange={(key) =>
+                              handleSelectChange(descriptor.key, key)
                             }
-                          </SelectValue>
-                          <ChevronDown
-                            aria-hidden
-                            size={15}
-                            className={styles.chevron}
-                          />
-                        </Button>
-                        <Popover
-                          className={styles.popover}
-                          placement="bottom start"
-                          offset={4}
-                        >
-                          <ListBox className={styles.listBox}>
-                            {data.items.map((item) => {
-                              const isDefault =
-                                setting.defaultModel !== null &&
-                                modelMatchesName(
-                                  item.name,
-                                  setting.defaultModel,
-                                );
-                              const meta = formatModelMeta(
-                                item,
+                          >
+                            <Label className={styles.srOnly}>
+                              {`${descriptor.label} model`}
+                            </Label>
+                            <Button className={styles.selectTrigger}>
+                              <SelectValue className={styles.selectValue}>
+                                {({ isPlaceholder }) =>
+                                  isPlaceholder
+                                    ? setting.model
+                                      ? `${setting.model} (not pulled)`
+                                      : "No model selected"
+                                    : (matchedInstalled?.name ??
+                                      setting.model ??
+                                      "")
+                                }
+                              </SelectValue>
+                              <ChevronDown
+                                aria-hidden
+                                size={15}
+                                className={styles.chevron}
+                              />
+                            </Button>
+                            <Popover
+                              className={styles.popover}
+                              placement="bottom start"
+                              offset={4}
+                            >
+                              <ListBox className={styles.listBox}>
+                                {data.items.map((item) => {
+                                  const isDefault =
+                                    setting.defaultModel !== null &&
+                                    modelMatchesName(
+                                      item.name,
+                                      setting.defaultModel,
+                                    );
+                                  const meta = formatModelMeta(
+                                    item,
+                                    data.machineMemoryGb,
+                                  );
+                                  return (
+                                    <ListBoxItem
+                                      key={item.name}
+                                      id={item.name}
+                                      textValue={`${item.name} ${meta}`}
+                                      className={styles.listItem}
+                                    >
+                                      {({ isSelected }) => (
+                                        <>
+                                          <div className={styles.optionBody}>
+                                            <span className={styles.optionName}>
+                                              <span>{item.name}</span>
+                                              {isDefault ? (
+                                                <span
+                                                  className={styles.defaultTag}
+                                                >
+                                                  Default
+                                                </span>
+                                              ) : null}
+                                            </span>
+                                            <Text
+                                              slot="description"
+                                              className={styles.optionMeta}
+                                            >
+                                              {meta}
+                                            </Text>
+                                          </div>
+                                          {isSelected ? (
+                                            <Check
+                                              aria-hidden
+                                              size={15}
+                                              className={styles.checkIcon}
+                                            />
+                                          ) : null}
+                                        </>
+                                      )}
+                                    </ListBoxItem>
+                                  );
+                                })}
+                              </ListBox>
+                            </Popover>
+                          </Select>
+
+                          {matchedInstalled ? (
+                            <p className={styles.selectedMeta}>
+                              {formatModelMeta(
+                                matchedInstalled,
                                 data.machineMemoryGb,
-                              );
-                              return (
+                              )}
+                            </p>
+                          ) : null}
+
+                          {!setting.ready && setting.detail ? (
+                            <output className={styles.modeWarning}>
+                              {setting.detail}
+                            </output>
+                          ) : null}
+
+                          {setting.memoryWarning ? (
+                            <output className={styles.modeWarning}>
+                              {setting.memoryWarning}
+                            </output>
+                          ) : null}
+                        </section>
+                      );
+                    })}
+                  </div>
+
+                  {data.provider !== null ? (
+                    <section className={styles.customSection}>
+                      <h3 className={styles.customTitle}>
+                        Use another model tag
+                      </h3>
+                      <p className={styles.customHint}>
+                        Enter any pulled model tag to validate it against your
+                        runtime before switching. Models that have not been
+                        pulled are rejected with setup instructions.
+                      </p>
+                      <Form
+                        className={styles.customForm}
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void applyModeChange(customMode, customTag);
+                        }}
+                      >
+                        <Select
+                          className={styles.customModeSelect}
+                          aria-labelledby={customModeLabelId}
+                          selectedKey={customMode}
+                          isDisabled={runtimeUnavailable || savingMode !== null}
+                          onSelectionChange={(key) => {
+                            if (
+                              key === "conversation" ||
+                              key === "pauseReview" ||
+                              key === "review"
+                            ) {
+                              setCustomMode(key);
+                            }
+                          }}
+                        >
+                          <Label
+                            id={customModeLabelId}
+                            className={styles.srOnly}
+                          >
+                            Mode to update
+                          </Label>
+                          <Button className={styles.selectTrigger}>
+                            <SelectValue className={styles.selectValue} />
+                            <ChevronDown
+                              aria-hidden
+                              size={15}
+                              className={styles.chevron}
+                            />
+                          </Button>
+                          <Popover
+                            className={styles.popover}
+                            placement="top start"
+                            offset={4}
+                          >
+                            <ListBox className={styles.listBox}>
+                              {MODES.map((m) => (
                                 <ListBoxItem
-                                  key={item.name}
-                                  id={item.name}
-                                  textValue={`${item.name} ${meta}`}
+                                  key={m.key}
+                                  id={m.key}
+                                  textValue={m.label}
                                   className={styles.listItem}
                                 >
                                   {({ isSelected }) => (
                                     <>
-                                      <div className={styles.optionBody}>
-                                        <span className={styles.optionName}>
-                                          <span>{item.name}</span>
-                                          {isDefault ? (
-                                            <span className={styles.defaultTag}>
-                                              Default
-                                            </span>
-                                          ) : null}
-                                        </span>
-                                        <Text
-                                          slot="description"
-                                          className={styles.optionMeta}
-                                        >
-                                          {meta}
-                                        </Text>
-                                      </div>
+                                      <span>{m.label}</span>
                                       {isSelected ? (
                                         <Check
                                           aria-hidden
-                                          size={15}
+                                          size={14}
                                           className={styles.checkIcon}
                                         />
                                       ) : null}
                                     </>
                                   )}
                                 </ListBoxItem>
-                              );
-                            })}
-                          </ListBox>
-                        </Popover>
-                      </Select>
+                              ))}
+                            </ListBox>
+                          </Popover>
+                        </Select>
 
-                      {matchedInstalled ? (
-                        <p className={styles.selectedMeta}>
-                          {formatModelMeta(
-                            matchedInstalled,
-                            data.machineMemoryGb,
-                          )}
-                        </p>
-                      ) : null}
+                        <TextField
+                          className={styles.customField}
+                          value={customTag}
+                          onChange={setCustomTag}
+                          isDisabled={runtimeUnavailable || savingMode !== null}
+                        >
+                          <Label className={styles.srOnly}>Model tag</Label>
+                          <Input
+                            className={styles.customInput}
+                            placeholder="e.g. gemma4:31b-mlx"
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                        </TextField>
 
-                      {!setting.ready && setting.detail ? (
-                        <output className={styles.modeWarning}>
-                          {setting.detail}
-                        </output>
-                      ) : null}
-
-                      {setting.memoryWarning ? (
-                        <output className={styles.modeWarning}>
-                          {setting.memoryWarning}
-                        </output>
-                      ) : null}
+                        <Button
+                          type="submit"
+                          className={styles.applyButton}
+                          isDisabled={
+                            runtimeUnavailable ||
+                            savingMode !== null ||
+                            !customTag.trim()
+                          }
+                        >
+                          {savingMode !== null ? "Applying…" : "Apply"}
+                        </Button>
+                      </Form>
                     </section>
-                  );
-                })}
-              </div>
-
-              {data.provider !== null ? (
-                <section className={styles.customSection}>
-                  <h3 className={styles.customTitle}>Use another model tag</h3>
-                  <p className={styles.customHint}>
-                    Enter any pulled model tag to validate it against your
-                    runtime before switching. Models that have not been pulled
-                    are rejected with setup instructions.
-                  </p>
-                  <Form
-                    className={styles.customForm}
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void applyModeChange(customMode, customTag);
-                    }}
-                  >
-                    <Select
-                      className={styles.customModeSelect}
-                      aria-labelledby={customModeLabelId}
-                      selectedKey={customMode}
-                      isDisabled={runtimeUnavailable || savingMode !== null}
-                      onSelectionChange={(key) => {
-                        if (
-                          key === "conversation" ||
-                          key === "pauseReview" ||
-                          key === "review"
-                        ) {
-                          setCustomMode(key);
-                        }
-                      }}
-                    >
-                      <Label id={customModeLabelId} className={styles.srOnly}>
-                        Mode to update
-                      </Label>
-                      <Button className={styles.selectTrigger}>
-                        <SelectValue className={styles.selectValue} />
-                        <ChevronDown
-                          aria-hidden
-                          size={15}
-                          className={styles.chevron}
-                        />
-                      </Button>
-                      <Popover
-                        className={styles.popover}
-                        placement="top start"
-                        offset={4}
-                      >
-                        <ListBox className={styles.listBox}>
-                          {MODES.map((m) => (
-                            <ListBoxItem
-                              key={m.key}
-                              id={m.key}
-                              textValue={m.label}
-                              className={styles.listItem}
-                            >
-                              {({ isSelected }) => (
-                                <>
-                                  <span>{m.label}</span>
-                                  {isSelected ? (
-                                    <Check
-                                      aria-hidden
-                                      size={14}
-                                      className={styles.checkIcon}
-                                    />
-                                  ) : null}
-                                </>
-                              )}
-                            </ListBoxItem>
-                          ))}
-                        </ListBox>
-                      </Popover>
-                    </Select>
-
-                    <TextField
-                      className={styles.customField}
-                      value={customTag}
-                      onChange={setCustomTag}
-                      isDisabled={runtimeUnavailable || savingMode !== null}
-                    >
-                      <Label className={styles.srOnly}>Model tag</Label>
-                      <Input
-                        className={styles.customInput}
-                        placeholder="e.g. gemma4:31b-mlx"
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                    </TextField>
-
-                    <Button
-                      type="submit"
-                      className={styles.applyButton}
-                      isDisabled={
-                        runtimeUnavailable ||
-                        savingMode !== null ||
-                        !customTag.trim()
-                      }
-                    >
-                      {savingMode !== null ? "Applying…" : "Apply"}
-                    </Button>
-                  </Form>
-                </section>
+                  ) : null}
+                </>
               ) : null}
-            </>
-          ) : null}
+            </TabPanel>
+
+            <TabPanel id="prompts" className={styles.settingsTabPanel}>
+              <PromptsTabPanel
+                active={activeTab === "prompts"}
+                onAnnounce={setAnnouncement}
+                {...(onModelsUpdated ? { onUpdated: onModelsUpdated } : {})}
+              />
+            </TabPanel>
+
+            <TabPanel id="abTrial" className={styles.settingsTabPanel}>
+              <AbTrialTabPanel
+                active={activeTab === "abTrial"}
+                modelsData={data}
+                onAnnounce={setAnnouncement}
+                {...(onAbTrialUpdated ? { onAbTrialUpdated } : {})}
+              />
+            </TabPanel>
+
+            <TabPanel id="stats" className={styles.settingsTabPanel}>
+              <StatisticsTabPanel
+                active={activeTab === "stats"}
+                onAnnounce={setAnnouncement}
+                {...(onModelsUpdated ? { onAdopted: onModelsUpdated } : {})}
+              />
+            </TabPanel>
+          </Tabs>
 
           <div className={styles.footer}>
             <Button slot="close" className={styles.closeButton}>

@@ -15,13 +15,15 @@ mod values;
 mod tests;
 
 pub use agent::{
-    AgentSettings, AgentStateDump, ArtifactCitation, ArtifactEntry, ArtifactEntryId,
-    ArtifactEntryRef, ArtifactKind, ArtifactOverlays, ArtifactOverride, ArtifactProvenance,
-    ArtifactSlice, ArtifactSliceEntry, ArtifactSuppression, AuditErrorCode, AuditOutcome,
-    AuditRecord, BackgroundAgent, BlockKind, BookArtifactsDump, BookScopeChange, CreatedDismissal,
-    CreatedThread, CursorError, DEFAULT_PAGE_LIMIT, Dismissal, DismissalId, DocumentFindings,
-    DocumentFindingsDump, Finding, FindingCategory, FindingId, FindingPassage, FindingWithAudit,
-    FindingsUpdate, MAX_MESSAGE_BYTES, MAX_PAGE_LIMIT, NewDismissal, NewThread, NewTurn,
+    AbLatencyTotals, AbMatchupStats, AbOutcome, AbStats, AbTrialConfig, AbTrialEndedReason,
+    AbTrialMode, AbTrialVariation, AbVariant, AbVariantStats, AgentSettings, AgentStateDump,
+    ArtifactCitation, ArtifactEntry, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
+    ArtifactOverlays, ArtifactOverride, ArtifactProvenance, ArtifactSlice, ArtifactSliceEntry,
+    ArtifactSuppression, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent, BlockKind,
+    BookArtifactsDump, BookScopeChange, CreatedDismissal, CreatedThread, CursorError,
+    DEFAULT_PAGE_LIMIT, Dismissal, DismissalId, DocumentFindings, DocumentFindingsDump, Finding,
+    FindingCategory, FindingId, FindingPassage, FindingWithAudit, FindingsUpdate,
+    MAX_MESSAGE_BYTES, MAX_PAGE_LIMIT, NewAbOutcome, NewDismissal, NewThread, NewTurn,
     OpenThreadState, OpenThreadStatus, Page, PageQuery, PinnedFinding, PinnedPassage, ReadSource,
     ReadSourceKind, ReaderReaction, ReadingScope, ReplyMetrics, ReviewedPassageHash, SnapshotId,
     SuppressedCitation, TextSnapshot, Thread, ThreadCursor, ThreadDump, ThreadId, ThreadListQuery,

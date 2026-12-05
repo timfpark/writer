@@ -1,6 +1,9 @@
 import { createContext } from "react";
 import {
   client,
+  type AbChoice,
+  type AbTrialChangedEvent,
+  type AbTurnDeltaEvent,
   type ApiPinnedFinding,
   type ArtifactEntry,
   type ArtifactKind,
@@ -24,6 +27,8 @@ import {
   type PairWriterPauseStatus,
   type PairWriterStatus,
   type PauseChangedEvent,
+  type PendingAbComparison,
+  type PendingAbComparisonResponse,
   type PersistedFindingCategory,
   type PinnedPassageInput,
   type PowerChangedEvent,
@@ -31,6 +36,7 @@ import {
   type PowerPolicyStatus,
   type PowerSource,
   type Problem,
+  type PromptsChangedEvent,
   type ReadingScope,
   type ReadSource,
   type ReplaceArtifactOverrideRequest,
@@ -44,6 +50,7 @@ import {
   type ThreadExport,
   type ThreadExportFormat,
   type ThreadList,
+  type ThreadTurnChoiceResponse,
   type TriggerKind,
   type Turn,
   type TurnDoneEvent,
@@ -79,6 +86,8 @@ export interface AssistantStreamError {
 export interface ThreadTurnStreamHandlers {
   onStarted: (event: TurnStartedEvent) => void;
   onDelta: (delta: ChatReplyDelta) => void;
+  onAbDelta?: (delta: AbTurnDeltaEvent) => void;
+  onAbReady?: (comparison: PendingAbComparison) => void;
   onDone: (done: TurnDoneEvent) => void;
   onError: (error: AssistantStreamError) => void;
   onInterrupted: () => void;
@@ -97,6 +106,8 @@ export interface PairWriterEventHandlers {
   onPowerChanged?: (event: PowerChangedEvent) => void;
   onThreadActivity?: (event: ThreadActivityEvent) => void;
   onModelsChanged?: (event: ModelsChangedEvent) => void;
+  onPromptsChanged?: (event: PromptsChangedEvent) => void;
+  onAbTrialChanged?: (event: AbTrialChangedEvent) => void;
 }
 
 // What answers the writer in the assistant pane. Keeping every service call
@@ -124,6 +135,16 @@ export interface Assistant {
     signal: AbortSignal,
   ): Promise<void>;
   stopThreadStream(threadId: string, signal?: AbortSignal): Promise<void>;
+  getPendingComparison?(
+    threadId: string,
+    signal?: AbortSignal,
+  ): Promise<PendingAbComparisonResponse>;
+  submitTurnChoice?(
+    threadId: string,
+    turnId: string,
+    choice: AbChoice,
+    signal?: AbortSignal,
+  ): Promise<ThreadTurnChoiceResponse>;
   replaceThreadRead(
     threadId: string,
     readValue: boolean,
@@ -913,6 +934,34 @@ export const serviceAssistant: Assistant = {
           typeof parsed["text"] === "string"
         ) {
           handlers.onDelta({ text: parsed["text"] });
+        } else if (
+          event.event === "abDelta" &&
+          isRecord(parsed) &&
+          (parsed["slot"] === "a" || parsed["slot"] === "b") &&
+          typeof parsed["text"] === "string"
+        ) {
+          handlers.onAbDelta?.({
+            slot: parsed["slot"],
+            text: parsed["text"],
+          });
+        } else if (
+          event.event === "abReady" &&
+          isRecord(parsed) &&
+          typeof parsed["comparisonId"] === "string" &&
+          typeof parsed["threadId"] === "string" &&
+          typeof parsed["turnId"] === "string" &&
+          typeof parsed["replyA"] === "string" &&
+          typeof parsed["replyB"] === "string"
+        ) {
+          finished = true;
+          handlers.onAbReady?.({
+            comparisonId: parsed["comparisonId"],
+            threadId: parsed["threadId"],
+            turnId: parsed["turnId"],
+            replyA: parsed["replyA"],
+            replyB: parsed["replyB"],
+          });
+          return;
         } else if (event.event === "done") {
           const done = parseTurnDone(parsed);
           if (done) {
@@ -948,6 +997,33 @@ export const serviceAssistant: Assistant = {
     return send(
       client.DELETE("/api/v1/threads/{threadId}/stream", {
         params: { path: { threadId } },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  getPendingComparison(
+    threadId: string,
+    signal?: AbortSignal,
+  ): Promise<PendingAbComparisonResponse> {
+    return read(
+      client.GET("/api/v1/threads/{threadId}/pending-comparison", {
+        params: { path: { threadId } },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  submitTurnChoice(
+    threadId: string,
+    turnId: string,
+    choice: AbChoice,
+    signal?: AbortSignal,
+  ): Promise<ThreadTurnChoiceResponse> {
+    return read(
+      client.PUT("/api/v1/threads/{threadId}/turns/{turnId}/choice", {
+        params: { path: { threadId, turnId } },
+        body: { choice },
         ...(signal ? { signal } : {}),
       }),
     );
@@ -1254,6 +1330,24 @@ export const serviceAssistant: Assistant = {
       } else if (event.event === "modelsChanged") {
         const ev = parseModelsChangedEvent(parsed);
         if (ev) handlers.onModelsChanged?.(ev);
+      } else if (
+        event.event === "promptsChanged" &&
+        isRecord(parsed) &&
+        typeof parsed["conversation"] === "string" &&
+        typeof parsed["pauseReview"] === "string" &&
+        typeof parsed["review"] === "string"
+      ) {
+        handlers.onPromptsChanged?.({
+          conversation: parsed["conversation"],
+          pauseReview: parsed["pauseReview"],
+          review: parsed["review"],
+        });
+      } else if (
+        event.event === "abTrialChanged" &&
+        isRecord(parsed) &&
+        typeof parsed["active"] === "boolean"
+      ) {
+        handlers.onAbTrialChanged?.({ active: parsed["active"] });
       }
     }
   },
@@ -1277,6 +1371,16 @@ export interface WriterMessage {
   contextTitles: readonly string[];
 }
 
+export interface AbMessageState {
+  comparisonId: string | null;
+  replyA: string;
+  replyB: string;
+  activeSlot: "a" | "b" | null;
+  ready: boolean;
+  submittingChoice: AbChoice | null;
+  choiceError: string | null;
+}
+
 export interface AssistantMessage {
   id: string;
   turnId: string;
@@ -1291,6 +1395,7 @@ export interface AssistantMessage {
   // the current draft.
   promptText: string;
   whatItRead: WhatItRead | null;
+  abComparison?: AbMessageState | null;
 }
 
 export interface DividerMessage {
@@ -1367,6 +1472,7 @@ export interface ConversationSnapshot {
   ignoredSelectionKey: string | null;
   viewingSource: ReadOnlySourceView | null;
   signal: AssistantSignal;
+  abTrialActive: boolean;
   announcement: { id: number; text: string } | null;
 }
 
@@ -1609,6 +1715,7 @@ export class ConversationStore {
   private extraContext: ContextDocEntry[] = [];
   private ignoredSelectionKey: string | null = null;
   private viewingSource: ReadOnlySourceView | null = null;
+  private abTrialActive = false;
   private announcement: { id: number; text: string } | null = null;
   private nextAnnouncementId = 1;
 
@@ -1681,6 +1788,12 @@ export class ConversationStore {
         power: event.power,
       },
     };
+    this.emit();
+  }
+
+  applyAbTrialChanged(active: boolean): void {
+    if (this.abTrialActive === active) return;
+    this.abTrialActive = active;
     this.emit();
   }
 
@@ -1762,6 +1875,7 @@ export class ConversationStore {
         ignoredSelectionKey: this.ignoredSelectionKey,
         viewingSource: this.viewingSource,
         signal,
+        abTrialActive: this.abTrialActive,
         announcement: this.announcement,
       };
     }
@@ -2019,15 +2133,48 @@ export class ConversationStore {
       // Do not overwrite live locally-streamed deltas if this thread is
       // actively streaming in this tab.
       if (this.streaming?.threadId === threadId) return;
+      let messages = messagesFromTurns(allTurns);
+      if (current.streaming && this.assistant.getPendingComparison) {
+        try {
+          const pendingResp =
+            await this.assistant.getPendingComparison(threadId);
+          if (!this.disposed && pendingResp.comparison) {
+            const cmp = pendingResp.comparison;
+            messages = messages.map((m) =>
+              m.role === "assistant" && m.turnId === cmp.turnId
+                ? {
+                    ...m,
+                    streaming: true,
+                    abComparison: {
+                      comparisonId: cmp.comparisonId,
+                      replyA: cmp.replyA,
+                      replyB: cmp.replyB,
+                      activeSlot: null,
+                      ready: true,
+                      submittingChoice: null,
+                      choiceError: null,
+                    },
+                  }
+                : m,
+            );
+          }
+        } catch {
+          // Non-fatal: continue showing loaded turns.
+        }
+      }
       const updated: ChatThread = {
         ...current,
         turnsLoaded: true,
         turnCount: Math.max(current.turnCount, allTurns.length),
-        messages: messagesFromTurns(allTurns),
+        messages,
       };
       this.threadsById.set(threadId, updated);
+      const hasReadyComparison = messages.some(
+        (m) => m.role === "assistant" && m.abComparison?.ready === true,
+      );
       if (
         updated.streaming &&
+        !hasReadyComparison &&
         this.streaming?.threadId !== threadId &&
         !this.resyncTimers.has(threadId)
       ) {
@@ -2074,10 +2221,67 @@ export class ConversationStore {
       if (needsTurnReload) {
         await this.loadThreadTurns(threadId, true);
       } else {
-        this.threadsById.set(threadId, { ...merged, turnsLoaded: true });
-        this.emit();
+        let nextMessages = merged.messages;
+        let reloadForMissingTurn = false;
+        const hasReadyComparison = nextMessages.some(
+          (m) => m.role === "assistant" && m.abComparison?.ready === true,
+        );
+        if (
+          merged.streaming &&
+          !hasReadyComparison &&
+          this.assistant.getPendingComparison
+        ) {
+          try {
+            const pendingResp =
+              await this.assistant.getPendingComparison(threadId);
+            if (this.disposed || this.streaming?.threadId === threadId) return;
+            if (pendingResp.comparison) {
+              const cmp = pendingResp.comparison;
+              const matched = nextMessages.some(
+                (m) => m.role === "assistant" && m.turnId === cmp.turnId,
+              );
+              if (matched) {
+                nextMessages = nextMessages.map((m) =>
+                  m.role === "assistant" && m.turnId === cmp.turnId
+                    ? {
+                        ...m,
+                        streaming: true,
+                        abComparison: {
+                          comparisonId: cmp.comparisonId,
+                          replyA: cmp.replyA,
+                          replyB: cmp.replyB,
+                          activeSlot: null,
+                          ready: true,
+                          submittingChoice: null,
+                          choiceError: null,
+                        },
+                      }
+                    : m,
+                );
+              } else {
+                reloadForMissingTurn = true;
+              }
+            }
+          } catch {
+            // Non-fatal: retry on next resync tick.
+          }
+        }
+        if (reloadForMissingTurn) {
+          await this.loadThreadTurns(threadId, true);
+        } else {
+          this.threadsById.set(threadId, {
+            ...merged,
+            turnsLoaded: true,
+            messages: nextMessages,
+          });
+          this.emit();
+        }
       }
       const after = this.threadsById.get(threadId);
+      const afterHasReadyComparison =
+        after?.messages.some(
+          (m) => m.role === "assistant" && m.abComparison?.ready === true,
+        ) ?? false;
       if (
         after &&
         !after.streaming &&
@@ -2088,7 +2292,7 @@ export class ConversationStore {
         this.activeThreadId === threadId
       ) {
         void this.markThreadRead(threadId);
-      } else if (merged.streaming) {
+      } else if (merged.streaming && !afterHasReadyComparison) {
         this.scheduleResync(threadId);
       }
     } catch {
@@ -2604,6 +2808,7 @@ export class ConversationStore {
       ...msg,
       streaming: false,
       stopped: true,
+      abComparison: null,
     }));
     if (active.started) {
       void this.requestServerStop(active.threadId, active.messageId);
@@ -3056,6 +3261,55 @@ export class ConversationStore {
             text: msg.text + delta.text,
           }));
         },
+        onAbDelta: (delta) => {
+          if (this.streaming?.messageId !== assistantMsg.id) return;
+          if (this.streaming.stopRequested) return;
+          this.updateAssistantMessage(threadId, assistantMsg.id, (msg) => {
+            const prev: AbMessageState = msg.abComparison ?? {
+              comparisonId: null,
+              replyA: "",
+              replyB: "",
+              activeSlot: delta.slot,
+              ready: false,
+              submittingChoice: null,
+              choiceError: null,
+            };
+            return {
+              ...msg,
+              abComparison: {
+                ...prev,
+                activeSlot: delta.slot,
+                replyA:
+                  delta.slot === "a" ? prev.replyA + delta.text : prev.replyA,
+                replyB:
+                  delta.slot === "b" ? prev.replyB + delta.text : prev.replyB,
+              },
+            };
+          });
+        },
+        onAbReady: (comparison) => {
+          if (this.streaming?.messageId !== assistantMsg.id) return;
+          this.streaming = null;
+          this.updateAssistantMessage(threadId, assistantMsg.id, (msg) => ({
+            ...msg,
+            streaming: true,
+            persisted: true,
+            abComparison: {
+              comparisonId: comparison.comparisonId,
+              replyA: comparison.replyA,
+              replyB: comparison.replyB,
+              activeSlot: null,
+              ready: true,
+              submittingChoice: null,
+              choiceError: null,
+            },
+          }));
+          this.announcement = {
+            id: this.nextAnnouncementId++,
+            text: "Two blind replies are ready. Choose Option A, Option B, or Tie.",
+          };
+          this.emit();
+        },
         onDone: (done) => {
           if (this.streaming?.messageId !== assistantMsg.id) return;
           this.streaming = null;
@@ -3074,6 +3328,7 @@ export class ConversationStore {
             streaming: false,
             persisted: wasStarted,
             error: err.message,
+            abComparison: null,
           }));
         },
         onInterrupted: () => {
@@ -3119,6 +3374,64 @@ export class ConversationStore {
     this.emit();
   }
 
+  async submitAbChoice(
+    threadId: string,
+    turnId: string,
+    choice: AbChoice,
+  ): Promise<void> {
+    if (!this.assistant.submitTurnChoice) return;
+    const messageId = `assistant:${turnId}`;
+    this.updateAssistantMessage(threadId, messageId, (msg) =>
+      msg.abComparison
+        ? {
+            ...msg,
+            abComparison: {
+              ...msg.abComparison,
+              submittingChoice: choice,
+              choiceError: null,
+            },
+          }
+        : msg,
+    );
+    try {
+      const result = await this.assistant.submitTurnChoice(
+        threadId,
+        turnId,
+        choice,
+      );
+      if (this.disposed) return;
+      this.abTrialActive = result.trialActive;
+      this.applyCompletedTurn(threadId, messageId, {
+        turn: result.turn,
+        unread: false,
+      });
+      const choiceLabel =
+        choice === "a" ? "Option A" : choice === "b" ? "Option B" : "Tie";
+      this.announcement = {
+        id: this.nextAnnouncementId++,
+        text: result.trialCompleted
+          ? `Recorded ${choiceLabel}. Chat A/B trial complete.`
+          : `Recorded ${choiceLabel}.`,
+      };
+      this.emit();
+    } catch {
+      if (this.disposed) return;
+      this.updateAssistantMessage(threadId, messageId, (msg) =>
+        msg.abComparison
+          ? {
+              ...msg,
+              abComparison: {
+                ...msg.abComparison,
+                submittingChoice: null,
+                choiceError:
+                  "Could not save your choice. Check the service and try again.",
+              },
+            }
+          : msg,
+      );
+    }
+  }
+
   private applyCompletedTurn(
     threadId: string,
     messageId: string,
@@ -3150,6 +3463,7 @@ export class ConversationStore {
                 : null,
             persisted: true,
             whatItRead: turn.whatItRead,
+            abComparison: null,
           }
         : m,
     );

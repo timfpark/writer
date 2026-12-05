@@ -437,8 +437,19 @@ export function AssistantPane({
     };
   }, [showSetupNotice, store]);
 
+  const hasPendingAbChoice =
+    activeThread?.messages.some(
+      (m) =>
+        m.role === "assistant" &&
+        m.abComparison !== null &&
+        m.abComparison !== undefined,
+    ) ?? false;
+
   const canSendInCurrentContext =
-    openDocumentId !== null && !isOtherDocThread && !isStreamingAny;
+    openDocumentId !== null &&
+    !isOtherDocThread &&
+    !isStreamingAny &&
+    !hasPendingAbChoice;
   const sendDisabled =
     !canSendInCurrentContext || !isReady || !snapshot.draft.trim();
 
@@ -642,30 +653,8 @@ export function AssistantPane({
     }
   }
 
-  function renderReplyText(message: AssistantMessage) {
-    if (message.streaming && !message.text) {
-      return (
-        <p className={styles.readingStatus}>
-          {`Reading ${formatWords(message.readingWords)}…`}
-        </p>
-      );
-    }
-    if (!message.text && message.stopped) {
-      return (
-        <p className={styles.stoppedNote}>Stopped before the reply started.</p>
-      );
-    }
-    // Defer exact-quote matching until streaming ends so rapid token updates
-    // never scan a large manuscript while the writer is typing.
-    const canLinkQuotes =
-      !message.streaming &&
-      openDocumentId !== null &&
-      activeThread?.documentId === openDocumentId;
-    // Depend on editorSummary?.version via render so quote links downgrade to
-    // plain text once a passage is edited.
-    void editorSummary?.version;
-
-    const lines = message.text.split("\n");
+  function renderFormattedProse(text: string, canLinkQuotes: boolean) {
+    const lines = text.split("\n");
     return (
       <div className={styles.replyBody}>
         {lines.map((line, lineIndex) => {
@@ -707,6 +696,122 @@ export function AssistantPane({
         })}
       </div>
     );
+  }
+
+  function renderReplyText(message: AssistantMessage) {
+    if (message.abComparison && activeThread) {
+      const cmp = message.abComparison;
+      const submitting = cmp.submittingChoice !== null;
+      return (
+        <div
+          className={styles.abCompare}
+          aria-label="Blind A/B reply comparison"
+        >
+          <p className={styles.abBanner}>
+            {cmp.ready
+              ? "Blind comparison: choose the reply to keep in this chat (Tie keeps the baseline)."
+              : "Running two blind replies sequentially…"}
+          </p>
+          <div className={styles.abGrid}>
+            <section className={styles.abColumn} aria-label="Option A">
+              <h4 className={styles.abColumnTitle}>Option A</h4>
+              {cmp.replyA ? (
+                renderFormattedProse(cmp.replyA, false)
+              ) : (
+                <p className={styles.readingStatus}>
+                  {cmp.activeSlot === "a"
+                    ? "Generating Option A…"
+                    : "Waiting for Option A…"}
+                </p>
+              )}
+            </section>
+            <section className={styles.abColumn} aria-label="Option B">
+              <h4 className={styles.abColumnTitle}>Option B</h4>
+              {cmp.replyB ? (
+                renderFormattedProse(cmp.replyB, false)
+              ) : (
+                <p className={styles.readingStatus}>
+                  {cmp.activeSlot === "b"
+                    ? "Generating Option B…"
+                    : "Waiting for Option A…"}
+                </p>
+              )}
+            </section>
+          </div>
+          {cmp.choiceError ? (
+            <div className={styles.inlineError} role="alert">
+              <span>{cmp.choiceError}</span>
+            </div>
+          ) : null}
+          {cmp.ready ? (
+            <div className={styles.abActions}>
+              <Button
+                className={styles.abChoiceButton}
+                isDisabled={submitting}
+                onPress={() =>
+                  void store.submitAbChoice(
+                    activeThread.id,
+                    message.turnId,
+                    "a",
+                  )
+                }
+              >
+                {cmp.submittingChoice === "a" ? "Saving…" : "Prefer A"}
+              </Button>
+              <Button
+                className={styles.abChoiceButton}
+                isDisabled={submitting}
+                onPress={() =>
+                  void store.submitAbChoice(
+                    activeThread.id,
+                    message.turnId,
+                    "b",
+                  )
+                }
+              >
+                {cmp.submittingChoice === "b" ? "Saving…" : "Prefer B"}
+              </Button>
+              <Button
+                className={styles.abChoiceButton}
+                isDisabled={submitting}
+                onPress={() =>
+                  void store.submitAbChoice(
+                    activeThread.id,
+                    message.turnId,
+                    "tie",
+                  )
+                }
+              >
+                {cmp.submittingChoice === "tie" ? "Saving…" : "Tie"}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+    if (message.streaming && !message.text) {
+      return (
+        <p className={styles.readingStatus}>
+          {`Reading ${formatWords(message.readingWords)}…`}
+        </p>
+      );
+    }
+    if (!message.text && message.stopped) {
+      return (
+        <p className={styles.stoppedNote}>Stopped before the reply started.</p>
+      );
+    }
+    // Defer exact-quote matching until streaming ends so rapid token updates
+    // never scan a large manuscript while the writer is typing.
+    const canLinkQuotes =
+      !message.streaming &&
+      openDocumentId !== null &&
+      activeThread?.documentId === openDocumentId;
+    // Depend on editorSummary?.version via render so quote links downgrade to
+    // plain text once a passage is edited.
+    void editorSummary?.version;
+
+    return renderFormattedProse(message.text, canLinkQuotes);
   }
 
   const otherContextCandidates = workspaceDocs.filter(
@@ -1531,6 +1636,14 @@ export function AssistantPane({
                   : `${findingsSnapshot.paused ? "Resume" : "Pause"} background review (${keyLabel(pauseKeys)})`}
               </Tooltip>
             </TooltipTrigger>
+          ) : null}
+          {snapshot.abTrialActive && onOpenModelSettings ? (
+            <Button
+              className={styles.abTrialBadge}
+              onPress={onOpenModelSettings}
+            >
+              A/B trial
+            </Button>
           ) : null}
           {onOpenModelSettings ? (
             <TooltipTrigger delay={600}>

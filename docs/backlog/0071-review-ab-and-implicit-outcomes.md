@@ -20,7 +20,7 @@ background agents as well as conversation without extra clicks.
 
 ## Context
 
-[Backlog 55](./0055-compare-models-in-use.md) builds the multi-prompt
+Backlog 55 built the multi-prompt
 catalog, opt-in A/B trial engine, zero-prose statistics store in
 `AgentStore`, webapp summary view, and `evals/` export, starting with
 explicit blind A/B choices in `Chat`.
@@ -38,7 +38,7 @@ foundation:
   zero-prose counters keyed by `(model, promptName, promptDigest)` so counts
   survive finding cleanup and dismissal undo.
 
-As with [backlog 55](./0055-compare-models-in-use.md) and
+As with backlog 55 and
 [ADR 0014](../adrs/0014-agent-conversations.md), manuscript and message
 text never leave the machine and are never stored with statistics or
 exports.
@@ -84,4 +84,4 @@ exports.
 
 ## Prerequisites
 
-* [Compare conversation models and prompts while writing](./0055-compare-models-in-use.md)
+None.

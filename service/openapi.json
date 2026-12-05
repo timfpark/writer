@@ -1946,6 +1946,210 @@
         }
       }
     },
+    "/api/v1/pair-writer/ab-stats": {
+      "get": {
+        "tags": [
+          "pair-writer"
+        ],
+        "summary": "Return accumulated zero-prose A/B statistics per `(model, prompt)` variant\nand per head-to-head matchup.",
+        "operationId": "getPairWriterAbStats",
+        "responses": {
+          "200": {
+            "description": "Zero-prose per-variant and head-to-head A/B trial statistics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairWriterAbStatsResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/pair-writer/ab-stats/export": {
+      "get": {
+        "tags": [
+          "pair-writer"
+        ],
+        "summary": "Export zero-prose A/B statistics in the JSON format read by `evals/`'s\n`report` command beside synthetic evaluation runs.",
+        "operationId": "exportPairWriterAbStats",
+        "responses": {
+          "200": {
+            "description": "Zero-prose A/B statistics export readable by `evals/` `report`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AbStatsExport"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/pair-writer/ab-trial": {
+      "get": {
+        "tags": [
+          "pair-writer"
+        ],
+        "summary": "Inspect the current opt-in Chat A/B trial configuration, progress, and\ntime/memory/battery cost estimate.",
+        "operationId": "getPairWriterAbTrial",
+        "responses": {
+          "200": {
+            "description": "Current Chat A/B trial configuration and cost estimate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairWriterAbTrialResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "pair-writer"
+        ],
+        "summary": "Configure and start an opt-in blind Chat A/B trial varying the model, the\nprompt, or both. Refuses two-model pairs that exceed host memory while\nallowing same-model prompt-only trials.",
+        "operationId": "replacePairWriterAbTrial",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplacePairWriterAbTrialRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Configured Chat A/B trial and cost estimate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairWriterAbTrialResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model runtime is unconfigured or unreachable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "pair-writer"
+        ],
+        "summary": "Stop the active Chat A/B trial so subsequent turns return to single-reply\nmode while preserving accumulated zero-prose statistics.",
+        "operationId": "deletePairWriterAbTrial",
+        "responses": {
+          "204": {
+            "description": "Stopped the active Chat A/B trial (idempotent)."
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/pair-writer/events": {
       "get": {
         "tags": [
@@ -2121,6 +2325,116 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PairWriterPauseStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/pair-writer/prompts": {
+      "get": {
+        "tags": [
+          "pair-writer"
+        ],
+        "summary": "List available prompt templates (embedded plus `WRITER_PROMPTS_DIR`) with\ntheir `<name>@<digest>` versions and active per-mode selections.",
+        "operationId": "listPairWriterPrompts",
+        "responses": {
+          "200": {
+            "description": "Available prompt templates and active per-mode prompt selections.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairWriterPromptsResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "pair-writer"
+        ],
+        "summary": "Switch the active prompt template for one or more pair-writer modes at run\ntime, persisting the selection in workspace settings.",
+        "operationId": "replacePairWriterPrompts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplacePairWriterPromptsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated per-mode prompt settings and prompt catalog.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairWriterPromptsResponse"
                 }
               }
             }
@@ -2626,6 +2940,58 @@
         }
       }
     },
+    "/api/v1/threads/{threadId}/pending-comparison": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Return any pending blind A/B candidate pair awaiting the writer's choice on\n`threadId`, omitting model names, prompt names, and prompt digests.",
+        "operationId": "getThreadPendingComparison",
+        "parameters": [
+          {
+            "name": "threadId",
+            "in": "path",
+            "description": "The thread's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pending blind A/B comparison for this thread, or null when none awaits choice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingAbComparisonResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No thread has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/threads/{threadId}/read": {
       "put": {
         "tags": [
@@ -2996,6 +3362,117 @@
         }
       }
     },
+    "/api/v1/threads/{threadId}/turns/{turnId}/choice": {
+      "put": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Record the writer's blind A/B preference (`a`, `b`, or `tie`) for a sampled\nturn, commit only the chosen reply (or baseline on a tie) into thread\nhistory, and update zero-prose A/B statistics.",
+        "operationId": "replaceThreadTurnChoice",
+        "parameters": [
+          {
+            "name": "threadId",
+            "in": "path",
+            "description": "The thread's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "turnId",
+            "in": "path",
+            "description": "The sampled turn's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceThreadTurnChoiceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Committed the winning reply to thread history and recorded zero-prose A/B statistics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadTurnChoiceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No pending A/B comparison matches the thread and turn identifiers.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/workspace": {
       "get": {
         "tags": [
@@ -3030,6 +3507,475 @@
   },
   "components": {
     "schemas": {
+      "AbChoice": {
+        "type": "string",
+        "description": "The writer's blind preference on a sampled Chat A/B turn.",
+        "enum": [
+          "a",
+          "b",
+          "tie"
+        ]
+      },
+      "AbMatchupStatsView": {
+        "type": "object",
+        "description": "Zero-prose head-to-head aggregate statistics for one baseline vs challenger matchup.",
+        "required": [
+          "mode",
+          "varies",
+          "baseline",
+          "challenger",
+          "baselineWins",
+          "challengerWins",
+          "ties",
+          "samples",
+          "baselineWinRate",
+          "challengerWinRate",
+          "baselineMeanFirstTokenMs",
+          "baselineMeanTotalMs",
+          "challengerMeanFirstTokenMs",
+          "challengerMeanTotalMs",
+          "firstRecordedAt",
+          "lastRecordedAt"
+        ],
+        "properties": {
+          "baseline": {
+            "$ref": "#/components/schemas/AbVariantInfo"
+          },
+          "baselineMeanFirstTokenMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "baselineMeanTotalMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "baselineWinRate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "baselineWins": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "challenger": {
+            "$ref": "#/components/schemas/AbVariantInfo"
+          },
+          "challengerMeanFirstTokenMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "challengerMeanTotalMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "challengerWinRate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "challengerWins": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "firstRecordedAt": {
+            "type": "string"
+          },
+          "lastRecordedAt": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/AbTrialMode"
+          },
+          "samples": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ties": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "varies": {
+            "$ref": "#/components/schemas/AbTrialVariation"
+          }
+        }
+      },
+      "AbOutcome": {
+        "type": "string",
+        "description": "Resolved preference outcome against baseline vs challenger.",
+        "enum": [
+          "baseline",
+          "challenger",
+          "tie"
+        ]
+      },
+      "AbSlot": {
+        "type": "string",
+        "description": "Which blind side-by-side slot a candidate occupies during a sampled Chat A/B turn.",
+        "enum": [
+          "a",
+          "b"
+        ]
+      },
+      "AbStatsExport": {
+        "type": "object",
+        "description": "Strictly zero-prose JSON export readable by `evals/`'s `report` command.",
+        "required": [
+          "kind",
+          "schemaVersion",
+          "exportedAt",
+          "totalSamples",
+          "variants",
+          "matchups"
+        ],
+        "properties": {
+          "exportedAt": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AbStatsExportKind"
+          },
+          "matchups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AbMatchupStatsView"
+            }
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "totalSamples": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AbVariantStatsView"
+            }
+          }
+        }
+      },
+      "AbStatsExportKind": {
+        "type": "string",
+        "description": "Kind marker for `evals/` `report` ingestion of zero-prose real-use A/B stats.",
+        "enum": [
+          "abTrials"
+        ]
+      },
+      "AbTrial": {
+        "type": "object",
+        "description": "Active or recently ended A/B trial configuration and progress.",
+        "required": [
+          "trialId",
+          "mode",
+          "baseline",
+          "challenger",
+          "varies",
+          "samplingPercent",
+          "maxSamples",
+          "endsAt",
+          "completedSamples",
+          "active",
+          "endedReason",
+          "startedAt",
+          "endedAt",
+          "costEstimate"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "baseline": {
+            "$ref": "#/components/schemas/AbVariantInfo"
+          },
+          "challenger": {
+            "$ref": "#/components/schemas/AbVariantInfo"
+          },
+          "completedSamples": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "costEstimate": {
+            "$ref": "#/components/schemas/AbTrialCostEstimate"
+          },
+          "endedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "endedReason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AbTrialEndedReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "endsAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maxSamples": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "mode": {
+            "$ref": "#/components/schemas/AbTrialMode"
+          },
+          "samplingPercent": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "startedAt": {
+            "type": "string"
+          },
+          "trialId": {
+            "type": "string"
+          },
+          "varies": {
+            "$ref": "#/components/schemas/AbTrialVariation"
+          }
+        }
+      },
+      "AbTrialChangedEvent": {
+        "type": "object",
+        "description": "Payload of an `abTrialChanged` event on `GET /api/v1/pair-writer/events`.",
+        "required": [
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AbTrialCostEstimate": {
+        "type": "object",
+        "description": "Time, memory, and battery impact estimate for an A/B trial.",
+        "required": [
+          "requiresSecondModelMemory",
+          "combinedMemoryGb",
+          "availableModelMemoryGb",
+          "estimatedExtraSecondsPerSample",
+          "onBattery",
+          "batteryNote"
+        ],
+        "properties": {
+          "availableModelMemoryGb": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "batteryNote": {
+            "type": "string"
+          },
+          "combinedMemoryGb": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "estimatedExtraSecondsPerSample": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "onBattery": {
+            "type": "boolean"
+          },
+          "requiresSecondModelMemory": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AbTrialEndedReason": {
+        "type": "string",
+        "description": "Why an A/B trial stopped sampling.",
+        "enum": [
+          "stopped",
+          "countReached",
+          "periodEnded",
+          "baselineChanged"
+        ]
+      },
+      "AbTrialMode": {
+        "type": "string",
+        "description": "Execution mode covered by an A/B trial.",
+        "enum": [
+          "conversation"
+        ]
+      },
+      "AbTrialVariation": {
+        "type": "string",
+        "description": "Which dimension(s) differ between baseline and challenger.",
+        "enum": [
+          "model",
+          "prompt",
+          "both"
+        ]
+      },
+      "AbTurnDeltaEvent": {
+        "type": "object",
+        "description": "Payload of an `abDelta` SSE event streaming one blind candidate reply.",
+        "required": [
+          "slot",
+          "text"
+        ],
+        "properties": {
+          "slot": {
+            "$ref": "#/components/schemas/AbSlot"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "AbVariantInfo": {
+        "type": "object",
+        "description": "Identifies one `(model, promptName, promptDigest)` variant.",
+        "required": [
+          "model",
+          "promptName",
+          "promptDigest",
+          "promptVersion"
+        ],
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "promptDigest": {
+            "type": "string"
+          },
+          "promptName": {
+            "type": "string"
+          },
+          "promptVersion": {
+            "type": "string"
+          }
+        }
+      },
+      "AbVariantStatsView": {
+        "type": "object",
+        "description": "Zero-prose aggregate statistics for one `(model, promptName, promptDigest)` variant.",
+        "required": [
+          "mode",
+          "model",
+          "promptName",
+          "promptDigest",
+          "promptVersion",
+          "wins",
+          "losses",
+          "ties",
+          "samples",
+          "winRate",
+          "meanFirstTokenMs",
+          "meanTotalMs"
+        ],
+        "properties": {
+          "losses": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "meanFirstTokenMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "meanTotalMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "mode": {
+            "$ref": "#/components/schemas/AbTrialMode"
+          },
+          "model": {
+            "type": "string"
+          },
+          "promptDigest": {
+            "type": "string"
+          },
+          "promptName": {
+            "type": "string"
+          },
+          "promptVersion": {
+            "type": "string"
+          },
+          "samples": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ties": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "winRate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "wins": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "ArtifactCitation": {
         "type": "object",
         "description": "One verbatim passage citation supporting a living-artifact entry.",
@@ -3293,6 +4239,38 @@
             ],
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "AvailablePrompt": {
+        "type": "object",
+        "description": "One available prompt template in the catalog (identifiers and digest only).",
+        "required": [
+          "name",
+          "digest",
+          "version",
+          "mode",
+          "source",
+          "isDefault"
+        ],
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/PromptMode"
+          },
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/PromptSource"
+          },
+          "version": {
+            "type": "string"
           }
         }
       },
@@ -4173,6 +5151,34 @@
           }
         }
       },
+      "ModePromptSetting": {
+        "type": "object",
+        "description": "Active prompt metadata for one pair-writer mode.",
+        "required": [
+          "prompt",
+          "defaultPrompt",
+          "digest",
+          "version",
+          "customized"
+        ],
+        "properties": {
+          "customized": {
+            "type": "boolean"
+          },
+          "defaultPrompt": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
       "ModeReadiness": {
         "type": "object",
         "description": "Per-mode readiness for conversation, pause review, and chapter-settled review.",
@@ -4247,6 +5253,70 @@
           "resolved",
           "intentionallyOpen"
         ]
+      },
+      "PairWriterAbStatsResponse": {
+        "type": "object",
+        "description": "Zero-prose A/B statistics summary returned by `GET /api/v1/pair-writer/ab-stats`.",
+        "required": [
+          "totalSamples",
+          "variants",
+          "matchups"
+        ],
+        "properties": {
+          "matchups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AbMatchupStatsView"
+            }
+          },
+          "totalSamples": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AbVariantStatsView"
+            }
+          }
+        }
+      },
+      "PairWriterAbTrialResponse": {
+        "type": "object",
+        "description": "Response returned by `GET /api/v1/pair-writer/ab-trial` and\n`PUT /api/v1/pair-writer/ab-trial`.",
+        "required": [
+          "trial",
+          "machineMemoryGb",
+          "availableModelMemoryGb"
+        ],
+        "properties": {
+          "availableModelMemoryGb": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "machineMemoryGb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "trial": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AbTrial"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "PairWriterIssue": {
         "type": "string",
@@ -4389,6 +5459,45 @@
           }
         }
       },
+      "PairWriterPromptSettings": {
+        "type": "object",
+        "description": "Per-mode prompt settings for conversation, short-pause review, and chapter review.",
+        "required": [
+          "conversation",
+          "pauseReview",
+          "review"
+        ],
+        "properties": {
+          "conversation": {
+            "$ref": "#/components/schemas/ModePromptSetting"
+          },
+          "pauseReview": {
+            "$ref": "#/components/schemas/ModePromptSetting"
+          },
+          "review": {
+            "$ref": "#/components/schemas/ModePromptSetting"
+          }
+        }
+      },
+      "PairWriterPromptsResponse": {
+        "type": "object",
+        "description": "Response returned by `GET /api/v1/pair-writer/prompts` and\n`PUT /api/v1/pair-writer/prompts`.",
+        "required": [
+          "settings",
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AvailablePrompt"
+            }
+          },
+          "settings": {
+            "$ref": "#/components/schemas/PairWriterPromptSettings"
+          }
+        }
+      },
       "PairWriterStatus": {
         "type": "object",
         "description": "Whether the pair writer can answer and, if not, what is missing, plus\nper-mode status, global Pause state, and OS power/battery policy.",
@@ -4470,6 +5579,53 @@
           },
           "resumeAnyway": {
             "type": "boolean"
+          }
+        }
+      },
+      "PendingAbComparison": {
+        "type": "object",
+        "description": "Blind candidate pair emitted by `abReady` and returned by\n`GET /api/v1/threads/{threadId}/pending-comparison`. Contains no model\nnames, prompt names, or prompt digests.",
+        "required": [
+          "comparisonId",
+          "threadId",
+          "turnId",
+          "replyA",
+          "replyB"
+        ],
+        "properties": {
+          "comparisonId": {
+            "type": "string"
+          },
+          "replyA": {
+            "type": "string"
+          },
+          "replyB": {
+            "type": "string"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "turnId": {
+            "type": "string"
+          }
+        }
+      },
+      "PendingAbComparisonResponse": {
+        "type": "object",
+        "description": "Response returned by `GET /api/v1/threads/{threadId}/pending-comparison`.",
+        "required": [
+          "comparison"
+        ],
+        "properties": {
+          "comparison": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PendingAbComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -4758,6 +5914,43 @@
           }
         }
       },
+      "PromptMode": {
+        "type": "string",
+        "description": "Execution mode served by a prompt template.",
+        "enum": [
+          "conversation",
+          "pauseReview",
+          "review"
+        ]
+      },
+      "PromptSource": {
+        "type": "string",
+        "description": "Where a prompt template was loaded from.",
+        "enum": [
+          "embedded",
+          "directory"
+        ]
+      },
+      "PromptsChangedEvent": {
+        "type": "object",
+        "description": "Payload of a `promptsChanged` event on `GET /api/v1/pair-writer/events`.",
+        "required": [
+          "conversation",
+          "pauseReview",
+          "review"
+        ],
+        "properties": {
+          "conversation": {
+            "type": "string"
+          },
+          "pauseReview": {
+            "type": "string"
+          },
+          "review": {
+            "type": "string"
+          }
+        }
+      },
       "ReadSource": {
         "type": "object",
         "description": "One source recorded in a persisted turn's `WhatItRead` disclosure.",
@@ -4944,6 +6137,46 @@
         },
         "additionalProperties": false
       },
+      "ReplacePairWriterAbTrialRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/pair-writer/ab-trial`.",
+        "required": [
+          "samplingPercent"
+        ],
+        "properties": {
+          "challengerModel": {
+            "type": "string",
+            "description": "Challenger model tag (omit to keep the active conversation model for a prompt-only trial)."
+          },
+          "challengerPrompt": {
+            "type": "string",
+            "description": "Challenger conversation prompt name (omit to keep the active prompt for a model-only trial)."
+          },
+          "durationHours": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Optional trial period in hours (1 to 168).",
+            "minimum": 0
+          },
+          "endsAt": {
+            "type": "string",
+            "description": "Optional explicit UTC RFC 3339 end timestamp."
+          },
+          "maxSamples": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Optional cap on sampled turns (1 to 50).",
+            "minimum": 0
+          },
+          "samplingPercent": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Share of eligible chat turns sampled for blind comparison (1 to 100).",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "ReplacePairWriterModelsRequest": {
         "type": "object",
         "description": "Request body for `PUT /api/v1/pair-writer/models`.",
@@ -4977,6 +6210,25 @@
           "resumeAnyway": {
             "type": "boolean",
             "description": "Per-session low-battery `Resume anyway` override (`false` when omitted)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReplacePairWriterPromptsRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/pair-writer/prompts`.",
+        "properties": {
+          "conversation": {
+            "type": "string",
+            "description": "Cataloged conversation prompt name to activate."
+          },
+          "pauseReview": {
+            "type": "string",
+            "description": "Cataloged short-pause review prompt name to activate."
+          },
+          "review": {
+            "type": "string",
+            "description": "Cataloged chapter review prompt name to activate."
           }
         },
         "additionalProperties": false
@@ -5016,6 +6268,19 @@
           "read": {
             "type": "boolean",
             "description": "Set `true` to mark the thread read (`unread = false`), or `false` to mark unread."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReplaceThreadTurnChoiceRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/threads/{threadId}/turns/{turnId}/choice`.",
+        "required": [
+          "choice"
+        ],
+        "properties": {
+          "choice": {
+            "$ref": "#/components/schemas/AbChoice"
           }
         },
         "additionalProperties": false
@@ -5290,6 +6555,30 @@
               "null"
             ],
             "description": "Opaque keyset cursor for the next page, or `null` on the final page."
+          }
+        }
+      },
+      "ThreadTurnChoiceResponse": {
+        "type": "object",
+        "description": "Response returned by `PUT /api/v1/threads/{threadId}/turns/{turnId}/choice`.",
+        "required": [
+          "turn",
+          "outcome",
+          "trialCompleted",
+          "trialActive"
+        ],
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/AbOutcome"
+          },
+          "trialActive": {
+            "type": "boolean"
+          },
+          "trialCompleted": {
+            "type": "boolean"
+          },
+          "turn": {
+            "$ref": "#/components/schemas/Turn"
           }
         }
       },

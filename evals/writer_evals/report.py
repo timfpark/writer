@@ -736,13 +736,82 @@ def _judge_sections(results: List[Dict], split: Optional[str] = None,
     return sections
 
 
+def _ms_to_s(value: Optional[float]) -> str:
+    if not isinstance(value, (int, float)):
+        return "n/a"
+    return _fmt(float(value) / 1000.0, 2)
+
+
+def _ab_trial_sections(exports: List[Dict], task: Optional[str] = None) -> List[str]:
+    variant_rows: List[List[str]] = []
+    matchup_rows: List[List[str]] = []
+    for data in exports:
+        for v in data.get("variants", []):
+            mode = str(v.get("mode") or "conversation")
+            if task is not None and mode != task:
+                continue
+            win_rate = v.get("winRate")
+            variant_rows.append([
+                mode,
+                str(v.get("model") or ""),
+                str(v.get("promptName") or ""),
+                str(v.get("promptDigest") or ""),
+                str(v.get("samples", 0)),
+                str(v.get("wins", 0)),
+                str(v.get("losses", 0)),
+                str(v.get("ties", 0)),
+                _pct(win_rate if isinstance(win_rate, (int, float)) else None, 0),
+                _ms_to_s(v.get("meanFirstTokenMs")),
+                _ms_to_s(v.get("meanTotalMs")),
+            ])
+        for m in data.get("matchups", []):
+            mode = str(m.get("mode") or "conversation")
+            if task is not None and mode != task:
+                continue
+            base = m.get("baseline") or {}
+            chal = m.get("challenger") or {}
+            base_label = f"{base.get('model', '')} ({base.get('promptVersion') or base.get('promptName', '')})"
+            chal_label = f"{chal.get('model', '')} ({chal.get('promptVersion') or chal.get('promptName', '')})"
+            base_rate = m.get("baselineWinRate")
+            chal_rate = m.get("challengerWinRate")
+            matchup_rows.append([
+                mode,
+                str(m.get("varies") or ""),
+                base_label,
+                chal_label,
+                str(m.get("samples", 0)),
+                str(m.get("baselineWins", 0)),
+                str(m.get("challengerWins", 0)),
+                str(m.get("ties", 0)),
+                _pct(base_rate if isinstance(base_rate, (int, float)) else None, 0),
+                _pct(chal_rate if isinstance(chal_rate, (int, float)) else None, 0),
+                _ms_to_s(m.get("baselineMeanFirstTokenMs")),
+                _ms_to_s(m.get("challengerMeanFirstTokenMs")),
+            ])
+
+    sections: List[str] = []
+    if variant_rows:
+        sections.append(_table(
+            ["Mode", "Model", "Prompt", "Digest", "Samples", "Wins", "Losses", "Ties",
+             "Win rate %", "Mean TTFT s", "Mean total s"],
+            variant_rows,
+        ))
+    if matchup_rows:
+        sections.append(_table(
+            ["Mode", "Varies", "Baseline", "Challenger", "Samples", "Base W", "Chal W", "Ties",
+             "Base %", "Chal %", "Base TTFT s", "Chal TTFT s"],
+            matchup_rows,
+        ))
+    return sections
+
+
 def report(paths: List[Path], split: Optional[str] = None,
            task: Optional[str] = None) -> str:
-    runs, pairs, sustained, continuity = [], [], [], []
+    runs, pairs, sustained, continuity, ab_trials = [], [], [], [], []
     for path in sorted(paths):
         result = json.loads(path.read_text(encoding="utf-8"))
         {"run": runs, "pair": pairs, "sustained": sustained,
-         "continuity": continuity}.get(result.get("kind"), []).append(result)
+         "continuity": continuity, "abTrials": ab_trials}.get(result.get("kind"), []).append(result)
     sections = []
     if runs and (task is None or task in BASE_RUN_TASKS):
         summaries = [s for s in (summarize_run(r, split=split, task=task) for r in runs) if s is not None]
@@ -859,4 +928,6 @@ def report(paths: List[Path], split: Optional[str] = None,
         sections.extend(_continuity_sections(continuity, split=split))
     if runs or continuity:
         sections.extend(_judge_sections(runs + continuity, split=split, task=task))
+    if ab_trials:
+        sections.extend(_ab_trial_sections(ab_trials, task=task))
     return ("\n\n".join(sections) + "\n") if sections else ""

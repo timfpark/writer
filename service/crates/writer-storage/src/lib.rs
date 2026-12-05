@@ -17,12 +17,12 @@ use std::future::Future;
 use std::pin::Pin;
 
 use writer_domain::{
-    AgentSettings, AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
+    AbStats, AgentSettings, AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
     ArtifactOverlays, ArtifactOverride, ArtifactSlice, ArtifactSuppression, AuditRecord,
     BookScopeChange, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
     DocumentContent, DocumentFindings, Finding, FindingId, FindingsUpdate, Item, ItemId, ItemKind,
-    Language, Markdown, NewDismissal, NewItem, NewThread, NewTurn, OpenThreadState, Page,
-    PageQuery, Placement, ReviewedPassageHash, Revision, SnapshotId, TextSnapshot, Thread,
+    Language, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread, NewTurn, OpenThreadState,
+    Page, PageQuery, Placement, ReviewedPassageHash, Revision, SnapshotId, TextSnapshot, Thread,
     ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion,
     WorkspaceItem,
 };
@@ -137,6 +137,8 @@ pub trait AgentStore: Send + Sync {
     ) -> StoreFuture<'_, ()>;
     fn get_settings(&self) -> StoreFuture<'_, AgentSettings>;
     fn replace_settings(&self, settings: AgentSettings) -> StoreFuture<'_, AgentSettings>;
+    fn get_ab_stats(&self) -> StoreFuture<'_, AbStats>;
+    fn record_ab_outcome(&self, outcome: NewAbOutcome) -> StoreFuture<'_, AbStats>;
 
     // Book-scoped living artifacts and writer overlays (ADR 0014)
     fn list_artifact_book_roots(&self) -> StoreFuture<'_, Vec<ItemId>>;

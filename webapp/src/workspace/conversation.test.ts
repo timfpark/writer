@@ -657,4 +657,281 @@ describe("ConversationStore (service-backed)", () => {
       vi.useRealTimers();
     }
   });
+
+  it("streams blind A/B candidates side by side and commits only the chosen reply into thread history", async () => {
+    let streamed = false;
+    const submitTurnChoice = vi
+      .fn<NonNullable<Assistant["submitTurnChoice"]>>()
+      .mockResolvedValue({
+        turn: makeTurn({
+          id: "c9000000-0000-4000-8000-000000000001",
+          sequence: 1,
+          userMessage: "Check this opening.",
+          assistantReply: "Chosen blind Option B reply.",
+        }),
+        outcome: "challenger",
+        trialCompleted: true,
+        trialActive: false,
+      });
+
+    const streamThreadTurn = vi
+      .fn<Assistant["streamThreadTurn"]>()
+      .mockImplementation(async (_threadId, _req, handlers) => {
+        streamed = true;
+        handlers.onStarted({
+          turnId: "c9000000-0000-4000-8000-000000000001",
+          sequence: 1,
+          continuedAgainstCurrentDraft: false,
+          sources: [],
+        });
+        handlers.onAbDelta?.({ slot: "a", text: "Unchosen Option A reply." });
+        handlers.onAbDelta?.({
+          slot: "b",
+          text: "Chosen blind Option B reply.",
+        });
+        handlers.onAbReady?.({
+          comparisonId: "cmp-1",
+          threadId: THREAD_1,
+          turnId: "c9000000-0000-4000-8000-000000000001",
+          replyA: "Unchosen Option A reply.",
+          replyB: "Chosen blind Option B reply.",
+        });
+      });
+
+    const assistant = createMockAssistant({
+      listThreads: vi.fn<Assistant["listThreads"]>().mockResolvedValue({
+        items: [],
+        nextCursor: null,
+      }),
+      createThread: vi
+        .fn<Assistant["createThread"]>()
+        .mockImplementation(async (req) =>
+          makeThread({
+            id: req.threadId,
+            documentId: req.documentId,
+            documentTitle: req.documentTitle,
+            title: req.title ?? "New chat",
+            turnCount: 0,
+            lastTurnDocumentSnapshotId: null,
+            lastTurnDraftSnapshotId: null,
+          }),
+        ),
+      streamThreadTurn,
+      submitTurnChoice,
+    });
+
+    const bridge = new EditorBridge();
+    registerEditor(bridge, DOC_A, "The harbor bell rang once at dawn.\n");
+    const store = new ConversationStore(assistant, bridge);
+    store.setOpenDocument(DOC_A, "Chapter One");
+    await flush();
+
+    await store.send("Check this opening.");
+    await flush();
+
+    expect(streamed).toBe(true);
+    const pendingThread = store.getSnapshot().activeThread!;
+    const assistantMsg = pendingThread.messages[1];
+    if (assistantMsg?.role !== "assistant") {
+      throw new Error("Expected assistant message");
+    }
+    expect(assistantMsg.abComparison?.ready).toBe(true);
+    expect(assistantMsg.abComparison?.replyA).toBe("Unchosen Option A reply.");
+    expect(assistantMsg.abComparison?.replyB).toBe(
+      "Chosen blind Option B reply.",
+    );
+    await store.submitAbChoice(pendingThread.id, assistantMsg.turnId, "b");
+    await flush();
+
+    const finalThread = store.getSnapshot().activeThread!;
+    expect(finalThread.streaming).toBe(false);
+    const committed = finalThread.messages[1];
+    if (committed?.role !== "assistant") {
+      throw new Error("Expected committed assistant message");
+    }
+    expect(committed.abComparison).toBeNull();
+    expect(committed.text).toBe("Chosen blind Option B reply.");
+    expect(committed.text).not.toContain("Unchosen Option A reply.");
+    expect(store.getSnapshot().abTrialActive).toBe(false);
+    store.dispose();
+  });
+
+  it("clears abComparison when a sampled A/B turn is stopped or fails", async () => {
+    const turnStopId = "c9000000-0000-4000-8000-000000000002";
+    const turnErrId = "c9000000-0000-4000-8000-000000000003";
+    let callIdx = 0;
+
+    const streamThreadTurn = vi
+      .fn<Assistant["streamThreadTurn"]>()
+      .mockImplementation(async (_threadId, _req, handlers) => {
+        callIdx += 1;
+        if (callIdx === 1) {
+          handlers.onStarted({
+            turnId: turnStopId,
+            sequence: 1,
+            continuedAgainstCurrentDraft: false,
+            sources: [],
+          });
+          handlers.onAbDelta?.({ slot: "a", text: "Partial Option A..." });
+          handlers.onDone({
+            turn: makeTurn({
+              id: turnStopId,
+              sequence: 1,
+              userMessage: "Stop me mid-AB.",
+              assistantReply: "",
+              status: "stopped",
+            }),
+            unread: false,
+          });
+        } else {
+          handlers.onStarted({
+            turnId: turnErrId,
+            sequence: 2,
+            continuedAgainstCurrentDraft: false,
+            sources: [],
+          });
+          handlers.onAbDelta?.({ slot: "a", text: "Partial Option A..." });
+          handlers.onError({
+            message: "Challenger model failed to load.",
+          });
+        }
+      });
+
+    const assistant = createMockAssistant({
+      listThreads: vi.fn<Assistant["listThreads"]>().mockResolvedValue({
+        items: [],
+        nextCursor: null,
+      }),
+      createThread: vi
+        .fn<Assistant["createThread"]>()
+        .mockImplementation(async (req) =>
+          makeThread({
+            id: req.threadId,
+            documentId: req.documentId,
+            documentTitle: req.documentTitle,
+            title: req.title ?? "New chat",
+            turnCount: 0,
+            lastTurnDocumentSnapshotId: null,
+            lastTurnDraftSnapshotId: null,
+          }),
+        ),
+      streamThreadTurn,
+    });
+
+    const bridge = new EditorBridge();
+    registerEditor(bridge, DOC_A, "The harbor bell rang once at dawn.\n");
+    const store = new ConversationStore(assistant, bridge);
+    store.setOpenDocument(DOC_A, "Chapter One");
+    await flush();
+
+    // 1. Stopped A/B turn clears abComparison.
+    await store.send("Stop me mid-AB.");
+    await flush();
+    const afterStop = store.getSnapshot().activeThread!;
+    const stoppedMsg = afterStop.messages[1];
+    if (stoppedMsg?.role !== "assistant") {
+      throw new Error("Expected assistant message");
+    }
+    expect(stoppedMsg.stopped).toBe(true);
+    expect(stoppedMsg.abComparison).toBeNull();
+    expect(afterStop.streaming).toBe(false);
+
+    // 2. Failed A/B turn clears abComparison so sending stays enabled.
+    await store.send("Fail me mid-AB.");
+    await flush();
+    const afterFail = store.getSnapshot().activeThread!;
+    const failedMsg = afterFail.messages[3];
+    if (failedMsg?.role !== "assistant") {
+      throw new Error("Expected assistant message");
+    }
+    expect(failedMsg.error).toBe("Challenger model failed to load.");
+    expect(failedMsg.abComparison).toBeNull();
+    expect(afterFail.streaming).toBe(false);
+    store.dispose();
+  });
+
+  it("surfaces a pending comparison that becomes ready after SSE interruption via resync", async () => {
+    vi.useFakeTimers();
+    try {
+      const turnId = "c9000000-0000-4000-8000-000000000004";
+      let pendingCalls = 0;
+
+      const getPendingComparison = vi
+        .fn<NonNullable<Assistant["getPendingComparison"]>>()
+        .mockImplementation(async () => {
+          pendingCalls += 1;
+          if (pendingCalls === 1) {
+            return { comparison: null };
+          }
+          return {
+            comparison: {
+              comparisonId: "cmp-resync",
+              threadId: THREAD_1,
+              turnId,
+              replyA: "Recovered Option A",
+              replyB: "Recovered Option B",
+            },
+          };
+        });
+
+      const streamingThread = makeThread({
+        id: THREAD_1,
+        streaming: true,
+        turnCount: 1,
+      });
+
+      const assistant = createMockAssistant({
+        listThreads: vi.fn<Assistant["listThreads"]>().mockResolvedValue({
+          items: [streamingThread],
+          nextCursor: null,
+        }),
+        getThread: vi
+          .fn<Assistant["getThread"]>()
+          .mockResolvedValue(streamingThread),
+        listThreadTurns: vi
+          .fn<Assistant["listThreadTurns"]>()
+          .mockResolvedValue({
+            items: [
+              makeTurn({
+                id: turnId,
+                sequence: 1,
+                status: "streaming",
+                assistantReply: "",
+                completedAt: null,
+              }),
+            ],
+            nextCursor: null,
+          }),
+        getPendingComparison,
+      });
+
+      const bridge = new EditorBridge();
+      registerEditor(bridge, DOC_A, "The harbor bell rang once at dawn.\n");
+      const store = new ConversationStore(assistant, bridge);
+      store.setOpenDocument(DOC_A, "Chapter One");
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Initial load saw streaming=true and comparison=null (still generating Option B).
+      store.selectThread(THREAD_1);
+      await vi.advanceTimersByTimeAsync(0);
+      const beforeReady = store.getSnapshot().activeThread!.messages[1];
+      if (beforeReady?.role !== "assistant") {
+        throw new Error("Expected assistant message");
+      }
+      expect(beforeReady.abComparison).toBeUndefined();
+
+      // Next 600 ms resync polls getPendingComparison even though turnCount is unchanged.
+      await vi.advanceTimersByTimeAsync(650);
+      const afterReady = store.getSnapshot().activeThread!.messages[1];
+      if (afterReady?.role !== "assistant") {
+        throw new Error("Expected assistant message");
+      }
+      expect(afterReady.abComparison?.ready).toBe(true);
+      expect(afterReady.abComparison?.replyA).toBe("Recovered Option A");
+      expect(afterReady.abComparison?.replyB).toBe("Recovered Option B");
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

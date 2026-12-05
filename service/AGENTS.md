@@ -31,6 +31,8 @@ start with [README.md](./README.md).
   its folder, inheriting `[workspace.package]` and `[lints] workspace = true`.
 * Product pair-writer prompt templates live in [prompts/](./prompts/)
   ([conversation-grounded.txt](./prompts/conversation-grounded.txt),
+  [conversation-concise.txt](./prompts/conversation-concise.txt),
+  [conversation-sharp.txt](./prompts/conversation-sharp.txt),
   [pause-combined-focused.txt](./prompts/pause-combined-focused.txt),
   [story-notes-focused.txt](./prompts/story-notes-focused.txt),
   [timeline-focused.txt](./prompts/timeline-focused.txt), and
@@ -58,7 +60,8 @@ start with [README.md](./README.md).
   operations that carry document content do.
 * Persisted conversation, background review, living-artifact, and snapshot routes follow ADR
   0013 and ADR 0014 under `/api/v1/threads` (`listThreads`, `createThread`,
-  `getThread`, `listThreadTurns`, `createThreadTurn`, `deleteThreadStream`,
+  `getThread`, `listThreadTurns`, `createThreadTurn`,
+  `getThreadPendingComparison`, `replaceThreadTurnChoice`, `deleteThreadStream`,
   `replaceThreadRead`, `getThreadAudit`, `getThreadExport`, `deleteThread`),
   `/api/v1/documents/{documentId}` (`createDocumentReview`,
   `createDocumentSettlement`,
@@ -66,8 +69,13 @@ start with [README.md](./README.md).
   `deleteDocumentDismissal`), `/api/v1/findings/{findingId}`
   (`getFindingAudit`, `deleteFinding`), `/api/v1/artifacts` (`listArtifacts`,
   `replaceArtifactOverride`, `deleteArtifactOverride`, `deleteArtifactEntry`),
-  and `/api/v1/snapshots/{snapshotId}` (`getSnapshot`). * Pair-writer readiness (`getPairWriter`), per-mode model settings
-  (`listPairWriterModels`, `replacePairWriterModels`), global Pause
+  and `/api/v1/snapshots/{snapshotId}` (`getSnapshot`). Pair-writer readiness
+  (`getPairWriter`), per-mode model settings (`listPairWriterModels`,
+  `replacePairWriterModels`), prompt catalog and per-mode prompt selection
+  (`listPairWriterPrompts`, `replacePairWriterPrompts`), opt-in Chat A/B trial
+  configuration (`getPairWriterAbTrial`, `replacePairWriterAbTrial`,
+  `deletePairWriterAbTrial`), zero-prose A/B statistics and `evals/` export
+  (`getPairWriterAbStats`, `exportPairWriterAbStats`), global Pause
   (`replacePairWriterPause`), and workspace events (`getPairWriterEvents`)
   live under `/api/v1/pair-writer`. By default (`WRITER_PAIR_WRITER=ollama` or unset),
   `writer-server` uses `OllamaProvider` against `OLLAMA_HOST` (default

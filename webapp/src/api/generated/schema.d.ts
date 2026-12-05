@@ -423,6 +423,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/pair-writer/ab-stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Return accumulated zero-prose A/B statistics per `(model, prompt)` variant
+         *     and per head-to-head matchup.
+         */
+        get: operations["getPairWriterAbStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pair-writer/ab-stats/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export zero-prose A/B statistics in the JSON format read by `evals/`'s
+         *     `report` command beside synthetic evaluation runs.
+         */
+        get: operations["exportPairWriterAbStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pair-writer/ab-trial": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect the current opt-in Chat A/B trial configuration, progress, and
+         *     time/memory/battery cost estimate.
+         */
+        get: operations["getPairWriterAbTrial"];
+        /**
+         * Configure and start an opt-in blind Chat A/B trial varying the model, the
+         *     prompt, or both. Refuses two-model pairs that exceed host memory while
+         *     allowing same-model prompt-only trials.
+         */
+        put: operations["replacePairWriterAbTrial"];
+        post?: never;
+        /**
+         * Stop the active Chat A/B trial so subsequent turns return to single-reply
+         *     mode while preserving accumulated zero-prose statistics.
+         */
+        delete: operations["deletePairWriterAbTrial"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/pair-writer/events": {
         parameters: {
             query?: never;
@@ -482,6 +551,30 @@ export interface paths {
          *     paused (ADR 0011 / ADR 0013 / ADR 0014).
          */
         put: operations["replacePairWriterPause"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pair-writer/prompts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List available prompt templates (embedded plus `WRITER_PROMPTS_DIR`) with
+         *     their `<name>@<digest>` versions and active per-mode selections.
+         */
+        get: operations["listPairWriterPrompts"];
+        /**
+         * Switch the active prompt template for one or more pair-writer modes at run
+         *     time, persisting the selection in workspace settings.
+         */
+        put: operations["replacePairWriterPrompts"];
         post?: never;
         delete?: never;
         options?: never;
@@ -588,6 +681,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/threads/{threadId}/pending-comparison": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Return any pending blind A/B candidate pair awaiting the writer's choice on
+         *     `threadId`, omitting model names, prompt names, and prompt digests.
+         */
+        get: operations["getThreadPendingComparison"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/threads/{threadId}/read": {
         parameters: {
             query?: never;
@@ -653,6 +766,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/threads/{threadId}/turns/{turnId}/choice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Record the writer's blind A/B preference (`a`, `b`, or `tie`) for a sampled
+         *     turn, commit only the chosen reply (or baseline on a tie) into thread
+         *     history, and update zero-prose A/B statistics.
+         */
+        put: operations["replaceThreadTurnChoice"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspace": {
         parameters: {
             query?: never;
@@ -674,6 +808,151 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description The writer's blind preference on a sampled Chat A/B turn.
+         * @enum {string}
+         */
+        AbChoice: "a" | "b" | "tie";
+        /** @description Zero-prose head-to-head aggregate statistics for one baseline vs challenger matchup. */
+        AbMatchupStatsView: {
+            baseline: components["schemas"]["AbVariantInfo"];
+            /** Format: int64 */
+            baselineMeanFirstTokenMs: number | null;
+            /** Format: int64 */
+            baselineMeanTotalMs: number | null;
+            /** Format: double */
+            baselineWinRate: number | null;
+            /** Format: int64 */
+            baselineWins: number;
+            challenger: components["schemas"]["AbVariantInfo"];
+            /** Format: int64 */
+            challengerMeanFirstTokenMs: number | null;
+            /** Format: int64 */
+            challengerMeanTotalMs: number | null;
+            /** Format: double */
+            challengerWinRate: number | null;
+            /** Format: int64 */
+            challengerWins: number;
+            firstRecordedAt: string;
+            lastRecordedAt: string;
+            mode: components["schemas"]["AbTrialMode"];
+            /** Format: int64 */
+            samples: number;
+            /** Format: int64 */
+            ties: number;
+            varies: components["schemas"]["AbTrialVariation"];
+        };
+        /**
+         * @description Resolved preference outcome against baseline vs challenger.
+         * @enum {string}
+         */
+        AbOutcome: "baseline" | "challenger" | "tie";
+        /**
+         * @description Which blind side-by-side slot a candidate occupies during a sampled Chat A/B turn.
+         * @enum {string}
+         */
+        AbSlot: "a" | "b";
+        /** @description Strictly zero-prose JSON export readable by `evals/`'s `report` command. */
+        AbStatsExport: {
+            exportedAt: string;
+            kind: components["schemas"]["AbStatsExportKind"];
+            matchups: components["schemas"]["AbMatchupStatsView"][];
+            /** Format: int32 */
+            schemaVersion: number;
+            /** Format: int64 */
+            totalSamples: number;
+            variants: components["schemas"]["AbVariantStatsView"][];
+        };
+        /**
+         * @description Kind marker for `evals/` `report` ingestion of zero-prose real-use A/B stats.
+         * @enum {string}
+         */
+        AbStatsExportKind: "abTrials";
+        /** @description Active or recently ended A/B trial configuration and progress. */
+        AbTrial: {
+            active: boolean;
+            baseline: components["schemas"]["AbVariantInfo"];
+            challenger: components["schemas"]["AbVariantInfo"];
+            /** Format: int32 */
+            completedSamples: number;
+            costEstimate: components["schemas"]["AbTrialCostEstimate"];
+            endedAt: string | null;
+            endedReason: components["schemas"]["AbTrialEndedReason"] | null;
+            endsAt: string | null;
+            /** Format: int32 */
+            maxSamples: number | null;
+            mode: components["schemas"]["AbTrialMode"];
+            /** Format: int32 */
+            samplingPercent: number;
+            startedAt: string;
+            trialId: string;
+            varies: components["schemas"]["AbTrialVariation"];
+        };
+        /** @description Payload of an `abTrialChanged` event on `GET /api/v1/pair-writer/events`. */
+        AbTrialChangedEvent: {
+            active: boolean;
+        };
+        /** @description Time, memory, and battery impact estimate for an A/B trial. */
+        AbTrialCostEstimate: {
+            /** Format: double */
+            availableModelMemoryGb: number | null;
+            batteryNote: string;
+            /** Format: double */
+            combinedMemoryGb: number | null;
+            /** Format: double */
+            estimatedExtraSecondsPerSample: number | null;
+            onBattery: boolean;
+            requiresSecondModelMemory: boolean;
+        };
+        /**
+         * @description Why an A/B trial stopped sampling.
+         * @enum {string}
+         */
+        AbTrialEndedReason: "stopped" | "countReached" | "periodEnded" | "baselineChanged";
+        /**
+         * @description Execution mode covered by an A/B trial.
+         * @enum {string}
+         */
+        AbTrialMode: "conversation";
+        /**
+         * @description Which dimension(s) differ between baseline and challenger.
+         * @enum {string}
+         */
+        AbTrialVariation: "model" | "prompt" | "both";
+        /** @description Payload of an `abDelta` SSE event streaming one blind candidate reply. */
+        AbTurnDeltaEvent: {
+            slot: components["schemas"]["AbSlot"];
+            text: string;
+        };
+        /** @description Identifies one `(model, promptName, promptDigest)` variant. */
+        AbVariantInfo: {
+            model: string;
+            promptDigest: string;
+            promptName: string;
+            promptVersion: string;
+        };
+        /** @description Zero-prose aggregate statistics for one `(model, promptName, promptDigest)` variant. */
+        AbVariantStatsView: {
+            /** Format: int64 */
+            losses: number;
+            /** Format: int64 */
+            meanFirstTokenMs: number | null;
+            /** Format: int64 */
+            meanTotalMs: number | null;
+            mode: components["schemas"]["AbTrialMode"];
+            model: string;
+            promptDigest: string;
+            promptName: string;
+            promptVersion: string;
+            /** Format: int64 */
+            samples: number;
+            /** Format: int64 */
+            ties: number;
+            /** Format: double */
+            winRate: number | null;
+            /** Format: int64 */
+            wins: number;
+        };
         /** @description One verbatim passage citation supporting a living-artifact entry. */
         ArtifactCitation: {
             contentHash: string;
@@ -742,6 +1021,15 @@ export interface components {
             quantization: string | null;
             /** Format: int64 */
             sizeBytes: number | null;
+        };
+        /** @description One available prompt template in the catalog (identifiers and digest only). */
+        AvailablePrompt: {
+            digest: string;
+            isDefault: boolean;
+            mode: components["schemas"]["PromptMode"];
+            name: string;
+            source: components["schemas"]["PromptSource"];
+            version: string;
         };
         /**
          * @description Background agent identifier (ADR 0014).
@@ -1049,6 +1337,14 @@ export interface components {
             model: string | null;
             ready: boolean;
         };
+        /** @description Active prompt metadata for one pair-writer mode. */
+        ModePromptSetting: {
+            customized: boolean;
+            defaultPrompt: string;
+            digest: string;
+            prompt: string;
+            version: string;
+        };
         /** @description Per-mode readiness for conversation, pause review, and chapter-settled review. */
         ModeReadiness: {
             detail: string | null;
@@ -1067,6 +1363,24 @@ export interface components {
          * @enum {string}
          */
         OpenThreadStatus: "open" | "resolved" | "intentionallyOpen";
+        /** @description Zero-prose A/B statistics summary returned by `GET /api/v1/pair-writer/ab-stats`. */
+        PairWriterAbStatsResponse: {
+            matchups: components["schemas"]["AbMatchupStatsView"][];
+            /** Format: int64 */
+            totalSamples: number;
+            variants: components["schemas"]["AbVariantStatsView"][];
+        };
+        /**
+         * @description Response returned by `GET /api/v1/pair-writer/ab-trial` and
+         *     `PUT /api/v1/pair-writer/ab-trial`.
+         */
+        PairWriterAbTrialResponse: {
+            /** Format: double */
+            availableModelMemoryGb: number | null;
+            /** Format: int32 */
+            machineMemoryGb: number | null;
+            trial: components["schemas"]["AbTrial"] | null;
+        };
         /**
          * @description Why the pair writer is not ready to answer.
          * @enum {string}
@@ -1104,6 +1418,20 @@ export interface components {
             power: components["schemas"]["PowerPolicyStatus"];
             resumeAnyway: boolean;
         };
+        /** @description Per-mode prompt settings for conversation, short-pause review, and chapter review. */
+        PairWriterPromptSettings: {
+            conversation: components["schemas"]["ModePromptSetting"];
+            pauseReview: components["schemas"]["ModePromptSetting"];
+            review: components["schemas"]["ModePromptSetting"];
+        };
+        /**
+         * @description Response returned by `GET /api/v1/pair-writer/prompts` and
+         *     `PUT /api/v1/pair-writer/prompts`.
+         */
+        PairWriterPromptsResponse: {
+            items: components["schemas"]["AvailablePrompt"][];
+            settings: components["schemas"]["PairWriterPromptSettings"];
+        };
         /**
          * @description Whether the pair writer can answer and, if not, what is missing, plus
          *     per-mode status, global Pause state, and OS power/battery policy.
@@ -1130,6 +1458,22 @@ export interface components {
         PauseChangedEvent: {
             paused: boolean;
             resumeAnyway: boolean;
+        };
+        /**
+         * @description Blind candidate pair emitted by `abReady` and returned by
+         *     `GET /api/v1/threads/{threadId}/pending-comparison`. Contains no model
+         *     names, prompt names, or prompt digests.
+         */
+        PendingAbComparison: {
+            comparisonId: string;
+            replyA: string;
+            replyB: string;
+            threadId: string;
+            turnId: string;
+        };
+        /** @description Response returned by `GET /api/v1/threads/{threadId}/pending-comparison`. */
+        PendingAbComparisonResponse: {
+            comparison: components["schemas"]["PendingAbComparison"] | null;
         };
         /**
          * @description Finding category filter from ADR 0011 and ADR 0014.
@@ -1229,6 +1573,22 @@ export interface components {
             /** @description A JSON Pointer to the field, or `""` for the whole body. */
             pointer: string;
         };
+        /**
+         * @description Execution mode served by a prompt template.
+         * @enum {string}
+         */
+        PromptMode: "conversation" | "pauseReview" | "review";
+        /**
+         * @description Where a prompt template was loaded from.
+         * @enum {string}
+         */
+        PromptSource: "embedded" | "directory";
+        /** @description Payload of a `promptsChanged` event on `GET /api/v1/pair-writer/events`. */
+        PromptsChangedEvent: {
+            conversation: string;
+            pauseReview: string;
+            review: string;
+        };
         /** @description One source recorded in a persisted turn's `WhatItRead` disclosure. */
         ReadSource: {
             artifactKind: string | null;
@@ -1288,6 +1648,30 @@ export interface components {
             /** @description A supported BCP 47 language tag (`en` or `es`). */
             language: string;
         };
+        /** @description Request body for `PUT /api/v1/pair-writer/ab-trial`. */
+        ReplacePairWriterAbTrialRequest: {
+            /** @description Challenger model tag (omit to keep the active conversation model for a prompt-only trial). */
+            challengerModel?: string;
+            /** @description Challenger conversation prompt name (omit to keep the active prompt for a model-only trial). */
+            challengerPrompt?: string;
+            /**
+             * Format: int32
+             * @description Optional trial period in hours (1 to 168).
+             */
+            durationHours?: number;
+            /** @description Optional explicit UTC RFC 3339 end timestamp. */
+            endsAt?: string;
+            /**
+             * Format: int32
+             * @description Optional cap on sampled turns (1 to 50).
+             */
+            maxSamples?: number;
+            /**
+             * Format: int32
+             * @description Share of eligible chat turns sampled for blind comparison (1 to 100).
+             */
+            samplingPercent: number;
+        };
         /** @description Request body for `PUT /api/v1/pair-writer/models`. */
         ReplacePairWriterModelsRequest: {
             /** @description Pulled model tag to activate for conversation. */
@@ -1304,6 +1688,15 @@ export interface components {
             /** @description Per-session low-battery `Resume anyway` override (`false` when omitted). */
             resumeAnyway?: boolean;
         };
+        /** @description Request body for `PUT /api/v1/pair-writer/prompts`. */
+        ReplacePairWriterPromptsRequest: {
+            /** @description Cataloged conversation prompt name to activate. */
+            conversation?: string;
+            /** @description Cataloged short-pause review prompt name to activate. */
+            pauseReview?: string;
+            /** @description Cataloged chapter review prompt name to activate. */
+            review?: string;
+        };
         /** @description Where to move a folder or document with its subtree. */
         ReplacePositionRequest: {
             /** @description The sibling to place the item before, or `null` for the end. */
@@ -1315,6 +1708,10 @@ export interface components {
         ReplaceThreadReadRequest: {
             /** @description Set `true` to mark the thread read (`unread = false`), or `false` to mark unread. */
             read: boolean;
+        };
+        /** @description Request body for `PUT /api/v1/threads/{threadId}/turns/{turnId}/choice`. */
+        ReplaceThreadTurnChoiceRequest: {
+            choice: components["schemas"]["AbChoice"];
         };
         /** @description A new title for a folder or document. */
         ReplaceTitleRequest: {
@@ -1405,6 +1802,13 @@ export interface components {
             items: components["schemas"]["Thread"][];
             /** @description Opaque keyset cursor for the next page, or `null` on the final page. */
             nextCursor: string | null;
+        };
+        /** @description Response returned by `PUT /api/v1/threads/{threadId}/turns/{turnId}/choice`. */
+        ThreadTurnChoiceResponse: {
+            outcome: components["schemas"]["AbOutcome"];
+            trialActive: boolean;
+            trialCompleted: boolean;
+            turn: components["schemas"]["Turn"];
         };
         /**
          * @description What triggered a turn or background run.
@@ -3100,6 +3504,198 @@ export interface operations {
             };
         };
     };
+    getPairWriterAbStats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Zero-prose per-variant and head-to-head A/B trial statistics. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairWriterAbStatsResponse"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    exportPairWriterAbStats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Zero-prose A/B statistics export readable by `evals/` `report`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AbStatsExport"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getPairWriterAbTrial: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current Chat A/B trial configuration and cost estimate. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairWriterAbTrialResponse"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replacePairWriterAbTrial: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplacePairWriterAbTrialRequest"];
+            };
+        };
+        responses: {
+            /** @description Configured Chat A/B trial and cost estimate. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairWriterAbTrialResponse"];
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The model runtime is unconfigured or unreachable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deletePairWriterAbTrial: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stopped the active Chat A/B trial (idempotent). */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getPairWriterEvents: {
         parameters: {
             query?: never;
@@ -3256,6 +3852,104 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PairWriterPauseStatus"];
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listPairWriterPrompts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Available prompt templates and active per-mode prompt selections. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairWriterPromptsResponse"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replacePairWriterPrompts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplacePairWriterPromptsRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated per-mode prompt settings and prompt catalog. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairWriterPromptsResponse"];
                 };
             };
             /** @description The request body is not valid JSON. */
@@ -3647,6 +4341,47 @@ export interface operations {
             };
         };
     };
+    getThreadPendingComparison: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The thread's identifier. */
+                threadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending blind A/B comparison for this thread, or null when none awaits choice. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingAbComparisonResponse"];
+                };
+            };
+            /** @description No thread has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     replaceThreadRead: {
         parameters: {
             query?: never;
@@ -3930,6 +4665,89 @@ export interface operations {
             };
             /** @description The model provider timed out before the stream started. */
             504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replaceThreadTurnChoice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The thread's identifier. */
+                threadId: string;
+                /** @description The sampled turn's identifier. */
+                turnId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceThreadTurnChoiceRequest"];
+            };
+        };
+        responses: {
+            /** @description Committed the winning reply to thread history and recorded zero-prose A/B statistics. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadTurnChoiceResponse"];
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No pending A/B comparison matches the thread and turn identifiers. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

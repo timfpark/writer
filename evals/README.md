@@ -216,8 +216,11 @@ spot-checks rather than full-corpus manual grading:
    `calibrate score` against the same human sheet to verify improvement
    before running a full sweep.
 
-In-app side-by-side comparisons on writers' own prose remain in
-[backlog 55](../docs/backlog/0055-compare-models-in-use.md).
+For in-app blind side-by-side comparisons on writers' own prose, see
+[Real-use A/B trials and the model-selection cycle](#real-use-ab-trials-and-the-model-selection-cycle)
+below; extending the same engine to background-review A/B trials and implicit
+act, dismiss, and suggestion-adoption counters remains in
+[backlog 71](../docs/backlog/0071-review-ab-and-implicit-outcomes.md).
 
 ## Multi-trial runs and reliability
 
@@ -322,6 +325,45 @@ Follow these steps when tuning any agent's prompt:
 6. Choose the prompt from the holdout judge scores, automatic grounding, and
    latency/token budgets, commit the chosen and finalist prompts plus the
    baseline and finalist summaries, and remove losing prompt templates.
+
+## Real-use A/B trials and the model-selection cycle
+
+Synthetic cases screen models and prompts fast and reproducibly, but only real
+writing shows whether a model or prompt earns trust over days of work. Model
+and prompt changes follow a four-step cycle:
+
+1. Screen candidate models and prompts on the harness's synthetic `tune` and
+   `holdout` cases with `run`, `continuity`, `judge`, and `calibrate`. Drop
+   candidates that fail grounding, recall, memory, or latency gates before
+   testing them while writing.
+2. Enable an opt-in blind Chat A/B trial in Writer's Model settings dialog
+   (under the `A/B trials` tab), pairing the active baseline `(model, prompt)`
+   with a finalist challenger that varies the model, the prompt, or both over a
+   short sample count or period. Two-model trials run only when both models fit
+   in host memory together, while prompt-only trials reuse the single active
+   model without extra memory.
+3. Choose Option A, Option B, or Tie on sampled turns without seeing model
+   names or prompt versions. Writer commits only the chosen reply (or the
+   baseline on a tie) into thread history and stores only zero-prose counts,
+   identifiers, digests, and latencies in `AgentStore`. Pending blind candidate
+   pairs stay in memory only to preserve zero-prose storage, so restarting the
+   service discards any unchosen pair without recording a sample. Adopt a
+   winning model or prompt directly from the `Statistics` tab once enough
+   samples accumulate.
+4. Export the zero-prose statistics JSON from the `Statistics` tab (or
+   `GET /api/v1/pair-writer/ab-stats/export`) and pass it to `report` alongside
+   synthetic summaries so real-use win rates and latencies appear beside
+   synthetic scores before amending
+   [ADR 0010](../docs/adrs/0010-pair-writing-models.md):
+
+   ```bash
+   cd evals
+   python3 -m writer_evals report results/2026-11-26-*.json ../.local/evals/real-use-ab.json
+   ```
+
+The exported JSON carries `kind: "abTrials"`, variant and matchup counts, win
+rates, and mean latencies only, with zero document, message, or prompt-body
+text.
 
 ## Tests
 

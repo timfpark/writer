@@ -22,12 +22,12 @@ use std::sync::Arc;
 
 use tokio::sync::{RwLock, Semaphore};
 use writer_domain::{
-    AgentSettings, AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
+    AbStats, AgentSettings, AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
     ArtifactOverlays, ArtifactOverride, ArtifactSlice, ArtifactSuppression, AuditRecord,
     BookScopeChange, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
     DocumentContent, DocumentFindings, Finding, FindingId, FindingsUpdate, Item, ItemId, ItemKind,
-    Language, Markdown, NewDismissal, NewItem, NewThread, NewTurn, OpenThreadState, Page,
-    PageQuery, Placement, ReviewedPassageHash, Revision, SnapshotId, TextSnapshot, Thread,
+    Language, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread, NewTurn, OpenThreadState,
+    Page, PageQuery, Placement, ReviewedPassageHash, Revision, SnapshotId, TextSnapshot, Thread,
     ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion,
     WorkspaceItem, book_root_map,
 };
@@ -648,6 +648,26 @@ impl AgentStore for FilesystemStore {
         Box::pin(async move {
             self.agent_exclusive(Operation::ReplaceSettings, None, move |agent| {
                 agent.replace_settings(settings)
+            })
+            .await
+        })
+    }
+
+    fn get_ab_stats(&self) -> StoreFuture<'_, AbStats> {
+        Box::pin(async move {
+            self.agent_shared(
+                Operation::GetAbStats,
+                None,
+                |agent| Ok(agent.get_ab_stats()),
+            )
+            .await
+        })
+    }
+
+    fn record_ab_outcome(&self, outcome: NewAbOutcome) -> StoreFuture<'_, AbStats> {
+        Box::pin(async move {
+            self.agent_exclusive(Operation::RecordAbOutcome, None, move |agent| {
+                agent.record_ab_outcome(outcome)
             })
             .await
         })
