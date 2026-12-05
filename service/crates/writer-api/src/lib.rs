@@ -4,6 +4,7 @@
 //! The served router and the contract come from one `OpenApiRouter`
 //! registration, so every served route is documented.
 
+mod artifacts;
 mod documents;
 mod extract;
 mod folders;
@@ -28,16 +29,20 @@ use utoipa_axum::routes;
 use writer_agent::AgentCoordinator;
 use writer_storage::{AgentStore, WorkspaceStore};
 
+pub use artifacts::{
+    ArtifactCitation, ArtifactEntry, ArtifactKind, ArtifactList, ArtifactProvenance,
+    DocumentSettlement, OpenThreadStatus, ReplaceArtifactOverrideRequest,
+};
 pub use documents::{Document, DocumentContent};
 pub use folders::Folder;
 pub use health::{Health, HealthStatus};
 pub use pair_writer::{
-    Agent, AvailableModel, ChatContextDocument, ChatReadSource, ChatReplyDelta, ChatReplyMetrics,
-    ChatSelectionInput, ChatSourceKind, FindingsUpdatedEvent, MeasuredModelInfo, ModeModelSetting,
-    ModeReadiness, ModelsChangedEvent, PairWriterIssue, PairWriterModelSettings,
-    PairWriterModelsResponse, PairWriterModes, PairWriterPauseStatus, PairWriterStatus,
-    PauseChangedEvent, PowerChangedEvent, PowerPolicy, PowerPolicyStatus, PowerSource,
-    ReadingScope, ReplacePairWriterModelsRequest, ReplacePairWriterPauseRequest,
+    Agent, ArtifactsUpdatedEvent, AvailableModel, ChatContextDocument, ChatReadSource,
+    ChatReplyDelta, ChatReplyMetrics, ChatSelectionInput, ChatSourceKind, FindingsUpdatedEvent,
+    MeasuredModelInfo, ModeModelSetting, ModeReadiness, ModelsChangedEvent, PairWriterIssue,
+    PairWriterModelSettings, PairWriterModelsResponse, PairWriterModes, PairWriterPauseStatus,
+    PairWriterStatus, PauseChangedEvent, PowerChangedEvent, PowerPolicy, PowerPolicyStatus,
+    PowerSource, ReadingScope, ReplacePairWriterModelsRequest, ReplacePairWriterPauseRequest,
     ThreadActivityEvent,
 };
 pub use problem::{Problem, ProblemCode, ProblemFieldError};
@@ -103,6 +108,7 @@ impl FromRef<AppState> for Agent {
         (name = "documents", description = "Documents and their Markdown content"),
         (name = "pair-writer", description = "Pair-writer readiness, pause control, and workspace events"),
         (name = "findings", description = "Background review finding audits and lifecycle"),
+        (name = "artifacts", description = "Book-scoped living artifacts, writer overrides, and suppressions"),
         (name = "threads", description = "Persisted pair-writer conversation threads, turns, audit records, and exports"),
         (name = "snapshots", description = "Immutable content-addressed text snapshots read by turns and findings")
     ),
@@ -125,6 +131,7 @@ impl FromRef<AppState> for Agent {
         ReviewDoneStatus,
         LiveFindingAnchor,
         FindingsUpdatedEvent,
+        ArtifactsUpdatedEvent,
         PauseChangedEvent,
         PowerChangedEvent,
         ThreadActivityEvent,
@@ -167,6 +174,13 @@ fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(reviews::delete_document_dismissal))
         .routes(routes!(reviews::get_finding_audit))
         .routes(routes!(reviews::delete_finding))
+        .routes(routes!(artifacts::create_document_settlement))
+        .routes(routes!(artifacts::list_artifacts))
+        .routes(routes!(
+            artifacts::replace_artifact_override,
+            artifacts::delete_artifact_override
+        ))
+        .routes(routes!(artifacts::delete_artifact_entry))
         .routes(routes!(pair_writer::get_pair_writer))
         .routes(routes!(
             pair_writer::list_pair_writer_models,
@@ -226,6 +240,10 @@ pub fn router<S: WorkspaceStore + AgentStore + 'static>(store: Arc<S>) -> Router
 /// `store`, agent state in `agent_store`, and answering pair-writer turns with
 /// `agent`.
 pub fn router_with_agent(store: Store, agent_store: AgentStoreHandle, agent: Agent) -> Router {
+    agent.attach_chapter_context(artifacts::StoreChapterArtifactsContext::new(
+        Arc::clone(&store),
+        Arc::clone(&agent_store),
+    ));
     with_problem_fallbacks(parts().0.with_state(AppState {
         store,
         agent_store,

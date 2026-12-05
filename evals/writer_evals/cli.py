@@ -57,10 +57,14 @@ def _parser() -> argparse.ArgumentParser:
     cont.add_argument("--split", choices=cases_mod.SPLITS)
     cont.add_argument("--extract-prompt", dest="extract_prompt",
                       help="override the story-notes extraction prompt")
+    cont.add_argument("--timeline-prompt", dest="timeline_prompt",
+                      help="override the timeline extraction prompt")
     cont.add_argument("--continuity-prompt", dest="continuity_prompt",
                       help="override the continuity check prompt")
     cont.add_argument("--review-prompt", dest="review_prompt",
                       help="override the whole-manuscript baseline review prompt")
+    cont.add_argument("--include-timeline", action="store_true",
+                      help="extract per-chapter timeline entries alongside story notes and pass them into continuity checking")
     cont.add_argument("--skip-whole", action="store_true",
                       help="skip the whole-manuscript review baseline")
     cont.add_argument("--skip-incremental", action="store_true",
@@ -264,6 +268,7 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
             overrides = {}
             for task_name, prompt_name in (
                 ("story-notes", args.extract_prompt),
+                ("timeline", args.timeline_prompt),
                 ("continuity", args.continuity_prompt),
                 ("review", args.review_prompt),
             ):
@@ -273,10 +278,11 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
                             f"unknown prompt {prompt_name!r}; available: {', '.join(sorted(templates))}"
                         )
                     overrides[task_name] = prompt_name
+            include_timeline = bool(args.include_timeline or args.timeline_prompt)
             seed_offsets = _parse_seed_args(args.trials, args.seed_step, args.seed_offsets)
             for name in args.config:
                 cfg = config(name).with_prompts(overrides)
-                out(f"wrote {run_continuity(make_env(cfg.runtime), cfg, chosen, include_whole=not args.skip_whole, include_incremental=not args.skip_incremental, trials=args.trials, seed_step=args.seed_step, seed_offsets=seed_offsets)}")
+                out(f"wrote {run_continuity(make_env(cfg.runtime), cfg, chosen, include_whole=not args.skip_whole, include_incremental=not args.skip_incremental, include_timeline=include_timeline, trials=args.trials, seed_step=args.seed_step, seed_offsets=seed_offsets)}")
         elif args.command == "pair":
             chat_cases = cases_mod.select(all_cases, task="conversation", split="tune")
             chat_cfg = config(args.chat)

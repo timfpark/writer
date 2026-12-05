@@ -1,0 +1,67 @@
+{
+  "id": "timeline-cliff-signal",
+  "task": "timeline",
+  "split": "holdout",
+  "length": "chapter",
+  "documents": [
+    "cliff-signal-ch1",
+    "cliff-signal-ch2"
+  ],
+  "expectedNotes": [
+    {
+      "id": "ch1-mon-nov3-five-forty-five",
+      "category": "timeline",
+      "entity": "Monday, November 3, five-forty-five",
+      "aliases": ["Monday, November 3", "November 3", "5:45"],
+      "document": "cliff-signal-ch1",
+      "passage": "Monday, November 3, closed in with dense sea fog along the granite bluffs of Cape Morrow. At five-forty-five in the morning, signal officer Nadia Okafor climbed the spiral stair",
+      "terms": [["monday", "november 3"], ["nadia", "5:45", "five-forty-five", "watchtower", "fog"]]
+    },
+    {
+      "id": "ch1-ten-fifteen-dispatch",
+      "category": "timeline",
+      "entity": "Ten-fifteen",
+      "aliases": ["10:15", "Monday morning"],
+      "document": "cliff-signal-ch1",
+      "passage": "At ten-fifteen, the telegraph ticked out a dispatch from Harbor Control reporting that the *Gannet* had cleared Sandbar Buoy at eight-thirty",
+      "terms": [["10:15", "ten-fifteen", "ten fifteen"], ["gannet", "dispatch", "telegraph", "sandbar"]]
+    },
+    {
+      "id": "ch1-four-forty-lamp",
+      "category": "timeline",
+      "entity": "Four-forty twilight",
+      "aliases": ["4:40", "twilight", "Monday evening"],
+      "document": "cliff-signal-ch1",
+      "passage": "At four-forty, just as twilight thickened the grey air, Nadia trimmed the main wick and struck the signal lamp",
+      "terms": [["4:40", "four-forty", "four forty", "twilight"], ["lamp", "wick", "flash"]]
+    },
+    {
+      "id": "ch2-nine-thirty-anchored",
+      "category": "timeline",
+      "entity": "Nine-thirty Monday evening",
+      "aliases": ["9:30", "Monday evening"],
+      "document": "cliff-signal-ch2",
+      "passage": "At nine-thirty, the schooner answered the tower's flash with two short blasts of her steam horn and anchored safely inside the kelp line.",
+      "terms": [["9:30", "nine-thirty", "nine thirty"], ["gannet", "schooner", "anchored", "horn"]]
+    },
+    {
+      "id": "ch2-tue-nov4-two-am",
+      "category": "timeline",
+      "entity": "Two in the morning on Tuesday, November 4",
+      "aliases": ["Tuesday, November 4", "November 4", "2:00"],
+      "document": "cliff-signal-ch2",
+      "passage": "By two in the morning on Tuesday, November 4, the north breeze had swept the stars clear above Cape Morrow",
+      "terms": [["tuesday", "november 4"], ["2", "two", "fog", "stars", "clear"]]
+    },
+    {
+      "id": "ch2-tue-six-fifty-dawn",
+      "category": "timeline",
+      "entity": "Six-fifty on Tuesday morning",
+      "aliases": ["6:50", "Tuesday morning", "dawn"],
+      "document": "cliff-signal-ch2",
+      "passage": "When dawn broke crisp and bright at six-fifty on Tuesday morning, the *Gannet*'s crew rowed the first dory of winter flour",
+      "terms": [["6:50", "six-fifty", "six fifty", "dawn"], ["dory", "flour", "cove", "crew"]]
+    }
+  ],
+  "note": "Holdout two-chapter fiction timeline extraction case across a foggy coastal night."
+}

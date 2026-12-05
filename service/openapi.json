@@ -6,6 +6,257 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/v1/artifacts": {
+      "get": {
+        "tags": [
+          "artifacts"
+        ],
+        "summary": "List merged book-scoped living artifacts (`Story notes` and `Timeline`)\nwithout invoking a model.",
+        "operationId": "listArtifacts",
+        "parameters": [
+          {
+            "name": "bookRootId",
+            "in": "query",
+            "description": "Optional top-level folder or document UUID scoping one book; omit for a workspace overview.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Optional artifact kind filter (`storyNotes`, `timeline`, etc.).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ArtifactKind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Merged living-artifact entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter is invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/artifacts/{entryId}": {
+      "delete": {
+        "tags": [
+          "artifacts"
+        ],
+        "summary": "Delete a living-artifact entry, recording a passage-anchored suppression so\nunrelated edits do not resurrect it, and re-evaluate continuity.",
+        "operationId": "deleteArtifactEntry",
+        "parameters": [
+          {
+            "name": "entryId",
+            "in": "path",
+            "description": "Opaque 64-character SHA-256 living-artifact entry identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Suppressed the living-artifact entry and scheduled downstream re-evaluation."
+          },
+          "404": {
+            "description": "No living-artifact entry has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/artifacts/{entryId}/override": {
+      "put": {
+        "tags": [
+          "artifacts"
+        ],
+        "summary": "Save an authoritative writer override (`Edited by you`) on a living-artifact\nentry and immediately trigger downstream continuity re-evaluation.",
+        "operationId": "replaceArtifactOverride",
+        "parameters": [
+          {
+            "name": "entryId",
+            "in": "path",
+            "description": "Opaque 64-character SHA-256 living-artifact entry identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceArtifactOverrideRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved the writer override and scheduled downstream re-evaluation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No living-artifact entry has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "artifacts"
+        ],
+        "summary": "Revert a writer override (`Revert to extracted`), restoring the extracted\nentry and immediately triggering downstream continuity re-evaluation.",
+        "operationId": "deleteArtifactOverride",
+        "parameters": [
+          {
+            "name": "entryId",
+            "in": "path",
+            "description": "Opaque 64-character SHA-256 living-artifact entry identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed the writer override and scheduled downstream re-evaluation."
+          },
+          "404": {
+            "description": "No writer override exists for the entry identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/documents": {
       "post": {
         "tags": [
@@ -964,6 +1215,58 @@
         }
       }
     },
+    "/api/v1/documents/{documentId}/settlements": {
+      "post": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Notify the service that a chapter has settled (for example on document\nswitch), enqueuing Story notes, Timeline, and Continuity updates when the\ndocument passes quietness gates and power policy allows.",
+        "operationId": "createDocumentSettlement",
+        "parameters": [
+          {
+            "name": "documentId",
+            "in": "path",
+            "description": "The settled document's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recorded the chapter-settled trigger.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentSettlement"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/documents/{documentId}/title": {
       "put": {
         "tags": [
@@ -1652,7 +1955,7 @@
         "operationId": "getPairWriterEvents",
         "responses": {
           "200": {
-            "description": "Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`, `modelsChanged`).",
+            "description": "Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `artifactsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`, `modelsChanged`).",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -2727,6 +3030,140 @@
   },
   "components": {
     "schemas": {
+      "ArtifactCitation": {
+        "type": "object",
+        "description": "One verbatim passage citation supporting a living-artifact entry.",
+        "required": [
+          "documentId",
+          "contentHash",
+          "quote"
+        ],
+        "properties": {
+          "contentHash": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          }
+        }
+      },
+      "ArtifactEntry": {
+        "type": "object",
+        "description": "One merged living-artifact entry returned by `GET /api/v1/artifacts`.",
+        "required": [
+          "entryId",
+          "bookRootId",
+          "artifactKind",
+          "category",
+          "title",
+          "fields",
+          "provenance",
+          "stale",
+          "citations",
+          "threadState"
+        ],
+        "properties": {
+          "artifactKind": {
+            "$ref": "#/components/schemas/ArtifactKind"
+          },
+          "bookRootId": {
+            "type": "string",
+            "description": "Top-level folder or document UUID scoping this book artifact."
+          },
+          "category": {
+            "type": "string"
+          },
+          "citations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtifactCitation"
+            }
+          },
+          "entryId": {
+            "type": "string",
+            "description": "Opaque 64-character lowercase SHA-256 entry identifier."
+          },
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/ArtifactProvenance"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "threadState": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OpenThreadStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "ArtifactKind": {
+        "type": "string",
+        "description": "Living-artifact kind across Wave 1 and ADR 0011's nonfiction seam.",
+        "enum": [
+          "storyNotes",
+          "timeline",
+          "reverseOutline",
+          "openThreads",
+          "terminology",
+          "conceptOrder"
+        ]
+      },
+      "ArtifactList": {
+        "type": "object",
+        "description": "Collection of merged living-artifact entries returned by `GET /api/v1/artifacts`.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtifactEntry"
+            }
+          }
+        }
+      },
+      "ArtifactProvenance": {
+        "type": "string",
+        "description": "Ownership and conflict provenance of a living-artifact entry.",
+        "enum": [
+          "extracted",
+          "editedByYou",
+          "conflict"
+        ]
+      },
+      "ArtifactsUpdatedEvent": {
+        "type": "object",
+        "description": "Payload of an `artifactsUpdated` event on `GET /api/v1/pair-writer/events`.",
+        "required": [
+          "bookRootId"
+        ],
+        "properties": {
+          "bookRootId": {
+            "type": "string"
+          }
+        }
+      },
       "AuditOutcome": {
         "type": "string",
         "description": "Terminal outcome recorded in an audit entry.",
@@ -3435,6 +3872,22 @@
         },
         "additionalProperties": false
       },
+      "DocumentSettlement": {
+        "type": "object",
+        "description": "Response returned by `POST /api/v1/documents/{documentId}/settlements`.",
+        "required": [
+          "documentId",
+          "queued"
+        ],
+        "properties": {
+          "documentId": {
+            "type": "string"
+          },
+          "queued": {
+            "type": "boolean"
+          }
+        }
+      },
       "Finding": {
         "type": "object",
         "description": "One persisted advice-only background finding (ADR 0014).",
@@ -3785,6 +4238,15 @@
             ]
           }
         }
+      },
+      "OpenThreadStatus": {
+        "type": "string",
+        "description": "Status of an `openThreads` living-artifact entry.",
+        "enum": [
+          "open",
+          "resolved",
+          "intentionallyOpen"
+        ]
       },
       "PairWriterIssue": {
         "type": "string",
@@ -4423,6 +4885,31 @@
           "aroundSelection",
           "aroundCursor"
         ]
+      },
+      "ReplaceArtifactOverrideRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/artifacts/{entryId}/override` (`Save` -> `Edited by you`).",
+        "required": [
+          "title",
+          "fields"
+        ],
+        "properties": {
+          "fields": {
+            "type": "object",
+            "description": "Structured field map replacing the extracted fields for this entry.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string",
+            "description": "Updated display title (1 to 200 characters)."
+          }
+        },
+        "additionalProperties": false
       },
       "ReplaceContentRequest": {
         "type": "object",
@@ -5203,6 +5690,10 @@
     {
       "name": "findings",
       "description": "Background review finding audits and lifecycle"
+    },
+    {
+      "name": "artifacts",
+      "description": "Book-scoped living artifacts, writer overrides, and suppressions"
     },
     {
       "name": "threads",

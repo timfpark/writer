@@ -224,10 +224,31 @@ pub(crate) async fn replace_folder_title(
 )]
 pub(crate) async fn replace_folder_position(
     State(store): State<Store>,
+    State(agent): State<Agent>,
     Path(folder_id): Path<String>,
     Json(body): Json<ReplacePositionRequest>,
 ) -> Result<Json<Folder>, Problem> {
+    let before = store
+        .workspace()
+        .await
+        .ok()
+        .map(|items| domain::book_root_map(&items));
     let item = place(&store, &folder_id, ItemKind::Folder, body).await?;
+    if let (Some(old_roots), Ok(after_items)) = (before, store.workspace().await) {
+        let new_roots = domain::book_root_map(&after_items);
+        let mut affected = std::collections::BTreeSet::new();
+        for (doc_id, old_root) in &old_roots {
+            if let Some(new_root) = new_roots.get(doc_id)
+                && new_root != old_root
+            {
+                affected.insert(old_root.clone());
+                affected.insert(new_root.clone());
+            }
+        }
+        for root in affected {
+            agent.notify_artifacts_updated(root);
+        }
+    }
     Ok(Json(item.try_into()?))
 }
 

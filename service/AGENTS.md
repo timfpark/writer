@@ -30,8 +30,11 @@ start with [README.md](./README.md).
 * Add a crate under `crates/` only with the behavior that needs it, named as
   its folder, inheriting `[workspace.package]` and `[lints] workspace = true`.
 * Product pair-writer prompt templates live in [prompts/](./prompts/)
-  ([conversation-grounded.txt](./prompts/conversation-grounded.txt) and
-  [pause-combined-focused.txt](./prompts/pause-combined-focused.txt)),
+  ([conversation-grounded.txt](./prompts/conversation-grounded.txt),
+  [pause-combined-focused.txt](./prompts/pause-combined-focused.txt),
+  [story-notes-focused.txt](./prompts/story-notes-focused.txt),
+  [timeline-focused.txt](./prompts/timeline-focused.txt), and
+  [continuity-focused.txt](./prompts/continuity-focused.txt)),
   kept separate from coding-agent files (`AGENTS.md` and `.github/`).
   Evaluation cases live in the top-level [evals/](../evals/) subsystem, not in
   `service/`.
@@ -53,15 +56,17 @@ start with [README.md](./README.md).
   transport types to lower-crate types before calling them. Raise a body limit
   per route with `routes!(...).layer(DefaultBodyLimit::max(...))`, as the
   operations that carry document content do.
-* Persisted conversation, background review, and snapshot routes follow ADR
+* Persisted conversation, background review, living-artifact, and snapshot routes follow ADR
   0013 and ADR 0014 under `/api/v1/threads` (`listThreads`, `createThread`,
   `getThread`, `listThreadTurns`, `createThreadTurn`, `deleteThreadStream`,
   `replaceThreadRead`, `getThreadAudit`, `getThreadExport`, `deleteThread`),
   `/api/v1/documents/{documentId}` (`createDocumentReview`,
+  `createDocumentSettlement`,
   `listDocumentFindings`, `listDocumentDismissals`, `createDocumentDismissal`,
   `deleteDocumentDismissal`), `/api/v1/findings/{findingId}`
-  (`getFindingAudit`, `deleteFinding`), and `/api/v1/snapshots/{snapshotId}`
-  (`getSnapshot`). * Pair-writer readiness (`getPairWriter`), per-mode model settings
+  (`getFindingAudit`, `deleteFinding`), `/api/v1/artifacts` (`listArtifacts`,
+  `replaceArtifactOverride`, `deleteArtifactOverride`, `deleteArtifactEntry`),
+  and `/api/v1/snapshots/{snapshotId}` (`getSnapshot`). * Pair-writer readiness (`getPairWriter`), per-mode model settings
   (`listPairWriterModels`, `replacePairWriterModels`), global Pause
   (`replacePairWriterPause`), and workspace events (`getPairWriterEvents`)
   live under `/api/v1/pair-writer`. By default (`WRITER_PAIR_WRITER=ollama` or unset),

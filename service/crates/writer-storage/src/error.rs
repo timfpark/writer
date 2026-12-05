@@ -146,6 +146,16 @@ pub enum Operation {
     RecordReviewedHashes,
     GetSettings,
     ReplaceSettings,
+    ListArtifactSlices,
+    ListArtifactBookRoots,
+    ReplaceArtifactSlice,
+    ListArtifactOverlays,
+    ResolveArtifactEntry,
+    ReplaceArtifactOverride,
+    DeleteArtifactOverride,
+    SuppressArtifactEntry,
+    ReplaceOpenThreadState,
+    OnItemsMoved,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

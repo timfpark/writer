@@ -21,7 +21,9 @@ const pairs: [foreground: string, background: string, target: number][] = [
   ["--color-page", "--color-accent", 4.5],
   ["--color-finding-prose", "--color-page", 3],
   ["--color-finding-question", "--color-page", 3],
+  ["--color-finding-continuity", "--color-page", 3],
   ["--color-success", "--color-success-surface", 4.5],
+  ["--color-conflict", "--color-conflict-surface", 4.5],
 ];
 
 function declarationsIn(block: string): Declarations {

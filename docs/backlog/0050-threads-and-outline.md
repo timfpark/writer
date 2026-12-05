@@ -26,7 +26,7 @@ slices, overlays, and `PUT /api/v1/artifacts/{entryId}/thread-state`
 endpoint for `intentionallyOpen`, and
 [backlog 63](./0063-remaining-background-agent-evals.md) measures them. They are
 book-scoped living artifacts like story notes from
-[backlog 49](./0049-story-notes-continuity.md), and reuse their storage,
+backlog 49, and reuse their storage,
 incremental updates, and corrections.
 
 ## Scope
@@ -67,4 +67,4 @@ incremental updates, and corrections.
 
 ## Prerequisites
 
-* [Keep story notes and check continuity](./0049-story-notes-continuity.md)
+None.

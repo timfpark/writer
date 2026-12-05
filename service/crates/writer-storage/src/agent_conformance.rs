@@ -10,19 +10,22 @@
 //!
 //! Every title, message, and snapshot is synthetic.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 
 use writer_domain::{
-    AgentSettings, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent, BlockKind, Conflict,
-    CursorError, DismissalId, Finding, FindingId, FindingPassage, FindingWithAudit, FindingsUpdate,
-    ItemId, Markdown, NewDismissal, NewThread, NewTurn, PageQuery, PinnedFinding, PinnedPassage,
-    ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics, ReviewedPassageHash, ThreadId,
-    ThreadListQuery, Title, TriggerKind, TurnAddedDocument, TurnCompletion, TurnId, TurnInitiator,
-    TurnSelection, TurnStatus, WhatItRead,
+    AgentSettings, ArtifactCitation, ArtifactKind, ArtifactOverride, ArtifactSlice,
+    ArtifactSliceEntry, ArtifactSuppression, AuditErrorCode, AuditOutcome, AuditRecord,
+    BackgroundAgent, BlockKind, BookScopeChange, Conflict, CursorError, DismissalId, Finding,
+    FindingId, FindingPassage, FindingWithAudit, FindingsUpdate, ItemId, Markdown, NewDismissal,
+    NewThread, NewTurn, OpenThreadState, OpenThreadStatus, PageQuery, PinnedFinding, PinnedPassage,
+    ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics, ReviewedPassageHash,
+    SuppressedCitation, ThreadId, ThreadListQuery, Title, TriggerKind, TurnAddedDocument,
+    TurnCompletion, TurnId, TurnInitiator, TurnSelection, TurnStatus, WhatItRead,
 };
 
-use crate::{AgentStore, StoreError, revision_of, snapshot_id_of};
+use crate::{AgentStore, StoreError, artifact_entry_id_of, revision_of, snapshot_id_of};
 
 /// Opens a backend in an isolated location for one conformance case.
 pub trait AgentHarness: Sized + Send + 'static {
@@ -55,6 +58,8 @@ macro_rules! agent_conformance_tests {
             dismissals_create_idempotently_clear_findings_and_suppress_replacements,
             reviewed_hashes_record_prune_and_survive_reopen,
             settings_persist_pause_across_reopen,
+            artifacts_slices_overlays_opaque_ids_and_export_round_trip,
+            on_items_moved_rescopes_slices_and_merges_retired_or_partial_books,
         );
     };
     (@cases $harness:ty; $($case:ident),+ $(,)?) => {
@@ -1309,6 +1314,382 @@ pub async fn settings_persist_pause_across_reopen<H: AgentHarness>() {
     let target = H::open().await;
     target.agent_store().import_agent_state(dump).await.unwrap();
     assert_eq!(target.agent_store().get_settings().await.unwrap(), updated);
+}
+
+fn sample_slice(
+    book_root: ItemId,
+    doc: ItemId,
+    kind: ArtifactKind,
+    entry_key: &str,
+    title: &str,
+    fact: &str,
+    quote: &str,
+) -> ArtifactSlice {
+    let entry_id = artifact_entry_id_of(&book_root, kind, entry_key);
+    let mut fields = BTreeMap::new();
+    fields.insert("fact".to_owned(), fact.to_owned());
+    let wir = WhatItRead {
+        sources: vec![],
+        reason: "Chapter settled extraction".to_owned(),
+        trigger: TriggerKind::ChapterSettled,
+        model: "scripted".to_owned(),
+        prompt_version: Some("story-notes-focused@test".to_owned()),
+        total_words: 450,
+        dropped_history_turns: 0,
+    };
+    let audit = AuditRecord {
+        what_it_read: wir.clone(),
+        prompt_digest: None,
+        outcome: AuditOutcome::Completed,
+        error_code: None,
+        started_at: "2026-12-04T00:00:00.000000Z".to_owned(),
+        completed_at: Some("2026-12-04T00:00:01.000000Z".to_owned()),
+        metrics: None,
+    };
+    ArtifactSlice {
+        book_root_id: book_root,
+        document_id: doc.clone(),
+        artifact_kind: kind,
+        content_hash: "rev-ch1".to_owned(),
+        extracted_at: String::new(),
+        what_it_read: wir,
+        audit,
+        entries: vec![ArtifactSliceEntry {
+            entry_id,
+            entry_key: entry_key.to_owned(),
+            category: "object".to_owned(),
+            title: title.to_owned(),
+            fields,
+            citations: vec![ArtifactCitation {
+                document_id: doc,
+                content_hash: "block-hash-1".to_owned(),
+                quote: quote.to_owned(),
+            }],
+        }],
+    }
+}
+
+pub async fn artifacts_slices_overlays_opaque_ids_and_export_round_trip<H: AgentHarness>() {
+    let harness = H::open().await;
+    let store = harness.agent_store();
+
+    let book = doc_id(100);
+    let ch1 = doc_id(101);
+    let key = "object:brass lantern";
+    let expected_id = artifact_entry_id_of(&book, ArtifactKind::StoryNotes, key);
+
+    let slice = sample_slice(
+        book.clone(),
+        ch1.clone(),
+        ArtifactKind::StoryNotes,
+        key,
+        "Brass Lantern",
+        "Green glass chimney",
+        "The brass lantern threw a pale green light across the pilings.",
+    );
+    store.replace_artifact_slice(slice).await.unwrap();
+
+    // Opaque entryId resolves back to (book_root_id, kind, entry_key).
+    let resolved = store.resolve_artifact_entry(&expected_id).await.unwrap();
+    assert_eq!(resolved.book_root_id, book);
+    assert_eq!(resolved.artifact_kind, ArtifactKind::StoryNotes);
+    assert_eq!(resolved.entry_key, key);
+
+    // Save writer override, verify across reopen, then delete (revert) override.
+    let mut ov_fields = BTreeMap::new();
+    ov_fields.insert("fact".to_owned(), "Blue glass chimney".to_owned());
+    store
+        .replace_artifact_override(ArtifactOverride {
+            entry_id: expected_id.clone(),
+            book_root_id: book.clone(),
+            artifact_kind: ArtifactKind::StoryNotes,
+            entry_key: key.to_owned(),
+            title: "Brass Lantern".to_owned(),
+            fields: ov_fields.clone(),
+            edited_at: String::new(),
+        })
+        .await
+        .unwrap();
+
+    drop(store);
+    let harness = harness.reopen().await;
+    let store = harness.agent_store();
+    let overlays = store.list_artifact_overlays(book.clone()).await.unwrap();
+    assert_eq!(overlays.overrides.len(), 1);
+    assert_eq!(overlays.overrides[0].fields, ov_fields);
+
+    // Export/import round-trips slices and overlays intact.
+    let dump = store.export_agent_state().await.unwrap();
+    assert_eq!(dump.artifacts.len(), 1);
+    let target = H::open().await;
+    target.agent_store().import_agent_state(dump).await.unwrap();
+    assert_eq!(
+        target
+            .agent_store()
+            .list_artifact_slices(book.clone(), Some(ArtifactKind::StoryNotes))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        target
+            .agent_store()
+            .resolve_artifact_entry(&expected_id)
+            .await
+            .unwrap()
+            .entry_key,
+        key
+    );
+
+    // Revert override and suppress entry.
+    store.delete_artifact_override(&expected_id).await.unwrap();
+    assert!(
+        store
+            .list_artifact_overlays(book.clone())
+            .await
+            .unwrap()
+            .overrides
+            .is_empty()
+    );
+    assert!(matches!(
+        store.delete_artifact_override(&expected_id).await,
+        Err(StoreError::NotFound)
+    ));
+
+    let quote = "The brass lantern threw a pale green light across the pilings.";
+    store
+        .suppress_artifact_entry(ArtifactSuppression {
+            entry_id: expected_id.clone(),
+            book_root_id: book.clone(),
+            artifact_kind: ArtifactKind::StoryNotes,
+            entry_key: key.to_owned(),
+            suppressed_citations: vec![SuppressedCitation {
+                document_id: ch1.clone(),
+                content_hash: "block-hash-1".to_owned(),
+                quote_sha256: snapshot_id_of(quote.as_bytes()).as_str().to_owned(),
+                quote: quote.to_owned(),
+            }],
+            deleted_at: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .list_artifact_overlays(book.clone())
+            .await
+            .unwrap()
+            .suppressions
+            .len(),
+        1
+    );
+
+    // Deleting the book root cleans up all slices and overlays under it.
+    store
+        .on_documents_deleted(&[ch1], std::slice::from_ref(&book))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .list_artifact_slices(book.clone(), None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        store.resolve_artifact_entry(&expected_id).await,
+        Err(StoreError::NotFound)
+    ));
+}
+
+pub async fn on_items_moved_rescopes_slices_and_merges_retired_or_partial_books<H: AgentHarness>() {
+    let harness = H::open().await;
+    let store = harness.agent_store();
+
+    let book_a = doc_id(200);
+    let book_b = doc_id(201);
+    let ch_a1 = doc_id(210);
+    let ch_b1 = doc_id(211);
+    let ch_b2 = doc_id(212);
+
+    // Book A has an existing override on "object:lantern".
+    store
+        .replace_artifact_slice(sample_slice(
+            book_a.clone(),
+            ch_a1.clone(),
+            ArtifactKind::StoryNotes,
+            "object:lantern",
+            "Lantern",
+            "Green glass",
+            "The lantern glowed green.",
+        ))
+        .await
+        .unwrap();
+    let mut a_fields = BTreeMap::new();
+    a_fields.insert("fact".to_owned(), "Authoritative A glass".to_owned());
+    store
+        .replace_artifact_override(ArtifactOverride {
+            entry_id: artifact_entry_id_of(&book_a, ArtifactKind::StoryNotes, "object:lantern"),
+            book_root_id: book_a.clone(),
+            artifact_kind: ArtifactKind::StoryNotes,
+            entry_key: "object:lantern".to_owned(),
+            title: "Lantern".to_owned(),
+            fields: a_fields.clone(),
+            edited_at: String::new(),
+        })
+        .await
+        .unwrap();
+
+    // Book B has two chapters: ch_b1 (cites lantern + harbor bell) and ch_b2 (cites harbor bell).
+    store
+        .replace_artifact_slice(sample_slice(
+            book_b.clone(),
+            ch_b1.clone(),
+            ArtifactKind::StoryNotes,
+            "object:lantern",
+            "Lantern",
+            "Blue glass",
+            "The lantern glowed blue.",
+        ))
+        .await
+        .unwrap();
+    store
+        .replace_artifact_slice(sample_slice(
+            book_b.clone(),
+            ch_b2.clone(),
+            ArtifactKind::StoryNotes,
+            "object:bell",
+            "Harbor Bell",
+            "Cracked bronze",
+            "The cracked bronze bell hung silent.",
+        ))
+        .await
+        .unwrap();
+    let mut b_lantern_fields = BTreeMap::new();
+    b_lantern_fields.insert(
+        "fact".to_owned(),
+        "B override loses on collision".to_owned(),
+    );
+    store
+        .replace_artifact_override(ArtifactOverride {
+            entry_id: artifact_entry_id_of(&book_b, ArtifactKind::StoryNotes, "object:lantern"),
+            book_root_id: book_b.clone(),
+            artifact_kind: ArtifactKind::StoryNotes,
+            entry_key: "object:lantern".to_owned(),
+            title: "Lantern".to_owned(),
+            fields: b_lantern_fields,
+            edited_at: String::new(),
+        })
+        .await
+        .unwrap();
+    let mut b_bell_fields = BTreeMap::new();
+    b_bell_fields.insert("fact".to_owned(), "Melted in 1998".to_owned());
+    store
+        .replace_artifact_override(ArtifactOverride {
+            entry_id: artifact_entry_id_of(&book_b, ArtifactKind::StoryNotes, "object:bell"),
+            book_root_id: book_b.clone(),
+            artifact_kind: ArtifactKind::StoryNotes,
+            entry_key: "object:bell".to_owned(),
+            title: "Harbor Bell".to_owned(),
+            fields: b_bell_fields.clone(),
+            edited_at: String::new(),
+        })
+        .await
+        .unwrap();
+    store
+        .replace_open_thread_state(OpenThreadState {
+            entry_id: artifact_entry_id_of(&book_b, ArtifactKind::OpenThreads, "thread:key"),
+            book_root_id: book_b.clone(),
+            entry_key: "thread:key".to_owned(),
+            status: OpenThreadStatus::IntentionallyOpen,
+            updated_at: String::new(),
+        })
+        .await
+        .unwrap();
+
+    // 1. Partial move: move only ch_b2 from book_b to book_a (book_b survives with ch_b1).
+    store
+        .on_items_moved(
+            &[BookScopeChange {
+                document_id: ch_b2.clone(),
+                old_book_root_id: book_b.clone(),
+                new_book_root_id: book_a.clone(),
+            }],
+            &[],
+        )
+        .await
+        .unwrap();
+
+    // ch_b2's slice and unreferenced "object:bell" override moved to book_a with recomputed entryId.
+    let bell_id_in_a = artifact_entry_id_of(&book_a, ArtifactKind::StoryNotes, "object:bell");
+    assert_eq!(
+        store
+            .resolve_artifact_entry(&bell_id_in_a)
+            .await
+            .unwrap()
+            .book_root_id,
+        book_a
+    );
+    let overlays_a = store.list_artifact_overlays(book_a.clone()).await.unwrap();
+    assert!(
+        overlays_a
+            .overrides
+            .iter()
+            .any(|o| o.entry_key == "object:bell" && o.fields == b_bell_fields)
+    );
+    // book_b still retains ch_b1 and its lantern override.
+    assert_eq!(
+        store
+            .list_artifact_slices(book_b.clone(), None)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 2. Folder merge (retire book_b into book_a): remaining ch_b1 moves and book_b retires.
+    store
+        .on_items_moved(
+            &[BookScopeChange {
+                document_id: ch_b1.clone(),
+                old_book_root_id: book_b.clone(),
+                new_book_root_id: book_a.clone(),
+            }],
+            std::slice::from_ref(&book_b),
+        )
+        .await
+        .unwrap();
+
+    // Existing override in destination book_a wins on "object:lantern" collision,
+    // while book_b's intentionallyOpen thread state migrates cleanly.
+    let overlays_a = store.list_artifact_overlays(book_a.clone()).await.unwrap();
+    let lantern_ov = overlays_a
+        .overrides
+        .iter()
+        .find(|o| o.entry_key == "object:lantern")
+        .unwrap();
+    assert_eq!(lantern_ov.fields, a_fields);
+    assert!(
+        overlays_a
+            .open_thread_states
+            .iter()
+            .any(|s| s.entry_key == "thread:key" && s.status == OpenThreadStatus::IntentionallyOpen)
+    );
+    assert!(
+        store
+            .list_artifact_slices(book_b.clone(), None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .list_artifact_slices(book_a.clone(), None)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
 }
 
 pub async fn begin_turn_rejects_duplicate_turn_id_and_missing_snapshots<H: AgentHarness>() {

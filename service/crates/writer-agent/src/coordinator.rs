@@ -2,25 +2,34 @@
 //! [`ConversationRepository`] persistence port, and [`AgentCoordinator`]
 //! orchestration engine (ADR 0013 and ADR 0014).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot, watch};
 use writer_domain::{
-    AgentSettings, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent, BlockKind,
-    Dismissal, DocumentFindings, Finding, FindingId, FindingPassage, FindingWithAudit,
-    FindingsUpdate, ItemId, Markdown, NewTurn, Page, PageQuery, ReadSource as DomainReadSource,
-    ReadSourceKind as DomainReadSourceKind, ReadingScope as DomainReadingScope,
-    ReplyMetrics as DomainReplyMetrics, ReviewedPassageHash, SnapshotId, TextSnapshot, Thread,
-    ThreadId, Title, TriggerKind, Turn, TurnAddedDocument, TurnCompletion, TurnId, TurnInitiator,
-    TurnSelection, TurnStatus, WhatItRead, utc_rfc3339_now,
+    AgentSettings, ArtifactEntry, ArtifactKind, ArtifactOverlays, ArtifactSlice, AuditErrorCode,
+    AuditOutcome, AuditRecord, BackgroundAgent, BlockKind, Dismissal, DocumentContent,
+    DocumentFindings, Finding, FindingCategory as DomainFindingCategory, FindingId, FindingPassage,
+    FindingWithAudit, FindingsUpdate, ItemId, ItemKind, Markdown, NewTurn, Page, PageQuery,
+    ReadSource as DomainReadSource, ReadSourceKind as DomainReadSourceKind,
+    ReadingScope as DomainReadingScope, ReplyMetrics as DomainReplyMetrics, ReviewedPassageHash,
+    SnapshotId, TextSnapshot, Thread, ThreadId, Title, TriggerKind, Turn, TurnAddedDocument,
+    TurnCompletion, TurnId, TurnInitiator, TurnSelection, TurnStatus, WhatItRead, WorkspaceItem,
+    book_root_map, resolve_book_root_id, utc_rfc3339_now,
 };
 
+use crate::artifacts::{
+    ResolvedContinuityCandidate, anchor_quote_in_blocks, continuity_finding_id, continuity_schema,
+    deduplicate_continuity_candidates, format_story_notes_for_prompt, format_timeline_for_prompt,
+    merge_book_artifacts, parse_continuity_response, parse_story_notes_response,
+    parse_timeline_response, scripted_check_continuity, scripted_extract_story_notes,
+    scripted_extract_timeline, story_notes_schema, timeline_schema,
+};
 use crate::diff::compute_revival_diff;
 use crate::models::{
     FixedMemoryMonitor, HostMemoryMonitor, InstalledModel, ModelMode, ModelSettings,
@@ -34,8 +43,8 @@ use crate::power::{
 };
 use crate::prompt::{PromptMessage, PromptRegistry};
 use crate::quietness::{
-    CapCandidate, MAX_FINDINGS_PER_CHAPTER, MAX_PAUSE_FINDINGS_PER_SCENE, apply_scene_density_caps,
-    detect_document_shape, pause_quietness_skip_reason,
+    CHAPTER_MIN_WORDS, CapCandidate, MAX_FINDINGS_PER_CHAPTER, MAX_PAUSE_FINDINGS_PER_SCENE,
+    apply_scene_density_caps, detect_document_shape, pause_quietness_skip_reason,
 };
 use crate::reading::{AssembledReading, assemble_reading, count_words, format_words};
 use crate::review::{
@@ -46,8 +55,8 @@ use crate::review::{
 };
 use crate::{
     AgentFuture, ChatTurnRequest, ContextDocument, DocumentInput, FindingContext, HistoryMessage,
-    HistoryRole, PairWriterStatus, ReadSource, ReadSourceKind, ReadingScope, ReplyError,
-    ReplyErrorKind, ReplyMetrics, UnconfiguredProvider,
+    HistoryRole, LivingArtifactInput, PairWriterStatus, ReadSource, ReadSourceKind, ReadingScope,
+    ReplyError, ReplyErrorKind, ReplyMetrics, UnconfiguredProvider,
 };
 #[cfg(test)]
 use crate::{ReplyDone, ReplyEvent, ReplyStream};
@@ -320,12 +329,58 @@ impl WorkspaceEventStream {
     }
 }
 
+/// Default AC settle idle window after substantive edits before chapter-settled
+/// extraction runs (5 minutes, per ADR 0011 and ADR 0013).
+pub const DEFAULT_CHAPTER_SETTLE_DELAY: Duration = Duration::from_secs(300);
+
+/// Maximum number of queued chapter-settled / continuity jobs held at once.
+const MAX_CHAPTER_QUEUE: usize = 64;
+
+/// Narrow async workspace + artifact + findings persistence port used by
+/// [`AgentCoordinator`]'s chapter-settled background worker (ADR 0013 / ADR 0014),
+/// keeping `writer-agent` decoupled from `writer-storage`.
+pub trait ChapterArtifactsContext: Send + Sync {
+    fn workspace_items(&self) -> AgentFuture<'_, Result<Vec<WorkspaceItem>, RepositoryError>>;
+    fn document_content(
+        &self,
+        document_id: ItemId,
+    ) -> AgentFuture<'_, Result<DocumentContent, RepositoryError>>;
+    fn list_artifact_slices(
+        &self,
+        book_root_id: ItemId,
+        kind: Option<ArtifactKind>,
+    ) -> AgentFuture<'_, Result<Vec<ArtifactSlice>, RepositoryError>>;
+    fn replace_artifact_slice(
+        &self,
+        slice: ArtifactSlice,
+    ) -> AgentFuture<'_, Result<(), RepositoryError>>;
+    fn list_artifact_overlays(
+        &self,
+        book_root_id: ItemId,
+    ) -> AgentFuture<'_, Result<ArtifactOverlays, RepositoryError>>;
+    fn list_document_findings(
+        &self,
+        document_id: ItemId,
+    ) -> AgentFuture<'_, Result<DocumentFindings, RepositoryError>>;
+    fn replace_document_findings(
+        &self,
+        update: FindingsUpdate,
+    ) -> AgentFuture<'_, Result<Vec<Finding>, RepositoryError>>;
+    fn list_dismissals(
+        &self,
+        document_id: ItemId,
+    ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>>;
+}
+
 /// Workspace-wide asynchronous events broadcast on `GET /api/v1/pair-writer/events`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceAgentEvent {
     FindingsUpdated {
         document_id: ItemId,
         count: usize,
+    },
+    ArtifactsUpdated {
+        book_root_id: ItemId,
     },
     PauseChanged {
         paused: bool,
@@ -390,6 +445,7 @@ pub struct StartThreadTurnRequest {
     pub document_scope: Option<ReadingScope>,
     pub cursor_offset: Option<usize>,
     pub selection: Option<String>,
+    pub artifacts: Vec<LivingArtifactInput>,
     pub context_documents: Vec<StartTurnContextDocument>,
 }
 
@@ -462,6 +518,7 @@ struct ActiveTurn {
 struct ActiveTurnGuard {
     slot: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
     done: Arc<Notify>,
+    chapter_notify: Arc<Notify>,
     permit: Option<OwnedSemaphorePermit>,
     released: bool,
 }
@@ -481,6 +538,7 @@ impl ActiveTurnGuard {
         }
         self.permit.take();
         self.done.notify_waiters();
+        self.chapter_notify.notify_one();
     }
 }
 
@@ -621,10 +679,139 @@ impl ReviewRateState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChapterCancelReason {
+    Running,
+    PreemptedByChat,
+    Paused,
+    NewerEdit,
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ChapterJob {
+    SettleChapter {
+        document_id: ItemId,
+        expected_revision: Option<String>,
+        force_immediate: bool,
+    },
+    RecheckContinuity {
+        document_id: ItemId,
+        trigger: TriggerKind,
+        force_immediate: bool,
+    },
+}
+
+impl ChapterJob {
+    fn document_id(&self) -> &ItemId {
+        match self {
+            Self::SettleChapter { document_id, .. }
+            | Self::RecheckContinuity { document_id, .. } => document_id,
+        }
+    }
+
+    fn force_immediate(&self) -> bool {
+        match self {
+            Self::SettleChapter {
+                force_immediate, ..
+            }
+            | Self::RecheckContinuity {
+                force_immediate, ..
+            } => *force_immediate,
+        }
+    }
+}
+
+struct ActiveChapterJob {
+    document_id: ItemId,
+    cancel_tx: watch::Sender<ChapterCancelReason>,
+    handle: Option<tokio::task::AbortHandle>,
+}
+
+struct ChapterQueueState {
+    queue: VecDeque<ChapterJob>,
+    active: Option<ActiveChapterJob>,
+    debounce_timers: HashMap<ItemId, tokio::task::AbortHandle>,
+    settle_delay: Duration,
+    worker_started: bool,
+}
+
+impl ChapterQueueState {
+    fn new() -> Self {
+        Self {
+            queue: VecDeque::new(),
+            active: None,
+            debounce_timers: HashMap::new(),
+            settle_delay: DEFAULT_CHAPTER_SETTLE_DELAY,
+            worker_started: false,
+        }
+    }
+
+    fn enqueue(&mut self, job: ChapterJob) {
+        // Deduplicate queued jobs for the same document, upgrading to SettleChapter
+        // or force_immediate when a stronger request arrives.
+        if let Some(pos) = self
+            .queue
+            .iter()
+            .position(|existing| existing.document_id() == job.document_id())
+        {
+            let existing = self.queue.remove(pos).expect("valid index");
+            let merged = match (existing, job) {
+                (
+                    ChapterJob::SettleChapter {
+                        document_id,
+                        force_immediate: f1,
+                        ..
+                    },
+                    ChapterJob::SettleChapter {
+                        expected_revision,
+                        force_immediate: f2,
+                        ..
+                    },
+                ) => ChapterJob::SettleChapter {
+                    document_id,
+                    expected_revision,
+                    force_immediate: f1 || f2,
+                },
+                (
+                    ChapterJob::SettleChapter {
+                        document_id,
+                        expected_revision,
+                        force_immediate: f1,
+                    },
+                    ChapterJob::RecheckContinuity {
+                        force_immediate: f2,
+                        ..
+                    },
+                ) => ChapterJob::SettleChapter {
+                    document_id,
+                    expected_revision,
+                    force_immediate: f1 || f2,
+                },
+                (_, newer) => newer,
+            };
+            if merged.force_immediate() {
+                self.queue.push_front(merged);
+            } else {
+                self.queue.push_back(merged);
+            }
+            return;
+        }
+        while self.queue.len() >= MAX_CHAPTER_QUEUE {
+            self.queue.pop_back();
+        }
+        if job.force_immediate() {
+            self.queue.push_front(job);
+        } else {
+            self.queue.push_back(job);
+        }
+    }
+}
+
 /// Application-level pair-writing engine (ADR 0013): owns prompt registry,
 /// reading assembly, single GPU permit, chat preemption, Pause, OS power
-/// policy, per-mode [`ModelSettings`], quietness gates, density caps, and
-/// workspace event broadcast.
+/// policy, per-mode [`ModelSettings`], quietness gates, density caps,
+/// chapter-settled artifact & continuity jobs, and workspace event broadcast.
 pub struct AgentCoordinator {
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
@@ -636,6 +823,9 @@ pub struct AgentCoordinator {
     gpu_permit: Arc<Semaphore>,
     active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
     active_review: Arc<std::sync::Mutex<Option<ActiveReview>>>,
+    chapter_ctx: Arc<std::sync::RwLock<Option<Arc<dyn ChapterArtifactsContext>>>>,
+    chapter_queue: Arc<std::sync::Mutex<ChapterQueueState>>,
+    chapter_notify: Arc<Notify>,
     doc_deletion_seq: Arc<std::sync::Mutex<HashMap<ItemId, u64>>>,
     next_review_id: AtomicU64,
     pause_state: Arc<std::sync::RwLock<PauseState>>,
@@ -683,6 +873,9 @@ impl AgentCoordinator {
             gpu_permit: Arc::new(Semaphore::new(1)),
             active_turn: Arc::new(std::sync::Mutex::new(None)),
             active_review: Arc::new(std::sync::Mutex::new(None)),
+            chapter_ctx: Arc::new(std::sync::RwLock::new(None)),
+            chapter_queue: Arc::new(std::sync::Mutex::new(ChapterQueueState::new())),
+            chapter_notify: Arc::new(Notify::new()),
             doc_deletion_seq: Arc::new(std::sync::Mutex::new(HashMap::new())),
             next_review_id: AtomicU64::new(1),
             pause_state: Arc::new(std::sync::RwLock::new(PauseState::default())),
@@ -766,6 +959,9 @@ impl AgentCoordinator {
         }
         if paused {
             self.cancel_active_review(ReviewCancelReason::Paused);
+            self.cancel_all_chapter_jobs(ChapterCancelReason::Paused, true);
+        } else {
+            self.chapter_notify.notify_one();
         }
         let _ = self.events_tx.send(WorkspaceAgentEvent::PauseChanged {
             paused,
@@ -784,6 +980,8 @@ impl AgentCoordinator {
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
         self.cancel_active_review(ReviewCancelReason::Paused);
+        self.cancel_all_chapter_jobs(ChapterCancelReason::Paused, true);
+        self.chapter_notify.notify_waiters();
     }
 
     /// Returns a pollable stream of asynchronous workspace events that cleans
@@ -1025,6 +1223,7 @@ impl AgentCoordinator {
                 *entry = entry.wrapping_add(1);
             }
         }
+        self.cancel_chapter_jobs_for_documents(document_ids, ChapterCancelReason::Deleted);
         let done = {
             let guard = self
                 .active_review
@@ -1186,10 +1385,12 @@ impl AgentCoordinator {
             });
         }
         self.cancel_active_review(ReviewCancelReason::PreemptedByChat);
+        self.cancel_active_chapter_job(ChapterCancelReason::PreemptedByChat);
 
         let active_guard = ActiveTurnGuard {
             slot: Arc::clone(&self.active_turn),
             done,
+            chapter_notify: Arc::clone(&self.chapter_notify),
             permit: None,
             released: false,
         };
@@ -1318,6 +1519,1393 @@ impl AgentCoordinator {
         }
         let _ = tokio::time::timeout(Duration::from_secs(5), notified).await;
     }
+
+    /// Overrides the AC chapter-settled debounce delay (default 5 minutes) for tests.
+    pub fn set_chapter_settle_delay(&self, delay: Duration) {
+        let mut q = self
+            .chapter_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.settle_delay = delay;
+    }
+
+    /// Broadcasts an `artifactsUpdated` event on `GET /api/v1/pair-writer/events`.
+    pub fn notify_artifacts_updated(&self, book_root_id: ItemId) {
+        let _ = self
+            .events_tx
+            .send(WorkspaceAgentEvent::ArtifactsUpdated { book_root_id });
+    }
+
+    /// Attaches the workspace + artifact persistence context and starts the
+    /// bounded chapter-settled worker task with startup recovery from stored
+    /// chapter content hashes (ADR 0013 / ADR 0014).
+    pub fn attach_chapter_context(&self, ctx: Arc<dyn ChapterArtifactsContext>) {
+        {
+            let mut slot = self
+                .chapter_ctx
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *slot = Some(Arc::clone(&ctx));
+        }
+
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let start_worker = {
+            let mut q = self
+                .chapter_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if q.worker_started {
+                false
+            } else {
+                q.worker_started = true;
+                true
+            }
+        };
+        if !start_worker {
+            return;
+        }
+
+        let provider = Arc::clone(&self.provider);
+        let prompts = Arc::clone(&self.prompts);
+        let model_settings = Arc::clone(&self.model_settings);
+        let power_monitor = Arc::clone(&self.power_monitor);
+        let gpu_permit = Arc::clone(&self.gpu_permit);
+        let pause_state = Arc::clone(&self.pause_state);
+        let rate_state = Arc::clone(&self.rate_state);
+        let chapter_ctx_weak: Weak<dyn ChapterArtifactsContext> = Arc::downgrade(&ctx);
+        let chapter_queue = Arc::clone(&self.chapter_queue);
+        let chapter_notify = Arc::clone(&self.chapter_notify);
+        let events_tx = self.events_tx.clone();
+        let shutdown_rx = self.shutdown_tx.subscribe();
+
+        rt.spawn(async move {
+            // Startup recovery: enqueue chapters whose current revision differs
+            // from their persisted StoryNotes or Timeline slice hash.
+            if let Some(strong_ctx) = chapter_ctx_weak.upgrade() {
+                recover_changed_chapters(&strong_ctx, &chapter_queue, &chapter_notify).await;
+            }
+
+            run_chapter_worker(
+                provider,
+                prompts,
+                model_settings,
+                power_monitor,
+                gpu_permit,
+                pause_state,
+                rate_state,
+                chapter_ctx_weak,
+                chapter_queue,
+                chapter_notify,
+                events_tx,
+                shutdown_rx,
+            )
+            .await;
+        });
+    }
+
+    /// Notifies the coordinator that `document_id` was saved with `revision`
+    /// and `content`: cancels any in-flight chapter job for `document_id` and
+    /// schedules a 5-minute AC chapter-settled timer when the document passes
+    /// the 400-word floor and document-shape quietness gate.
+    pub fn notify_document_saved(&self, document_id: ItemId, revision: String, content: &str) {
+        self.notify_document_updated(&document_id, content);
+        self.cancel_chapter_jobs_for_documents(
+            std::slice::from_ref(&document_id),
+            ChapterCancelReason::NewerEdit,
+        );
+
+        let shape = detect_document_shape(content);
+        if shape.word_count < CHAPTER_MIN_WORDS || shape.is_technical_nonfiction {
+            return;
+        }
+
+        let delay = {
+            let mut q = self
+                .chapter_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(prev) = q.debounce_timers.remove(&document_id) {
+                prev.abort();
+            }
+            q.settle_delay
+        };
+
+        let chapter_queue = Arc::clone(&self.chapter_queue);
+        let chapter_notify = Arc::clone(&self.chapter_notify);
+        let doc_id_for_timer = document_id.clone();
+        let mut shutdown_rx = self.shutdown_tx.subscribe();
+        let handle = tokio::spawn(async move {
+            tokio::select! {
+                () = tokio::time::sleep(delay) => {
+                    let mut q = chapter_queue
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    q.debounce_timers.remove(&doc_id_for_timer);
+                    q.enqueue(ChapterJob::SettleChapter {
+                        document_id: doc_id_for_timer,
+                        expected_revision: Some(revision),
+                        force_immediate: false,
+                    });
+                    drop(q);
+                    chapter_notify.notify_one();
+                }
+                _ = shutdown_rx.changed() => {}
+            }
+        });
+        let mut q = self
+            .chapter_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.debounce_timers.insert(document_id, handle.abort_handle());
+    }
+
+    /// Enqueues `document_id` for chapter-settled extraction and continuity
+    /// checking (for example on document switch). Cancels any pending 5-minute
+    /// debounce timer for that document.
+    pub fn notify_chapter_settled(&self, document_id: ItemId) {
+        let mut q = self
+            .chapter_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(prev) = q.debounce_timers.remove(&document_id) {
+            prev.abort();
+        }
+        q.enqueue(ChapterJob::SettleChapter {
+            document_id,
+            expected_revision: None,
+            force_immediate: false,
+        });
+        drop(q);
+        self.chapter_notify.notify_one();
+    }
+
+    /// Runs chapter-settled extraction + merge + continuity check (plus
+    /// entity-aware sibling rechecks) synchronously to completion when invoked
+    /// explicitly (e.g., tests or immediate settle checks), honoring quietness
+    /// gates, Pause, and battery policy unless `force_immediate` is true.
+    pub async fn settle_document_now(&self, document_id: ItemId, force_immediate: bool) -> bool {
+        let ctx = {
+            self.chapter_ctx
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
+        let Some(ctx) = ctx else {
+            return false;
+        };
+        let (cancel_tx, cancel_rx) = watch::channel(ChapterCancelReason::Running);
+        let _keep_tx = cancel_tx;
+        let outcome = execute_chapter_job(
+            &self.provider,
+            &self.prompts,
+            &self.model_settings,
+            &self.power_monitor,
+            &self.gpu_permit,
+            &self.pause_state,
+            &self.rate_state,
+            &ctx,
+            &self.chapter_queue,
+            &self.chapter_notify,
+            &self.events_tx,
+            ChapterJob::SettleChapter {
+                document_id,
+                expected_revision: None,
+                force_immediate,
+            },
+            cancel_rx,
+        )
+        .await;
+        matches!(outcome, ChapterJobOutcome::Completed)
+    }
+
+    /// Immediately enqueues entity-aware continuity re-evaluation across
+    /// chapters in `book_root_id` after a writer saves, reverts, or deletes an
+    /// artifact entry (ADR 0011 / ADR 0013 / ADR 0014).
+    pub async fn reevaluate_book_continuity(
+        &self,
+        book_root_id: ItemId,
+        cited_documents: Vec<ItemId>,
+    ) {
+        let ctx = {
+            self.chapter_ctx
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
+        let Some(ctx) = ctx else {
+            return;
+        };
+        let Ok(items) = ctx.workspace_items().await else {
+            return;
+        };
+        let roots = book_root_map(&items);
+        let mut targets: Vec<ItemId> = if cited_documents.is_empty() {
+            items
+                .iter()
+                .filter(|item| {
+                    item.kind == ItemKind::Document && roots.get(&item.id) == Some(&book_root_id)
+                })
+                .map(|item| item.id.clone())
+                .collect()
+        } else {
+            let mut set: BTreeSet<ItemId> = cited_documents.into_iter().collect();
+            // Also include every other chapter in the same book that has a stored slice
+            // so editing a single-chapter fact catches contradictions in sibling chapters too.
+            for item in &items {
+                if item.kind == ItemKind::Document && roots.get(&item.id) == Some(&book_root_id) {
+                    set.insert(item.id.clone());
+                }
+            }
+            set.into_iter().collect()
+        };
+        targets.sort();
+
+        {
+            let mut q = self
+                .chapter_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for doc_id in targets {
+                q.enqueue(ChapterJob::RecheckContinuity {
+                    document_id: doc_id,
+                    trigger: TriggerKind::ArtifactEdited,
+                    force_immediate: true,
+                });
+            }
+        }
+        self.chapter_notify.notify_one();
+    }
+
+    fn cancel_active_chapter_job(&self, reason: ChapterCancelReason) {
+        let q = self
+            .chapter_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(active) = q.active.as_ref() {
+            let _ = active.cancel_tx.send(reason);
+            if let Some(ref handle) = active.handle {
+                handle.abort();
+            }
+        }
+    }
+
+    fn cancel_all_chapter_jobs(&self, reason: ChapterCancelReason, clear_queue: bool) {
+        let mut q = self
+            .chapter_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if clear_queue {
+            q.queue.clear();
+            for (_, handle) in q.debounce_timers.drain() {
+                handle.abort();
+            }
+        }
+        if let Some(active) = q.active.as_ref() {
+            let _ = active.cancel_tx.send(reason);
+            if let Some(ref handle) = active.handle {
+                handle.abort();
+            }
+        }
+    }
+
+    fn cancel_chapter_jobs_for_documents(
+        &self,
+        document_ids: &[ItemId],
+        reason: ChapterCancelReason,
+    ) {
+        let mut q = self
+            .chapter_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for doc_id in document_ids {
+            if let Some(handle) = q.debounce_timers.remove(doc_id) {
+                handle.abort();
+            }
+        }
+        q.queue
+            .retain(|job| !document_ids.contains(job.document_id()));
+        if let Some(active) = q.active.as_ref()
+            && document_ids.contains(&active.document_id)
+        {
+            let _ = active.cancel_tx.send(reason);
+            if let Some(ref handle) = active.handle {
+                handle.abort();
+            }
+        }
+    }
+}
+
+impl Drop for AgentCoordinator {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChapterJobOutcome {
+    Completed,
+    PreemptedByChat,
+    Deferred,
+    Skipped,
+    Cancelled,
+}
+
+async fn recover_changed_chapters(
+    ctx: &Arc<dyn ChapterArtifactsContext>,
+    chapter_queue: &Arc<std::sync::Mutex<ChapterQueueState>>,
+    chapter_notify: &Arc<Notify>,
+) {
+    let Ok(items) = ctx.workspace_items().await else {
+        return;
+    };
+    let roots = book_root_map(&items);
+    let mut slices_by_book: HashMap<ItemId, Vec<ArtifactSlice>> = HashMap::new();
+    let unique_roots: BTreeSet<ItemId> = roots.values().cloned().collect();
+    for root in unique_roots {
+        if let Ok(slices) = ctx.list_artifact_slices(root.clone(), None).await {
+            slices_by_book.insert(root, slices);
+        }
+    }
+
+    let mut recovered = 0usize;
+    for item in &items {
+        if item.kind != ItemKind::Document {
+            continue;
+        }
+        let Some(book_root_id) = roots.get(&item.id) else {
+            continue;
+        };
+        let Ok(content) = ctx.document_content(item.id.clone()).await else {
+            continue;
+        };
+        let shape = detect_document_shape(content.markdown.as_str());
+        if shape.word_count < CHAPTER_MIN_WORDS || shape.is_technical_nonfiction {
+            continue;
+        }
+        let rev = content.revision.as_str();
+        let slices = slices_by_book.get(book_root_id);
+        let has_current_notes = slices.is_some_and(|list| {
+            list.iter().any(|s| {
+                s.document_id == item.id
+                    && s.artifact_kind == ArtifactKind::StoryNotes
+                    && s.content_hash == rev
+            })
+        });
+        let has_current_timeline = slices.is_some_and(|list| {
+            list.iter().any(|s| {
+                s.document_id == item.id
+                    && s.artifact_kind == ArtifactKind::Timeline
+                    && s.content_hash == rev
+            })
+        });
+        if !has_current_notes || !has_current_timeline {
+            let mut q = chapter_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            q.enqueue(ChapterJob::SettleChapter {
+                document_id: item.id.clone(),
+                expected_revision: Some(rev.to_owned()),
+                force_immediate: false,
+            });
+            recovered += 1;
+        }
+    }
+    if recovered > 0 {
+        chapter_notify.notify_one();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_chapter_worker(
+    provider: Arc<dyn ModelProvider>,
+    prompts: Arc<PromptRegistry>,
+    model_settings: Arc<std::sync::RwLock<ModelSettings>>,
+    power_monitor: Arc<dyn PowerMonitor>,
+    gpu_permit: Arc<Semaphore>,
+    pause_state: Arc<std::sync::RwLock<PauseState>>,
+    rate_state: Arc<std::sync::Mutex<ReviewRateState>>,
+    chapter_ctx: Weak<dyn ChapterArtifactsContext>,
+    chapter_queue: Arc<std::sync::Mutex<ChapterQueueState>>,
+    chapter_notify: Arc<Notify>,
+    events_tx: broadcast::Sender<WorkspaceAgentEvent>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    loop {
+        if *shutdown_rx.borrow() {
+            return;
+        }
+
+        let next_job = {
+            let mut q = chapter_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            q.queue.pop_front()
+        };
+
+        let Some(job) = next_job else {
+            tokio::select! {
+                biased;
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        return;
+                    }
+                }
+                () = chapter_notify.notified() => {}
+            }
+            continue;
+        };
+
+        let Some(ctx) = chapter_ctx.upgrade() else {
+            return;
+        };
+
+        // Check global Pause and battery deferral before spawning the job.
+        let pause = *pause_state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let raw_power = power_monitor.read().await;
+        let duty_limited = {
+            let mut rate = rate_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            rate.is_battery_duty_limited(Instant::now())
+        };
+        let power = raw_power.evaluate_policy(pause.paused, pause.resume_anyway, duty_limited);
+
+        if pause.paused || !power.background_allowed {
+            if pause.paused {
+                // Global Pause drops queued background work (ADR 0013).
+                continue;
+            }
+            // Low-battery auto-pause: keep deferred job in queue and wait for power/resume change.
+            {
+                let mut q = chapter_queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                q.enqueue(job);
+            }
+            tokio::select! {
+                biased;
+                _ = shutdown_rx.changed() => return,
+                () = chapter_notify.notified() => {}
+                () = tokio::time::sleep(Duration::from_secs(10)) => {}
+            }
+            continue;
+        }
+
+        if power.chapter_settled_deferred && !job.force_immediate() {
+            // On battery above 20%: defer chapter-settled jobs until AC or extended idle.
+            {
+                let mut q = chapter_queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                q.enqueue(job);
+            }
+            tokio::select! {
+                biased;
+                _ = shutdown_rx.changed() => return,
+                () = chapter_notify.notified() => {}
+                () = tokio::time::sleep(Duration::from_secs(15)) => {}
+            }
+            continue;
+        }
+
+        let (cancel_tx, cancel_rx) = watch::channel(ChapterCancelReason::Running);
+        let job_clone = job.clone();
+        let p = Arc::clone(&provider);
+        let pr = Arc::clone(&prompts);
+        let ms = Arc::clone(&model_settings);
+        let pm = Arc::clone(&power_monitor);
+        let gp = Arc::clone(&gpu_permit);
+        let ps = Arc::clone(&pause_state);
+        let rs = Arc::clone(&rate_state);
+        let cq = Arc::clone(&chapter_queue);
+        let cn = Arc::clone(&chapter_notify);
+        let etx = events_tx.clone();
+        let ctx_clone = Arc::clone(&ctx);
+
+        let task_handle = tokio::spawn(async move {
+            execute_chapter_job(
+                &p, &pr, &ms, &pm, &gp, &ps, &rs, &ctx_clone, &cq, &cn, &etx, job_clone, cancel_rx,
+            )
+            .await
+        });
+        let abort_handle = task_handle.abort_handle();
+        {
+            let mut q = chapter_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            q.active = Some(ActiveChapterJob {
+                document_id: job.document_id().clone(),
+                cancel_tx: cancel_tx.clone(),
+                handle: Some(abort_handle),
+            });
+        }
+
+        let outcome = match task_handle.await {
+            Ok(out) => out,
+            Err(_) => {
+                // Aborted via JoinHandle::abort — inspect the cancel reason we sent.
+                match *cancel_tx.borrow() {
+                    ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
+                    _ => ChapterJobOutcome::Cancelled,
+                }
+            }
+        };
+
+        {
+            let mut q = chapter_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            q.active = None;
+            if outcome == ChapterJobOutcome::PreemptedByChat {
+                // ADR 0013: preempted chapter-settled jobs re-enqueue automatically
+                // once chat releases the GPU permit.
+                q.enqueue(job);
+            }
+        }
+        if outcome == ChapterJobOutcome::PreemptedByChat {
+            // Wait briefly for chat turn to release the permit before looping.
+            tokio::select! {
+                biased;
+                _ = shutdown_rx.changed() => return,
+                () = chapter_notify.notified() => {}
+                () = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_chapter_job(
+    provider: &Arc<dyn ModelProvider>,
+    prompts: &Arc<PromptRegistry>,
+    model_settings: &Arc<std::sync::RwLock<ModelSettings>>,
+    power_monitor: &Arc<dyn PowerMonitor>,
+    gpu_permit: &Arc<Semaphore>,
+    pause_state: &Arc<std::sync::RwLock<PauseState>>,
+    rate_state: &Arc<std::sync::Mutex<ReviewRateState>>,
+    ctx: &Arc<dyn ChapterArtifactsContext>,
+    chapter_queue: &Arc<std::sync::Mutex<ChapterQueueState>>,
+    chapter_notify: &Arc<Notify>,
+    events_tx: &broadcast::Sender<WorkspaceAgentEvent>,
+    job: ChapterJob,
+    mut cancel_rx: watch::Receiver<ChapterCancelReason>,
+) -> ChapterJobOutcome {
+    let doc_id = job.document_id().clone();
+    let force_immediate = job.force_immediate();
+
+    let pause = *pause_state
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if pause.paused {
+        return ChapterJobOutcome::Cancelled;
+    }
+    let raw_power = power_monitor.read().await;
+    let duty_limited = {
+        let mut rate = rate_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rate.is_battery_duty_limited(Instant::now())
+    };
+    let power = raw_power.evaluate_policy(pause.paused, pause.resume_anyway, duty_limited);
+    if !power.background_allowed || (power.chapter_settled_deferred && !force_immediate) {
+        return ChapterJobOutcome::Deferred;
+    }
+
+    let Ok(items) = ctx.workspace_items().await else {
+        return ChapterJobOutcome::Skipped;
+    };
+    let Some(book_root_id) = resolve_book_root_id(&items, &doc_id) else {
+        return ChapterJobOutcome::Skipped;
+    };
+    let doc_title = items
+        .iter()
+        .find(|i| i.id == doc_id && i.kind == ItemKind::Document)
+        .map(|i| i.title.as_str().to_owned())
+        .unwrap_or_else(|| "Untitled".to_owned());
+    let Ok(doc_content) = ctx.document_content(doc_id.clone()).await else {
+        return ChapterJobOutcome::Skipped;
+    };
+
+    if let ChapterJob::SettleChapter {
+        expected_revision: Some(ref expected),
+        ..
+    } = job
+        && doc_content.revision.as_str() != expected
+    {
+        return ChapterJobOutcome::Skipped;
+    }
+
+    let markdown = doc_content.markdown.as_str();
+    let shape = detect_document_shape(markdown);
+    if shape.word_count < CHAPTER_MIN_WORDS || shape.is_technical_nonfiction {
+        return ChapterJobOutcome::Skipped;
+    }
+
+    // Acquire the single GPU permit, cancelling immediately if preempted by chat or newer edit.
+    let permit = tokio::select! {
+        biased;
+        _ = cancel_rx.changed() => {
+            return match *cancel_rx.borrow() {
+                ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
+                _ => ChapterJobOutcome::Cancelled,
+            };
+        }
+        res = gpu_permit.clone().acquire_owned() => match res {
+            Ok(permit) => permit,
+            Err(_) => return ChapterJobOutcome::Cancelled,
+        },
+    };
+    let _permit = permit;
+    let _rate_guard = ReviewRateGuard {
+        rate_state: Arc::clone(rate_state),
+        document_id: doc_id.clone(),
+        started: Instant::now(),
+        on_battery: power.source == PowerSource::Battery,
+        recorded: false,
+    };
+
+    let review_model = model_settings
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .review
+        .clone();
+    let uses_prompt = provider.uses_prompt_template();
+    let doc_revision = doc_content.revision.as_str().to_owned();
+
+    // Load existing slices for this book so we skip unchanged chapters and track changed entities.
+    let existing_slices = ctx
+        .list_artifact_slices(book_root_id.clone(), None)
+        .await
+        .unwrap_or_default();
+
+    let mut changed_entity_keys: BTreeSet<String> = BTreeSet::new();
+    let mut artifacts_changed = false;
+
+    if matches!(job, ChapterJob::SettleChapter { .. }) {
+        let prev_notes_slice = existing_slices
+            .iter()
+            .find(|s| s.document_id == doc_id && s.artifact_kind == ArtifactKind::StoryNotes);
+        let prev_timeline_slice = existing_slices
+            .iter()
+            .find(|s| s.document_id == doc_id && s.artifact_kind == ArtifactKind::Timeline);
+
+        // 1. Extract Story notes slice if chapter revision changed.
+        if prev_notes_slice.is_none_or(|s| s.content_hash != doc_revision) {
+            let started_at = utc_rfc3339_now();
+            let extract_res = run_story_notes_extraction(
+                provider,
+                prompts,
+                review_model.clone(),
+                uses_prompt,
+                &book_root_id,
+                &doc_id,
+                &doc_title,
+                markdown,
+                &mut cancel_rx,
+            )
+            .await;
+            let (entries, model_name, prompt_version, prompt_digest, metrics) = match extract_res {
+                Ok(v) => v,
+                Err(outcome) => return outcome,
+            };
+
+            let old_map: BTreeMap<&str, &BTreeMap<String, String>> = prev_notes_slice
+                .into_iter()
+                .flat_map(|s| s.entries.iter())
+                .map(|e| (e.entry_key.as_str(), &e.fields))
+                .collect();
+            for entry in &entries {
+                if old_map.get(entry.entry_key.as_str()) != Some(&&entry.fields) {
+                    changed_entity_keys.insert(entry.entry_key.clone());
+                }
+            }
+            for old_key in old_map.keys() {
+                if !entries.iter().any(|e| e.entry_key == *old_key) {
+                    changed_entity_keys.insert((*old_key).to_owned());
+                }
+            }
+
+            let word_count = u32::try_from(shape.word_count).unwrap_or(u32::MAX);
+            let wir = WhatItRead {
+                sources: vec![DomainReadSource {
+                    kind: DomainReadSourceKind::Document,
+                    document_id: Some(doc_id.clone()),
+                    title: Some(doc_title.clone()),
+                    scope: Some(DomainReadingScope::Whole),
+                    snapshot_id: None,
+                    artifact_kind: None,
+                    word_count,
+                    label: format!("{doc_title} · whole · {}", format_words(shape.word_count)),
+                }],
+                reason: "Chapter settled Story notes extraction".to_owned(),
+                trigger: TriggerKind::ChapterSettled,
+                model: model_name,
+                prompt_version,
+                total_words: word_count,
+                dropped_history_turns: 0,
+            };
+            let audit = AuditRecord {
+                what_it_read: wir.clone(),
+                prompt_digest,
+                outcome: AuditOutcome::Completed,
+                error_code: None,
+                started_at,
+                completed_at: Some(utc_rfc3339_now()),
+                metrics: metrics.map(to_domain_metrics),
+            };
+            let slice = ArtifactSlice {
+                book_root_id: book_root_id.clone(),
+                document_id: doc_id.clone(),
+                artifact_kind: ArtifactKind::StoryNotes,
+                content_hash: doc_revision.clone(),
+                extracted_at: String::new(),
+                what_it_read: wir,
+                audit,
+                entries,
+            };
+            if ctx.replace_artifact_slice(slice).await.is_ok() {
+                artifacts_changed = true;
+            }
+        }
+
+        // 2. Extract Timeline slice if chapter revision changed.
+        if prev_timeline_slice.is_none_or(|s| s.content_hash != doc_revision) {
+            let started_at = utc_rfc3339_now();
+            let extract_res = run_timeline_extraction(
+                provider,
+                prompts,
+                review_model.clone(),
+                uses_prompt,
+                &book_root_id,
+                &doc_id,
+                &doc_title,
+                markdown,
+                &mut cancel_rx,
+            )
+            .await;
+            let (entries, model_name, prompt_version, prompt_digest, metrics) = match extract_res {
+                Ok(v) => v,
+                Err(outcome) => return outcome,
+            };
+
+            let old_map: BTreeMap<&str, &BTreeMap<String, String>> = prev_timeline_slice
+                .into_iter()
+                .flat_map(|s| s.entries.iter())
+                .map(|e| (e.entry_key.as_str(), &e.fields))
+                .collect();
+            for entry in &entries {
+                if old_map.get(entry.entry_key.as_str()) != Some(&&entry.fields) {
+                    changed_entity_keys.insert(entry.entry_key.clone());
+                }
+            }
+
+            let word_count = u32::try_from(shape.word_count).unwrap_or(u32::MAX);
+            let wir = WhatItRead {
+                sources: vec![DomainReadSource {
+                    kind: DomainReadSourceKind::Document,
+                    document_id: Some(doc_id.clone()),
+                    title: Some(doc_title.clone()),
+                    scope: Some(DomainReadingScope::Whole),
+                    snapshot_id: None,
+                    artifact_kind: None,
+                    word_count,
+                    label: format!("{doc_title} · whole · {}", format_words(shape.word_count)),
+                }],
+                reason: "Chapter settled Timeline extraction".to_owned(),
+                trigger: TriggerKind::ChapterSettled,
+                model: model_name,
+                prompt_version,
+                total_words: word_count,
+                dropped_history_turns: 0,
+            };
+            let audit = AuditRecord {
+                what_it_read: wir.clone(),
+                prompt_digest,
+                outcome: AuditOutcome::Completed,
+                error_code: None,
+                started_at,
+                completed_at: Some(utc_rfc3339_now()),
+                metrics: metrics.map(to_domain_metrics),
+            };
+            let slice = ArtifactSlice {
+                book_root_id: book_root_id.clone(),
+                document_id: doc_id.clone(),
+                artifact_kind: ArtifactKind::Timeline,
+                content_hash: doc_revision.clone(),
+                extracted_at: String::new(),
+                what_it_read: wir,
+                audit,
+                entries,
+            };
+            if ctx.replace_artifact_slice(slice).await.is_ok() {
+                artifacts_changed = true;
+            }
+        }
+    }
+
+    if artifacts_changed {
+        let _ = events_tx.send(WorkspaceAgentEvent::ArtifactsUpdated {
+            book_root_id: book_root_id.clone(),
+        });
+    }
+
+    // 3. Reload slices + overlays for the book and merge deterministically in Rust.
+    let fresh_slices = ctx
+        .list_artifact_slices(book_root_id.clone(), None)
+        .await
+        .unwrap_or_default();
+    let overlays = ctx
+        .list_artifact_overlays(book_root_id.clone())
+        .await
+        .unwrap_or_default();
+
+    let doc_order: HashMap<ItemId, usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.kind == ItemKind::Document)
+        .map(|(idx, i)| (i.id.clone(), idx))
+        .collect();
+    let mut doc_revisions: HashMap<ItemId, String> = HashMap::new();
+    let mut doc_contents: HashMap<ItemId, Markdown> = HashMap::new();
+    doc_revisions.insert(doc_id.clone(), doc_revision.clone());
+    doc_contents.insert(doc_id.clone(), doc_content.markdown.clone());
+
+    // Preload sibling chapter revisions/contents referenced by slices for staleness & continuity snapshots.
+    let mut referenced_docs: BTreeSet<ItemId> = BTreeSet::new();
+    for s in &fresh_slices {
+        referenced_docs.insert(s.document_id.clone());
+    }
+    for sup in &overlays.suppressions {
+        for c in &sup.suppressed_citations {
+            referenced_docs.insert(c.document_id.clone());
+        }
+    }
+    for other_id in referenced_docs {
+        if doc_contents.contains_key(&other_id) {
+            continue;
+        }
+        if let Ok(other) = ctx.document_content(other_id.clone()).await {
+            doc_revisions.insert(other_id.clone(), other.revision.as_str().to_owned());
+            doc_contents.insert(other_id, other.markdown);
+        }
+    }
+
+    let merged = merge_book_artifacts(
+        &book_root_id,
+        &fresh_slices,
+        &overlays,
+        &doc_order,
+        &doc_revisions,
+        |id| doc_contents.get(id).map(|md| md.as_str().to_owned()),
+    );
+
+    // 4. Run Continuity check on `doc_id` against merged Story notes & Timeline.
+    let trigger = match job {
+        ChapterJob::RecheckContinuity { trigger, .. } => trigger,
+        ChapterJob::SettleChapter { .. } => TriggerKind::ChapterSettled,
+    };
+    let continuity_started = utc_rfc3339_now();
+    let cont_res = run_continuity_check(
+        provider,
+        prompts,
+        review_model,
+        uses_prompt,
+        &book_root_id,
+        &doc_id,
+        &doc_title,
+        markdown,
+        &merged,
+        &doc_contents,
+        &mut cancel_rx,
+    )
+    .await;
+    let (candidates, model_name, prompt_version, prompt_digest, metrics) = match cont_res {
+        Ok(v) => v,
+        Err(outcome) => return outcome,
+    };
+
+    // 5. Persist deduplicated continuity findings for `doc_id` (preserving pause findings!).
+    let blocks = split_document_blocks(markdown);
+    let active_hashes: Vec<String> = blocks.iter().map(|b| b.content_hash.clone()).collect();
+    let doc_snap_id = sha256_snapshot_id(markdown.as_bytes());
+    let word_count = u32::try_from(shape.word_count).unwrap_or(u32::MAX);
+
+    let mut snapshots_to_persist = vec![doc_content.markdown.clone()];
+    let mut findings_with_audit = Vec::new();
+    let mut persisted_snapshots: HashSet<SnapshotId> = HashSet::new();
+    persisted_snapshots.insert(doc_snap_id.clone());
+
+    let mut base_sources = vec![DomainReadSource {
+        kind: DomainReadSourceKind::Document,
+        document_id: Some(doc_id.clone()),
+        title: Some(doc_title.clone()),
+        scope: Some(DomainReadingScope::Whole),
+        snapshot_id: Some(doc_snap_id.clone()),
+        artifact_kind: None,
+        word_count,
+        label: format!("{doc_title} · whole · {}", format_words(shape.word_count)),
+    }];
+    let notes_text = format_story_notes_for_prompt(&merged, Some(&doc_id));
+    let notes_words = count_words(&notes_text);
+    if merged
+        .iter()
+        .any(|e| e.artifact_kind == ArtifactKind::StoryNotes)
+    {
+        base_sources.push(DomainReadSource {
+            kind: DomainReadSourceKind::LivingArtifact,
+            document_id: None,
+            title: Some("Story notes".to_owned()),
+            scope: None,
+            snapshot_id: None,
+            artifact_kind: Some(ArtifactKind::StoryNotes.as_str().to_owned()),
+            word_count: u32::try_from(notes_words).unwrap_or(u32::MAX),
+            label: format!("Story notes · {}", format_words(notes_words)),
+        });
+    }
+    let tl_text = format_timeline_for_prompt(&merged, Some(&doc_id));
+    let tl_words = count_words(&tl_text);
+    if merged
+        .iter()
+        .any(|e| e.artifact_kind == ArtifactKind::Timeline)
+    {
+        base_sources.push(DomainReadSource {
+            kind: DomainReadSourceKind::LivingArtifact,
+            document_id: None,
+            title: Some("Timeline".to_owned()),
+            scope: None,
+            snapshot_id: None,
+            artifact_kind: Some(ArtifactKind::Timeline.as_str().to_owned()),
+            word_count: u32::try_from(tl_words).unwrap_or(u32::MAX),
+            label: format!("Timeline · {}", format_words(tl_words)),
+        });
+    }
+
+    let total_words = word_count
+        .saturating_add(u32::try_from(notes_words).unwrap_or(0))
+        .saturating_add(u32::try_from(tl_words).unwrap_or(0));
+    let wir = WhatItRead {
+        sources: base_sources,
+        reason: if trigger == TriggerKind::ArtifactEdited {
+            "Continuity re-evaluation after Story notes or Timeline edit".to_owned()
+        } else {
+            "Chapter settled continuity check against Story notes and Timeline".to_owned()
+        },
+        trigger,
+        model: model_name,
+        prompt_version,
+        total_words,
+        dropped_history_turns: 0,
+    };
+
+    for cand in deduplicate_continuity_candidates(candidates) {
+        // Order passages so the current document's passage comes FIRST (for primary_hash & editor underline)
+        // followed by any cross-chapter comparison passages.
+        let mut ordered_passages = cand.passages.clone();
+        ordered_passages.sort_by_key(|(pid, _, _)| if pid == &doc_id { 0usize } else { 1usize });
+        if ordered_passages
+            .first()
+            .is_none_or(|(pid, _, _)| pid != &doc_id)
+        {
+            continue;
+        }
+        let finding_id = continuity_finding_id(&ordered_passages);
+        let mut domain_passages = Vec::with_capacity(ordered_passages.len());
+        for (pid, block_hash, quote) in ordered_passages {
+            let snap_id = if pid == doc_id {
+                doc_snap_id.clone()
+            } else if let Some(other_md) = doc_contents.get(&pid) {
+                let sid = sha256_snapshot_id(other_md.as_str().as_bytes());
+                if persisted_snapshots.insert(sid.clone()) {
+                    snapshots_to_persist.push(other_md.clone());
+                }
+                sid
+            } else {
+                doc_snap_id.clone()
+            };
+            domain_passages.push(FindingPassage {
+                document_id: pid,
+                content_hash: block_hash,
+                block_kind: BlockKind::Paragraph,
+                quote,
+                snapshot_id: snap_id,
+            });
+        }
+
+        let finding = Finding {
+            id: finding_id,
+            document_id: doc_id.clone(),
+            agent: BackgroundAgent::Continuity,
+            category: DomainFindingCategory::Continuity,
+            confidence: 0.9,
+            note: cand.note,
+            passages: domain_passages,
+            what_it_read: wir.clone(),
+            created_at: String::new(),
+        };
+        let audit = AuditRecord {
+            what_it_read: wir.clone(),
+            prompt_digest: prompt_digest.clone(),
+            outcome: AuditOutcome::Completed,
+            error_code: None,
+            started_at: continuity_started.clone(),
+            completed_at: Some(utc_rfc3339_now()),
+            metrics: metrics.clone().map(to_domain_metrics),
+        };
+        findings_with_audit.push(FindingWithAudit { finding, audit });
+    }
+
+    if let Ok(updated) = ctx
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_id.clone(),
+            replaced_agents: vec![BackgroundAgent::Continuity],
+            replaced_passage_hashes: None,
+            active_passage_hashes: Some(active_hashes),
+            findings: findings_with_audit,
+            snapshots: snapshots_to_persist,
+        })
+        .await
+    {
+        let _ = events_tx.send(WorkspaceAgentEvent::FindingsUpdated {
+            document_id: doc_id.clone(),
+            count: updated.len(),
+        });
+    }
+
+    // 6. Entity-aware sibling chapter rechecks: if this settle changed facts for
+    //    any entity E, enqueue incremental Continuity checks on sibling chapters
+    //    in the same book that reference E (ADR 0010 / ADR 0013).
+    if !changed_entity_keys.is_empty() {
+        let mut sibling_docs: BTreeSet<ItemId> = BTreeSet::new();
+        for slice in &fresh_slices {
+            if slice.document_id == doc_id {
+                continue;
+            }
+            if slice
+                .entries
+                .iter()
+                .any(|e| changed_entity_keys.contains(&e.entry_key))
+            {
+                sibling_docs.insert(slice.document_id.clone());
+            }
+        }
+        if !sibling_docs.is_empty() {
+            let mut q = chapter_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for sib in sibling_docs {
+                q.enqueue(ChapterJob::RecheckContinuity {
+                    document_id: sib,
+                    trigger: TriggerKind::ChapterSettled,
+                    force_immediate: false,
+                });
+            }
+            drop(q);
+            chapter_notify.notify_one();
+        }
+    }
+
+    ChapterJobOutcome::Completed
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+async fn run_story_notes_extraction(
+    provider: &Arc<dyn ModelProvider>,
+    prompts: &Arc<PromptRegistry>,
+    model: Option<String>,
+    uses_prompt: bool,
+    book_root_id: &ItemId,
+    document_id: &ItemId,
+    title: &str,
+    markdown: &str,
+    cancel_rx: &mut watch::Receiver<ChapterCancelReason>,
+) -> Result<
+    (
+        Vec<writer_domain::ArtifactSliceEntry>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<ReplyMetrics>,
+    ),
+    ChapterJobOutcome,
+> {
+    if !uses_prompt {
+        if let Some(delay) = provider.scripted_review_delay()
+            && !delay.is_zero()
+        {
+            tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => {
+                    return Err(match *cancel_rx.borrow() {
+                        ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
+                        _ => ChapterJobOutcome::Cancelled,
+                    });
+                }
+                () = tokio::time::sleep(delay) => {}
+            }
+        }
+        let entries = scripted_extract_story_notes(book_root_id, document_id, markdown);
+        return Ok((
+            entries,
+            model.unwrap_or_else(|| "scripted".to_owned()),
+            Some("scripted-story-notes@v1".to_owned()),
+            None,
+            None,
+        ));
+    }
+
+    let tpl = prompts.story_notes();
+    let messages = tpl.render_chapter_extraction(document_id.as_str(), title, markdown);
+    let num_ctx = context_for_words(count_words(markdown), 4_000);
+    let req = ModelStructuredRequest {
+        model,
+        messages,
+        schema: story_notes_schema(),
+        num_ctx,
+        num_predict: 4_000,
+        think_override: None,
+    };
+    let completion = tokio::select! {
+        biased;
+        _ = cancel_rx.changed() => {
+            return Err(match *cancel_rx.borrow() {
+                ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
+                _ => ChapterJobOutcome::Cancelled,
+            });
+        }
+        res = provider.complete_structured(req) => match res {
+            Ok(c) => c,
+            Err(_) => return Err(ChapterJobOutcome::Skipped),
+        },
+    };
+    let entries =
+        parse_story_notes_response(&completion.content, book_root_id, document_id, markdown)
+            .unwrap_or_default();
+    Ok((
+        entries,
+        completion.model,
+        Some(tpl.version()),
+        Some(tpl.full_digest.clone()),
+        completion.metrics,
+    ))
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+async fn run_timeline_extraction(
+    provider: &Arc<dyn ModelProvider>,
+    prompts: &Arc<PromptRegistry>,
+    model: Option<String>,
+    uses_prompt: bool,
+    book_root_id: &ItemId,
+    document_id: &ItemId,
+    title: &str,
+    markdown: &str,
+    cancel_rx: &mut watch::Receiver<ChapterCancelReason>,
+) -> Result<
+    (
+        Vec<writer_domain::ArtifactSliceEntry>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<ReplyMetrics>,
+    ),
+    ChapterJobOutcome,
+> {
+    if !uses_prompt {
+        if let Some(delay) = provider.scripted_review_delay()
+            && !delay.is_zero()
+        {
+            tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => {
+                    return Err(match *cancel_rx.borrow() {
+                        ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
+                        _ => ChapterJobOutcome::Cancelled,
+                    });
+                }
+                () = tokio::time::sleep(delay) => {}
+            }
+        }
+        let entries = scripted_extract_timeline(book_root_id, document_id, markdown);
+        return Ok((
+            entries,
+            model.unwrap_or_else(|| "scripted".to_owned()),
+            Some("scripted-timeline@v1".to_owned()),
+            None,
+            None,
+        ));
+    }
+
+    let tpl = prompts.timeline();
+    let messages = tpl.render_chapter_extraction(document_id.as_str(), title, markdown);
+    let num_ctx = context_for_words(count_words(markdown), 4_000);
+    let req = ModelStructuredRequest {
+        model,
+        messages,
+        schema: timeline_schema(),
+        num_ctx,
+        num_predict: 4_000,
+        think_override: None,
+    };
+    let completion = tokio::select! {
+        biased;
+        _ = cancel_rx.changed() => {
+            return Err(match *cancel_rx.borrow() {
+                ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
+                _ => ChapterJobOutcome::Cancelled,
+            });
+        }
+        res = provider.complete_structured(req) => match res {
+            Ok(c) => c,
+            Err(_) => return Err(ChapterJobOutcome::Skipped),
+        },
+    };
+    let entries = parse_timeline_response(&completion.content, book_root_id, document_id, markdown)
+        .unwrap_or_default();
+    Ok((
+        entries,
+        completion.model,
+        Some(tpl.version()),
+        Some(tpl.full_digest.clone()),
+        completion.metrics,
+    ))
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+async fn run_continuity_check(
+    provider: &Arc<dyn ModelProvider>,
+    prompts: &Arc<PromptRegistry>,
+    model: Option<String>,
+    uses_prompt: bool,
+    book_root_id: &ItemId,
+    document_id: &ItemId,
+    title: &str,
+    markdown: &str,
+    merged: &[ArtifactEntry],
+    doc_contents: &HashMap<ItemId, Markdown>,
+    cancel_rx: &mut watch::Receiver<ChapterCancelReason>,
+) -> Result<
+    (
+        Vec<ResolvedContinuityCandidate>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<ReplyMetrics>,
+    ),
+    ChapterJobOutcome,
+> {
+    if !uses_prompt {
+        if let Some(delay) = provider.scripted_review_delay()
+            && !delay.is_zero()
+        {
+            tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => {
+                    return Err(match *cancel_rx.borrow() {
+                        ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
+                        _ => ChapterJobOutcome::Cancelled,
+                    });
+                }
+                () = tokio::time::sleep(delay) => {}
+            }
+        }
+        let candidates = scripted_check_continuity(book_root_id, document_id, markdown, merged);
+        return Ok((
+            candidates,
+            model.unwrap_or_else(|| "scripted".to_owned()),
+            Some("scripted-continuity@v1".to_owned()),
+            None,
+            None,
+        ));
+    }
+
+    let notes_text = format_story_notes_for_prompt(merged, Some(document_id));
+    let timeline_text = format_timeline_for_prompt(merged, Some(document_id));
+    let tpl = prompts.continuity();
+    let messages = tpl.render_continuity_check(
+        document_id.as_str(),
+        title,
+        markdown,
+        &notes_text,
+        &timeline_text,
+    );
+    let total_words =
+        count_words(markdown) + count_words(&notes_text) + count_words(&timeline_text);
+    let num_ctx = context_for_words(total_words, 4_000);
+    let req = ModelStructuredRequest {
+        model,
+        messages,
+        schema: continuity_schema(),
+        num_ctx,
+        num_predict: 4_000,
+        think_override: None,
+    };
+    let completion = tokio::select! {
+        biased;
+        _ = cancel_rx.changed() => {
+            return Err(match *cancel_rx.borrow() {
+                ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
+                _ => ChapterJobOutcome::Cancelled,
+            });
+        }
+        res = provider.complete_structured(req) => match res {
+            Ok(c) => c,
+            Err(_) => return Err(ChapterJobOutcome::Skipped),
+        },
+    };
+
+    let raw_findings = parse_continuity_response(&completion.content).unwrap_or_default();
+    let mut blocks_by_doc: HashMap<ItemId, Vec<DocumentBlock>> = HashMap::new();
+    for (id, md) in doc_contents {
+        blocks_by_doc.insert(id.clone(), split_document_blocks(md.as_str()));
+    }
+
+    let mut resolved = Vec::new();
+    for raw in raw_findings {
+        let mut passages = Vec::new();
+        for p in raw.passages {
+            let target_id = ItemId::parse(p.document.trim())
+                .ok()
+                .filter(|id| blocks_by_doc.contains_key(id));
+            if let Some(tid) = target_id
+                && let Some(blocks) = blocks_by_doc.get(&tid)
+                && let Some((hash, quote)) = anchor_quote_in_blocks(&p.quote, blocks)
+            {
+                passages.push((tid, hash, quote));
+                continue;
+            }
+            // Fallback: locate the quote in the current chapter or any loaded sibling chapter.
+            if let Some(blocks) = blocks_by_doc.get(document_id)
+                && let Some((hash, quote)) = anchor_quote_in_blocks(&p.quote, blocks)
+            {
+                passages.push((document_id.clone(), hash, quote));
+                continue;
+            }
+            for (other_id, blocks) in &blocks_by_doc {
+                if let Some((hash, quote)) = anchor_quote_in_blocks(&p.quote, blocks) {
+                    passages.push((other_id.clone(), hash, quote));
+                    break;
+                }
+            }
+        }
+        if !passages.is_empty() {
+            resolved.push(ResolvedContinuityCandidate {
+                note: raw.text,
+                passages,
+            });
+        }
+    }
+
+    Ok((
+        resolved,
+        completion.model,
+        Some(tpl.version()),
+        Some(tpl.full_digest.clone()),
+        completion.metrics,
+    ))
 }
 
 /// Awaits a pre-`begin_turn` step while aborting immediately if the HTTP caller
@@ -1439,7 +3027,7 @@ async fn run_thread_turn_task(
         },
         selection: request.selection.clone(),
         finding,
-        artifacts: Vec::new(),
+        artifacts: request.artifacts.clone(),
         context_documents: request
             .context_documents
             .iter()
@@ -3167,6 +4755,7 @@ mod tests {
             document_scope: None,
             cursor_offset: None,
             selection: None,
+            artifacts: vec![],
             context_documents: vec![],
         };
 

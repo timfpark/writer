@@ -54,6 +54,11 @@ import { useWorkspaceTree } from "../api/workspaceChanges";
 import controls from "../shell/controls.module.css";
 import { regionElement } from "../shell/regions";
 import { ariaKeys, keyLabel, pauseKeys } from "../shell/shortcuts";
+import {
+  chatLivingArtifactSummaries,
+  resolveBookRootId,
+  type ArtifactsStore,
+} from "./artifacts";
 import styles from "./AssistantPane.module.css";
 import {
   READING_LIMIT_WORDS,
@@ -72,8 +77,9 @@ import {
   parseReplyInline,
   scopeLabel,
 } from "./reading";
+import { ReferenceTab } from "./ReferenceTab";
 
-export type AssistantTab = "findings" | "chat";
+export type AssistantTab = "findings" | "reference" | "chat";
 
 function statusLabel(
   reviewStatus: ReviewStatus,
@@ -143,6 +149,7 @@ function setupHeading(status: PairWriterStatus): string {
 export function AssistantPane({
   store,
   findingsStore,
+  artifactsStore,
   activeTab,
   onTabChange,
   onOpenModelSettings,
@@ -150,6 +157,7 @@ export function AssistantPane({
 }: {
   store: ConversationStore;
   findingsStore: FindingsStore;
+  artifactsStore: ArtifactsStore;
   activeTab: AssistantTab;
   onTabChange: (tab: AssistantTab) => void;
   onOpenModelSettings?: () => void;
@@ -159,6 +167,10 @@ export function AssistantPane({
   const findingsSnapshot = useSyncExternalStore(
     findingsStore.subscribe,
     findingsStore.getSnapshot,
+  );
+  const artifactsSnapshot = useSyncExternalStore(
+    artifactsStore.subscribe,
+    artifactsStore.getSnapshot,
   );
   const bridge = useEditorBridge();
   const editorSummary = useEditorSummary();
@@ -175,9 +187,29 @@ export function AssistantPane({
     () => new Map(workspaceDocs.map((doc) => [doc.id, doc])),
     [workspaceDocs],
   );
+  const docTitlesById = useMemo(
+    () => new Map(workspaceDocs.map((doc) => [doc.id, doc.title])),
+    [workspaceDocs],
+  );
   const openDoc = openDocumentId
     ? (docsById.get(openDocumentId) ?? null)
     : null;
+  const activeBookRootId = useMemo(
+    () => resolveBookRootId(items, openDocumentId),
+    [items, openDocumentId],
+  );
+  const scopeTitle = useMemo(() => {
+    if (!activeBookRootId) return "Workspace overview";
+    const rootItem = items?.find((item) => item.id === activeBookRootId);
+    return rootItem ? `Book: ${rootItem.title}` : "Active book";
+  }, [items, activeBookRootId]);
+  const chatArtifacts = useMemo(
+    () =>
+      openDocumentId
+        ? chatLivingArtifactSummaries(artifactsSnapshot.entries)
+        : [],
+    [openDocumentId, artifactsSnapshot.entries],
+  );
 
   const activeThread = snapshot.activeThread;
   const streamingThread = snapshot.streamingThread;
@@ -278,11 +310,16 @@ export function AssistantPane({
         : "aroundCursor"
       : "whole";
   const openDocReadWords = Math.min(openDocWordCount, READING_LIMIT_WORDS);
+  const artifactReadingWords = chatArtifacts.reduce(
+    (sum, item) => sum + item.wordCount,
+    0,
+  );
   const extraContextWords = snapshot.extraContext.reduce(
     (sum, doc) => sum + doc.wordCount,
     0,
   );
-  const readingTotalWords = openDocReadWords + extraContextWords;
+  const readingTotalWords =
+    openDocReadWords + artifactReadingWords + extraContextWords;
   const remainingContextWords = Math.max(
     0,
     READING_LIMIT_WORDS - readingTotalWords,
@@ -519,6 +556,18 @@ export function AssistantPane({
     } finally {
       setLoadingContextId(null);
     }
+  }
+
+  function handleJumpToPassage(targetDocId: string, quote: string) {
+    if (targetDocId === openDocumentId) {
+      bridge.highlightQuote(targetDocId, quote);
+      return;
+    }
+    bridge.highlightQuote(targetDocId, quote);
+    void navigate({
+      to: "/documents/$documentId",
+      params: { documentId: targetDocId },
+    });
   }
 
   function openThreadDocument(thread: ChatThread) {
@@ -1240,7 +1289,12 @@ export function AssistantPane({
           <div className={styles.readingBar}>
             <div className={styles.readingSummary}>
               <span>
-                {`${openDoc?.title ?? "Document"} · ${scopeLabel(openDocScope)} · ${formatWords(openDocReadWords)}`}
+                {[
+                  openDoc?.title ?? "Document",
+                  scopeLabel(openDocScope),
+                  ...chatArtifacts.map((a) => a.title),
+                  formatWords(openDocReadWords + artifactReadingWords),
+                ].join(" · ")}
               </span>
               {snapshot.extraContext.length > 0 ? (
                 <span className={styles.readingTotal}>
@@ -1490,7 +1544,13 @@ export function AssistantPane({
         className={styles.tabs}
         selectedKey={activeTab}
         onSelectionChange={(key) => {
-          onTabChange(key === "findings" ? "findings" : "chat");
+          onTabChange(
+            key === "findings"
+              ? "findings"
+              : key === "reference"
+                ? "reference"
+                : "chat",
+          );
         }}
       >
         <TabList className={styles.tabList} aria-label="Assistant views">
@@ -1499,6 +1559,14 @@ export function AssistantPane({
             {findingsSnapshot.activeCount > 0 ? (
               <span className={styles.tabCount}>
                 {findingsSnapshot.activeCount}
+              </span>
+            ) : null}
+          </Tab>
+          <Tab id="reference" className={styles.tab}>
+            <span>Reference</span>
+            {artifactsSnapshot.entries.length > 0 ? (
+              <span className={styles.tabCount}>
+                {artifactsSnapshot.entries.length}
               </span>
             ) : null}
           </Tab>
@@ -1525,11 +1593,23 @@ export function AssistantPane({
           <FindingsTab
             store={findingsStore}
             openDocumentId={openDocumentId}
+            documentTitles={docTitlesById}
             setupNotice={setupNotice}
             onDiscussFinding={handleDiscussFinding}
             onOpenSnapshotSource={(source, finding) =>
               void openFindingSource(source, finding)
             }
+            onJumpToPassage={handleJumpToPassage}
+            {...(onRevealWriting ? { onRevealWriting } : {})}
+          />
+        </TabPanel>
+
+        <TabPanel id="reference" className={styles.tabPanel}>
+          <ReferenceTab
+            store={artifactsStore}
+            scopeTitle={scopeTitle}
+            documentTitles={docTitlesById}
+            onJumpToCitation={handleJumpToPassage}
             {...(onRevealWriting ? { onRevealWriting } : {})}
           />
         </TabPanel>

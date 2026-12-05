@@ -17,9 +17,11 @@ use std::future::Future;
 use std::pin::Pin;
 
 use writer_domain::{
-    AgentSettings, AgentStateDump, AuditRecord, CreatedDismissal, CreatedThread, Dismissal,
-    DismissalId, Document, DocumentContent, DocumentFindings, Finding, FindingId, FindingsUpdate,
-    Item, ItemId, ItemKind, Language, Markdown, NewDismissal, NewItem, NewThread, NewTurn, Page,
+    AgentSettings, AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
+    ArtifactOverlays, ArtifactOverride, ArtifactSlice, ArtifactSuppression, AuditRecord,
+    BookScopeChange, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
+    DocumentContent, DocumentFindings, Finding, FindingId, FindingsUpdate, Item, ItemId, ItemKind,
+    Language, Markdown, NewDismissal, NewItem, NewThread, NewTurn, OpenThreadState, Page,
     PageQuery, Placement, ReviewedPassageHash, Revision, SnapshotId, TextSnapshot, Thread,
     ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion,
     WorkspaceItem,
@@ -27,7 +29,7 @@ use writer_domain::{
 
 pub use error::{Cause, InternalError, Operation, StoreError, Unreadable};
 pub use filesystem::{FilesystemStore, OpenError};
-pub use revision::{revision_of, snapshot_id_of};
+pub use revision::{artifact_entry_id_of, revision_of, snapshot_id_of};
 
 /// A boxed future, so [`WorkspaceStore`] and [`AgentStore`] are object-safe.
 pub type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
@@ -136,7 +138,30 @@ pub trait AgentStore: Send + Sync {
     fn get_settings(&self) -> StoreFuture<'_, AgentSettings>;
     fn replace_settings(&self, settings: AgentSettings) -> StoreFuture<'_, AgentSettings>;
 
+    // Book-scoped living artifacts and writer overlays (ADR 0014)
+    fn list_artifact_book_roots(&self) -> StoreFuture<'_, Vec<ItemId>>;
+    fn list_artifact_slices(
+        &self,
+        book_root_id: ItemId,
+        kind: Option<ArtifactKind>,
+    ) -> StoreFuture<'_, Vec<ArtifactSlice>>;
+    fn replace_artifact_slice(&self, slice: ArtifactSlice) -> StoreFuture<'_, ()>;
+    fn list_artifact_overlays(&self, book_root_id: ItemId) -> StoreFuture<'_, ArtifactOverlays>;
+    fn resolve_artifact_entry(
+        &self,
+        entry_id: &ArtifactEntryId,
+    ) -> StoreFuture<'_, ArtifactEntryRef>;
+    fn replace_artifact_override(&self, entry: ArtifactOverride) -> StoreFuture<'_, ()>;
+    fn delete_artifact_override(&self, entry_id: &ArtifactEntryId) -> StoreFuture<'_, ()>;
+    fn suppress_artifact_entry(&self, suppression: ArtifactSuppression) -> StoreFuture<'_, ()>;
+    fn replace_open_thread_state(&self, state: OpenThreadState) -> StoreFuture<'_, ()>;
+
     // Workspace lifecycle coordination and backend-agnostic copy/migration
+    fn on_items_moved(
+        &self,
+        moves: &[BookScopeChange],
+        retired_book_roots: &[ItemId],
+    ) -> StoreFuture<'_, ()>;
     fn on_documents_deleted(
         &self,
         document_ids: &[ItemId],

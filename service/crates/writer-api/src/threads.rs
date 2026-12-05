@@ -35,6 +35,7 @@ use crate::pair_writer::{
 };
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 use crate::snapshots::TextSnapshot;
+use crate::workspace::Store;
 
 const MAX_CONTEXT_DOCUMENTS: usize = 20;
 const MAX_FINDING_TEXT_BYTES: usize = 16 * 1024;
@@ -1216,6 +1217,7 @@ impl Stream for SseThreadTurnStream {
     )
 )]
 pub(crate) async fn create_thread_turn(
+    State(store): State<Store>,
     State(agent_store): State<AgentStoreHandle>,
     State(agent): State<Agent>,
     Path(thread_id): Path<String>,
@@ -1314,6 +1316,15 @@ pub(crate) async fn create_thread_turn(
         return Err(Problem::validation_failed(errors));
     }
 
+    // Include the active book's merged Story notes and Timeline in what the turn reads (ADR 0012).
+    let artifacts = match agent_store.get_thread(thread_id.clone()).await {
+        Ok(thread) => {
+            crate::artifacts::load_chat_living_artifacts(&store, &agent_store, &thread.document_id)
+                .await
+        }
+        Err(_) => Vec::new(),
+    };
+
     let request = StartThreadTurnRequest {
         thread_id,
         turn_id: turn_id.expect("checked errors empty"),
@@ -1324,6 +1335,7 @@ pub(crate) async fn create_thread_turn(
         document_scope: body.document.scope.map(Into::into),
         cursor_offset: body.document.cursor_offset.map(|n| n as usize),
         selection: body.selection.map(|s| s.text),
+        artifacts,
         context_documents,
     };
 

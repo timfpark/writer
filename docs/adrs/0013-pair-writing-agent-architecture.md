@@ -753,7 +753,7 @@ what this architecture produces and consumes:
   [backlog 63](../backlog/0063-remaining-background-agent-evals.md) for the
   rest) and
   delivery story (backlog 35,
-  [backlog 49](../backlog/0049-story-notes-continuity.md) through
+  backlog 49 through
   [backlog 53](../backlog/0053-writer-rules.md)) tune and verify it on holdout
   cases.
 

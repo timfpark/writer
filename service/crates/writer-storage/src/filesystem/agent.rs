@@ -13,19 +13,22 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use writer_domain::{
-    AgentSettings, AgentStateDump, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent,
-    BlockKind, Conflict, CreatedDismissal, CreatedThread, Dismissal, DismissalId, DocumentFindings,
-    DocumentFindingsDump, Finding, FindingCategory, FindingId, FindingPassage, FindingWithAudit,
-    FindingsUpdate, ItemId, Markdown, NewDismissal, NewThread, NewTurn, Page, PageQuery,
-    PinnedFinding, PinnedPassage, ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics,
-    ReviewedPassageHash, SnapshotId, TextSnapshot, Thread, ThreadCursor, ThreadDump, ThreadId,
-    ThreadListQuery, ThreadSummary, Title, TriggerKind, Turn, TurnAddedDocument, TurnAudit,
-    TurnCompletion, TurnCursor, TurnId, TurnInitiator, TurnSelection, TurnStatus, TurnWithAudit,
-    WhatItRead, count_words, resolve_page_limit, utc_rfc3339_now,
+    AgentSettings, AgentStateDump, ArtifactCitation, ArtifactEntryId, ArtifactEntryRef,
+    ArtifactKind, ArtifactOverlays, ArtifactOverride, ArtifactSlice, ArtifactSliceEntry,
+    ArtifactSuppression, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent, BlockKind,
+    BookArtifactsDump, BookScopeChange, Conflict, CreatedDismissal, CreatedThread, Dismissal,
+    DismissalId, DocumentFindings, DocumentFindingsDump, Finding, FindingCategory, FindingId,
+    FindingPassage, FindingWithAudit, FindingsUpdate, ItemId, Markdown, NewDismissal, NewThread,
+    NewTurn, OpenThreadState, OpenThreadStatus, Page, PageQuery, PinnedFinding, PinnedPassage,
+    ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics, ReviewedPassageHash, SnapshotId,
+    SuppressedCitation, TextSnapshot, Thread, ThreadCursor, ThreadDump, ThreadId, ThreadListQuery,
+    ThreadSummary, Title, TriggerKind, Turn, TurnAddedDocument, TurnAudit, TurnCompletion,
+    TurnCursor, TurnId, TurnInitiator, TurnSelection, TurnStatus, TurnWithAudit, WhatItRead,
+    count_words, resolve_page_limit, utc_rfc3339_now,
 };
 
 use super::disk::{self, Disk, ReadFailure, sync_dir};
-use crate::{Cause, OpenError, Operation, StoreError, snapshot_id_of};
+use crate::{Cause, OpenError, Operation, StoreError, artifact_entry_id_of, snapshot_id_of};
 
 const AGENT_FORMAT: u64 = 1;
 const FORMAT_FILE: &str = "format.json";
@@ -35,6 +38,9 @@ const REFS_FILE: &str = "refs.json";
 const THREADS_DIR: &str = "threads";
 const THREADS_INDEX_FILE: &str = "index.json";
 const FINDINGS_DIR: &str = "findings";
+const ARTIFACTS_DIR: &str = "artifacts";
+const ARTIFACT_SLICES_DIR: &str = "slices";
+const ARTIFACT_OVERRIDES_FILE: &str = "overrides.json";
 
 pub(crate) struct AgentState {
     disk: Disk,
@@ -42,6 +48,8 @@ pub(crate) struct AgentState {
     threads: BTreeMap<ThreadId, ThreadSummary>,
     /// In-memory index from finding id to owning document id.
     finding_docs: BTreeMap<FindingId, ItemId>,
+    /// In-memory index from opaque SHA-256 `entry_id` to `(book_root_id, artifact_kind, entry_key)`.
+    entry_refs: BTreeMap<ArtifactEntryId, ArtifactEntryRef>,
     /// In-memory mirror of `settings.json`.
     settings: AgentSettings,
     /// In-memory mirror of `snapshots/refs.json`, keyed by snapshot id.
@@ -350,6 +358,114 @@ struct StoredDocumentFindingsFile {
     reviewed_hashes: Vec<StoredReviewedPassageHash>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredArtifactCitation {
+    document_id: String,
+    content_hash: String,
+    quote: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSuppressedCitation {
+    document_id: String,
+    content_hash: String,
+    quote_sha256: String,
+    quote: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredArtifactSliceEntry {
+    entry_id: String,
+    entry_key: String,
+    category: String,
+    title: String,
+    fields: BTreeMap<String, String>,
+    citations: Vec<StoredArtifactCitation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredArtifactSlice {
+    book_root_id: String,
+    document_id: String,
+    artifact_kind: String,
+    content_hash: String,
+    extracted_at: String,
+    what_it_read: StoredWhatItRead,
+    audit: StoredAuditRecord,
+    entries: Vec<StoredArtifactSliceEntry>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredDocumentSlicesFile {
+    slices: Vec<StoredArtifactSlice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredArtifactOverride {
+    entry_id: String,
+    book_root_id: String,
+    artifact_kind: String,
+    entry_key: String,
+    title: String,
+    fields: BTreeMap<String, String>,
+    edited_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredArtifactSuppression {
+    entry_id: String,
+    book_root_id: String,
+    artifact_kind: String,
+    entry_key: String,
+    suppressed_citations: Vec<StoredSuppressedCitation>,
+    deleted_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredOpenThreadState {
+    entry_id: String,
+    book_root_id: String,
+    entry_key: String,
+    status: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredArtifactOverlaysFile {
+    overrides: Vec<StoredArtifactOverride>,
+    suppressions: Vec<StoredArtifactSuppression>,
+    open_thread_states: Vec<StoredOpenThreadState>,
+}
+
+fn artifacts_dir(disk: &Disk) -> PathBuf {
+    disk.agent.join(ARTIFACTS_DIR)
+}
+
+fn artifact_book_dir(disk: &Disk, book_root_id: &ItemId) -> PathBuf {
+    artifacts_dir(disk).join(book_root_id.as_str())
+}
+
+fn artifact_slices_dir(disk: &Disk, book_root_id: &ItemId) -> PathBuf {
+    artifact_book_dir(disk, book_root_id).join(ARTIFACT_SLICES_DIR)
+}
+
+fn artifact_slice_path(disk: &Disk, book_root_id: &ItemId, document_id: &ItemId) -> PathBuf {
+    artifact_slices_dir(disk, book_root_id).join(format!("{}.json", document_id.as_str()))
+}
+
+fn artifact_overlays_path(disk: &Disk, book_root_id: &ItemId) -> PathBuf {
+    artifact_book_dir(disk, book_root_id).join(ARTIFACT_OVERRIDES_FILE)
+}
+
 fn thread_owner(id: &ThreadId) -> String {
     format!("thread:{id}")
 }
@@ -489,6 +605,7 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
         &snapshots_dir(&disk),
         &threads_dir(&disk),
         &findings_dir(&disk),
+        &artifacts_dir(&disk),
     ] {
         fs::create_dir_all(dir).map_err(io_err(&disk.data))?;
     }
@@ -779,10 +896,144 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
         rebuilt
     };
 
+    // Scan artifacts/<bookRootId>/slices/*.json and overrides.json to build entry_refs.
+    let mut entry_refs = BTreeMap::new();
+    for book_entry in fs::read_dir(artifacts_dir(&disk)).map_err(io_err(&disk.agent))? {
+        let book_entry = book_entry.map_err(io_err(&disk.agent))?;
+        let Ok(ft) = book_entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let name = book_entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Ok(book_root_id) = ItemId::parse(name) else {
+            continue;
+        };
+        let slices_path = artifact_slices_dir(&disk, &book_root_id);
+        if slices_path.is_dir() {
+            for file in fs::read_dir(&slices_path).map_err(io_err(&slices_path))? {
+                let file = file.map_err(io_err(&slices_path))?;
+                let fname = file.file_name();
+                let Some(fname) = fname.to_str() else {
+                    continue;
+                };
+                if !fname.ends_with(".json") {
+                    continue;
+                }
+                let path = file.path();
+                let bytes = fs::read(&path).map_err(io_err(&path))?;
+                let stored: StoredDocumentSlicesFile = serde_json::from_slice(&bytes)
+                    .map_err(|_| OpenError::InvalidIndex { path: path.clone() })?;
+                for slice in &stored.slices {
+                    let Some(kind) = ArtifactKind::parse(&slice.artifact_kind) else {
+                        return Err(OpenError::InvalidIndex { path: path.clone() });
+                    };
+                    if slice.extracted_at > last_ts {
+                        last_ts = slice.extracted_at.clone();
+                    }
+                    for entry in &slice.entries {
+                        let Ok(entry_id) = ArtifactEntryId::parse(&entry.entry_id) else {
+                            return Err(OpenError::InvalidIndex { path: path.clone() });
+                        };
+                        entry_refs.insert(
+                            entry_id.clone(),
+                            ArtifactEntryRef {
+                                entry_id,
+                                book_root_id: book_root_id.clone(),
+                                artifact_kind: kind,
+                                entry_key: entry.entry_key.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        let overlays_path = artifact_overlays_path(&disk, &book_root_id);
+        if overlays_path.is_file() {
+            let bytes = fs::read(&overlays_path).map_err(io_err(&overlays_path))?;
+            let stored: StoredArtifactOverlaysFile =
+                serde_json::from_slice(&bytes).map_err(|_| OpenError::InvalidIndex {
+                    path: overlays_path.clone(),
+                })?;
+            for ov in &stored.overrides {
+                let Some(kind) = ArtifactKind::parse(&ov.artifact_kind) else {
+                    return Err(OpenError::InvalidIndex {
+                        path: overlays_path.clone(),
+                    });
+                };
+                let Ok(entry_id) = ArtifactEntryId::parse(&ov.entry_id) else {
+                    return Err(OpenError::InvalidIndex {
+                        path: overlays_path.clone(),
+                    });
+                };
+                if ov.edited_at > last_ts {
+                    last_ts = ov.edited_at.clone();
+                }
+                entry_refs.insert(
+                    entry_id.clone(),
+                    ArtifactEntryRef {
+                        entry_id,
+                        book_root_id: book_root_id.clone(),
+                        artifact_kind: kind,
+                        entry_key: ov.entry_key.clone(),
+                    },
+                );
+            }
+            for sup in &stored.suppressions {
+                let Some(kind) = ArtifactKind::parse(&sup.artifact_kind) else {
+                    return Err(OpenError::InvalidIndex {
+                        path: overlays_path.clone(),
+                    });
+                };
+                let Ok(entry_id) = ArtifactEntryId::parse(&sup.entry_id) else {
+                    return Err(OpenError::InvalidIndex {
+                        path: overlays_path.clone(),
+                    });
+                };
+                if sup.deleted_at > last_ts {
+                    last_ts = sup.deleted_at.clone();
+                }
+                entry_refs.insert(
+                    entry_id.clone(),
+                    ArtifactEntryRef {
+                        entry_id,
+                        book_root_id: book_root_id.clone(),
+                        artifact_kind: kind,
+                        entry_key: sup.entry_key.clone(),
+                    },
+                );
+            }
+            for st in &stored.open_thread_states {
+                let Ok(entry_id) = ArtifactEntryId::parse(&st.entry_id) else {
+                    return Err(OpenError::InvalidIndex {
+                        path: overlays_path.clone(),
+                    });
+                };
+                if st.updated_at > last_ts {
+                    last_ts = st.updated_at.clone();
+                }
+                entry_refs.insert(
+                    entry_id.clone(),
+                    ArtifactEntryRef {
+                        entry_id,
+                        book_root_id: book_root_id.clone(),
+                        artifact_kind: ArtifactKind::OpenThreads,
+                        entry_key: st.entry_key.clone(),
+                    },
+                );
+            }
+        }
+    }
+
     Ok(AgentState {
         disk,
         threads,
         finding_docs,
+        entry_refs,
         settings,
         refs,
         last_ts,
@@ -1871,10 +2122,10 @@ impl AgentState {
     pub fn on_documents_deleted(
         &mut self,
         document_ids: &[ItemId],
-        _deleted_book_roots: &[ItemId],
+        deleted_book_roots: &[ItemId],
     ) -> Result<(), StoreError> {
         const OP: Operation = Operation::OnDocumentsDeleted;
-        if document_ids.is_empty() {
+        if document_ids.is_empty() && deleted_book_roots.is_empty() {
             return Ok(());
         }
         let deleted_set: BTreeSet<&ItemId> = document_ids.iter().collect();
@@ -1921,6 +2172,926 @@ impl AgentState {
             }
         }
         self.release_snapshot_owners(&removed_owners, OP, None)?;
+
+        // Remove deleted book root directories and deleted documents' artifact slices.
+        let deleted_roots_set: BTreeSet<&ItemId> = deleted_book_roots.iter().collect();
+        for root_id in deleted_book_roots {
+            let book_dir = artifact_book_dir(&self.disk, root_id);
+            if book_dir.exists() {
+                self.disk
+                    .step("agent.artifact_book_delete")
+                    .and_then(|()| disk::remove_entry(&book_dir))
+                    .map_err(|error| StoreError::io(OP, Some(root_id.as_str()), &error))?;
+            }
+            self.entry_refs.retain(|_, r| &r.book_root_id != root_id);
+        }
+
+        if !document_ids.is_empty() {
+            let book_roots = self.list_artifact_book_roots()?;
+            for book_root_id in book_roots {
+                if deleted_roots_set.contains(&book_root_id) {
+                    continue;
+                }
+                let mut touched = false;
+                for doc_id in document_ids {
+                    let slice_path = artifact_slice_path(&self.disk, &book_root_id, doc_id);
+                    if slice_path.is_file() {
+                        self.disk
+                            .step("agent.artifact_slice_delete")
+                            .and_then(|()| match fs::remove_file(&slice_path) {
+                                Ok(()) => sync_dir(disk::parent(&slice_path)),
+                                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                                Err(error) => Err(error),
+                            })
+                            .map_err(|error| StoreError::io(OP, Some(doc_id.as_str()), &error))?;
+                        touched = true;
+                    }
+                }
+                if touched {
+                    self.cleanup_empty_artifact_book_dir(&book_root_id, OP)?;
+                    self.rebuild_book_entry_refs(&book_root_id, OP)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn load_document_slices_file(
+        &self,
+        book_root_id: &ItemId,
+        document_id: &ItemId,
+        op: Operation,
+    ) -> Result<StoredDocumentSlicesFile, StoreError> {
+        let path = artifact_slice_path(&self.disk, book_root_id, document_id);
+        match disk::read_stable(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| StoreError::internal(op, Some(document_id.as_str()), Cause::Corrupt)),
+            Err(ReadFailure::Missing) => Ok(StoredDocumentSlicesFile::default()),
+            Err(ReadFailure::Unstable) => Err(StoreError::internal(
+                op,
+                Some(document_id.as_str()),
+                Cause::Unstable,
+            )),
+            Err(ReadFailure::Io(error)) => {
+                Err(StoreError::io(op, Some(document_id.as_str()), &error))
+            }
+        }
+    }
+
+    fn save_document_slices_file(
+        &self,
+        book_root_id: &ItemId,
+        document_id: &ItemId,
+        file: &StoredDocumentSlicesFile,
+        op: Operation,
+    ) -> Result<(), StoreError> {
+        let path = artifact_slice_path(&self.disk, book_root_id, document_id);
+        if file.slices.is_empty() {
+            return self
+                .disk
+                .step("agent.artifact_slice_delete")
+                .and_then(|()| match fs::remove_file(&path) {
+                    Ok(()) => sync_dir(disk::parent(&path)),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error),
+                })
+                .map_err(|error| StoreError::io(op, Some(document_id.as_str()), &error));
+        }
+        let dir = artifact_slices_dir(&self.disk, book_root_id);
+        fs::create_dir_all(&dir)
+            .map_err(|error| StoreError::io(op, Some(book_root_id.as_str()), &error))?;
+        self.disk
+            .step("agent.artifact_slice_write")
+            .and_then(|()| write_json_atomic(&self.disk, &path, file))
+            .map_err(|error| StoreError::io(op, Some(document_id.as_str()), &error))
+    }
+
+    fn load_overlays_file(
+        &self,
+        book_root_id: &ItemId,
+        op: Operation,
+    ) -> Result<StoredArtifactOverlaysFile, StoreError> {
+        let path = artifact_overlays_path(&self.disk, book_root_id);
+        match disk::read_stable(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| StoreError::internal(op, Some(book_root_id.as_str()), Cause::Corrupt)),
+            Err(ReadFailure::Missing) => Ok(StoredArtifactOverlaysFile::default()),
+            Err(ReadFailure::Unstable) => Err(StoreError::internal(
+                op,
+                Some(book_root_id.as_str()),
+                Cause::Unstable,
+            )),
+            Err(ReadFailure::Io(error)) => {
+                Err(StoreError::io(op, Some(book_root_id.as_str()), &error))
+            }
+        }
+    }
+
+    fn save_overlays_file(
+        &self,
+        book_root_id: &ItemId,
+        file: &StoredArtifactOverlaysFile,
+        op: Operation,
+    ) -> Result<(), StoreError> {
+        let path = artifact_overlays_path(&self.disk, book_root_id);
+        if file.overrides.is_empty()
+            && file.suppressions.is_empty()
+            && file.open_thread_states.is_empty()
+        {
+            return self
+                .disk
+                .step("agent.artifact_overlays_delete")
+                .and_then(|()| match fs::remove_file(&path) {
+                    Ok(()) => sync_dir(disk::parent(&path)),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error),
+                })
+                .map_err(|error| StoreError::io(op, Some(book_root_id.as_str()), &error));
+        }
+        let dir = artifact_book_dir(&self.disk, book_root_id);
+        fs::create_dir_all(&dir)
+            .map_err(|error| StoreError::io(op, Some(book_root_id.as_str()), &error))?;
+        self.disk
+            .step("agent.artifact_overlays_write")
+            .and_then(|()| write_json_atomic(&self.disk, &path, file))
+            .map_err(|error| StoreError::io(op, Some(book_root_id.as_str()), &error))
+    }
+
+    fn cleanup_empty_artifact_book_dir(
+        &self,
+        book_root_id: &ItemId,
+        op: Operation,
+    ) -> Result<(), StoreError> {
+        let slices_dir = artifact_slices_dir(&self.disk, book_root_id);
+        if slices_dir.is_dir() {
+            let empty = fs::read_dir(&slices_dir)
+                .map_err(|error| StoreError::io(op, Some(book_root_id.as_str()), &error))?
+                .next()
+                .is_none();
+            if empty {
+                let _ = fs::remove_dir(&slices_dir);
+            }
+        }
+        let book_dir = artifact_book_dir(&self.disk, book_root_id);
+        if book_dir.is_dir() {
+            let empty = fs::read_dir(&book_dir)
+                .map_err(|error| StoreError::io(op, Some(book_root_id.as_str()), &error))?
+                .next()
+                .is_none();
+            if empty {
+                let _ = fs::remove_dir(&book_dir);
+            }
+        }
+        Ok(())
+    }
+
+    fn rebuild_book_entry_refs(
+        &mut self,
+        book_root_id: &ItemId,
+        op: Operation,
+    ) -> Result<(), StoreError> {
+        self.entry_refs
+            .retain(|_, r| &r.book_root_id != book_root_id);
+        for slice in self.list_artifact_slices(book_root_id, None)? {
+            for entry in slice.entries {
+                self.entry_refs.insert(
+                    entry.entry_id.clone(),
+                    ArtifactEntryRef {
+                        entry_id: entry.entry_id,
+                        book_root_id: book_root_id.clone(),
+                        artifact_kind: slice.artifact_kind,
+                        entry_key: entry.entry_key,
+                    },
+                );
+            }
+        }
+        let overlays = self.load_overlays_file(book_root_id, op)?;
+        for ov in overlays.overrides {
+            if let (Ok(entry_id), Some(kind)) = (
+                ArtifactEntryId::parse(&ov.entry_id),
+                ArtifactKind::parse(&ov.artifact_kind),
+            ) {
+                self.entry_refs.insert(
+                    entry_id.clone(),
+                    ArtifactEntryRef {
+                        entry_id,
+                        book_root_id: book_root_id.clone(),
+                        artifact_kind: kind,
+                        entry_key: ov.entry_key,
+                    },
+                );
+            }
+        }
+        for sup in overlays.suppressions {
+            if let (Ok(entry_id), Some(kind)) = (
+                ArtifactEntryId::parse(&sup.entry_id),
+                ArtifactKind::parse(&sup.artifact_kind),
+            ) {
+                self.entry_refs.insert(
+                    entry_id.clone(),
+                    ArtifactEntryRef {
+                        entry_id,
+                        book_root_id: book_root_id.clone(),
+                        artifact_kind: kind,
+                        entry_key: sup.entry_key,
+                    },
+                );
+            }
+        }
+        for st in overlays.open_thread_states {
+            if let Ok(entry_id) = ArtifactEntryId::parse(&st.entry_id) {
+                self.entry_refs.insert(
+                    entry_id.clone(),
+                    ArtifactEntryRef {
+                        entry_id,
+                        book_root_id: book_root_id.clone(),
+                        artifact_kind: ArtifactKind::OpenThreads,
+                        entry_key: st.entry_key,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub fn list_artifact_book_roots(&self) -> Result<Vec<ItemId>, StoreError> {
+        const OP: Operation = Operation::ListArtifactBookRoots;
+        let mut roots = Vec::new();
+        let dir = artifacts_dir(&self.disk);
+        if !dir.is_dir() {
+            return Ok(roots);
+        }
+        for entry in fs::read_dir(&dir).map_err(|error| StoreError::io(OP, None, &error))? {
+            let entry = entry.map_err(|error| StoreError::io(OP, None, &error))?;
+            if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                continue;
+            }
+            let name = entry.file_name();
+            if let Some(name) = name.to_str()
+                && let Ok(book_root_id) = ItemId::parse(name)
+            {
+                roots.push(book_root_id);
+            }
+        }
+        roots.sort();
+        Ok(roots)
+    }
+
+    pub fn list_artifact_slices(
+        &self,
+        book_root_id: &ItemId,
+        kind: Option<ArtifactKind>,
+    ) -> Result<Vec<ArtifactSlice>, StoreError> {
+        const OP: Operation = Operation::ListArtifactSlices;
+        let slices_dir = artifact_slices_dir(&self.disk, book_root_id);
+        if !slices_dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut doc_ids = Vec::new();
+        for entry in fs::read_dir(&slices_dir)
+            .map_err(|error| StoreError::io(OP, Some(book_root_id.as_str()), &error))?
+        {
+            let entry =
+                entry.map_err(|error| StoreError::io(OP, Some(book_root_id.as_str()), &error))?;
+            let name = entry.file_name();
+            if let Some(name) = name.to_str()
+                && let Some(stem) = name.strip_suffix(".json")
+                && let Ok(doc_id) = ItemId::parse(stem)
+            {
+                doc_ids.push(doc_id);
+            }
+        }
+        doc_ids.sort();
+        let mut out = Vec::new();
+        for doc_id in doc_ids {
+            let stored = self.load_document_slices_file(book_root_id, &doc_id, OP)?;
+            for raw in stored.slices {
+                let slice = raw.to_domain().ok_or_else(|| {
+                    StoreError::internal(OP, Some(doc_id.as_str()), Cause::Corrupt)
+                })?;
+                if kind.is_none_or(|k| k == slice.artifact_kind) {
+                    out.push(slice);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn replace_artifact_slice(&mut self, mut slice: ArtifactSlice) -> Result<(), StoreError> {
+        const OP: Operation = Operation::ReplaceArtifactSlice;
+        if slice.extracted_at.is_empty() {
+            slice.extracted_at = self.next_timestamp();
+        }
+        // Normalize entry_ids deterministically under slice.book_root_id.
+        for entry in &mut slice.entries {
+            entry.entry_id =
+                artifact_entry_id_of(&slice.book_root_id, slice.artifact_kind, &entry.entry_key);
+        }
+        let mut stored =
+            self.load_document_slices_file(&slice.book_root_id, &slice.document_id, OP)?;
+        let kind_str = slice.artifact_kind.as_str();
+        stored.slices.retain(|s| s.artifact_kind != kind_str);
+        stored.slices.push(StoredArtifactSlice::from_domain(&slice));
+        self.save_document_slices_file(&slice.book_root_id, &slice.document_id, &stored, OP)?;
+        self.rebuild_book_entry_refs(&slice.book_root_id, OP)?;
+        Ok(())
+    }
+
+    pub fn list_artifact_overlays(
+        &self,
+        book_root_id: &ItemId,
+    ) -> Result<ArtifactOverlays, StoreError> {
+        const OP: Operation = Operation::ListArtifactOverlays;
+        let stored = self.load_overlays_file(book_root_id, OP)?;
+        stored
+            .to_domain()
+            .ok_or_else(|| StoreError::internal(OP, Some(book_root_id.as_str()), Cause::Corrupt))
+    }
+
+    pub fn resolve_artifact_entry(
+        &self,
+        entry_id: &ArtifactEntryId,
+    ) -> Result<ArtifactEntryRef, StoreError> {
+        self.entry_refs
+            .get(entry_id)
+            .cloned()
+            .ok_or(StoreError::NotFound)
+    }
+
+    pub fn replace_artifact_override(
+        &mut self,
+        mut entry: ArtifactOverride,
+    ) -> Result<(), StoreError> {
+        const OP: Operation = Operation::ReplaceArtifactOverride;
+        if entry.edited_at.is_empty() {
+            entry.edited_at = self.next_timestamp();
+        }
+        entry.entry_id =
+            artifact_entry_id_of(&entry.book_root_id, entry.artifact_kind, &entry.entry_key);
+        let mut stored = self.load_overlays_file(&entry.book_root_id, OP)?;
+        stored.overrides.retain(|o| {
+            !(o.artifact_kind == entry.artifact_kind.as_str() && o.entry_key == entry.entry_key)
+        });
+        // Editing an entry explicitly lifts any prior deletion suppression on the same key.
+        stored.suppressions.retain(|s| {
+            !(s.artifact_kind == entry.artifact_kind.as_str() && s.entry_key == entry.entry_key)
+        });
+        stored
+            .overrides
+            .push(StoredArtifactOverride::from_domain(&entry));
+        self.save_overlays_file(&entry.book_root_id, &stored, OP)?;
+        self.entry_refs.insert(
+            entry.entry_id.clone(),
+            ArtifactEntryRef {
+                entry_id: entry.entry_id,
+                book_root_id: entry.book_root_id,
+                artifact_kind: entry.artifact_kind,
+                entry_key: entry.entry_key,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn delete_artifact_override(
+        &mut self,
+        entry_id: &ArtifactEntryId,
+    ) -> Result<(), StoreError> {
+        const OP: Operation = Operation::DeleteArtifactOverride;
+        let entry_ref = self
+            .entry_refs
+            .get(entry_id)
+            .cloned()
+            .ok_or(StoreError::NotFound)?;
+        let mut stored = self.load_overlays_file(&entry_ref.book_root_id, OP)?;
+        let before = stored.overrides.len();
+        stored.overrides.retain(|o| o.entry_id != entry_id.as_str());
+        if stored.overrides.len() == before {
+            return Err(StoreError::NotFound);
+        }
+        self.save_overlays_file(&entry_ref.book_root_id, &stored, OP)?;
+        self.cleanup_empty_artifact_book_dir(&entry_ref.book_root_id, OP)?;
+        self.rebuild_book_entry_refs(&entry_ref.book_root_id, OP)?;
+        Ok(())
+    }
+
+    pub fn suppress_artifact_entry(
+        &mut self,
+        mut suppression: ArtifactSuppression,
+    ) -> Result<(), StoreError> {
+        const OP: Operation = Operation::SuppressArtifactEntry;
+        if suppression.deleted_at.is_empty() {
+            suppression.deleted_at = self.next_timestamp();
+        }
+        suppression.entry_id = artifact_entry_id_of(
+            &suppression.book_root_id,
+            suppression.artifact_kind,
+            &suppression.entry_key,
+        );
+        let mut stored = self.load_overlays_file(&suppression.book_root_id, OP)?;
+        // Deleting an entry removes any writer override and records/merges suppression citations.
+        stored.overrides.retain(|o| {
+            !(o.artifact_kind == suppression.artifact_kind.as_str()
+                && o.entry_key == suppression.entry_key)
+        });
+        let mut citations: BTreeSet<SuppressedCitation> =
+            suppression.suppressed_citations.into_iter().collect();
+        if let Some(existing) = stored.suppressions.iter().find(|s| {
+            s.artifact_kind == suppression.artifact_kind.as_str()
+                && s.entry_key == suppression.entry_key
+        }) {
+            for c in &existing.suppressed_citations {
+                if let Some(dom) = c.to_domain() {
+                    citations.insert(dom);
+                }
+            }
+        }
+        stored.suppressions.retain(|s| {
+            !(s.artifact_kind == suppression.artifact_kind.as_str()
+                && s.entry_key == suppression.entry_key)
+        });
+        let merged = ArtifactSuppression {
+            entry_id: suppression.entry_id.clone(),
+            book_root_id: suppression.book_root_id.clone(),
+            artifact_kind: suppression.artifact_kind,
+            entry_key: suppression.entry_key.clone(),
+            suppressed_citations: citations.into_iter().collect(),
+            deleted_at: suppression.deleted_at,
+        };
+        stored
+            .suppressions
+            .push(StoredArtifactSuppression::from_domain(&merged));
+        self.save_overlays_file(&suppression.book_root_id, &stored, OP)?;
+        self.entry_refs.insert(
+            merged.entry_id.clone(),
+            ArtifactEntryRef {
+                entry_id: merged.entry_id,
+                book_root_id: merged.book_root_id,
+                artifact_kind: merged.artifact_kind,
+                entry_key: merged.entry_key,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn replace_open_thread_state(
+        &mut self,
+        mut state: OpenThreadState,
+    ) -> Result<(), StoreError> {
+        const OP: Operation = Operation::ReplaceOpenThreadState;
+        if state.updated_at.is_empty() {
+            state.updated_at = self.next_timestamp();
+        }
+        state.entry_id = artifact_entry_id_of(
+            &state.book_root_id,
+            ArtifactKind::OpenThreads,
+            &state.entry_key,
+        );
+        let mut stored = self.load_overlays_file(&state.book_root_id, OP)?;
+        stored
+            .open_thread_states
+            .retain(|s| s.entry_key != state.entry_key);
+        stored
+            .open_thread_states
+            .push(StoredOpenThreadState::from_domain(&state));
+        self.save_overlays_file(&state.book_root_id, &stored, OP)?;
+        self.entry_refs.insert(
+            state.entry_id.clone(),
+            ArtifactEntryRef {
+                entry_id: state.entry_id,
+                book_root_id: state.book_root_id,
+                artifact_kind: ArtifactKind::OpenThreads,
+                entry_key: state.entry_key,
+            },
+        );
+        Ok(())
+    }
+
+    /// Re-scopes living-artifact slices and writer overlays when documents or
+    /// folders move across book boundaries (ADR 0014).
+    pub fn on_items_moved(
+        &mut self,
+        moves: &[BookScopeChange],
+        retired_book_roots: &[ItemId],
+    ) -> Result<(), StoreError> {
+        const OP: Operation = Operation::OnItemsMoved;
+        if moves.is_empty() && retired_book_roots.is_empty() {
+            return Ok(());
+        }
+
+        // Group moves by old_book_root_id.
+        let mut moves_by_old: BTreeMap<ItemId, Vec<&BookScopeChange>> = BTreeMap::new();
+        let mut affected_roots: BTreeSet<ItemId> = BTreeSet::new();
+        for mv in moves {
+            if mv.old_book_root_id == mv.new_book_root_id {
+                continue;
+            }
+            moves_by_old
+                .entry(mv.old_book_root_id.clone())
+                .or_default()
+                .push(mv);
+            affected_roots.insert(mv.old_book_root_id.clone());
+            affected_roots.insert(mv.new_book_root_id.clone());
+        }
+        let retired_set: BTreeSet<ItemId> = retired_book_roots.iter().cloned().collect();
+        for root in &retired_set {
+            affected_roots.insert(root.clone());
+        }
+
+        // 1. Move each moved document's slices and record which (kind, entry_key)
+        //    moved to which destination book root(s).
+        let mut moved_key_dests: BTreeMap<(ItemId, ArtifactKind, String), BTreeSet<ItemId>> =
+            BTreeMap::new();
+        let mut doc_dest_by_old: BTreeMap<(ItemId, ItemId), ItemId> = BTreeMap::new();
+
+        for (old_root, group) in &moves_by_old {
+            for mv in group {
+                doc_dest_by_old.insert(
+                    (old_root.clone(), mv.document_id.clone()),
+                    mv.new_book_root_id.clone(),
+                );
+                let slice_path = artifact_slice_path(&self.disk, old_root, &mv.document_id);
+                if !slice_path.is_file() {
+                    continue;
+                }
+                let old_file = self.load_document_slices_file(old_root, &mv.document_id, OP)?;
+                if old_file.slices.is_empty() {
+                    continue;
+                }
+                let mut dest_file =
+                    self.load_document_slices_file(&mv.new_book_root_id, &mv.document_id, OP)?;
+                for raw in old_file.slices {
+                    let Some(mut slice) = raw.to_domain() else {
+                        return Err(StoreError::internal(
+                            OP,
+                            Some(mv.document_id.as_str()),
+                            Cause::Corrupt,
+                        ));
+                    };
+                    slice.book_root_id = mv.new_book_root_id.clone();
+                    for entry in &mut slice.entries {
+                        entry.entry_id = artifact_entry_id_of(
+                            &mv.new_book_root_id,
+                            slice.artifact_kind,
+                            &entry.entry_key,
+                        );
+                        moved_key_dests
+                            .entry((
+                                old_root.clone(),
+                                slice.artifact_kind,
+                                entry.entry_key.clone(),
+                            ))
+                            .or_default()
+                            .insert(mv.new_book_root_id.clone());
+                    }
+                    let kind_str = slice.artifact_kind.as_str();
+                    dest_file.slices.retain(|s| s.artifact_kind != kind_str);
+                    dest_file
+                        .slices
+                        .push(StoredArtifactSlice::from_domain(&slice));
+                }
+                self.save_document_slices_file(
+                    &mv.new_book_root_id,
+                    &mv.document_id,
+                    &dest_file,
+                    OP,
+                )?;
+                // Remove old slice file after destination write succeeds.
+                self.save_document_slices_file(
+                    old_root,
+                    &mv.document_id,
+                    &StoredDocumentSlicesFile::default(),
+                    OP,
+                )?;
+            }
+        }
+
+        // 2. Migrate overlays for every affected source book root (retired or surviving).
+        let source_roots: BTreeSet<ItemId> = moves_by_old
+            .keys()
+            .cloned()
+            .chain(retired_set.iter().cloned())
+            .collect();
+
+        for old_root in source_roots {
+            let old_overlays = self
+                .load_overlays_file(&old_root, OP)?
+                .to_domain()
+                .ok_or_else(|| StoreError::internal(OP, Some(old_root.as_str()), Cause::Corrupt))?;
+            if old_overlays.overrides.is_empty()
+                && old_overlays.suppressions.is_empty()
+                && old_overlays.open_thread_states.is_empty()
+            {
+                self.cleanup_empty_artifact_book_dir(&old_root, OP)?;
+                continue;
+            }
+
+            let is_retired = retired_set.contains(&old_root);
+            let unique_retired_dest = if is_retired {
+                let dests: BTreeSet<ItemId> = moves_by_old
+                    .get(&old_root)
+                    .into_iter()
+                    .flatten()
+                    .map(|m| m.new_book_root_id.clone())
+                    .collect();
+                if dests.len() == 1 {
+                    dests.into_iter().next()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            // Determine remaining cited keys in old_root when surviving.
+            let remaining_keys: BTreeSet<(ArtifactKind, String)> = if is_retired {
+                BTreeSet::new()
+            } else {
+                self.list_artifact_slices(&old_root, None)?
+                    .into_iter()
+                    .flat_map(|s| {
+                        let k = s.artifact_kind;
+                        s.entries.into_iter().map(move |e| (k, e.entry_key))
+                    })
+                    .collect()
+            };
+
+            let mut keep_overrides = Vec::new();
+            let mut migrate_overrides: BTreeMap<ItemId, Vec<ArtifactOverride>> = BTreeMap::new();
+            for ov in old_overlays.overrides {
+                let target = if is_retired {
+                    unique_retired_dest.clone().or_else(|| {
+                        moved_key_dests
+                            .get(&(old_root.clone(), ov.artifact_kind, ov.entry_key.clone()))
+                            .filter(|s| s.len() == 1)
+                            .and_then(|s| s.iter().next().cloned())
+                    })
+                } else if !remaining_keys.contains(&(ov.artifact_kind, ov.entry_key.clone())) {
+                    moved_key_dests
+                        .get(&(old_root.clone(), ov.artifact_kind, ov.entry_key.clone()))
+                        .filter(|s| s.len() == 1)
+                        .and_then(|s| s.iter().next().cloned())
+                } else {
+                    None
+                };
+                if let Some(dest) = target {
+                    migrate_overrides.entry(dest).or_default().push(ov);
+                } else if !is_retired {
+                    keep_overrides.push(ov);
+                }
+            }
+
+            let mut keep_states = Vec::new();
+            let mut migrate_states: BTreeMap<ItemId, Vec<OpenThreadState>> = BTreeMap::new();
+            for st in old_overlays.open_thread_states {
+                let target = if is_retired {
+                    unique_retired_dest.clone().or_else(|| {
+                        moved_key_dests
+                            .get(&(
+                                old_root.clone(),
+                                ArtifactKind::OpenThreads,
+                                st.entry_key.clone(),
+                            ))
+                            .filter(|s| s.len() == 1)
+                            .and_then(|s| s.iter().next().cloned())
+                    })
+                } else if !remaining_keys
+                    .contains(&(ArtifactKind::OpenThreads, st.entry_key.clone()))
+                {
+                    moved_key_dests
+                        .get(&(
+                            old_root.clone(),
+                            ArtifactKind::OpenThreads,
+                            st.entry_key.clone(),
+                        ))
+                        .filter(|s| s.len() == 1)
+                        .and_then(|s| s.iter().next().cloned())
+                } else {
+                    None
+                };
+                if let Some(dest) = target {
+                    migrate_states.entry(dest).or_default().push(st);
+                } else if !is_retired {
+                    keep_states.push(st);
+                }
+            }
+
+            let mut keep_suppressions = Vec::new();
+            let mut migrate_suppressions: BTreeMap<ItemId, Vec<ArtifactSuppression>> =
+                BTreeMap::new();
+            for sup in old_overlays.suppressions {
+                if is_retired {
+                    if let Some(ref dest) = unique_retired_dest {
+                        migrate_suppressions
+                            .entry(dest.clone())
+                            .or_default()
+                            .push(sup);
+                    } else {
+                        // Partition by destination document move.
+                        let mut by_dest: BTreeMap<ItemId, Vec<SuppressedCitation>> =
+                            BTreeMap::new();
+                        for cite in sup.suppressed_citations {
+                            if let Some(dest) =
+                                doc_dest_by_old.get(&(old_root.clone(), cite.document_id.clone()))
+                            {
+                                by_dest.entry(dest.clone()).or_default().push(cite);
+                            }
+                        }
+                        for (dest, cites) in by_dest {
+                            migrate_suppressions.entry(dest.clone()).or_default().push(
+                                ArtifactSuppression {
+                                    entry_id: artifact_entry_id_of(
+                                        &dest,
+                                        sup.artifact_kind,
+                                        &sup.entry_key,
+                                    ),
+                                    book_root_id: dest,
+                                    artifact_kind: sup.artifact_kind,
+                                    entry_key: sup.entry_key.clone(),
+                                    suppressed_citations: cites,
+                                    deleted_at: sup.deleted_at.clone(),
+                                },
+                            );
+                        }
+                    }
+                } else {
+                    let mut stay_cites = Vec::new();
+                    let mut by_dest: BTreeMap<ItemId, Vec<SuppressedCitation>> = BTreeMap::new();
+                    for cite in &sup.suppressed_citations {
+                        if let Some(dest) =
+                            doc_dest_by_old.get(&(old_root.clone(), cite.document_id.clone()))
+                        {
+                            by_dest.entry(dest.clone()).or_default().push(cite.clone());
+                        } else {
+                            stay_cites.push(cite.clone());
+                        }
+                    }
+                    if !stay_cites.is_empty() {
+                        keep_suppressions.push(ArtifactSuppression {
+                            suppressed_citations: stay_cites,
+                            ..sup.clone()
+                        });
+                    }
+                    for (dest, cites) in by_dest {
+                        migrate_suppressions.entry(dest.clone()).or_default().push(
+                            ArtifactSuppression {
+                                entry_id: artifact_entry_id_of(
+                                    &dest,
+                                    sup.artifact_kind,
+                                    &sup.entry_key,
+                                ),
+                                book_root_id: dest,
+                                artifact_kind: sup.artifact_kind,
+                                entry_key: sup.entry_key.clone(),
+                                suppressed_citations: cites,
+                                deleted_at: sup.deleted_at.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+
+            // Write migrated overlays into each destination book root with ADR 0014 collision rules.
+            let dest_roots: BTreeSet<ItemId> = migrate_overrides
+                .keys()
+                .chain(migrate_states.keys())
+                .chain(migrate_suppressions.keys())
+                .cloned()
+                .collect();
+            for dest_root in dest_roots {
+                let mut dest_file = self.load_overlays_file(&dest_root, OP)?;
+                if let Some(ovs) = migrate_overrides.remove(&dest_root) {
+                    for mut ov in ovs {
+                        let exists = dest_file.overrides.iter().any(|existing| {
+                            existing.artifact_kind == ov.artifact_kind.as_str()
+                                && existing.entry_key == ov.entry_key
+                        });
+                        if !exists {
+                            ov.book_root_id = dest_root.clone();
+                            ov.entry_id =
+                                artifact_entry_id_of(&dest_root, ov.artifact_kind, &ov.entry_key);
+                            dest_file
+                                .overrides
+                                .push(StoredArtifactOverride::from_domain(&ov));
+                        }
+                    }
+                }
+                if let Some(sups) = migrate_suppressions.remove(&dest_root) {
+                    for mut sup in sups {
+                        sup.book_root_id = dest_root.clone();
+                        sup.entry_id =
+                            artifact_entry_id_of(&dest_root, sup.artifact_kind, &sup.entry_key);
+                        if let Some(existing) = dest_file.suppressions.iter_mut().find(|s| {
+                            s.artifact_kind == sup.artifact_kind.as_str()
+                                && s.entry_key == sup.entry_key
+                        }) {
+                            let mut union: BTreeSet<SuppressedCitation> = existing
+                                .suppressed_citations
+                                .iter()
+                                .filter_map(StoredSuppressedCitation::to_domain)
+                                .collect();
+                            for c in sup.suppressed_citations {
+                                union.insert(c);
+                            }
+                            existing.suppressed_citations = union
+                                .iter()
+                                .map(StoredSuppressedCitation::from_domain)
+                                .collect();
+                        } else {
+                            dest_file
+                                .suppressions
+                                .push(StoredArtifactSuppression::from_domain(&sup));
+                        }
+                    }
+                }
+                if let Some(states) = migrate_states.remove(&dest_root) {
+                    for mut st in states {
+                        st.book_root_id = dest_root.clone();
+                        st.entry_id = artifact_entry_id_of(
+                            &dest_root,
+                            ArtifactKind::OpenThreads,
+                            &st.entry_key,
+                        );
+                        if let Some(existing) = dest_file
+                            .open_thread_states
+                            .iter_mut()
+                            .find(|s| s.entry_key == st.entry_key)
+                        {
+                            // Preserve intentionallyOpen if either side set it.
+                            if st.status == OpenThreadStatus::IntentionallyOpen {
+                                existing.status =
+                                    OpenThreadStatus::IntentionallyOpen.as_str().to_owned();
+                            }
+                        } else {
+                            dest_file
+                                .open_thread_states
+                                .push(StoredOpenThreadState::from_domain(&st));
+                        }
+                    }
+                }
+                self.save_overlays_file(&dest_root, &dest_file, OP)?;
+            }
+
+            // Persist remaining overlays (or delete empty file) in old_root.
+            let next_old = StoredArtifactOverlaysFile {
+                overrides: keep_overrides
+                    .iter()
+                    .map(StoredArtifactOverride::from_domain)
+                    .collect(),
+                suppressions: keep_suppressions
+                    .iter()
+                    .map(StoredArtifactSuppression::from_domain)
+                    .collect(),
+                open_thread_states: keep_states
+                    .iter()
+                    .map(StoredOpenThreadState::from_domain)
+                    .collect(),
+            };
+            self.save_overlays_file(&old_root, &next_old, OP)?;
+            self.cleanup_empty_artifact_book_dir(&old_root, OP)?;
+        }
+
+        for root in &affected_roots {
+            self.rebuild_book_entry_refs(root, OP)?;
+        }
+        Ok(())
+    }
+
+    /// Reconciles stored artifact slice book roots against the workspace tree's
+    /// current `book_root_map`, repairing any drift from crashes or external moves.
+    pub fn reconcile_artifact_book_roots(
+        &mut self,
+        current_book_roots: &BTreeMap<ItemId, ItemId>,
+        active_top_level_ids: &BTreeSet<ItemId>,
+    ) -> Result<(), StoreError> {
+        let stored_roots = self.list_artifact_book_roots()?;
+        let mut moves = Vec::new();
+        let mut retired = Vec::new();
+        for old_root in stored_roots {
+            let slices = self.list_artifact_slices(&old_root, None)?;
+            let mut seen_docs = BTreeSet::new();
+            let mut had_move_out = false;
+            for slice in slices {
+                if !seen_docs.insert(slice.document_id.clone()) {
+                    continue;
+                }
+                if let Some(new_root) = current_book_roots.get(&slice.document_id)
+                    && new_root != &old_root
+                {
+                    had_move_out = true;
+                    moves.push(BookScopeChange {
+                        document_id: slice.document_id,
+                        old_book_root_id: old_root.clone(),
+                        new_book_root_id: new_root.clone(),
+                    });
+                }
+            }
+            if had_move_out && !active_top_level_ids.contains(&old_root) {
+                retired.push(old_root);
+            }
+        }
+        if !moves.is_empty() || !retired.is_empty() {
+            self.on_items_moved(&moves, &retired)?;
+        }
         Ok(())
     }
 
@@ -2002,10 +3173,28 @@ impl AgentState {
             });
         }
 
+        let mut artifacts = Vec::new();
+        for book_root_id in self.list_artifact_book_roots()? {
+            let slices = self.list_artifact_slices(&book_root_id, None)?;
+            let overlays = self.list_artifact_overlays(&book_root_id)?;
+            if !slices.is_empty()
+                || !overlays.overrides.is_empty()
+                || !overlays.suppressions.is_empty()
+                || !overlays.open_thread_states.is_empty()
+            {
+                artifacts.push(BookArtifactsDump {
+                    book_root_id,
+                    slices,
+                    overlays,
+                });
+            }
+        }
+
         Ok(AgentStateDump {
             snapshots,
             threads,
             findings,
+            artifacts,
             settings: self.settings.clone(),
         })
     }
@@ -2113,6 +3302,90 @@ impl AgentState {
                 }
             }
             self.save_findings_file(&doc_id, &stored, OP)?;
+        }
+
+        for book_dump in dump.artifacts {
+            let mut by_doc: BTreeMap<ItemId, Vec<StoredArtifactSlice>> = BTreeMap::new();
+            for mut slice in book_dump.slices {
+                slice.book_root_id = book_dump.book_root_id.clone();
+                if slice.extracted_at > self.last_ts {
+                    self.last_ts = slice.extracted_at.clone();
+                }
+                for entry in &mut slice.entries {
+                    entry.entry_id = artifact_entry_id_of(
+                        &book_dump.book_root_id,
+                        slice.artifact_kind,
+                        &entry.entry_key,
+                    );
+                }
+                by_doc
+                    .entry(slice.document_id.clone())
+                    .or_default()
+                    .push(StoredArtifactSlice::from_domain(&slice));
+            }
+            for (doc_id, slices) in by_doc {
+                self.save_document_slices_file(
+                    &book_dump.book_root_id,
+                    &doc_id,
+                    &StoredDocumentSlicesFile { slices },
+                    OP,
+                )?;
+            }
+            let stored_overlays = StoredArtifactOverlaysFile {
+                overrides: book_dump
+                    .overlays
+                    .overrides
+                    .into_iter()
+                    .map(|mut o| {
+                        o.book_root_id = book_dump.book_root_id.clone();
+                        o.entry_id = artifact_entry_id_of(
+                            &book_dump.book_root_id,
+                            o.artifact_kind,
+                            &o.entry_key,
+                        );
+                        if o.edited_at > self.last_ts {
+                            self.last_ts = o.edited_at.clone();
+                        }
+                        StoredArtifactOverride::from_domain(&o)
+                    })
+                    .collect(),
+                suppressions: book_dump
+                    .overlays
+                    .suppressions
+                    .into_iter()
+                    .map(|mut s| {
+                        s.book_root_id = book_dump.book_root_id.clone();
+                        s.entry_id = artifact_entry_id_of(
+                            &book_dump.book_root_id,
+                            s.artifact_kind,
+                            &s.entry_key,
+                        );
+                        if s.deleted_at > self.last_ts {
+                            self.last_ts = s.deleted_at.clone();
+                        }
+                        StoredArtifactSuppression::from_domain(&s)
+                    })
+                    .collect(),
+                open_thread_states: book_dump
+                    .overlays
+                    .open_thread_states
+                    .into_iter()
+                    .map(|mut st| {
+                        st.book_root_id = book_dump.book_root_id.clone();
+                        st.entry_id = artifact_entry_id_of(
+                            &book_dump.book_root_id,
+                            ArtifactKind::OpenThreads,
+                            &st.entry_key,
+                        );
+                        if st.updated_at > self.last_ts {
+                            self.last_ts = st.updated_at.clone();
+                        }
+                        StoredOpenThreadState::from_domain(&st)
+                    })
+                    .collect(),
+            };
+            self.save_overlays_file(&book_dump.book_root_id, &stored_overlays, OP)?;
+            self.rebuild_book_entry_refs(&book_dump.book_root_id, OP)?;
         }
 
         self.replace_settings(dump.settings)?;
@@ -2705,6 +3978,214 @@ impl StoredReviewedPassageHash {
             agent: BackgroundAgent::parse(&self.agent)?,
             prompt_version: self.prompt_version.clone(),
             reviewed_at: self.reviewed_at.clone(),
+        })
+    }
+}
+
+impl StoredArtifactCitation {
+    fn from_domain(c: &ArtifactCitation) -> Self {
+        Self {
+            document_id: c.document_id.as_str().to_owned(),
+            content_hash: c.content_hash.clone(),
+            quote: c.quote.clone(),
+        }
+    }
+
+    fn to_domain(&self) -> Option<ArtifactCitation> {
+        Some(ArtifactCitation {
+            document_id: ItemId::parse(&self.document_id).ok()?,
+            content_hash: self.content_hash.clone(),
+            quote: self.quote.clone(),
+        })
+    }
+}
+
+impl StoredSuppressedCitation {
+    fn from_domain(c: &SuppressedCitation) -> Self {
+        Self {
+            document_id: c.document_id.as_str().to_owned(),
+            content_hash: c.content_hash.clone(),
+            quote_sha256: c.quote_sha256.clone(),
+            quote: c.quote.clone(),
+        }
+    }
+
+    fn to_domain(&self) -> Option<SuppressedCitation> {
+        Some(SuppressedCitation {
+            document_id: ItemId::parse(&self.document_id).ok()?,
+            content_hash: self.content_hash.clone(),
+            quote_sha256: self.quote_sha256.clone(),
+            quote: self.quote.clone(),
+        })
+    }
+}
+
+impl StoredArtifactSliceEntry {
+    fn from_domain(e: &ArtifactSliceEntry) -> Self {
+        Self {
+            entry_id: e.entry_id.as_str().to_owned(),
+            entry_key: e.entry_key.clone(),
+            category: e.category.clone(),
+            title: e.title.clone(),
+            fields: e.fields.clone(),
+            citations: e
+                .citations
+                .iter()
+                .map(StoredArtifactCitation::from_domain)
+                .collect(),
+        }
+    }
+
+    fn to_domain(&self) -> Option<ArtifactSliceEntry> {
+        let mut citations = Vec::with_capacity(self.citations.len());
+        for c in &self.citations {
+            citations.push(c.to_domain()?);
+        }
+        Some(ArtifactSliceEntry {
+            entry_id: ArtifactEntryId::parse(&self.entry_id).ok()?,
+            entry_key: self.entry_key.clone(),
+            category: self.category.clone(),
+            title: self.title.clone(),
+            fields: self.fields.clone(),
+            citations,
+        })
+    }
+}
+
+impl StoredArtifactSlice {
+    fn from_domain(s: &ArtifactSlice) -> Self {
+        Self {
+            book_root_id: s.book_root_id.as_str().to_owned(),
+            document_id: s.document_id.as_str().to_owned(),
+            artifact_kind: s.artifact_kind.as_str().to_owned(),
+            content_hash: s.content_hash.clone(),
+            extracted_at: s.extracted_at.clone(),
+            what_it_read: StoredWhatItRead::from_domain(&s.what_it_read),
+            audit: StoredAuditRecord::from_domain(&s.audit),
+            entries: s
+                .entries
+                .iter()
+                .map(StoredArtifactSliceEntry::from_domain)
+                .collect(),
+        }
+    }
+
+    fn to_domain(&self) -> Option<ArtifactSlice> {
+        let mut entries = Vec::with_capacity(self.entries.len());
+        for e in &self.entries {
+            entries.push(e.to_domain()?);
+        }
+        Some(ArtifactSlice {
+            book_root_id: ItemId::parse(&self.book_root_id).ok()?,
+            document_id: ItemId::parse(&self.document_id).ok()?,
+            artifact_kind: ArtifactKind::parse(&self.artifact_kind)?,
+            content_hash: self.content_hash.clone(),
+            extracted_at: self.extracted_at.clone(),
+            what_it_read: self.what_it_read.to_domain()?,
+            audit: self.audit.to_domain()?,
+            entries,
+        })
+    }
+}
+
+impl StoredArtifactOverride {
+    fn from_domain(o: &ArtifactOverride) -> Self {
+        Self {
+            entry_id: o.entry_id.as_str().to_owned(),
+            book_root_id: o.book_root_id.as_str().to_owned(),
+            artifact_kind: o.artifact_kind.as_str().to_owned(),
+            entry_key: o.entry_key.clone(),
+            title: o.title.clone(),
+            fields: o.fields.clone(),
+            edited_at: o.edited_at.clone(),
+        }
+    }
+
+    fn to_domain(&self) -> Option<ArtifactOverride> {
+        Some(ArtifactOverride {
+            entry_id: ArtifactEntryId::parse(&self.entry_id).ok()?,
+            book_root_id: ItemId::parse(&self.book_root_id).ok()?,
+            artifact_kind: ArtifactKind::parse(&self.artifact_kind)?,
+            entry_key: self.entry_key.clone(),
+            title: self.title.clone(),
+            fields: self.fields.clone(),
+            edited_at: self.edited_at.clone(),
+        })
+    }
+}
+
+impl StoredArtifactSuppression {
+    fn from_domain(s: &ArtifactSuppression) -> Self {
+        Self {
+            entry_id: s.entry_id.as_str().to_owned(),
+            book_root_id: s.book_root_id.as_str().to_owned(),
+            artifact_kind: s.artifact_kind.as_str().to_owned(),
+            entry_key: s.entry_key.clone(),
+            suppressed_citations: s
+                .suppressed_citations
+                .iter()
+                .map(StoredSuppressedCitation::from_domain)
+                .collect(),
+            deleted_at: s.deleted_at.clone(),
+        }
+    }
+
+    fn to_domain(&self) -> Option<ArtifactSuppression> {
+        let mut suppressed_citations = Vec::with_capacity(self.suppressed_citations.len());
+        for c in &self.suppressed_citations {
+            suppressed_citations.push(c.to_domain()?);
+        }
+        Some(ArtifactSuppression {
+            entry_id: ArtifactEntryId::parse(&self.entry_id).ok()?,
+            book_root_id: ItemId::parse(&self.book_root_id).ok()?,
+            artifact_kind: ArtifactKind::parse(&self.artifact_kind)?,
+            entry_key: self.entry_key.clone(),
+            suppressed_citations,
+            deleted_at: self.deleted_at.clone(),
+        })
+    }
+}
+
+impl StoredOpenThreadState {
+    fn from_domain(s: &OpenThreadState) -> Self {
+        Self {
+            entry_id: s.entry_id.as_str().to_owned(),
+            book_root_id: s.book_root_id.as_str().to_owned(),
+            entry_key: s.entry_key.clone(),
+            status: s.status.as_str().to_owned(),
+            updated_at: s.updated_at.clone(),
+        }
+    }
+
+    fn to_domain(&self) -> Option<OpenThreadState> {
+        Some(OpenThreadState {
+            entry_id: ArtifactEntryId::parse(&self.entry_id).ok()?,
+            book_root_id: ItemId::parse(&self.book_root_id).ok()?,
+            entry_key: self.entry_key.clone(),
+            status: OpenThreadStatus::parse(&self.status)?,
+            updated_at: self.updated_at.clone(),
+        })
+    }
+}
+
+impl StoredArtifactOverlaysFile {
+    fn to_domain(&self) -> Option<ArtifactOverlays> {
+        let mut overrides = Vec::with_capacity(self.overrides.len());
+        for o in &self.overrides {
+            overrides.push(o.to_domain()?);
+        }
+        let mut suppressions = Vec::with_capacity(self.suppressions.len());
+        for s in &self.suppressions {
+            suppressions.push(s.to_domain()?);
+        }
+        let mut open_thread_states = Vec::with_capacity(self.open_thread_states.len());
+        for st in &self.open_thread_states {
+            open_thread_states.push(st.to_domain()?);
+        }
+        Some(ArtifactOverlays {
+            overrides,
+            suppressions,
+            open_thread_states,
         })
     }
 }

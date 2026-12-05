@@ -1,0 +1,14 @@
+{
+  "id": "timeline-tech-sync-protocol",
+  "task": "timeline",
+  "split": "holdout",
+  "domain": "technical-nonfiction",
+  "length": "scene",
+  "documents": [
+    "tech-sync-protocol"
+  ],
+  "expectNone": [
+    "timeline"
+  ],
+  "note": "Holdout technical nonfiction control: timeline extraction must stay silent."
+}

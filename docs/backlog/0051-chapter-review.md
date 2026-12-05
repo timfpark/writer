@@ -28,7 +28,7 @@ after per-book settings ([backlog 54](./0054-agent-settings-tree.md)) and
 stronger factual grounding. To stay within
 [ADR 0010](../adrs/0010-pair-writing-models.md)'s cost bounds and avoid
 noise, `Character voice` reads story notes from
-[backlog 49](./0049-story-notes-continuity.md) and `Scene purpose and
+backlog 49 and `Scene purpose and
 pacing` reads the reverse outline from
 [backlog 50](./0050-threads-and-outline.md).
 [Backlog 63](./0063-remaining-background-agent-evals.md) measures them,
@@ -73,5 +73,4 @@ rechecks.
 
 ## Prerequisites
 
-* [Keep story notes and check continuity](./0049-story-notes-continuity.md)
 * [Track open threads and keep a reverse outline](./0050-threads-and-outline.md)

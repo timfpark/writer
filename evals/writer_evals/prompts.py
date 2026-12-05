@@ -151,6 +151,25 @@ STORY_NOTES_SCHEMA = {
     "required": ["entries"],
 }
 
+TIMELINE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "entries": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "when": {"type": "string"},
+                    "event": {"type": "string"},
+                    "quote": {"type": "string"},
+                },
+                "required": ["when", "event", "quote"],
+            },
+        },
+    },
+    "required": ["entries"],
+}
+
 CONTINUITY_SCHEMA = {
     "type": "object",
     "properties": {
@@ -258,7 +277,7 @@ def load_templates(folder: Path) -> Dict[str, Template]:
         for family, criteria in TASK_JUDGE_CRITERIA.items()
         for criterion in criteria
     )
-    required = ("conversation", "review", "story-notes", "continuity",
+    required = ("conversation", "review", "story-notes", "timeline", "continuity",
                 *judge_required, *PAUSE_AGENTS)
     for name in required:
         if name not in templates:
@@ -304,6 +323,17 @@ def render_story_notes(entries: List[dict]) -> str:
     return "\n\n".join(blocks)
 
 
+def render_timeline(entries: List[dict]) -> str:
+    """Format merged timeline entries in chapter order with provenance."""
+    if not entries:
+        return "(no timeline entries extracted)"
+    lines = [
+        f'- [{item["document"]}] {item["when"]}: {item["event"]} (quote: "{item["quote"]}")'
+        for item in entries
+    ]
+    return "\n".join(lines)
+
+
 def chapter_values(document: Document) -> Dict[str, str]:
     return {
         "document": render_documents([document]),
@@ -312,10 +342,16 @@ def chapter_values(document: Document) -> Dict[str, str]:
     }
 
 
-def continuity_values(document: Document, entries: List[dict]) -> Dict[str, str]:
+def continuity_values(
+    document: Document,
+    entries: List[dict],
+    timeline_entries: Optional[List[dict]] = None,
+) -> Dict[str, str]:
     values = chapter_values(document)
     other_chapters = [e for e in entries if e.get("document") != document.id]
+    other_timeline = [e for e in (timeline_entries or []) if e.get("document") != document.id]
     values["story_notes"] = render_story_notes(other_chapters)
+    values["timeline"] = render_timeline(other_timeline)
     return values
 
 

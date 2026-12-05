@@ -1,3 +1,4 @@
+import { ArtifactsStore } from "./artifacts";
 import { AssistantPane } from "./AssistantPane";
 import {
   ConversationStore,
@@ -10,6 +11,7 @@ import { FindingsStore } from "./findings";
 export interface AssistantRuntime {
   conversation: ConversationStore;
   findings: FindingsStore;
+  artifacts: ArtifactsStore;
   dispose: () => void;
 }
 
@@ -20,6 +22,7 @@ export function createAssistantRuntime(
   assistant: Assistant = serviceAssistant,
 ): AssistantRuntime {
   const conversation = new ConversationStore(assistant, bridge);
+  const artifacts = new ArtifactsStore(assistant);
   let disposed = false;
   let initialStatusPromise: Promise<
     Awaited<ReturnType<ConversationStore["checkReadiness"]>>
@@ -79,6 +82,7 @@ export function createAssistantRuntime(
       void conversation.checkReadiness();
       conversation.resyncAfterReconnect();
       findings.resyncAfterReconnect();
+      artifacts.resyncAfterReconnect();
     }
     try {
       await assistant.subscribePairWriterEvents(
@@ -87,6 +91,11 @@ export function createAssistantRuntime(
             reconnectAttempt = 0;
             hasConnectedOnce = true;
             findings.handleFindingsUpdated(ev);
+          },
+          onArtifactsUpdated: (ev) => {
+            reconnectAttempt = 0;
+            hasConnectedOnce = true;
+            artifacts.handleArtifactsUpdated(ev);
           },
           onPauseChanged: (ev) => {
             reconnectAttempt = 0;
@@ -137,9 +146,10 @@ export function createAssistantRuntime(
     }
     conversation.dispose();
     findings.dispose();
+    artifacts.dispose();
   };
 
-  return { conversation, findings, dispose };
+  return { conversation, findings, artifacts, dispose };
 }
 
 export { AssistantPane };

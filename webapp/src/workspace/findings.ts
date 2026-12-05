@@ -137,7 +137,9 @@ interface InFlightReview {
 }
 
 function underlineStyleFor(agent: BackgroundAgent): FindingUnderlineStyle {
-  return agent === "openQuestions" ? "question" : "prose";
+  if (agent === "openQuestions") return "question";
+  if (agent === "continuity") return "continuity";
+  return "prose";
 }
 
 function dismissalKey(agent: BackgroundAgent, quote: string): string {

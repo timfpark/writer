@@ -19,9 +19,11 @@ import { parseReplyInline } from "./reading";
 interface FindingsTabProps {
   store: FindingsStore;
   openDocumentId: string | null;
+  documentTitles?: ReadonlyMap<string, string>;
   setupNotice: React.ReactNode;
   onDiscussFinding: (finding: TrackedFinding) => void;
   onOpenSnapshotSource: (source: ReadSource, finding: TrackedFinding) => void;
+  onJumpToPassage?: (documentId: string, quote: string) => void;
   onRevealWriting?: () => void;
 }
 
@@ -53,9 +55,11 @@ function renderFormattedNote(note: string) {
 export function FindingsTab({
   store,
   openDocumentId,
+  documentTitles,
   setupNotice,
   onDiscussFinding,
   onOpenSnapshotSource,
+  onJumpToPassage,
   onRevealWriting,
 }: FindingsTabProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -199,6 +203,39 @@ export function FindingsTab({
                       <p className={styles.note}>
                         {renderFormattedNote(finding.note)}
                       </p>
+
+                      {finding.passages.some(
+                        (p) => p.documentId !== openDocumentId,
+                      ) ? (
+                        <ul
+                          className={styles.compareList}
+                          aria-label="Conflicting passages"
+                        >
+                          {finding.passages
+                            .filter((p) => p.documentId !== openDocumentId)
+                            .map((passage, pIdx) => {
+                              const docName =
+                                documentTitles?.get(passage.documentId) ??
+                                "Another chapter";
+                              return (
+                                <li key={`${passage.documentId}:${pIdx}`}>
+                                  <Button
+                                    className={styles.compareLink}
+                                    onPress={() => {
+                                      onJumpToPassage?.(
+                                        passage.documentId,
+                                        passage.quote,
+                                      );
+                                      onRevealWriting?.();
+                                    }}
+                                  >
+                                    {`Compare with ${docName}: “${passage.quote}”`}
+                                  </Button>
+                                </li>
+                              );
+                            })}
+                        </ul>
+                      ) : null}
 
                       <details className={styles.audit}>
                         <summary className={styles.auditSummary}>

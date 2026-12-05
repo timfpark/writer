@@ -178,6 +178,11 @@
   text-decoration-color: var(--color-finding-question);
 }
 
+.content :global(.writer-finding-continuity) {
+  text-decoration-style: solid;
+  text-decoration-color: var(--color-finding-continuity);
+}
+
 .content :global(.writer-finding-selected) {
   background: var(--color-current);
   border-radius: 2px;

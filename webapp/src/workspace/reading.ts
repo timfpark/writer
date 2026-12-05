@@ -110,6 +110,12 @@ export interface ContextDocEntry {
   wordCount: number;
 }
 
+export interface LivingArtifactSummary {
+  kind: string;
+  title: string;
+  wordCount: number;
+}
+
 export interface ReadingPlan {
   documentId: string;
   documentTitle: string;
@@ -118,6 +124,7 @@ export interface ReadingPlan {
   documentWordCount: number;
   fullDocumentWordCount: number;
   selection: string | null;
+  artifacts: readonly LivingArtifactSummary[];
   contextDocuments: readonly ContextDocEntry[];
   history: readonly ReadingHistoryMessage[];
   droppedHistoryTurns: number;
@@ -172,6 +179,7 @@ export function buildReadingPlan(input: {
   selection: string | null;
   cursorOffset: number;
   selectionOffset?: number | null;
+  artifacts?: readonly LivingArtifactSummary[];
   contextDocuments: readonly ContextDocEntry[];
   history: readonly ReadingHistoryMessage[];
 }): ReadingPlan {
@@ -208,6 +216,15 @@ export function buildReadingPlan(input: {
   const documentWordCount = countWords(documentText);
   let usedWords = documentWordCount;
 
+  const includedArtifacts: LivingArtifactSummary[] = [];
+  for (const artifact of input.artifacts ?? []) {
+    if (artifact.wordCount <= 0) continue;
+    if (usedWords + artifact.wordCount <= READING_LIMIT_WORDS) {
+      usedWords += artifact.wordCount;
+      includedArtifacts.push(artifact);
+    }
+  }
+
   const includedContext: ContextDocEntry[] = [];
   for (const doc of input.contextDocuments) {
     if (doc.documentId === input.documentId) continue;
@@ -239,7 +256,14 @@ export function buildReadingPlan(input: {
 
   const totalWords = usedWords + historyWords;
   const remainingContextWords = Math.max(0, READING_LIMIT_WORDS - usedWords);
-  const summaryLabel = `${input.documentTitle} · ${scopeLabel(documentScope)} · ${formatWords(documentWordCount)}`;
+  const artifactLabels = includedArtifacts.map((a) => a.title);
+  const summaryParts = [
+    input.documentTitle,
+    scopeLabel(documentScope),
+    ...artifactLabels,
+    formatWords(totalWords),
+  ];
+  const summaryLabel = summaryParts.join(" · ");
 
   return {
     documentId: input.documentId,
@@ -249,6 +273,7 @@ export function buildReadingPlan(input: {
     documentWordCount,
     fullDocumentWordCount,
     selection: trimmedSelection,
+    artifacts: includedArtifacts,
     contextDocuments: includedContext,
     history: keptReversed,
     droppedHistoryTurns,

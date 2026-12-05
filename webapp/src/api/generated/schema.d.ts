@@ -4,6 +4,70 @@
  */
 
 export interface paths {
+    "/api/v1/artifacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List merged book-scoped living artifacts (`Story notes` and `Timeline`)
+         *     without invoking a model.
+         */
+        get: operations["listArtifacts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/artifacts/{entryId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a living-artifact entry, recording a passage-anchored suppression so
+         *     unrelated edits do not resurrect it, and re-evaluate continuity.
+         */
+        delete: operations["deleteArtifactEntry"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/artifacts/{entryId}/override": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save an authoritative writer override (`Edited by you`) on a living-artifact
+         *     entry and immediately trigger downstream continuity re-evaluation.
+         */
+        put: operations["replaceArtifactOverride"];
+        post?: never;
+        /**
+         * Revert a writer override (`Revert to extracted`), restoring the extracted
+         *     entry and immediately triggering downstream continuity re-evaluation.
+         */
+        delete: operations["deleteArtifactOverride"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/documents": {
         parameters: {
             query?: never;
@@ -169,6 +233,27 @@ export interface paths {
          *     findings as Server-Sent Events (`finding` -> `done` or `error`).
          */
         post: operations["createDocumentReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/{documentId}/settlements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Notify the service that a chapter has settled (for example on document
+         *     switch), enqueuing Story notes, Timeline, and Continuity updates when the
+         *     document passes quietness gates and power policy allows.
+         */
+        post: operations["createDocumentSettlement"];
         delete?: never;
         options?: never;
         head?: never;
@@ -589,6 +674,47 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description One verbatim passage citation supporting a living-artifact entry. */
+        ArtifactCitation: {
+            contentHash: string;
+            documentId: string;
+            quote: string;
+        };
+        /** @description One merged living-artifact entry returned by `GET /api/v1/artifacts`. */
+        ArtifactEntry: {
+            artifactKind: components["schemas"]["ArtifactKind"];
+            /** @description Top-level folder or document UUID scoping this book artifact. */
+            bookRootId: string;
+            category: string;
+            citations: components["schemas"]["ArtifactCitation"][];
+            /** @description Opaque 64-character lowercase SHA-256 entry identifier. */
+            entryId: string;
+            fields: {
+                [key: string]: string;
+            };
+            provenance: components["schemas"]["ArtifactProvenance"];
+            stale: boolean;
+            threadState: components["schemas"]["OpenThreadStatus"] | null;
+            title: string;
+        };
+        /**
+         * @description Living-artifact kind across Wave 1 and ADR 0011's nonfiction seam.
+         * @enum {string}
+         */
+        ArtifactKind: "storyNotes" | "timeline" | "reverseOutline" | "openThreads" | "terminology" | "conceptOrder";
+        /** @description Collection of merged living-artifact entries returned by `GET /api/v1/artifacts`. */
+        ArtifactList: {
+            items: components["schemas"]["ArtifactEntry"][];
+        };
+        /**
+         * @description Ownership and conflict provenance of a living-artifact entry.
+         * @enum {string}
+         */
+        ArtifactProvenance: "extracted" | "editedByYou" | "conflict";
+        /** @description Payload of an `artifactsUpdated` event on `GET /api/v1/pair-writer/events`. */
+        ArtifactsUpdatedEvent: {
+            bookRootId: string;
+        };
         /**
          * @description Terminal outcome recorded in an audit entry.
          * @enum {string}
@@ -830,6 +956,11 @@ export interface components {
             passageId: string;
             text: string;
         };
+        /** @description Response returned by `POST /api/v1/documents/{documentId}/settlements`. */
+        DocumentSettlement: {
+            documentId: string;
+            queued: boolean;
+        };
         /** @description One persisted advice-only background finding (ADR 0014). */
         Finding: {
             agent: components["schemas"]["BackgroundAgent"];
@@ -931,6 +1062,11 @@ export interface components {
             pauseReview: string | null;
             review: string | null;
         };
+        /**
+         * @description Status of an `openThreads` living-artifact entry.
+         * @enum {string}
+         */
+        OpenThreadStatus: "open" | "resolved" | "intentionallyOpen";
         /**
          * @description Why the pair writer is not ready to answer.
          * @enum {string}
@@ -1128,6 +1264,15 @@ export interface components {
          * @enum {string}
          */
         ReadingScope: "whole" | "aroundSelection" | "aroundCursor";
+        /** @description Request body for `PUT /api/v1/artifacts/{entryId}/override` (`Save` -> `Edited by you`). */
+        ReplaceArtifactOverrideRequest: {
+            /** @description Structured field map replacing the extracted fields for this entry. */
+            fields: {
+                [key: string]: string;
+            };
+            /** @description Updated display title (1 to 200 characters). */
+            title: string;
+        };
         /**
          * @description A whole new content for a document, checked against the revision the
          *     client's edits started from.
@@ -1386,6 +1531,208 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listArtifacts: {
+        parameters: {
+            query?: {
+                /** @description Optional top-level folder or document UUID scoping one book; omit for a workspace overview. */
+                bookRootId?: string;
+                /** @description Optional artifact kind filter (`storyNotes`, `timeline`, etc.). */
+                kind?: components["schemas"]["ArtifactKind"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Merged living-artifact entries. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactList"];
+                };
+            };
+            /** @description A query parameter is invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteArtifactEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque 64-character SHA-256 living-artifact entry identifier. */
+                entryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Suppressed the living-artifact entry and scheduled downstream re-evaluation. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No living-artifact entry has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replaceArtifactOverride: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque 64-character SHA-256 living-artifact entry identifier. */
+                entryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceArtifactOverrideRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved the writer override and scheduled downstream re-evaluation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactEntry"];
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No living-artifact entry has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteArtifactOverride: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque 64-character SHA-256 living-artifact entry identifier. */
+                entryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed the writer override and scheduled downstream re-evaluation. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No writer override exists for the entry identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     createDocument: {
         parameters: {
             query?: never;
@@ -2153,6 +2500,47 @@ export interface operations {
             };
         };
     };
+    createDocumentSettlement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The settled document's identifier. */
+                documentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recorded the chapter-settled trigger. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentSettlement"];
+                };
+            };
+            /** @description No document has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     replaceDocumentTitle: {
         parameters: {
             query?: never;
@@ -2721,7 +3109,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`, `modelsChanged`). */
+            /** @description Server-Sent Events stream of workspace pair-writer events (`findingsUpdated`, `artifactsUpdated`, `pauseChanged`, `powerChanged`, `threadActivity`, `modelsChanged`). */
             200: {
                 headers: {
                     [name: string]: unknown;

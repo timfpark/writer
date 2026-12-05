@@ -285,6 +285,132 @@ def _matches_expected_note(entry: dict, expected) -> bool:
     return True
 
 
+def parse_timeline(text: str) -> Tuple[Optional[List[dict]], str]:
+    """Parse chapter timeline JSON. Returns (entries, note); entries is None when invalid."""
+    data, note = _decode_json_object(text)
+    if data is None:
+        return None, note
+    if not isinstance(data.get("entries"), list):
+        return None, "missing an 'entries' list"
+    entries = []
+    for item in data["entries"]:
+        if not isinstance(item, dict):
+            return None, "an entry is not an object"
+        when = item.get("when")
+        event = item.get("event")
+        quote = item.get("quote")
+        if not isinstance(when, str) or not isinstance(event, str) or not isinstance(quote, str):
+            return None, "a timeline entry lacks a valid when, event, or quote"
+        when = when.strip()
+        event = event.strip()
+        quote = quote.strip()
+        if not when or not event:
+            return None, "a timeline entry has an empty when or event"
+        entries.append({"when": when, "event": event, "quote": quote})
+    return entries, note
+
+
+def merge_timeline(chapter_entries: Dict[str, List[dict]],
+                   documents: List[Document]) -> List[dict]:
+    """Deterministically merge per-chapter timeline entries in document order, preserving conflicts."""
+    merged: List[dict] = []
+    seen_per_doc = set()
+    for doc in documents:
+        for item in chapter_entries.get(doc.id, []):
+            dedup_key = (doc.id, normalize_numbers(item["when"]), normalize_numbers(item["event"]))
+            if dedup_key in seen_per_doc:
+                continue
+            seen_per_doc.add(dedup_key)
+            merged.append({
+                "document": doc.id,
+                "when": item["when"],
+                "event": item["event"],
+                "quote": item["quote"],
+            })
+    return merged
+
+
+def _matches_expected_timeline(entry: dict, expected) -> bool:
+    if entry.get("document") != expected.document:
+        return False
+    haystack = normalize_numbers(f"{entry.get('when', '')} {entry.get('event', '')}")
+    if expected.terms:
+        for group in expected.terms:
+            if not any(normalize_numbers(term) in haystack for term in group):
+                return False
+        return True
+    return overlaps(entry.get("quote", ""), expected.passage)
+
+
+def score_timeline(case: Case, entries: List[dict],
+                   valid_chapters: Optional[int] = None,
+                   total_chapters: Optional[int] = None) -> Dict[str, object]:
+    """Score extracted timeline entries for recall, precision, quote anchoring, support, and false alarms."""
+    docs = {d.id: d.text for d in case.documents}
+    anchored = supported = 0
+    for entry in entries:
+        doc_text = docs.get(entry.get("document", ""), "")
+        as_note = {
+            "entity": entry.get("when", ""),
+            "fact": entry.get("event", ""),
+            "quote": entry.get("quote", ""),
+        }
+        anc, sup = entry_supported(as_note, doc_text)
+        anchored += int(anc)
+        supported += int(sup)
+
+    matched: Dict[str, bool] = {}
+    matched_entry_indices = set()
+    for expected in case.expected_notes:
+        hit_index = next(
+            (idx for idx, entry in enumerate(entries) if _matches_expected_timeline(entry, expected)),
+            None,
+        )
+        matched[expected.id] = hit_index is not None
+        if hit_index is not None:
+            matched_entry_indices.add(hit_index)
+
+    exp_total = len(case.expected_notes)
+    exp_matched = sum(1 for v in matched.values() if v)
+    total = len(entries)
+    recall = (exp_matched / exp_total) if exp_total else None
+    precision = (min(exp_matched, len(matched_entry_indices)) / total) if total and exp_total else (
+        0.0 if exp_total else None
+    )
+    vc = valid_chapters if valid_chapters is not None else len(case.documents)
+    tc = total_chapters if total_chapters is not None else len(case.documents)
+    false_alarms = {"timeline": total} if "timeline" in case.expect_none else {}
+    all_valid = vc == tc
+    checks: Dict[str, bool] = {
+        "valid": all_valid,
+        "anchorsResolved": all_valid and (anchored == total),
+        "zeroFalseAlarms": all_valid and (sum(false_alarms.values()) == 0),
+    }
+    if recall is not None:
+        checks["plantedRecall"] = all_valid and (recall >= PLANTED_RECALL_THRESHOLD)
+    return {
+        "valid": all_valid,
+        "validChapters": vc,
+        "totalChapters": tc,
+        "entries": total,
+        "expectedTotal": exp_total,
+        "expectedMatched": exp_matched,
+        "recall": round(recall, 4) if recall is not None else None,
+        "precision": round(precision, 4) if precision is not None else None,
+        "anchored": anchored,
+        "anchors": total,
+        "anchorsResolved": anchored,
+        "anchoredRate": round(anchored / total, 4) if total else None,
+        "supported": supported,
+        "supportRate": round(supported / total, 4) if total else None,
+        "matched": matched,
+        "planted": matched,
+        "falseAlarms": false_alarms,
+        "passed": all(checks.values()),
+        "passChecks": checks,
+    }
+
+
 def score_story_notes(case: Case, entries: List[dict],
                       valid_chapters: Optional[int] = None,
                       total_chapters: Optional[int] = None) -> Dict[str, object]:
@@ -316,7 +442,7 @@ def score_story_notes(case: Case, entries: List[dict],
     precision = (min(exp_matched, len(matched_entry_indices)) / total) if total and exp_total else (
         0.0 if exp_total else None
     )
-    return {
+    out: Dict[str, object] = {
         "validChapters": valid_chapters if valid_chapters is not None else len(case.documents),
         "totalChapters": total_chapters if total_chapters is not None else len(case.documents),
         "entries": total,
@@ -330,6 +456,9 @@ def score_story_notes(case: Case, entries: List[dict],
         "supportRate": round(supported / total, 4) if total else None,
         "matched": matched,
     }
+    if "story-notes" in case.expect_none:
+        out["falseAlarms"] = {"story-notes": total}
+    return out
 
 
 def _same_finding(a: dict, b: dict) -> bool:
@@ -382,7 +511,11 @@ def score_findings_list(case: Case, findings: List[dict], stray_text: bool = Fal
             and (expected.kind != "disconnect" or _covers_all(f, expected.passages))
             for f in findings
         )
-    false_alarms = {k: by_kind.get(k, sum(1 for f in findings if f["kind"] == k)) for k in case.expect_none}
+    false_alarms = {
+        k: by_kind.get(k, sum(1 for f in findings if f["kind"] == k))
+        for k in case.expect_none
+        if k in kinds
+    }
     result: Dict[str, object] = {
         "valid": True,
         "strayText": stray_text,
@@ -560,8 +693,20 @@ def block_passed(block: Dict[str, object], recall_threshold: float = PLANTED_REC
     if not passed:
         return False
     story_notes = block.get("storyNotes")
-    if isinstance(story_notes, dict) and "validChapters" in story_notes and "totalChapters" in story_notes:
-        if int(story_notes.get("validChapters") or 0) != int(story_notes.get("totalChapters") or 0):
+    if isinstance(story_notes, dict):
+        if "validChapters" in story_notes and "totalChapters" in story_notes:
+            if int(story_notes.get("validChapters") or 0) != int(story_notes.get("totalChapters") or 0):
+                return False
+        sn_fa = story_notes.get("falseAlarms")
+        if isinstance(sn_fa, dict) and sum(int(v) for v in sn_fa.values()) > 0:
+            return False
+    timeline_block = block.get("timeline")
+    if isinstance(timeline_block, dict):
+        if "validChapters" in timeline_block and "totalChapters" in timeline_block:
+            if int(timeline_block.get("validChapters") or 0) != int(timeline_block.get("totalChapters") or 0):
+                return False
+        tl_fa = timeline_block.get("falseAlarms")
+        if isinstance(tl_fa, dict) and sum(int(v) for v in tl_fa.values()) > 0:
             return False
     return True
 

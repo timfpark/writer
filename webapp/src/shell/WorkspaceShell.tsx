@@ -1,15 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
-import { Outlet, useParams, useRouterState } from "@tanstack/react-router";
+import {
+  Outlet,
+  useNavigate,
+  useParams,
+  useRouterState,
+} from "@tanstack/react-router";
 import {
   lazy,
   Suspense,
   useEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
 } from "react";
 import { documentQueryOptions, healthQueryOptions } from "../api/queries";
 import { useQueryFailure } from "../api/useQueryFailure";
 import { useWorkspaceTree } from "../api/workspaceChanges";
+import { resolveBookRootId } from "../api/workspaceTree";
+import type { ArtifactsStore } from "../workspace/artifacts";
 import type { AssistantTab } from "../workspace/AssistantPane";
 import type { AssistantRuntime } from "../workspace/assistantRuntime";
 import type { ConversationStore } from "../workspace/conversation";
@@ -50,6 +58,12 @@ const ReadOnlySourceView = lazy(() =>
   })),
 );
 
+const ExpandedReferenceView = lazy(() =>
+  import("../workspace/ExpandedReferenceView").then((module) => ({
+    default: module.ExpandedReferenceView,
+  })),
+);
+
 const ShortcutsDialog = lazy(() =>
   import("./ShortcutsDialog").then((module) => ({
     default: module.ShortcutsDialog,
@@ -68,9 +82,11 @@ const ModelSettingsDialog = lazy(() =>
 function AssistantAnnouncer({
   store,
   findingsStore,
+  artifactsStore,
 }: {
   store: ConversationStore;
   findingsStore: FindingsStore;
+  artifactsStore: ArtifactsStore;
 }) {
   const chatAnnouncement = useSyncExternalStore(
     store.subscribe,
@@ -80,6 +96,10 @@ function AssistantAnnouncer({
     findingsStore.subscribe,
     () => findingsStore.getSnapshot().announcement,
   );
+  const artifactsAnnouncement = useSyncExternalStore(
+    artifactsStore.subscribe,
+    () => artifactsStore.getSnapshot().announcement,
+  );
   return (
     <>
       <output className={styles.srOnly} aria-live="polite" aria-atomic="true">
@@ -88,21 +108,30 @@ function AssistantAnnouncer({
       <output className={styles.srOnly} aria-live="polite" aria-atomic="true">
         {findingsAnnouncement?.text ?? ""}
       </output>
+      <output className={styles.srOnly} aria-live="polite" aria-atomic="true">
+        {artifactsAnnouncement?.text ?? ""}
+      </output>
     </>
   );
 }
 
 const noopSubscribe = () => () => {};
 const nullSource = () => null;
+const falseBool = () => false;
 
-// Renders the read-only source view over the writing region while keeping the
-// live document editor mounted so unsaved edits and undo history stay intact.
+// Renders the read-only source view or expanded full-width Reference view over
+// the writing region while keeping the live document editor mounted so unsaved
+// edits and undo history stay intact.
 function WritingRegionBody({
   store,
+  artifactsStore,
+  editorBridge,
   failure,
   onRetry,
 }: {
   store: ConversationStore | null;
+  artifactsStore: ArtifactsStore | null;
+  editorBridge: EditorBridge;
   failure: unknown;
   onRetry: () => void;
 }) {
@@ -110,10 +139,35 @@ function WritingRegionBody({
     store?.subscribe ?? noopSubscribe,
     store ? () => store.getSnapshot().viewingSource : nullSource,
   );
+  const referenceExpanded = useSyncExternalStore(
+    artifactsStore?.subscribe ?? noopSubscribe,
+    artifactsStore ? () => artifactsStore.getSnapshot().expanded : falseBool,
+  );
+  const { items } = useWorkspaceTree();
+  const { documentId } = useParams({ strict: false });
+  const navigate = useNavigate();
+
+  const docTitles = useMemo(
+    () =>
+      new Map(
+        (items ?? [])
+          .filter((item) => item.kind === "document")
+          .map((item) => [item.id, item.title]),
+      ),
+    [items],
+  );
+  const scopeTitle = useMemo(() => {
+    const rootId = resolveBookRootId(items, documentId ?? null);
+    if (!rootId) return "Workspace overview";
+    const rootItem = items?.find((item) => item.id === rootId);
+    return rootItem ? `Book: ${rootItem.title}` : "Active book";
+  }, [items, documentId]);
 
   if (failure) {
     return <ServiceUnavailable error={failure} onRetry={onRetry} />;
   }
+
+  const showOverlay = viewingSource !== null || referenceExpanded;
 
   return (
     <>
@@ -125,25 +179,45 @@ function WritingRegionBody({
             onClose={() => store.closeSource()}
           />
         </Suspense>
+      ) : referenceExpanded && artifactsStore ? (
+        <Suspense fallback={null}>
+          <ExpandedReferenceView
+            store={artifactsStore}
+            scopeTitle={scopeTitle}
+            documentTitles={docTitles}
+            onClose={() => artifactsStore.setExpanded(false)}
+            onJumpToCitation={(targetDocId, quote) => {
+              editorBridge.highlightQuote(targetDocId, quote);
+              if (targetDocId !== (documentId ?? null)) {
+                void navigate({
+                  to: "/documents/$documentId",
+                  params: { documentId: targetDocId },
+                });
+              }
+            }}
+          />
+        </Suspense>
       ) : null}
-      <div className={styles.outletWrap} hidden={viewingSource !== null}>
+      <div className={styles.outletWrap} hidden={showOverlay}>
         <Outlet />
       </div>
     </>
   );
 }
 
-// Keeps ConversationStore and FindingsStore synced with the open document,
-// pane visibility, active tab, and workspace document titles without
-// subscribing WorkspaceShell (and Navigator) to query updates.
+// Keeps ConversationStore, FindingsStore, and ArtifactsStore synced with the
+// open document, pane visibility, active tab, and workspace document titles
+// without subscribing WorkspaceShell (and Navigator) to query updates.
 function ConversationSync({
   store,
   findingsStore,
+  artifactsStore,
   assistantOpen,
   activeTab,
 }: {
   store: ConversationStore;
   findingsStore: FindingsStore;
+  artifactsStore: ArtifactsStore;
   assistantOpen: boolean;
   activeTab: AssistantTab;
 }) {
@@ -154,11 +228,19 @@ function ConversationSync({
     items?.find((item) => item.id === documentId)?.title ??
     openDocQuery.data?.title ??
     "";
+  const bookRootId = useMemo(
+    () => resolveBookRootId(items, documentId ?? null),
+    [items, documentId],
+  );
 
   useEffect(() => {
     store.setOpenDocument(documentId ?? null, openDocTitle);
     findingsStore.setOpenDocument(documentId ?? null, openDocTitle);
   }, [store, findingsStore, documentId, openDocTitle]);
+
+  useEffect(() => {
+    artifactsStore.setScope(documentId ?? null, bookRootId);
+  }, [artifactsStore, documentId, bookRootId]);
 
   useEffect(() => {
     store.setAssistantOpen(assistantOpen);
@@ -214,6 +296,7 @@ export function WorkspaceShell() {
 
   const conversation = runtime?.conversation ?? null;
   const findings = runtime?.findings ?? null;
+  const artifacts = runtime?.artifacts ?? null;
 
   useEffect(() => {
     if (!conversation || !findings) return undefined;
@@ -329,16 +412,19 @@ export function WorkspaceShell() {
             <SaveNotices />
             <WritingRegionBody
               store={conversation}
+              artifactsStore={artifacts}
+              editorBridge={editorBridge}
               failure={failure}
               onRetry={() => void health.refetch()}
             />
           </main>
           <Pane pane={assistant} label="Assistant" landmark="aside">
-            {conversation && findings ? (
+            {conversation && findings && artifacts ? (
               <Suspense fallback={null}>
                 <AssistantPane
                   store={conversation}
                   findingsStore={findings}
+                  artifactsStore={artifacts}
                   activeTab={assistantTab}
                   onTabChange={setAssistantTab}
                   onOpenModelSettings={() => setShowingModelSettings(true)}
@@ -350,15 +436,20 @@ export function WorkspaceShell() {
             ) : null}
           </Pane>
         </div>
-        {conversation && findings ? (
+        {conversation && findings && artifacts ? (
           <>
             <ConversationSync
               store={conversation}
               findingsStore={findings}
+              artifactsStore={artifacts}
               assistantOpen={assistant.open}
               activeTab={assistantTab}
             />
-            <AssistantAnnouncer store={conversation} findingsStore={findings} />
+            <AssistantAnnouncer
+              store={conversation}
+              findingsStore={findings}
+              artifactsStore={artifacts}
+            />
           </>
         ) : null}
         {showingShortcuts ? (

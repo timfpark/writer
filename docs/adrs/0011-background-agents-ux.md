@@ -610,7 +610,7 @@ prototype.
 ## Revisit triggers
 
 * Follow-up prompt tuning in
-  [backlog 49](../backlog/0049-story-notes-continuity.md) (after
+  backlog 49 (after
   [ADR 0010](./0010-pair-writing-models.md#story-notes-and-continuity-chaining-2026-11-28)'s
   baseline chain check) fails to hold false alarms low enough on local
   models: defer `Continuity check` behind cloud fallback or stronger local

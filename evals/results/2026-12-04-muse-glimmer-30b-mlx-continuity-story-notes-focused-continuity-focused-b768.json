@@ -1,0 +1,1590 @@
+{
+  "schema": 1,
+  "kind": "continuity",
+  "id": "2026-12-04-muse-glimmer-30b-mlx-continuity-story-notes-focused-continuity-focused-b768",
+  "started": "2026-12-05T06:07:31Z",
+  "machine": {
+    "chip": "Apple M5 Max",
+    "model": "Mac17,7",
+    "memoryGb": 128,
+    "os": "macOS 26.7.3"
+  },
+  "runtime": {
+    "name": "ollama",
+    "version": "0.40.21"
+  },
+  "harness": {
+    "commit": "9b8725467331-dirty",
+    "digest": "1934bfbec40a"
+  },
+  "cases": {
+    "digest": "ca2c01853d58"
+  },
+  "prompts": {
+    "clarity": "7d5dff7b58ac",
+    "clarity-examples": "61816e9c52f6",
+    "continuity": "c22bff24c360",
+    "continuity-focused": "ff05b68c6d2a",
+    "conversation": "48035782578d",
+    "conversation-concise": "dc48e533876b",
+    "conversation-grounded": "c0a3c0b9f874",
+    "conversation-sharp": "bee8b5f0cc3d",
+    "judge-agent-coverage": "ae47485d9abc",
+    "judge-agent-grounding": "7c9ded29bab3",
+    "judge-agent-restraint": "2cd46d2fa5fc",
+    "judge-agent-usefulness": "39741e234653",
+    "judge-continuity-coverage": "04fb69bf595c",
+    "judge-continuity-grounding": "74f47de50483",
+    "judge-continuity-restraint": "7afcaea29f61",
+    "judge-continuity-usefulness": "7e962e2016cc",
+    "judge-conversation-grounding": "0062dc577d91",
+    "judge-conversation-restraint": "5b04caf52171",
+    "judge-conversation-usefulness": "4fb4175d606e",
+    "judge-review-coverage": "3a041268264e",
+    "judge-review-grounding": "0e1f36568d90",
+    "judge-review-restraint": "e6937855c97a",
+    "judge-review-usefulness": "6733bb09036a",
+    "open-questions": "17842d74c238",
+    "open-questions-examples": "7e4f23804a0c",
+    "pause-combined-focused": "f0900ff22d82",
+    "pov-tense": "0c4cb268a730",
+    "pov-tense-examples": "4bc73cee32bf",
+    "repetition": "20486d134b22",
+    "repetition-focused": "d70002e24294",
+    "review": "1edf7c91d081",
+    "story-notes": "139258aabb5b",
+    "story-notes-focused": "a7c6944a9f95",
+    "timeline": "5be018836624",
+    "timeline-focused": "f01d24ddbffe",
+    "weak-prose": "8885cce1c9f6",
+    "weak-prose-examples": "04ce18866a2d"
+  },
+  "trials": 1,
+  "seedOffsets": [
+    0
+  ],
+  "config": {
+    "name": "muse-glimmer-30b-mlx",
+    "model": {
+      "name": "muse-glimmer:30b-mlx",
+      "digest": "015fa21845bead56096c2f8773aff7a2047063507fe82897e662ad544c5b2fa6",
+      "family": "muse_glimmer",
+      "parameter_size": "32.3B",
+      "quantization": "nvfp4",
+      "format": "safetensors",
+      "runner": "",
+      "context_length": 131072,
+      "license_head": "",
+      "thinking": [
+        false,
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "sampling": "draft_num_predict 15 temperature 1 top_k 64 top_p 0.95"
+    },
+    "hypothesis": "Ollama's MLX runner, which includes the speculative drafter, against its GGUF runner",
+    "review": {
+      "prompt": "review",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "1edf7c91d081"
+    },
+    "story-notes": {
+      "prompt": "story-notes-focused",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "a7c6944a9f95"
+    },
+    "continuity": {
+      "prompt": "continuity-focused",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "ff05b68c6d2a"
+    },
+    "timeline": {
+      "prompt": "timeline-focused",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "f01d24ddbffe"
+    }
+  },
+  "coldLoadSeconds": 3.31,
+  "items": [
+    {
+      "case": "continuity-lighthouse-coherent",
+      "task": "continuity",
+      "split": "holdout",
+      "length": "manuscript",
+      "words": 1494,
+      "chapters": 4,
+      "incrementalChapter": "lighthouse-ch2",
+      "trial": 1,
+      "seed": 39,
+      "chain": {
+        "extractPrompt": "story-notes-focused",
+        "extractPromptDigest": "a7c6944a9f95",
+        "continuityPrompt": "continuity-focused",
+        "continuityPromptDigest": "ff05b68c6d2a",
+        "extractSeconds": 181.84,
+        "mergeMs": 0.32,
+        "checkSeconds": 164.92,
+        "totalSeconds": 346.76,
+        "extractPromptTokens": 7576,
+        "extractOutputTokens": 6955,
+        "checkPromptTokens": 13258,
+        "checkOutputTokens": 3822,
+        "totalPromptTokens": 20834,
+        "totalOutputTokens": 10777,
+        "totalTokens": 31611,
+        "extractEnergyJoules": 11503.2,
+        "extractEnergyWh": 3.1953,
+        "checkEnergyJoules": 10733.0,
+        "checkEnergyWh": 2.9814,
+        "totalEnergyJoules": 22236.2,
+        "totalEnergyWh": 6.1767,
+        "meanWatts": 63.7,
+        "maxWatts": 66.3,
+        "maxRunnerGb": 17.3,
+        "storyNotes": {
+          "validChapters": 4,
+          "totalChapters": 4,
+          "entries": 48,
+          "expectedTotal": 10,
+          "expectedMatched": 8,
+          "recall": 0.8,
+          "precision": 0.1667,
+          "anchored": 48,
+          "anchoredRate": 1.0,
+          "supported": 48,
+          "supportRate": 1.0,
+          "matched": {
+            "ch1-spindle-point": true,
+            "ch1-owen-gallagher": false,
+            "ch1-beatrice-cho": false,
+            "ch1-samir-tern": true,
+            "ch1-tuesday-apr14": true,
+            "ch2-keepers-journal": true,
+            "ch2-fresnel-lens": true,
+            "ch2-tuesday-afternoon": true,
+            "ch3-wednesday-apr15": true,
+            "ch4-thursday-apr16": true
+          }
+        },
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 1,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 1
+          },
+          "anchors": 2,
+          "anchorsResolved": 2,
+          "findingsFullyAnchored": 1,
+          "planted": {},
+          "falseAlarms": {
+            "disconnect": 1
+          },
+          "passed": false,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": false,
+            "allChaptersValid": true
+          },
+          "validChapters": 4,
+          "totalChapters": 4,
+          "rawFindingsBeforeDedup": 1
+        },
+        "extractChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 8.19,
+            "totalSeconds": 23.25,
+            "promptTokens": 959,
+            "outputTokens": 878,
+            "tokensPerSecond": 39.8,
+            "thinkingWords": 141,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 65.8,
+              "maxWatts": 65.8,
+              "energyJoules": 1534.7,
+              "energyWh": 0.4263,
+              "maxMemoryUsedGb": 70.9,
+              "maxRunnerGb": 17.2,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "17687c8aaf56",
+            "seed": 39,
+            "document": "lighthouse-ch1",
+            "valid": true,
+            "entries": 13
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 9.56,
+            "totalSeconds": 24.9,
+            "promptTokens": 995,
+            "outputTokens": 1058,
+            "tokensPerSecond": 44.9,
+            "thinkingWords": 207,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 63.5,
+              "maxWatts": 65.8,
+              "energyJoules": 1583.1,
+              "energyWh": 0.4398,
+              "maxMemoryUsedGb": 72.2,
+              "maxRunnerGb": 17.2,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "f907ff6fadef",
+            "seed": 39,
+            "document": "lighthouse-ch2",
+            "valid": true,
+            "entries": 14
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 9.82,
+            "totalSeconds": 21.01,
+            "promptTokens": 974,
+            "outputTokens": 776,
+            "tokensPerSecond": 41.2,
+            "thinkingWords": 165,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 63.3,
+              "maxWatts": 63.3,
+              "energyJoules": 1334.5,
+              "energyWh": 0.3707,
+              "maxMemoryUsedGb": 72.0,
+              "maxRunnerGb": 17.2,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "40a16d74da01",
+            "seed": 39,
+            "document": "lighthouse-ch3",
+            "valid": true,
+            "entries": 10
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 7.43,
+            "totalSeconds": 16.42,
+            "promptTokens": 916,
+            "outputTokens": 814,
+            "tokensPerSecond": 53.4,
+            "thinkingWords": 127,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 63.2,
+              "maxWatts": 63.3,
+              "energyJoules": 1042.2,
+              "energyWh": 0.2895,
+              "maxMemoryUsedGb": 72.4,
+              "maxRunnerGb": 17.2,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "549e20855a37",
+            "seed": 39,
+            "document": "lighthouse-ch4",
+            "valid": true,
+            "entries": 11
+          }
+        ],
+        "checkChapters": [
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 39.33,
+            "totalSeconds": 39.65,
+            "promptTokens": 3277,
+            "outputTokens": 912,
+            "tokensPerSecond": 28.5,
+            "thinkingWords": 657,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 63.8,
+              "maxWatts": 64.9,
+              "energyJoules": 2537.1,
+              "energyWh": 0.7047,
+              "maxMemoryUsedGb": 73.8,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "6e96a492bc9f",
+            "seed": 39,
+            "document": "lighthouse-ch1",
+            "valid": true,
+            "findings": 0
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 34.13,
+            "totalSeconds": 34.4,
+            "promptTokens": 3292,
+            "outputTokens": 689,
+            "tokensPerSecond": 25.9,
+            "thinkingWords": 493,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 65.1,
+              "maxWatts": 66.3,
+              "energyJoules": 2239.7,
+              "energyWh": 0.6221,
+              "maxMemoryUsedGb": 74.0,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "6e96a492bc9f",
+            "seed": 39,
+            "document": "lighthouse-ch2",
+            "valid": true,
+            "findings": 0
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 48.55,
+            "totalSeconds": 51.93,
+            "promptTokens": 3424,
+            "outputTokens": 1381,
+            "tokensPerSecond": 30.0,
+            "thinkingWords": 923,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 66.2,
+              "maxWatts": 66.3,
+              "energyJoules": 3444.0,
+              "energyWh": 0.9567,
+              "maxMemoryUsedGb": 73.8,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "9ec550838e32",
+            "seed": 39,
+            "document": "lighthouse-ch3",
+            "valid": true,
+            "findings": 1
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 38.66,
+            "totalSeconds": 38.94,
+            "promptTokens": 3265,
+            "outputTokens": 840,
+            "tokensPerSecond": 25.4,
+            "thinkingWords": 647,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 64.4,
+              "maxWatts": 64.4,
+              "energyJoules": 2512.2,
+              "energyWh": 0.6978,
+              "maxMemoryUsedGb": 74.6,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "6e96a492bc9f",
+            "seed": 39,
+            "document": "lighthouse-ch4",
+            "valid": true,
+            "findings": 0
+          }
+        ],
+        "timelinePrompt": "timeline-focused",
+        "timelinePromptDigest": "f01d24ddbffe",
+        "timeline": {
+          "valid": true,
+          "validChapters": 4,
+          "totalChapters": 4,
+          "entries": 15,
+          "expectedTotal": 10,
+          "expectedMatched": 5,
+          "recall": 0.5,
+          "precision": 0.2667,
+          "anchored": 15,
+          "anchors": 15,
+          "anchorsResolved": 15,
+          "anchoredRate": 1.0,
+          "supported": 14,
+          "supportRate": 0.9333,
+          "matched": {
+            "ch1-spindle-point": false,
+            "ch1-owen-gallagher": false,
+            "ch1-beatrice-cho": false,
+            "ch1-samir-tern": true,
+            "ch1-tuesday-apr14": true,
+            "ch2-keepers-journal": false,
+            "ch2-fresnel-lens": false,
+            "ch2-tuesday-afternoon": true,
+            "ch3-wednesday-apr15": true,
+            "ch4-thursday-apr16": true
+          },
+          "planted": {
+            "ch1-spindle-point": false,
+            "ch1-owen-gallagher": false,
+            "ch1-beatrice-cho": false,
+            "ch1-samir-tern": true,
+            "ch1-tuesday-apr14": true,
+            "ch2-keepers-journal": false,
+            "ch2-fresnel-lens": false,
+            "ch2-tuesday-afternoon": true,
+            "ch3-wednesday-apr15": true,
+            "ch4-thursday-apr16": true
+          },
+          "falseAlarms": {},
+          "passed": false,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true,
+            "plantedRecall": false
+          }
+        },
+        "timelineChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 28.21,
+            "totalSeconds": 31.43,
+            "promptTokens": 931,
+            "outputTokens": 1189,
+            "tokensPerSecond": 40.6,
+            "thinkingWords": 680,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 63.2,
+              "maxWatts": 63.2,
+              "energyJoules": 1989.4,
+              "energyWh": 0.5526,
+              "maxMemoryUsedGb": 73.1,
+              "maxRunnerGb": 17.2,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "a357928a06cf",
+            "seed": 39,
+            "document": "lighthouse-ch1",
+            "valid": true,
+            "entries": 4
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 16.79,
+            "totalSeconds": 19.47,
+            "promptTokens": 967,
+            "outputTokens": 677,
+            "tokensPerSecond": 36.8,
+            "thinkingWords": 356,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 62.8,
+              "maxWatts": 63.2,
+              "energyJoules": 1230.2,
+              "energyWh": 0.3417,
+              "maxMemoryUsedGb": 73.1,
+              "maxRunnerGb": 17.2,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "4f8458b1c816",
+            "seed": 39,
+            "document": "lighthouse-ch2",
+            "valid": true,
+            "entries": 3
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 21.78,
+            "totalSeconds": 25.53,
+            "promptTokens": 946,
+            "outputTokens": 838,
+            "tokensPerSecond": 34.4,
+            "thinkingWords": 423,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.3,
+              "maxWatts": 61.3,
+              "energyJoules": 1568.3,
+              "energyWh": 0.4356,
+              "maxMemoryUsedGb": 74.3,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "3ff5687b9664",
+            "seed": 39,
+            "document": "lighthouse-ch3",
+            "valid": true,
+            "entries": 4
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 15.71,
+            "totalSeconds": 19.83,
+            "promptTokens": 888,
+            "outputTokens": 725,
+            "tokensPerSecond": 38.7,
+            "thinkingWords": 340,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.3,
+              "maxWatts": 61.3,
+              "energyJoules": 1220.8,
+              "energyWh": 0.3391,
+              "maxMemoryUsedGb": 74.5,
+              "maxRunnerGb": 17.2,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "54dc90260a4c",
+            "seed": 39,
+            "document": "lighthouse-ch4",
+            "valid": true,
+            "entries": 4
+          }
+        ]
+      },
+      "incremental": {
+        "chapter": "lighthouse-ch2",
+        "extractSeconds": 28.83,
+        "mergeMs": 0.27,
+        "checkSeconds": 39.94,
+        "totalSeconds": 68.77,
+        "totalPromptTokens": 4288,
+        "totalOutputTokens": 2019,
+        "totalTokens": 6307,
+        "totalEnergyJoules": 4657.2,
+        "totalEnergyWh": 1.2937,
+        "meanWatts": 67.3,
+        "maxRunnerGb": 17.3,
+        "timeRatioVsRebuild": 0.198,
+        "tokenRatioVsRebuild": 0.2,
+        "energyRatioVsRebuild": 0.209,
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 1,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 1
+          },
+          "anchors": 2,
+          "anchorsResolved": 2,
+          "findingsFullyAnchored": 1,
+          "planted": {},
+          "falseAlarms": {
+            "disconnect": 1
+          },
+          "passed": false,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": false
+          }
+        }
+      }
+    },
+    {
+      "case": "continuity-observatory",
+      "task": "continuity",
+      "split": "holdout",
+      "length": "manuscript",
+      "words": 1594,
+      "chapters": 4,
+      "incrementalChapter": "observatory-ch3",
+      "trial": 1,
+      "seed": 39,
+      "chain": {
+        "extractPrompt": "story-notes-focused",
+        "extractPromptDigest": "a7c6944a9f95",
+        "continuityPrompt": "continuity-focused",
+        "continuityPromptDigest": "ff05b68c6d2a",
+        "extractSeconds": 156.65,
+        "mergeMs": 0.28,
+        "checkSeconds": 131.05,
+        "totalSeconds": 287.7,
+        "extractPromptTokens": 7762,
+        "extractOutputTokens": 6785,
+        "checkPromptTokens": 13315,
+        "checkOutputTokens": 3924,
+        "totalPromptTokens": 21077,
+        "totalOutputTokens": 10709,
+        "totalTokens": 31786,
+        "extractEnergyJoules": 9846.5,
+        "extractEnergyWh": 2.7351,
+        "checkEnergyJoules": 8080.8,
+        "checkEnergyWh": 2.2447,
+        "totalEnergyJoules": 17927.3,
+        "totalEnergyWh": 4.9798,
+        "meanWatts": 62.2,
+        "maxWatts": 68.8,
+        "maxRunnerGb": 17.3,
+        "storyNotes": {
+          "validChapters": 4,
+          "totalChapters": 4,
+          "entries": 44,
+          "expectedTotal": 13,
+          "expectedMatched": 11,
+          "recall": 0.8462,
+          "precision": 0.25,
+          "anchored": 44,
+          "anchoredRate": 1.0,
+          "supported": 44,
+          "supportRate": 1.0,
+          "matched": {
+            "ch1-elena-director": true,
+            "ch1-gideon-ward": true,
+            "ch1-caleb-26": true,
+            "ch1-caleb-38": false,
+            "ch1-redpine-station": true,
+            "ch2-hana-appearance": true,
+            "ch2-barometer-shattered": true,
+            "ch2-barometer-intact": true,
+            "ch2-friday-storm": true,
+            "ch3-wednesday-dawn": true,
+            "ch3-silvercreek-station": true,
+            "ch4-hana-brown-eyes": false,
+            "ch4-thomas-ward": true
+          }
+        },
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 5,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 5
+          },
+          "anchors": 13,
+          "anchorsResolved": 13,
+          "findingsFullyAnchored": 5,
+          "planted": {
+            "caleb-age": false,
+            "barometer-state": true,
+            "valley-station-place": true,
+            "friday-wednesday-timing": false,
+            "hana-eyes-glasses": true,
+            "mentor-name": true
+          },
+          "falseAlarms": {},
+          "byScope": {
+            "within-chapter": {
+              "found": 1,
+              "total": 2
+            },
+            "cross-chapter": {
+              "found": 3,
+              "total": 4
+            }
+          },
+          "byCategory": {
+            "age": {
+              "found": 0,
+              "total": 1
+            },
+            "object": {
+              "found": 1,
+              "total": 1
+            },
+            "place": {
+              "found": 1,
+              "total": 1
+            },
+            "timing": {
+              "found": 0,
+              "total": 1
+            },
+            "appearance": {
+              "found": 1,
+              "total": 1
+            },
+            "name": {
+              "found": 1,
+              "total": 1
+            }
+          },
+          "passed": false,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true,
+            "plantedRecall": false,
+            "allChaptersValid": true
+          },
+          "validChapters": 4,
+          "totalChapters": 4,
+          "rawFindingsBeforeDedup": 9
+        },
+        "extractChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 10.2,
+            "totalSeconds": 19.83,
+            "promptTokens": 1004,
+            "outputTokens": 866,
+            "tokensPerSecond": 47.0,
+            "thinkingWords": 193,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 64.8,
+              "maxWatts": 68.8,
+              "energyJoules": 1294.9,
+              "energyWh": 0.3597,
+              "maxMemoryUsedGb": 77.1,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "be687693d2db",
+            "seed": 39,
+            "document": "observatory-ch1",
+            "valid": true,
+            "entries": 11
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 5.93,
+            "totalSeconds": 14.95,
+            "promptTokens": 980,
+            "outputTokens": 809,
+            "tokensPerSecond": 58.6,
+            "thinkingWords": 116,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 60.0,
+              "maxWatts": 60.0,
+              "energyJoules": 900.7,
+              "energyWh": 0.2502,
+              "maxMemoryUsedGb": 77.2,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "ec0a88205c1e",
+            "seed": 39,
+            "document": "observatory-ch2",
+            "valid": true,
+            "entries": 12
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 8.62,
+            "totalSeconds": 17.7,
+            "promptTokens": 992,
+            "outputTokens": 915,
+            "tokensPerSecond": 55.3,
+            "thinkingWords": 195,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 60.0,
+              "maxWatts": 60.0,
+              "energyJoules": 1065.3,
+              "energyWh": 0.2959,
+              "maxMemoryUsedGb": 77.3,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "57aaa5cc950c",
+            "seed": 39,
+            "document": "observatory-ch3",
+            "valid": true,
+            "entries": 11
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 11.25,
+            "totalSeconds": 20.42,
+            "promptTokens": 961,
+            "outputTokens": 865,
+            "tokensPerSecond": 45.1,
+            "thinkingWords": 218,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 60.7,
+              "maxWatts": 63.8,
+              "energyJoules": 1239.5,
+              "energyWh": 0.3443,
+              "maxMemoryUsedGb": 77.4,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "552176f176a1",
+            "seed": 39,
+            "document": "observatory-ch4",
+            "valid": true,
+            "entries": 10
+          }
+        ],
+        "checkChapters": [
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 28.01,
+            "totalSeconds": 35.0,
+            "promptTokens": 3494,
+            "outputTokens": 1010,
+            "tokensPerSecond": 34.2,
+            "thinkingWords": 525,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 63.0,
+              "maxWatts": 63.3,
+              "energyJoules": 2215.6,
+              "energyWh": 0.6155,
+              "maxMemoryUsedGb": 78.1,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "f4621572817a",
+            "seed": 39,
+            "document": "observatory-ch1",
+            "valid": true,
+            "findings": 2
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 24.39,
+            "totalSeconds": 32.61,
+            "promptTokens": 3219,
+            "outputTokens": 860,
+            "tokensPerSecond": 31.8,
+            "thinkingWords": 411,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 58.9,
+              "maxWatts": 58.9,
+              "energyJoules": 1925.8,
+              "energyWh": 0.5349,
+              "maxMemoryUsedGb": 78.5,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "8910b4eb7bd3",
+            "seed": 39,
+            "document": "observatory-ch2",
+            "valid": true,
+            "findings": 2
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 27.01,
+            "totalSeconds": 31.65,
+            "promptTokens": 3273,
+            "outputTokens": 1013,
+            "tokensPerSecond": 37.6,
+            "thinkingWords": 551,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 60.2,
+              "maxWatts": 64.1,
+              "energyJoules": 1898.2,
+              "energyWh": 0.5273,
+              "maxMemoryUsedGb": 78.5,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "52c542319d15",
+            "seed": 39,
+            "document": "observatory-ch3",
+            "valid": true,
+            "findings": 2
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 21.44,
+            "totalSeconds": 31.79,
+            "promptTokens": 3329,
+            "outputTokens": 1041,
+            "tokensPerSecond": 38.3,
+            "thinkingWords": 416,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 64.1,
+              "maxWatts": 64.1,
+              "energyJoules": 2041.2,
+              "energyWh": 0.567,
+              "maxMemoryUsedGb": 78.8,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "5f2ea324b18e",
+            "seed": 39,
+            "document": "observatory-ch4",
+            "valid": true,
+            "findings": 3
+          }
+        ],
+        "timelinePrompt": "timeline-focused",
+        "timelinePromptDigest": "f01d24ddbffe",
+        "timeline": {
+          "valid": true,
+          "validChapters": 4,
+          "totalChapters": 4,
+          "entries": 19,
+          "expectedTotal": 13,
+          "expectedMatched": 2,
+          "recall": 0.1538,
+          "precision": 0.1053,
+          "anchored": 18,
+          "anchors": 19,
+          "anchorsResolved": 18,
+          "anchoredRate": 0.9474,
+          "supported": 16,
+          "supportRate": 0.8421,
+          "matched": {
+            "ch1-elena-director": false,
+            "ch1-gideon-ward": false,
+            "ch1-caleb-26": false,
+            "ch1-caleb-38": false,
+            "ch1-redpine-station": false,
+            "ch2-hana-appearance": false,
+            "ch2-barometer-shattered": false,
+            "ch2-barometer-intact": false,
+            "ch2-friday-storm": true,
+            "ch3-wednesday-dawn": true,
+            "ch3-silvercreek-station": false,
+            "ch4-hana-brown-eyes": false,
+            "ch4-thomas-ward": false
+          },
+          "planted": {
+            "ch1-elena-director": false,
+            "ch1-gideon-ward": false,
+            "ch1-caleb-26": false,
+            "ch1-caleb-38": false,
+            "ch1-redpine-station": false,
+            "ch2-hana-appearance": false,
+            "ch2-barometer-shattered": false,
+            "ch2-barometer-intact": false,
+            "ch2-friday-storm": true,
+            "ch3-wednesday-dawn": true,
+            "ch3-silvercreek-station": false,
+            "ch4-hana-brown-eyes": false,
+            "ch4-thomas-ward": false
+          },
+          "falseAlarms": {},
+          "passed": false,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": false,
+            "zeroFalseAlarms": true,
+            "plantedRecall": false
+          }
+        },
+        "timelineChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 23.25,
+            "totalSeconds": 25.14,
+            "promptTokens": 976,
+            "outputTokens": 715,
+            "tokensPerSecond": 31.2,
+            "thinkingWords": 433,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 63.8,
+              "maxWatts": 63.8,
+              "energyJoules": 1608.5,
+              "energyWh": 0.4468,
+              "maxMemoryUsedGb": 78.3,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "b413c8917fba",
+            "seed": 39,
+            "document": "observatory-ch1",
+            "valid": true,
+            "entries": 2
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 16.57,
+            "totalSeconds": 20.98,
+            "promptTokens": 952,
+            "outputTokens": 929,
+            "tokensPerSecond": 46.6,
+            "thinkingWords": 436,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 63.8,
+              "maxWatts": 63.8,
+              "energyJoules": 1342.6,
+              "energyWh": 0.373,
+              "maxMemoryUsedGb": 78.0,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "541c63145352",
+            "seed": 39,
+            "document": "observatory-ch2",
+            "valid": true,
+            "entries": 6
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 13.96,
+            "totalSeconds": 16.88,
+            "promptTokens": 964,
+            "outputTokens": 855,
+            "tokensPerSecond": 54.3,
+            "thinkingWords": 402,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 63.6,
+              "maxWatts": 63.8,
+              "energyJoules": 1077.8,
+              "energyWh": 0.2994,
+              "maxMemoryUsedGb": 78.5,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "2db0f2a0f640",
+            "seed": 39,
+            "document": "observatory-ch3",
+            "valid": true,
+            "entries": 6
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 16.78,
+            "totalSeconds": 20.75,
+            "promptTokens": 933,
+            "outputTokens": 831,
+            "tokensPerSecond": 42.3,
+            "thinkingWords": 420,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 63.3,
+              "maxWatts": 63.3,
+              "energyJoules": 1317.2,
+              "energyWh": 0.3659,
+              "maxMemoryUsedGb": 78.7,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "b2494f50f9b4",
+            "seed": 39,
+            "document": "observatory-ch4",
+            "valid": true,
+            "entries": 5
+          }
+        ]
+      },
+      "incremental": {
+        "chapter": "observatory-ch3",
+        "extractSeconds": 15.31,
+        "mergeMs": 0.28,
+        "checkSeconds": 42.14,
+        "totalSeconds": 57.45,
+        "totalPromptTokens": 4265,
+        "totalOutputTokens": 2180,
+        "totalTokens": 6445,
+        "totalEnergyJoules": 3322.4,
+        "totalEnergyWh": 0.9229,
+        "meanWatts": 59.8,
+        "maxRunnerGb": 17.3,
+        "timeRatioVsRebuild": 0.2,
+        "tokenRatioVsRebuild": 0.203,
+        "energyRatioVsRebuild": 0.185,
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 2,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 2
+          },
+          "anchors": 4,
+          "anchorsResolved": 4,
+          "findingsFullyAnchored": 2,
+          "planted": {
+            "valley-station-place": true,
+            "friday-wednesday-timing": false
+          },
+          "falseAlarms": {},
+          "byScope": {
+            "cross-chapter": {
+              "found": 1,
+              "total": 2
+            }
+          },
+          "byCategory": {
+            "place": {
+              "found": 1,
+              "total": 1
+            },
+            "timing": {
+              "found": 0,
+              "total": 1
+            }
+          },
+          "passed": false,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true,
+            "plantedRecall": false
+          }
+        }
+      }
+    },
+    {
+      "case": "continuity-tech-sync-protocol",
+      "task": "continuity",
+      "split": "holdout",
+      "length": "scene",
+      "words": 356,
+      "chapters": 1,
+      "incrementalChapter": "",
+      "trial": 1,
+      "seed": 39,
+      "chain": {
+        "extractPrompt": "story-notes-focused",
+        "extractPromptDigest": "a7c6944a9f95",
+        "continuityPrompt": "continuity-focused",
+        "continuityPromptDigest": "ff05b68c6d2a",
+        "extractSeconds": 4.76,
+        "mergeMs": 0.01,
+        "checkSeconds": 2.48,
+        "totalSeconds": 7.24,
+        "extractPromptTokens": 2070,
+        "extractOutputTokens": 102,
+        "checkPromptTokens": 1267,
+        "checkOutputTokens": 79,
+        "totalPromptTokens": 3337,
+        "totalOutputTokens": 181,
+        "totalTokens": 3518,
+        "extractEnergyJoules": 261.6,
+        "extractEnergyWh": 0.0727,
+        "checkEnergyJoules": 136.3,
+        "checkEnergyWh": 0.0379,
+        "totalEnergyJoules": 397.9,
+        "totalEnergyWh": 0.1105,
+        "meanWatts": 53.6,
+        "maxWatts": 53.6,
+        "maxRunnerGb": 17.3,
+        "storyNotes": {
+          "validChapters": 1,
+          "totalChapters": 1,
+          "entries": 0,
+          "expectedTotal": 0,
+          "expectedMatched": 0,
+          "recall": null,
+          "precision": null,
+          "anchored": 0,
+          "anchoredRate": null,
+          "supported": 0,
+          "supportRate": null,
+          "matched": {},
+          "falseAlarms": {
+            "story-notes": 0
+          }
+        },
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 0,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 0
+          },
+          "anchors": 0,
+          "anchorsResolved": 0,
+          "findingsFullyAnchored": 0,
+          "planted": {},
+          "falseAlarms": {
+            "disconnect": 0
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true,
+            "allChaptersValid": true
+          },
+          "validChapters": 1,
+          "totalChapters": 1,
+          "rawFindingsBeforeDedup": 0
+        },
+        "extractChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 2.62,
+            "totalSeconds": 2.78,
+            "promptTokens": 1049,
+            "outputTokens": 34,
+            "tokensPerSecond": 51.9,
+            "thinkingWords": 15,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 53.6,
+              "maxWatts": 53.6,
+              "energyJoules": 152.0,
+              "energyWh": 0.0422,
+              "maxMemoryUsedGb": 80.4,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "e3eb12da99e0",
+            "seed": 39,
+            "document": "tech-sync-protocol",
+            "valid": true,
+            "entries": 0
+          }
+        ],
+        "checkChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 2.34,
+            "totalSeconds": 2.48,
+            "promptTokens": 1267,
+            "outputTokens": 79,
+            "tokensPerSecond": 60.5,
+            "thinkingWords": 47,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 53.6,
+              "maxWatts": 53.6,
+              "energyJoules": 136.3,
+              "energyWh": 0.0379,
+              "maxMemoryUsedGb": 80.8,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "6e96a492bc9f",
+            "seed": 39,
+            "document": "tech-sync-protocol",
+            "valid": true,
+            "findings": 0
+          }
+        ],
+        "timelinePrompt": "timeline-focused",
+        "timelinePromptDigest": "f01d24ddbffe",
+        "timeline": {
+          "valid": true,
+          "validChapters": 1,
+          "totalChapters": 1,
+          "entries": 0,
+          "expectedTotal": 0,
+          "expectedMatched": 0,
+          "recall": null,
+          "precision": null,
+          "anchored": 0,
+          "anchors": 0,
+          "anchorsResolved": 0,
+          "anchoredRate": null,
+          "supported": 0,
+          "supportRate": null,
+          "matched": {},
+          "planted": {},
+          "falseAlarms": {
+            "timeline": 0
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true
+          }
+        },
+        "timelineChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.92,
+            "totalSeconds": 1.98,
+            "promptTokens": 1021,
+            "outputTokens": 68,
+            "tokensPerSecond": 76.5,
+            "thinkingWords": 40,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 53.6,
+              "maxWatts": 53.6,
+              "energyJoules": 109.6,
+              "energyWh": 0.0304,
+              "maxMemoryUsedGb": 80.1,
+              "maxRunnerGb": 17.3,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "e3eb12da99e0",
+            "seed": 39,
+            "document": "tech-sync-protocol",
+            "valid": true,
+            "entries": 0
+          }
+        ]
+      }
+    }
+  ],
+  "caseSummaries": [
+    {
+      "case": "continuity-lighthouse-coherent",
+      "task": "continuity",
+      "split": "holdout",
+      "trials": 1,
+      "chain": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 0,
+        "passRate": 0.0,
+        "passAtK": 0.0,
+        "passPowK": 0.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 346.76,
+          "mean": 346.76,
+          "min": 346.76,
+          "max": 346.76,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "anchorRate": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "falseAlarms": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "storyNotesRecall": {
+          "count": 1,
+          "median": 0.8,
+          "mean": 0.8,
+          "min": 0.8,
+          "max": 0.8,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      },
+      "incremental": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 0,
+        "passRate": 0.0,
+        "passAtK": 0.0,
+        "passPowK": 0.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 68.77,
+          "mean": 68.77,
+          "min": 68.77,
+          "max": 68.77,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "anchorRate": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "falseAlarms": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      }
+    },
+    {
+      "case": "continuity-observatory",
+      "task": "continuity",
+      "split": "holdout",
+      "trials": 1,
+      "chain": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 0,
+        "passRate": 0.0,
+        "passAtK": 0.0,
+        "passPowK": 0.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 287.7,
+          "mean": 287.7,
+          "min": 287.7,
+          "max": 287.7,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "plantedRecall": {
+          "count": 1,
+          "median": 0.6667,
+          "mean": 0.6667,
+          "min": 0.6667,
+          "max": 0.6667,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "anchorRate": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "storyNotesRecall": {
+          "count": 1,
+          "median": 0.8462,
+          "mean": 0.8462,
+          "min": 0.8462,
+          "max": 0.8462,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      },
+      "incremental": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 0,
+        "passRate": 0.0,
+        "passAtK": 0.0,
+        "passPowK": 0.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 57.45,
+          "mean": 57.45,
+          "min": 57.45,
+          "max": 57.45,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "plantedRecall": {
+          "count": 1,
+          "median": 0.5,
+          "mean": 0.5,
+          "min": 0.5,
+          "max": 0.5,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "anchorRate": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      }
+    },
+    {
+      "case": "continuity-tech-sync-protocol",
+      "task": "continuity",
+      "split": "holdout",
+      "trials": 1,
+      "chain": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 1,
+        "passRate": 1.0,
+        "passAtK": 1.0,
+        "passPowK": 1.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 7.24,
+          "mean": 7.24,
+          "min": 7.24,
+          "max": 7.24,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "falseAlarms": {
+          "count": 1,
+          "median": 0.0,
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      }
+    }
+  ],
+  "finished": "2026-12-05T06:20:28Z"
+}
