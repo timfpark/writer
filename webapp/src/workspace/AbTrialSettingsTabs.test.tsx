@@ -229,6 +229,8 @@ const SAMPLE_STATS: PairWriterAbStatsResponse = {
       lastRecordedAt: "2026-12-05T11:00:00.000000Z",
     },
   ],
+  findingOutcomes: [],
+  suggestionOutcomes: [],
 };
 
 function renderDialog(props?: {
@@ -268,6 +270,8 @@ describe("ModelSettingsDialog Prompts, A/B trials, and Statistics tabs", () => {
       totalSamples: SAMPLE_STATS.totalSamples,
       variants: SAMPLE_STATS.variants,
       matchups: SAMPLE_STATS.matchups,
+      findingOutcomes: SAMPLE_STATS.findingOutcomes,
+      suggestionOutcomes: SAMPLE_STATS.suggestionOutcomes,
     };
 
     vi.stubGlobal(
@@ -452,7 +456,9 @@ describe("ModelSettingsDialog Prompts, A/B trials, and Statistics tabs", () => {
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Start A/B trial" }));
-    expect(await screen.findByText("Active Chat A/B trial")).toBeTruthy();
+    expect(
+      await screen.findByText("Active Conversation A/B trial"),
+    ).toBeTruthy();
     expect(
       screen.getByText(/Prompt-only trial reuses the active model/i),
     ).toBeTruthy();
@@ -463,7 +469,8 @@ describe("ModelSettingsDialog Prompts, A/B trials, and Statistics tabs", () => {
     expect(await screen.findByText("By model and prompt")).toBeTruthy();
     expect(screen.getByText("2 / 1 / 1")).toBeTruthy();
     expect(screen.getByText("50%")).toBeTruthy();
-    expect(screen.getAllByText("1.62 s")).toHaveLength(2);
+    expect(screen.getByText("1.62 s")).toBeTruthy();
+    expect(screen.getByText("1.62 s / 4.80 s")).toBeTruthy();
 
     const adoptButtons = screen.getAllByRole("button", { name: "Adopt" });
     expect(adoptButtons).toHaveLength(2);
@@ -578,6 +585,249 @@ describe("ModelSettingsDialog Prompts, A/B trials, and Statistics tabs", () => {
         { conversation: "qwen3.8:27b-mlx" },
         { conversation: "gemma4:31b-mlx" },
       ]);
+    });
+  });
+
+  it("configures a background-review A/B trial, shows implicit finding and suggestion outcomes, and adopts a winning review variant", async () => {
+    const trialPuts: unknown[] = [];
+    const modelPuts: unknown[] = [];
+    const promptPuts: unknown[] = [];
+    const promptsWithReviewAlt: PairWriterPromptsResponse = {
+      ...SAMPLE_PROMPTS,
+      items: [
+        ...SAMPLE_PROMPTS.items,
+        {
+          name: "pause-combined-strict",
+          digest: "333333333333",
+          version: "pause-combined-strict@333333333333",
+          mode: "pauseReview",
+          source: "embedded",
+          isDefault: false,
+        },
+      ],
+    };
+    const statsWithReviewAndImplicit: PairWriterAbStatsResponse = {
+      totalSamples: 2,
+      variants: [
+        {
+          mode: "pauseReview",
+          model: "gemma4:31b-mlx",
+          promptName: "pause-combined-strict",
+          promptDigest: "333333333333",
+          promptVersion: "pause-combined-strict@333333333333",
+          wins: 2,
+          losses: 0,
+          ties: 0,
+          samples: 2,
+          winRate: 1.0,
+          meanFirstTokenMs: null,
+          meanTotalMs: 1350,
+        },
+      ],
+      matchups: [
+        {
+          mode: "pauseReview",
+          varies: "prompt",
+          baseline: {
+            model: "gemma4:31b-mlx",
+            promptName: "pause-combined-focused",
+            promptDigest: "111111111111",
+            promptVersion: "pause-combined-focused@111111111111",
+          },
+          challenger: {
+            model: "gemma4:31b-mlx",
+            promptName: "pause-combined-strict",
+            promptDigest: "333333333333",
+            promptVersion: "pause-combined-strict@333333333333",
+          },
+          baselineWins: 0,
+          challengerWins: 2,
+          ties: 0,
+          samples: 2,
+          baselineWinRate: 0,
+          challengerWinRate: 1.0,
+          baselineMeanFirstTokenMs: null,
+          baselineMeanTotalMs: 1700,
+          challengerMeanFirstTokenMs: null,
+          challengerMeanTotalMs: 1350,
+          firstRecordedAt: "2026-12-05T10:00:00.000000Z",
+          lastRecordedAt: "2026-12-05T11:00:00.000000Z",
+        },
+      ],
+      findingOutcomes: [
+        {
+          mode: "pauseReview",
+          agent: "weakProse",
+          agentLabel: "Weak prose",
+          model: "gemma4:31b-mlx",
+          promptName: "pause-combined-strict",
+          promptDigest: "333333333333",
+          promptVersion: "pause-combined-strict@333333333333",
+          acted: 3,
+          dismissed: 1,
+          total: 4,
+          actRate: 0.75,
+          dismissRate: 0.25,
+          firstRecordedAt: "2026-12-05T10:00:00.000000Z",
+          lastRecordedAt: "2026-12-05T11:00:00.000000Z",
+        },
+      ],
+      suggestionOutcomes: [
+        {
+          mode: "conversation",
+          model: "gemma4:31b-mlx",
+          promptName: "conversation-concise",
+          promptDigest: "aa11bb22cc33",
+          promptVersion: "conversation-concise@aa11bb22cc33",
+          kept: 2,
+          edited: 1,
+          discarded: 1,
+          total: 4,
+          keptRate: 0.5,
+          editedRate: 0.25,
+          discardedRate: 0.25,
+          firstRecordedAt: "2026-12-05T10:00:00.000000Z",
+          lastRecordedAt: "2026-12-05T11:00:00.000000Z",
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<(request: Request) => Promise<Response>>(async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path === "/api/v1/pair-writer/models" && request.method === "GET") {
+          return jsonResponse(SAMPLE_MODELS);
+        }
+        if (path === "/api/v1/pair-writer/models" && request.method === "PUT") {
+          modelPuts.push(await request.json());
+          return jsonResponse(SAMPLE_MODELS);
+        }
+        if (
+          path === "/api/v1/pair-writer/prompts" &&
+          request.method === "GET"
+        ) {
+          return jsonResponse(promptsWithReviewAlt);
+        }
+        if (
+          path === "/api/v1/pair-writer/prompts" &&
+          request.method === "PUT"
+        ) {
+          promptPuts.push(await request.json());
+          return jsonResponse(promptsWithReviewAlt);
+        }
+        if (
+          path === "/api/v1/pair-writer/ab-trial" &&
+          request.method === "GET"
+        ) {
+          return jsonResponse({
+            trial: null,
+            machineMemoryGb: 32,
+            availableModelMemoryGb: 20.0,
+          });
+        }
+        if (
+          path === "/api/v1/pair-writer/ab-trial" &&
+          request.method === "PUT"
+        ) {
+          trialPuts.push(await request.json());
+          return jsonResponse({
+            machineMemoryGb: 32,
+            availableModelMemoryGb: 20.0,
+            trial: {
+              trialId: "e0000000-0000-4000-8000-000000000002",
+              mode: "pauseReview",
+              baseline: {
+                model: "gemma4:31b-mlx",
+                promptName: "pause-combined-focused",
+                promptDigest: "111111111111",
+                promptVersion: "pause-combined-focused@111111111111",
+              },
+              challenger: {
+                model: "gemma4:31b-mlx",
+                promptName: "pause-combined-strict",
+                promptDigest: "333333333333",
+                promptVersion: "pause-combined-strict@333333333333",
+              },
+              varies: "prompt",
+              samplingPercent: 100,
+              maxSamples: 10,
+              endsAt: null,
+              completedSamples: 0,
+              active: true,
+              endedReason: null,
+              startedAt: "2026-12-05T12:00:00.000000Z",
+              endedAt: null,
+              costEstimate: {
+                requiresSecondModelMemory: false,
+                combinedMemoryGb: 18.3,
+                availableModelMemoryGb: 20.0,
+                estimatedExtraSecondsPerSample: 6.2,
+                onBattery: false,
+                batteryNote:
+                  "Prompt-only trial reuses the active model in memory; each sampled short-pause review adds one sequential pass.",
+              },
+            },
+          });
+        }
+        if (
+          path === "/api/v1/pair-writer/ab-stats" &&
+          request.method === "GET"
+        ) {
+          return jsonResponse(statsWithReviewAndImplicit);
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
+
+    renderDialog();
+    await screen.findByRole("heading", { name: "Conversation" });
+
+    // Switch to A/B trials tab, pick Short-pause review mode and challenger prompt.
+    fireEvent.click(screen.getByRole("tab", { name: "A/B trials" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Trial mode/i }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Short-pause review" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Challenger prompt/i }));
+    fireEvent.click(
+      await screen.findByRole("option", {
+        name: /pause-combined-strict@333333333333/i,
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Start A/B trial" }));
+
+    expect(
+      await screen.findByText("Active Short-pause review A/B trial"),
+    ).toBeTruthy();
+    expect(trialPuts[0]).toMatchObject({
+      mode: "pauseReview",
+      challengerPrompt: "pause-combined-strict",
+    });
+
+    // Switch to Statistics tab: verifies review A/B latency, implicit finding & suggestion tables, and Adopt for pauseReview.
+    fireEvent.click(screen.getByRole("tab", { name: "Statistics" }));
+    expect(
+      await screen.findByText(
+        "Background finding outcomes (acted vs dismissed)",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Conversation suggestion outcomes (kept, edited, discarded)",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("3 / 1")).toBeTruthy();
+    expect(screen.getByText("75%")).toBeTruthy();
+    expect(screen.getByText("2 / 1 / 1")).toBeTruthy();
+
+    const adoptButtons = screen.getAllByRole("button", { name: "Adopt" });
+    fireEvent.click(adoptButtons[0]!);
+    await waitFor(() => {
+      expect(modelPuts).toContainEqual({ pauseReview: "gemma4:31b-mlx" });
+      expect(promptPuts).toContainEqual({
+        pauseReview: "pause-combined-strict",
+      });
     });
   });
 });

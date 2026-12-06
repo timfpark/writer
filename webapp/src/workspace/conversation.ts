@@ -3,6 +3,7 @@ import {
   client,
   type AbChoice,
   type AbTrialChangedEvent,
+  type AbTrialMode,
   type AbTurnDeltaEvent,
   type ApiPinnedFinding,
   type ArtifactEntry,
@@ -10,6 +11,8 @@ import {
   type ArtifactList,
   type ArtifactsUpdatedEvent,
   type BackgroundAgent,
+  type BlindReviewFinding,
+  type BlindReviewPassage,
   type BlockKind,
   type ChatReplyDelta,
   type CreateDocumentDismissalRequest,
@@ -18,8 +21,10 @@ import {
   type CreateThreadTurnRequest,
   type Dismissal,
   type DocumentFindings,
+  type DocumentReviewAbChoiceResponse,
   type DocumentSettlement,
   type Finding,
+  type FindingImplicitOutcome,
   type FindingPassage,
   type FindingsUpdatedEvent,
   type LiveFindingAnchor,
@@ -29,6 +34,8 @@ import {
   type PauseChangedEvent,
   type PendingAbComparison,
   type PendingAbComparisonResponse,
+  type PendingReviewAbComparison,
+  type PendingReviewAbComparisonResponse,
   type PersistedFindingCategory,
   type PinnedPassageInput,
   type PowerChangedEvent,
@@ -41,9 +48,11 @@ import {
   type ReadSource,
   type ReplaceArtifactOverrideRequest,
   type ReplacePairWriterPauseRequest,
+  type ReviewAbReadyEvent,
   type ReviewDoneEvent,
   type ReviewDoneStatus,
   type ReviewFindingEvent,
+  type SuggestionOutcome,
   type TextSnapshot,
   type Thread,
   type ThreadActivityEvent,
@@ -65,6 +74,7 @@ import type { DocumentSnapshot, EditorBridge } from "./editorBridge";
 import {
   buildReadingPlan,
   formatWords,
+  parseReplyInline,
   READING_LIMIT_WORDS,
   sha256Hex,
   type ContextDocEntry,
@@ -95,12 +105,14 @@ export interface ThreadTurnStreamHandlers {
 
 export interface DocumentReviewStreamHandlers {
   onFinding: (event: ReviewFindingEvent) => void;
+  onAbReady?: (comparison: PendingReviewAbComparison) => void;
   onDone: (done: ReviewDoneEvent) => void;
   onError: (error: AssistantStreamError) => void;
 }
 
 export interface PairWriterEventHandlers {
   onFindingsUpdated?: (event: FindingsUpdatedEvent) => void;
+  onReviewAbReady?: (event: ReviewAbReadyEvent) => void;
   onArtifactsUpdated?: (event: ArtifactsUpdatedEvent) => void;
   onPauseChanged?: (event: PauseChangedEvent) => void;
   onPowerChanged?: (event: PowerChangedEvent) => void;
@@ -145,6 +157,12 @@ export interface Assistant {
     choice: AbChoice,
     signal?: AbortSignal,
   ): Promise<ThreadTurnChoiceResponse>;
+  replaceThreadTurnSuggestionOutcome?(
+    threadId: string,
+    turnId: string,
+    outcome: SuggestionOutcome,
+    signal?: AbortSignal,
+  ): Promise<void>;
   replaceThreadRead(
     threadId: string,
     readValue: boolean,
@@ -167,6 +185,21 @@ export interface Assistant {
     documentId: string,
     signal?: AbortSignal,
   ): Promise<DocumentFindings>;
+  getDocumentPendingReviewComparison?(
+    documentId: string,
+    signal?: AbortSignal,
+  ): Promise<PendingReviewAbComparisonResponse>;
+  submitDocumentReviewAbChoice?(
+    documentId: string,
+    comparisonId: string,
+    choice: AbChoice,
+    signal?: AbortSignal,
+  ): Promise<DocumentReviewAbChoiceResponse>;
+  replaceFindingOutcome?(
+    findingId: string,
+    outcome: FindingImplicitOutcome,
+    signal?: AbortSignal,
+  ): Promise<void>;
   deleteFinding(findingId: string, signal?: AbortSignal): Promise<void>;
   createDocumentDismissal(
     documentId: string,
@@ -695,6 +728,98 @@ function parsePowerPolicyStatus(value: unknown): PowerPolicyStatus | undefined {
   };
 }
 
+function isAbTrialMode(value: unknown): value is AbTrialMode {
+  return (
+    value === "conversation" || value === "pauseReview" || value === "review"
+  );
+}
+
+function parseBlindReviewFinding(
+  value: unknown,
+): BlindReviewFinding | undefined {
+  if (!isRecord(value)) return undefined;
+  const { agent, agentLabel, category, quote, note, passages } = value;
+  if (
+    !isBackgroundAgent(agent) ||
+    typeof agentLabel !== "string" ||
+    !isFindingCategory(category) ||
+    typeof quote !== "string" ||
+    typeof note !== "string" ||
+    !Array.isArray(passages)
+  ) {
+    return undefined;
+  }
+  const parsedPassages: BlindReviewPassage[] = [];
+  for (const item of passages) {
+    if (
+      isRecord(item) &&
+      typeof item["documentId"] === "string" &&
+      typeof item["quote"] === "string"
+    ) {
+      parsedPassages.push({
+        documentId: item["documentId"],
+        quote: item["quote"],
+      });
+    }
+  }
+  return {
+    agent,
+    agentLabel,
+    category,
+    quote,
+    note,
+    passages: parsedPassages,
+  };
+}
+
+function parsePendingReviewAbComparison(
+  value: unknown,
+): PendingReviewAbComparison | undefined {
+  if (!isRecord(value)) return undefined;
+  const { comparisonId, documentId, mode, findingsA, findingsB } = value;
+  if (
+    typeof comparisonId !== "string" ||
+    typeof documentId !== "string" ||
+    !isAbTrialMode(mode) ||
+    !Array.isArray(findingsA) ||
+    !Array.isArray(findingsB)
+  ) {
+    return undefined;
+  }
+  const parsedA: BlindReviewFinding[] = [];
+  for (const item of findingsA) {
+    const f = parseBlindReviewFinding(item);
+    if (f) parsedA.push(f);
+  }
+  const parsedB: BlindReviewFinding[] = [];
+  for (const item of findingsB) {
+    const f = parseBlindReviewFinding(item);
+    if (f) parsedB.push(f);
+  }
+  return {
+    comparisonId,
+    documentId,
+    mode,
+    findingsA: parsedA,
+    findingsB: parsedB,
+  };
+}
+
+function parseReviewAbReadyEvent(
+  value: unknown,
+): ReviewAbReadyEvent | undefined {
+  if (!isRecord(value)) return undefined;
+  const { documentId, comparisonId, mode } = value;
+  if (
+    typeof documentId !== "string" ||
+    typeof comparisonId !== "string" ||
+    !isAbTrialMode(mode)
+  ) {
+    return undefined;
+  }
+  return { documentId, comparisonId, mode };
+}
+
 function parseFindingsUpdatedEvent(
   value: unknown,
 ): FindingsUpdatedEvent | undefined {
@@ -1029,6 +1154,24 @@ export const serviceAssistant: Assistant = {
     );
   },
 
+  replaceThreadTurnSuggestionOutcome(
+    threadId: string,
+    turnId: string,
+    outcome: SuggestionOutcome,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return send(
+      client.PUT(
+        "/api/v1/threads/{threadId}/turns/{turnId}/suggestion-outcome",
+        {
+          params: { path: { threadId, turnId } },
+          body: { outcome },
+          ...(signal ? { signal } : {}),
+        },
+      ),
+    );
+  },
+
   replaceThreadRead(
     threadId: string,
     readValue: boolean,
@@ -1150,6 +1293,9 @@ export const serviceAssistant: Assistant = {
         if (event.event === "finding") {
           const findingEvent = parseReviewFindingEvent(parsed);
           if (findingEvent) handlers.onFinding(findingEvent);
+        } else if (event.event === "abReady") {
+          const comparison = parsePendingReviewAbComparison(parsed);
+          if (comparison) handlers.onAbReady?.(comparison);
         } else if (event.event === "done") {
           const done = parseReviewDoneEvent(parsed);
           if (done) {
@@ -1191,6 +1337,50 @@ export const serviceAssistant: Assistant = {
     return read(
       client.GET("/api/v1/documents/{documentId}/findings", {
         params: { path: { documentId } },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  getDocumentPendingReviewComparison(
+    documentId: string,
+    signal?: AbortSignal,
+  ): Promise<PendingReviewAbComparisonResponse> {
+    return read(
+      client.GET("/api/v1/documents/{documentId}/review-ab", {
+        params: { path: { documentId } },
+        ...(signal ? { signal } : {}),
+      }),
+    );
+  },
+
+  submitDocumentReviewAbChoice(
+    documentId: string,
+    comparisonId: string,
+    choice: AbChoice,
+    signal?: AbortSignal,
+  ): Promise<DocumentReviewAbChoiceResponse> {
+    return read(
+      client.PUT(
+        "/api/v1/documents/{documentId}/review-ab/{comparisonId}/choice",
+        {
+          params: { path: { documentId, comparisonId } },
+          body: { choice },
+          ...(signal ? { signal } : {}),
+        },
+      ),
+    );
+  },
+
+  replaceFindingOutcome(
+    findingId: string,
+    outcome: FindingImplicitOutcome,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return send(
+      client.PUT("/api/v1/findings/{findingId}/outcome", {
+        params: { path: { findingId } },
+        body: { outcome },
         ...(signal ? { signal } : {}),
       }),
     );
@@ -1314,6 +1504,9 @@ export const serviceAssistant: Assistant = {
       if (event.event === "findingsUpdated") {
         const ev = parseFindingsUpdatedEvent(parsed);
         if (ev) handlers.onFindingsUpdated?.(ev);
+      } else if (event.event === "reviewAbReady") {
+        const ev = parseReviewAbReadyEvent(parsed);
+        if (ev) handlers.onReviewAbReady?.(ev);
       } else if (event.event === "artifactsUpdated") {
         if (isRecord(parsed) && typeof parsed["bookRootId"] === "string") {
           handlers.onArtifactsUpdated?.({ bookRootId: parsed["bookRootId"] });
@@ -1673,6 +1866,137 @@ function isUuid(value: string): boolean {
 // and read-only source inspection. Owned by WorkspaceShell so it survives
 // overlaid pane unmount/remount and streaming updates never re-render the
 // document editor.
+export interface TrackedSuggestionTurn {
+  threadId: string;
+  turnId: string;
+  documentId: string;
+  baselineNormalized: string;
+  suggestions: readonly string[];
+  citedQuotes: readonly string[];
+  reportedOutcome: SuggestionOutcome | null;
+}
+
+function normalizeSuggestionText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[*_`~“”"‘’]/g, " ")
+    .replace(/[^a-z0-9\p{L}\p{N}\s'-]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function contentTokens(normalized: string): string[] {
+  return normalized.split(" ").filter((word) => word.length >= 4);
+}
+
+// Extracts italicized alternatives and cited document quotes from a completed
+// conversation reply so passive document edits can classify whether the writer
+// kept, edited, or discarded the reply's suggestion without extra clicks.
+export function extractSuggestionTracker(
+  threadId: string,
+  turnId: string,
+  documentId: string,
+  replyText: string,
+  documentMarkdown: string,
+  selectionText?: string | null,
+): TrackedSuggestionTurn | null {
+  const baselineNormalized = normalizeSuggestionText(documentMarkdown);
+  const suggestions: string[] = [];
+  const citedQuotes: string[] = [];
+
+  for (const line of replyText.split("\n")) {
+    for (const seg of parseReplyInline(line)) {
+      if (seg.kind === "italic") {
+        const norm = normalizeSuggestionText(seg.text);
+        if (
+          norm.length >= 8 &&
+          norm.split(" ").length >= 2 &&
+          !baselineNormalized.includes(norm) &&
+          !suggestions.includes(norm)
+        ) {
+          suggestions.push(norm);
+        }
+      } else if (seg.kind === "quote") {
+        const norm = normalizeSuggestionText(seg.text);
+        if (
+          norm.length >= 6 &&
+          baselineNormalized.includes(norm) &&
+          !citedQuotes.includes(norm)
+        ) {
+          citedQuotes.push(norm);
+        }
+      }
+    }
+  }
+
+  if (selectionText) {
+    const normSel = normalizeSuggestionText(selectionText);
+    if (
+      normSel.length >= 6 &&
+      baselineNormalized.includes(normSel) &&
+      !citedQuotes.includes(normSel)
+    ) {
+      citedQuotes.push(normSel);
+    }
+  }
+
+  if (suggestions.length === 0 && citedQuotes.length === 0) {
+    return null;
+  }
+
+  return {
+    threadId,
+    turnId,
+    documentId,
+    baselineNormalized,
+    suggestions,
+    citedQuotes,
+    reportedOutcome: null,
+  };
+}
+
+// Classifies the current document text against a tracked conversation reply's
+// suggestions: verbatim adoption -> "kept", revised adoption or edited cited
+// passage -> "edited", reverted back to pre-reply text after adopting ->
+// "discarded", or `null` while the writer has not yet touched it.
+export function classifySuggestionAdoption(
+  tracker: TrackedSuggestionTurn,
+  currentDocumentMarkdown: string,
+): SuggestionOutcome | null {
+  const currentNorm = normalizeSuggestionText(currentDocumentMarkdown);
+  if (currentNorm === tracker.baselineNormalized) {
+    return tracker.reportedOutcome !== null ? "discarded" : null;
+  }
+
+  // 1. Verbatim suggestion present in the edited document -> kept.
+  for (const suggestion of tracker.suggestions) {
+    if (currentNorm.includes(suggestion)) {
+      return "kept";
+    }
+  }
+
+  // 2. Substantial content-word overlap with a suggestion (words not already in
+  //    baseline) or direct edit to a cited/selected quote -> edited.
+  for (const suggestion of tracker.suggestions) {
+    const tokens = contentTokens(suggestion);
+    const novel = tokens.filter((w) => !tracker.baselineNormalized.includes(w));
+    if (novel.length >= 2) {
+      const matched = novel.filter((w) => currentNorm.includes(w)).length;
+      if (matched >= 2 && matched / novel.length >= 0.5) {
+        return "edited";
+      }
+    }
+  }
+
+  for (const quote of tracker.citedQuotes) {
+    if (!currentNorm.includes(quote)) {
+      return "edited";
+    }
+  }
+
+  return tracker.reportedOutcome;
+}
+
 export class ConversationStore {
   private assistant: Assistant;
   private readonly bridge: EditorBridge;
@@ -1744,11 +2068,75 @@ export class ConversationStore {
   >();
 
   private cachedSnapshot: ConversationSnapshot | null = null;
+  private trackedSuggestion: TrackedSuggestionTurn | null = null;
+  private suggestionCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly unsubTransaction: () => void;
 
   constructor(assistant: Assistant, bridge: EditorBridge) {
     this.assistant = assistant;
     this.bridge = bridge;
+    this.unsubTransaction = this.bridge.onTransaction((report) => {
+      this.scheduleSuggestionCheck(report.documentId);
+    });
     void this.loadAllThreads();
+  }
+
+  private scheduleSuggestionCheck(documentId: string): void {
+    const tracker = this.trackedSuggestion;
+    if (!tracker || tracker.documentId !== documentId || this.disposed) return;
+    if (this.suggestionCheckTimer !== null) {
+      clearTimeout(this.suggestionCheckTimer);
+    }
+    this.suggestionCheckTimer = setTimeout(() => {
+      this.suggestionCheckTimer = null;
+      this.evaluateTrackedSuggestion(documentId);
+    }, 1_200);
+  }
+
+  private evaluateTrackedSuggestion(documentId: string): void {
+    const tracker = this.trackedSuggestion;
+    if (!tracker || tracker.documentId !== documentId || this.disposed) return;
+    const snap = this.bridge.readSnapshot(documentId);
+    if (!snap) return;
+    const outcome = classifySuggestionAdoption(tracker, snap.markdown);
+    if (outcome !== null && outcome !== tracker.reportedOutcome) {
+      tracker.reportedOutcome = outcome;
+      void this.assistant
+        .replaceThreadTurnSuggestionOutcome?.(
+          tracker.threadId,
+          tracker.turnId,
+          outcome,
+        )
+        .catch(() => {});
+    }
+  }
+
+  private flushDiscardedSuggestion(
+    predicate?: (tracker: TrackedSuggestionTurn) => boolean,
+  ): Promise<void> {
+    const tracker = this.trackedSuggestion;
+    if (!tracker || (predicate && !predicate(tracker))) {
+      return Promise.resolve();
+    }
+    if (this.suggestionCheckTimer !== null) {
+      clearTimeout(this.suggestionCheckTimer);
+      this.suggestionCheckTimer = null;
+      this.evaluateTrackedSuggestion(tracker.documentId);
+    }
+    this.trackedSuggestion = null;
+    if (tracker.reportedOutcome !== null) {
+      return Promise.resolve();
+    }
+    tracker.reportedOutcome = "discarded";
+    return (
+      this.assistant
+        .replaceThreadTurnSuggestionOutcome?.(
+          tracker.threadId,
+          tracker.turnId,
+          "discarded",
+        )
+        .catch(() => {}) ?? Promise.resolve()
+    );
   }
 
   onBusyChange(listener: (busy: boolean) => void): () => void {
@@ -1904,6 +2292,12 @@ export class ConversationStore {
 
   dispose(): void {
     this.disposed = true;
+    this.unsubTransaction();
+    if (this.suggestionCheckTimer !== null) {
+      clearTimeout(this.suggestionCheckTimer);
+      this.suggestionCheckTimer = null;
+    }
+    this.trackedSuggestion = null;
     if (this.pendingSend) {
       this.pendingSend.controller.abort();
       this.pendingSend = null;
@@ -2459,6 +2853,9 @@ export class ConversationStore {
 
   setOpenDocument(documentId: string | null, title: string): void {
     const changedDoc = documentId !== this.openDocumentId;
+    if (changedDoc) {
+      void this.flushDiscardedSuggestion((t) => t.documentId !== documentId);
+    }
     this.openDocumentId = documentId;
     this.openDocumentTitle = title;
 
@@ -2632,6 +3029,9 @@ export class ConversationStore {
     this.emit();
 
     const pendingCreate = this.creatingThreads.get(threadId);
+    if (this.trackedSuggestion?.threadId === threadId) {
+      this.trackedSuggestion = null;
+    }
     const runDelete = async () => {
       if (pendingCreate) {
         const created = await pendingCreate;
@@ -2849,6 +3249,10 @@ export class ConversationStore {
 
     const text = (explicitPrompt ?? this.draft).trim();
     if (!text) return;
+
+    if (active) {
+      void this.flushDiscardedSuggestion((t) => t.threadId === active.id);
+    }
 
     // Capture the live document snapshot and context synchronously so switching
     // documents while readiness answers never sends an empty or mismatched draft.
@@ -3487,6 +3891,19 @@ export class ConversationStore {
     }
 
     if (turn.status === "completed") {
+      if (this.openDocumentId === updated.documentId) {
+        const snap = this.bridge.readSnapshot(updated.documentId);
+        if (snap) {
+          this.trackedSuggestion = extractSuggestionTracker(
+            threadId,
+            turn.id,
+            updated.documentId,
+            turn.assistantReply,
+            snap.markdown,
+            turn.selection?.text ?? null,
+          );
+        }
+      }
       this.announcement = {
         id: this.nextAnnouncementId++,
         text: `Pair writer finished replying in ${updated.title}.`,

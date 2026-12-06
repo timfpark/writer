@@ -123,6 +123,30 @@ impl FindingsRepository for FindingsStoreAdapter {
                 .map_err(map_store_to_repo_err)
         })
     }
+
+    fn expire_ab_trial(
+        &self,
+        trial_id: String,
+        reason: domain::AbTrialEndedReason,
+        ended_at: String,
+    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
+        Box::pin(async move {
+            let mut settings = self.0.get_settings().await.map_err(map_store_to_repo_err)?;
+            if let Some(ref mut trial) = settings.active_ab_trial
+                && trial.trial_id == trial_id
+                && trial.active
+            {
+                trial.active = false;
+                trial.ended_reason = Some(reason);
+                trial.ended_at = Some(ended_at);
+                self.0
+                    .replace_settings(settings)
+                    .await
+                    .map_err(map_store_to_repo_err)?;
+            }
+            Ok(())
+        })
+    }
 }
 
 // --- Transport types ---
@@ -632,6 +656,12 @@ impl Stream for ReviewSseStream {
                             .event("finding")
                             .data(serde_json::to_string(&payload).unwrap_or_default())
                     }
+                    DocumentReviewEvent::AbReady(blind) => {
+                        let payload: PendingReviewAbComparison = (*blind).into();
+                        Event::default()
+                            .event("abReady")
+                            .data(serde_json::to_string(&payload).unwrap_or_default())
+                    }
                     DocumentReviewEvent::Done {
                         status,
                         findings_count,
@@ -914,6 +944,347 @@ pub(crate) async fn delete_finding(
 ) -> Result<StatusCode, Problem> {
     let id = FindingId::parse(&finding_id).map_err(|_| Problem::not_found())?;
     agent_store.delete_finding(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// One passage reference shown on a blind background-review finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BlindReviewPassage {
+    pub document_id: String,
+    pub quote: String,
+}
+
+impl From<writer_agent::BlindReviewPassage> for BlindReviewPassage {
+    fn from(p: writer_agent::BlindReviewPassage) -> Self {
+        Self {
+            document_id: p.document_id.as_str().to_owned(),
+            quote: p.quote,
+        }
+    }
+}
+
+/// One background-review finding presented blindly during a sampled A/B trial.
+/// Deliberately omits model name, prompt name, prompt digest, and `WhatItRead`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BlindReviewFinding {
+    pub agent: BackgroundAgent,
+    pub agent_label: String,
+    pub category: PersistedFindingCategory,
+    pub quote: String,
+    pub note: String,
+    pub passages: Vec<BlindReviewPassage>,
+}
+
+impl From<writer_agent::BlindReviewFinding> for BlindReviewFinding {
+    fn from(f: writer_agent::BlindReviewFinding) -> Self {
+        Self {
+            agent: f.agent.into(),
+            agent_label: f.agent.label().to_owned(),
+            category: f.category.into(),
+            quote: f.quote,
+            note: f.note,
+            passages: f.passages.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Blind side-by-side finding sets awaiting writer choice on a document.
+/// Deliberately omits model names, prompt names, and prompt digests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingReviewAbComparison {
+    pub comparison_id: String,
+    pub document_id: String,
+    pub mode: crate::ab::AbTrialMode,
+    pub findings_a: Vec<BlindReviewFinding>,
+    pub findings_b: Vec<BlindReviewFinding>,
+}
+
+impl From<writer_agent::PendingReviewAbComparison> for PendingReviewAbComparison {
+    fn from(p: writer_agent::PendingReviewAbComparison) -> Self {
+        Self {
+            comparison_id: p.comparison_id,
+            document_id: p.document_id.as_str().to_owned(),
+            mode: p.mode.into(),
+            findings_a: p.findings_a.into_iter().map(Into::into).collect(),
+            findings_b: p.findings_b.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Response returned by `GET /api/v1/documents/{documentId}/review-ab`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingReviewAbComparisonResponse {
+    #[schema(required = true)]
+    pub comparison: Option<PendingReviewAbComparison>,
+}
+
+/// Request body for `PUT /api/v1/documents/{documentId}/review-ab/{comparisonId}/choice`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReplaceDocumentReviewAbChoiceRequest {
+    pub choice: crate::threads::AbChoice,
+}
+
+/// Response returned by `PUT /api/v1/documents/{documentId}/review-ab/{comparisonId}/choice`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentReviewAbChoiceResponse {
+    pub findings: Vec<Finding>,
+    pub outcome: crate::threads::AbOutcome,
+    pub trial_completed: bool,
+    pub trial_active: bool,
+}
+
+/// Request body for `PUT /api/v1/findings/{findingId}/outcome`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReplaceFindingOutcomeRequest {
+    pub outcome: crate::ab::FindingImplicitOutcome,
+}
+
+/// Inspect any pending blind background-review A/B comparison awaiting writer
+/// choice on a document. Never exposes model or prompt identity.
+#[utoipa::path(
+    get,
+    path = "/documents/{documentId}/review-ab",
+    operation_id = "getDocumentPendingReviewComparison",
+    tag = "documents",
+    params(("documentId" = String, Path, description = "The document's identifier.")),
+    responses(
+        (
+            status = 200,
+            description = "Pending blind background-review comparison for this document, or `null` when none is awaiting a choice.",
+            body = PendingReviewAbComparisonResponse
+        ),
+        (
+            status = 404,
+            description = "The document identifier is invalid.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
+            status = 500,
+            description = "The service failed unexpectedly.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+    )
+)]
+pub(crate) async fn get_document_pending_review_comparison(
+    State(agent): State<Agent>,
+    Path(document_id): Path<String>,
+) -> Result<AxumJson<PendingReviewAbComparisonResponse>, Problem> {
+    let doc_id = ItemId::parse(&document_id).map_err(|_| Problem::not_found())?;
+    let comparison = agent.pending_review_comparison(&doc_id).map(Into::into);
+    Ok(AxumJson(PendingReviewAbComparisonResponse { comparison }))
+}
+
+/// Record the writer's blind choice (`a`, `b`, or `tie`) for a sampled
+/// background review, activate only the chosen finding set (or baseline on a
+/// tie), and persist zero-prose A/B statistics.
+#[utoipa::path(
+    put,
+    path = "/documents/{documentId}/review-ab/{comparisonId}/choice",
+    operation_id = "replaceDocumentReviewAbChoice",
+    tag = "documents",
+    params(
+        ("documentId" = String, Path, description = "The document's identifier."),
+        ("comparisonId" = String, Path, description = "The pending blind review comparison identifier.")
+    ),
+    request_body = ReplaceDocumentReviewAbChoiceRequest,
+    responses(
+        (
+            status = 200,
+            description = "Activated the chosen finding set and recorded zero-prose statistics.",
+            body = DocumentReviewAbChoiceResponse
+        ),
+        (
+            status = 404,
+            description = "No pending review comparison matches this document and comparison identifier.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
+            status = 500,
+            description = "The service failed unexpectedly.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        BodyProblems,
+    )
+)]
+pub(crate) async fn replace_document_review_ab_choice(
+    State(agent): State<Agent>,
+    State(agent_store): State<AgentStoreHandle>,
+    Path((document_id, comparison_id)): Path<(String, String)>,
+    Json(body): Json<ReplaceDocumentReviewAbChoiceRequest>,
+) -> Result<AxumJson<DocumentReviewAbChoiceResponse>, Problem> {
+    let doc_id = ItemId::parse(&document_id).map_err(|_| Problem::not_found())?;
+    let Some(record) = agent.take_pending_review_comparison(&doc_id, &comparison_id) else {
+        return Err(Problem::not_found());
+    };
+
+    let choice: writer_agent::AbChoice = body.choice.into();
+    let outcome = record.resolve_outcome(choice);
+    let winning_slot = record.winning_slot(choice);
+
+    let (chosen_findings, chosen_snapshots, chosen_hashes) = match winning_slot {
+        writer_agent::AbSlot::A => (
+            record.findings_a.clone(),
+            record.snapshots_a.clone(),
+            record.reviewed_hashes_a.clone(),
+        ),
+        writer_agent::AbSlot::B => (
+            record.findings_b.clone(),
+            record.snapshots_b.clone(),
+            record.reviewed_hashes_b.clone(),
+        ),
+    };
+
+    let persisted_findings = match agent_store
+        .replace_document_findings(domain::FindingsUpdate {
+            document_id: doc_id.clone(),
+            replaced_agents: record.replaced_agents.clone(),
+            replaced_passage_hashes: record.replaced_passage_hashes.clone(),
+            active_passage_hashes: record.active_passage_hashes.clone(),
+            findings: chosen_findings,
+            snapshots: chosen_snapshots,
+        })
+        .await
+    {
+        Ok(items) => items,
+        Err(err) => {
+            agent.restore_pending_review_comparison(record);
+            return Err(err.into());
+        }
+    };
+
+    if !chosen_hashes.is_empty() {
+        let _ = agent_store
+            .record_reviewed_hashes(
+                doc_id.clone(),
+                chosen_hashes,
+                record.active_passage_hashes.clone(),
+            )
+            .await;
+    }
+
+    let (baseline_total_ms, challenger_total_ms) = if record.slot_a_is_baseline {
+        (record.total_ms_a, record.total_ms_b)
+    } else {
+        (record.total_ms_b, record.total_ms_a)
+    };
+
+    let (trial_completed, trial_active) = {
+        let _guard = agent.lock_settings().await;
+        let was_active = agent
+            .ab_trial_config()
+            .as_ref()
+            .is_some_and(|t| t.active && record.trial_id.as_deref() == Some(t.trial_id.as_str()));
+        let record_res = agent_store
+            .record_ab_outcome(domain::NewAbOutcome {
+                trial_id: record.trial_id.clone(),
+                mode: record.mode,
+                baseline: record.baseline.clone(),
+                challenger: record.challenger.clone(),
+                outcome,
+                baseline_first_token_ms: None,
+                baseline_total_ms,
+                challenger_first_token_ms: None,
+                challenger_total_ms,
+            })
+            .await;
+        if let Err(ref err) = record_res {
+            tracing::error!(
+                operation = "record_ab_outcome",
+                error = ?err,
+                "activated chosen review finding set but failed to record A/B statistics"
+            );
+            let still_active = agent.ab_trial_config().as_ref().is_some_and(|t| t.active);
+            (false, still_active)
+        } else {
+            match agent_store.get_settings().await {
+                Ok(persisted) => {
+                    let next_trial = persisted.active_ab_trial;
+                    let is_active = next_trial.as_ref().is_some_and(|t| t.active);
+                    let completed_now = was_active && !is_active;
+                    agent.set_ab_trial_config(next_trial);
+                    (completed_now, is_active)
+                }
+                Err(err) => {
+                    tracing::error!(
+                        operation = "get_settings",
+                        error = ?err,
+                        "recorded review A/B statistics but failed to reload trial settings"
+                    );
+                    let still_active = agent.ab_trial_config().as_ref().is_some_and(|t| t.active);
+                    (false, still_active)
+                }
+            }
+        }
+    };
+
+    let findings_count = persisted_findings.len();
+    agent.notify_findings_updated(doc_id, findings_count);
+
+    Ok(AxumJson(DocumentReviewAbChoiceResponse {
+        findings: persisted_findings.into_iter().map(Into::into).collect(),
+        outcome: outcome.into(),
+        trial_completed,
+        trial_active,
+    }))
+}
+
+/// Record a durable zero-prose implicit `acted` outcome when the writer edits
+/// the passage cited by an active background finding (idempotent per findingId).
+#[utoipa::path(
+    put,
+    path = "/findings/{findingId}/outcome",
+    operation_id = "replaceFindingOutcome",
+    tag = "findings",
+    params(("findingId" = String, Path, description = "The finding's identifier.")),
+    request_body = ReplaceFindingOutcomeRequest,
+    responses(
+        (status = 204, description = "Recorded the zero-prose implicit finding outcome."),
+        (
+            status = 404,
+            description = "No active finding has the identifier.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
+            status = 500,
+            description = "The service failed unexpectedly.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        BodyProblems,
+    )
+)]
+pub(crate) async fn replace_finding_outcome(
+    State(agent): State<Agent>,
+    State(agent_store): State<AgentStoreHandle>,
+    Path(finding_id): Path<String>,
+    Json(body): Json<ReplaceFindingOutcomeRequest>,
+) -> Result<StatusCode, Problem> {
+    let id = FindingId::parse(&finding_id).map_err(|_| Problem::not_found())?;
+    if body.outcome != crate::ab::FindingImplicitOutcome::Acted {
+        return Err(Problem::validation_failed(vec![ProblemFieldError {
+            pointer: "/outcome".to_owned(),
+            detail: "Use `acted` here; dismissals are recorded via `POST /api/v1/documents/{documentId}/dismissals`."
+                .to_owned(),
+        }]));
+    }
+    let prompts_snap = agent.prompts_snapshot().settings;
+    let fallback = Some((
+        prompts_snap.pause_review.prompt,
+        prompts_snap.pause_review.digest,
+    ));
+    agent_store.record_finding_acted(id, fallback).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

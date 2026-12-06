@@ -34,9 +34,11 @@ start with [README.md](./README.md).
   [conversation-concise.txt](./prompts/conversation-concise.txt),
   [conversation-sharp.txt](./prompts/conversation-sharp.txt),
   [pause-combined-focused.txt](./prompts/pause-combined-focused.txt),
+  [pause-combined-strict.txt](./prompts/pause-combined-strict.txt),
   [story-notes-focused.txt](./prompts/story-notes-focused.txt),
-  [timeline-focused.txt](./prompts/timeline-focused.txt), and
-  [continuity-focused.txt](./prompts/continuity-focused.txt)),
+  [timeline-focused.txt](./prompts/timeline-focused.txt),
+  [continuity-focused.txt](./prompts/continuity-focused.txt), and
+  [continuity-strict.txt](./prompts/continuity-strict.txt)),
   kept separate from coding-agent files (`AGENTS.md` and `.github/`).
   Evaluation cases live in the top-level [evals/](../evals/) subsystem, not in
   `service/`.
@@ -61,23 +63,26 @@ start with [README.md](./README.md).
 * Persisted conversation, background review, living-artifact, and snapshot routes follow ADR
   0013 and ADR 0014 under `/api/v1/threads` (`listThreads`, `createThread`,
   `getThread`, `listThreadTurns`, `createThreadTurn`,
-  `getThreadPendingComparison`, `replaceThreadTurnChoice`, `deleteThreadStream`,
+  `getThreadPendingComparison`, `replaceThreadTurnChoice`,
+  `replaceThreadTurnSuggestionOutcome`, `deleteThreadStream`,
   `replaceThreadRead`, `getThreadAudit`, `getThreadExport`, `deleteThread`),
   `/api/v1/documents/{documentId}` (`createDocumentReview`,
   `createDocumentSettlement`,
-  `listDocumentFindings`, `listDocumentDismissals`, `createDocumentDismissal`,
-  `deleteDocumentDismissal`), `/api/v1/findings/{findingId}`
-  (`getFindingAudit`, `deleteFinding`), `/api/v1/artifacts` (`listArtifacts`,
+  `listDocumentFindings`, `getDocumentPendingReviewComparison`,
+  `replaceDocumentReviewAbChoice`, `listDocumentDismissals`,
+  `createDocumentDismissal`, `deleteDocumentDismissal`),
+  `/api/v1/findings/{findingId}` (`getFindingAudit`, `replaceFindingOutcome`,
+  `deleteFinding`), `/api/v1/artifacts` (`listArtifacts`,
   `replaceArtifactOverride`, `deleteArtifactOverride`, `deleteArtifactEntry`),
   and `/api/v1/snapshots/{snapshotId}` (`getSnapshot`). Pair-writer readiness
   (`getPairWriter`), per-mode model settings (`listPairWriterModels`,
   `replacePairWriterModels`), prompt catalog and per-mode prompt selection
-  (`listPairWriterPrompts`, `replacePairWriterPrompts`), opt-in Chat A/B trial
+  (`listPairWriterPrompts`, `replacePairWriterPrompts`), opt-in A/B trial
   configuration (`getPairWriterAbTrial`, `replacePairWriterAbTrial`,
-  `deletePairWriterAbTrial`), zero-prose A/B statistics and `evals/` export
-  (`getPairWriterAbStats`, `exportPairWriterAbStats`), global Pause
-  (`replacePairWriterPause`), and workspace events (`getPairWriterEvents`)
-  live under `/api/v1/pair-writer`. By default (`WRITER_PAIR_WRITER=ollama` or unset),
+  `deletePairWriterAbTrial`), zero-prose A/B and implicit outcome statistics
+  and `evals/` export (`getPairWriterAbStats`, `exportPairWriterAbStats`),
+  global Pause (`replacePairWriterPause`), and workspace events
+  (`getPairWriterEvents`) live under `/api/v1/pair-writer`. By default (`WRITER_PAIR_WRITER=ollama` or unset),
   `writer-server` uses `OllamaProvider` against `OLLAMA_HOST` (default
   `http://127.0.0.1:11434`, or `http://host.docker.internal:11434` inside the
   development container), `WRITER_CONVERSATION_MODEL` (default

@@ -27,6 +27,9 @@ pub const CONVERSATION_SHARP_NAME: &str = "conversation-sharp";
 /// Name of ADR 0010's chosen short-pause background review prompt.
 pub const PAUSE_REVIEW_PROMPT_NAME: &str = "pause-combined-focused";
 
+/// Name of the stricter high-precision short-pause review prompt embedded in `service/prompts/`.
+pub const PAUSE_REVIEW_STRICT_PROMPT_NAME: &str = "pause-combined-strict";
+
 /// Name of ADR 0010's chosen chapter-settled Story notes extraction prompt.
 pub const STORY_NOTES_PROMPT_NAME: &str = "story-notes-focused";
 
@@ -36,13 +39,18 @@ pub const TIMELINE_PROMPT_NAME: &str = "timeline-focused";
 /// Name of ADR 0010's chosen chapter-settled Continuity check prompt.
 pub const CONTINUITY_PROMPT_NAME: &str = "continuity-focused";
 
+/// Name of the stricter chapter-settled Continuity check prompt embedded in `service/prompts/`.
+pub const CONTINUITY_STRICT_PROMPT_NAME: &str = "continuity-strict";
+
 const CONVERSATION_GROUNDED_RAW: &str = include_str!("../../../prompts/conversation-grounded.txt");
 const CONVERSATION_CONCISE_RAW: &str = include_str!("../../../prompts/conversation-concise.txt");
 const CONVERSATION_SHARP_RAW: &str = include_str!("../../../prompts/conversation-sharp.txt");
 const PAUSE_REVIEW_RAW: &str = include_str!("../../../prompts/pause-combined-focused.txt");
+const PAUSE_REVIEW_STRICT_RAW: &str = include_str!("../../../prompts/pause-combined-strict.txt");
 const STORY_NOTES_RAW: &str = include_str!("../../../prompts/story-notes-focused.txt");
 const TIMELINE_RAW: &str = include_str!("../../../prompts/timeline-focused.txt");
 const CONTINUITY_RAW: &str = include_str!("../../../prompts/continuity-focused.txt");
+const CONTINUITY_STRICT_RAW: &str = include_str!("../../../prompts/continuity-strict.txt");
 
 /// One message in a chat-completion request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -507,9 +515,11 @@ impl PromptRegistry {
         let concise = conversation_concise_prompt();
         let sharp = conversation_sharp_prompt();
         let pause_review = pause_review_prompt();
+        let pause_review_strict = pause_review_strict_prompt();
         let story_notes = story_notes_prompt();
         let timeline = timeline_prompt();
         let continuity = continuity_prompt();
+        let continuity_strict = continuity_strict_prompt();
 
         let mut catalog = BTreeMap::new();
         for (template, mode) in [
@@ -517,7 +527,9 @@ impl PromptRegistry {
             (concise, PromptMode::Conversation),
             (sharp, PromptMode::Conversation),
             (pause_review.clone(), PromptMode::PauseReview),
+            (pause_review_strict, PromptMode::PauseReview),
             (continuity.clone(), PromptMode::Review),
+            (continuity_strict, PromptMode::Review),
         ] {
             catalog.insert(
                 template.name.clone(),
@@ -816,6 +828,12 @@ pub fn pause_review_prompt() -> PromptTemplate {
         .expect("committed service/prompts/pause-combined-focused.txt must be valid")
 }
 
+/// Loads the built-in strict short-pause background review prompt template.
+pub fn pause_review_strict_prompt() -> PromptTemplate {
+    PromptTemplate::parse(PAUSE_REVIEW_STRICT_PROMPT_NAME, PAUSE_REVIEW_STRICT_RAW)
+        .expect("committed service/prompts/pause-combined-strict.txt must be valid")
+}
+
 /// Loads ADR 0010's built-in chapter-settled Story notes prompt template.
 pub fn story_notes_prompt() -> PromptTemplate {
     PromptTemplate::parse(STORY_NOTES_PROMPT_NAME, STORY_NOTES_RAW)
@@ -832,6 +850,12 @@ pub fn timeline_prompt() -> PromptTemplate {
 pub fn continuity_prompt() -> PromptTemplate {
     PromptTemplate::parse(CONTINUITY_PROMPT_NAME, CONTINUITY_RAW)
         .expect("committed service/prompts/continuity-focused.txt must be valid")
+}
+
+/// Loads the built-in strict chapter-settled Continuity check prompt template.
+pub fn continuity_strict_prompt() -> PromptTemplate {
+    PromptTemplate::parse(CONTINUITY_STRICT_PROMPT_NAME, CONTINUITY_STRICT_RAW)
+        .expect("committed service/prompts/continuity-strict.txt must be valid")
 }
 
 fn fill_user_template(template: &str, documents: &str, selection: &str, request: &str) -> String {

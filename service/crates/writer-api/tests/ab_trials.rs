@@ -19,10 +19,12 @@ use writer_agent::{
     PromptRegistry, RawPowerReading, ScriptedConfig, ScriptedMode, ScriptedProvider,
 };
 use writer_api::{
-    AbChoice, AbOutcome, AbSlot, AbStatsExport, AbStatsExportKind, AbTrialEndedReason,
-    AbTrialVariation, AbTurnDeltaEvent, PairWriterAbStatsResponse, PairWriterAbTrialResponse,
-    PairWriterPromptsResponse, PendingAbComparison, PendingAbComparisonResponse, Problem,
-    ProblemCode, PromptMode, PromptSource, ThreadTurnChoiceResponse, TurnList,
+    AbChoice, AbOutcome, AbSlot, AbStatsExport, AbStatsExportKind, AbTrialEndedReason, AbTrialMode,
+    AbTrialVariation, AbTurnDeltaEvent, BackgroundAgent, Document, DocumentFindings,
+    DocumentReviewAbChoiceResponse, PairWriterAbStatsResponse, PairWriterAbTrialResponse,
+    PairWriterPromptsResponse, PendingAbComparison, PendingAbComparisonResponse,
+    PendingReviewAbComparison, PendingReviewAbComparisonResponse, Problem, ProblemCode, PromptMode,
+    PromptSource, ThreadTurnChoiceResponse, TurnList,
 };
 use writer_storage::{AgentStore, FilesystemStore};
 
@@ -937,4 +939,659 @@ async fn changing_baseline_or_prompt_digest_stops_trial_and_stop_preserves_blind
         parsed_restart.trial.as_ref().unwrap().ended_reason,
         Some(AbTrialEndedReason::Stopped)
     );
+}
+
+fn long_scene_with_weak_prose(marker: &str) -> String {
+    let mut paragraphs = vec![
+        format!(
+            "Elena stepped onto the wet timber pier beside {marker} while the morning tide slapped the pilings. The harbor felt very dark beneath the low timber pier when she saw the unlatched brass locker resting on the stone sill."
+        ),
+        "She checked the hemp mooring line along the eastern cleat and watched three trawlers ease past the breakwater. None of the skippers looked toward the customs shed, and the bell buoy answered the swell with a flat metallic ring."
+            .to_owned(),
+        "Inside the shed, the ledger lay open to a dry October entry written in fading iron ink. Salt crusted the brass hinges of the chart table, and a half-burned tallow stub leaned inside a tin saucer beside the window."
+            .to_owned(),
+    ];
+    for i in 1..=6 {
+        paragraphs.push(format!(
+            "Harbor watch log beat {i}: the tide gauge climbed another inch along the granite wall while gulls wheeled above the pilings and wind rattled the tarpaulin lashed over the spare oars and coiled chain."
+        ));
+    }
+    paragraphs.join("\n\n") + "\n"
+}
+
+#[tokio::test]
+async fn pause_review_ab_trials_support_model_prompt_combined_blind_choice_and_memory_limits() {
+    let provider = fast_scripted_with_models(
+        "gemma4:31b-mlx",
+        vec!["gemma4:31b-mlx", "muse-glimmer:30b-mlx", "qwen3.8:27b-mlx"],
+    );
+    // 32 GB machine (20 GB model budget) on battery to exercise memory guard + battery cost notes.
+    let (dir, _store, _coord, router) = setup_router(
+        provider.clone(),
+        PromptRegistry::embedded(),
+        Some(32),
+        RawPowerReading {
+            source: writer_agent::PowerSource::Battery,
+            battery_percent: Some(65),
+            low_power_mode: false,
+        },
+    )
+    .await;
+
+    let doc_id = "99999999-9999-4999-8999-999999999901";
+    let prose = long_scene_with_weak_prose(DOC_MARKER);
+    let (status, _) = send_json(
+        &router,
+        "POST",
+        "/api/v1/documents",
+        Some(json!({
+            "documentId": doc_id,
+            "parentId": null,
+            "beforeId": null,
+            "title": "Harbor Scene",
+            "markdown": prose
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // 1. Two-model pauseReview trial exceeding 32 GB machine's 20 GB budget is refused.
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/pair-writer/ab-trial",
+        Some(json!({
+            "mode": "pauseReview",
+            "challengerModel": "muse-glimmer:30b-mlx",
+            "samplingPercent": 100,
+            "maxSamples": 3
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let problem: Problem = serde_json::from_str(&body).unwrap();
+    assert_eq!(problem.code, ProblemCode::ValidationFailed);
+    assert_eq!(problem.errors[0].pointer, "/challengerModel");
+
+    // 2. Same-model prompt-only pauseReview trial is allowed on 32 GB and reports battery cost.
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/pair-writer/ab-trial",
+        Some(json!({
+            "mode": "pauseReview",
+            "challengerPrompt": "pause-combined-strict",
+            "samplingPercent": 100,
+            "maxSamples": 1
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let trial_resp: PairWriterAbTrialResponse = serde_json::from_str(&body).unwrap();
+    let trial = trial_resp.trial.unwrap();
+    assert_eq!(trial.mode, AbTrialMode::PauseReview);
+    assert_eq!(trial.varies, AbTrialVariation::Prompt);
+    assert!(!trial.cost_estimate.requires_second_model_memory);
+    assert!(trial.cost_estimate.on_battery);
+    assert!(trial.cost_estimate.battery_note.contains("On battery"));
+
+    // 3. Trigger pause review -> streams `abReady` (zero `finding` events, zero persisted findings yet!).
+    let (status, sse) = send_json(
+        &router,
+        "POST",
+        &format!("/api/v1/documents/{doc_id}/reviews"),
+        Some(json!({
+            "title": "Harbor Scene",
+            "content": prose
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let events = parse_sse(&sse);
+    assert!(
+        !events.iter().any(|(ev, _)| ev == "finding"),
+        "sampled pause-review A/B must not emit colliding editor underlines before choice"
+    );
+    let ab_raw = events
+        .iter()
+        .find(|(ev, _)| ev == "abReady")
+        .map(|(_, data)| data.clone())
+        .expect("expected abReady SSE event");
+    // Blind view must never reveal model or prompt identity.
+    assert!(!ab_raw.contains("gemma4:31b-mlx"));
+    assert!(!ab_raw.contains("pause-combined-focused"));
+    assert!(!ab_raw.contains("pause-combined-strict"));
+    let blind: PendingReviewAbComparison = serde_json::from_str(&ab_raw).unwrap();
+    assert_eq!(blind.mode, AbTrialMode::PauseReview);
+    assert!(!blind.findings_a.is_empty());
+    assert!(!blind.findings_b.is_empty());
+    assert_ne!(blind.findings_a[0].note, blind.findings_b[0].note);
+
+    // Zero active findings persisted while comparison is pending.
+    let (f_st, f_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{doc_id}/findings"),
+        None,
+    )
+    .await;
+    assert_eq!(f_st, StatusCode::OK);
+    let before_choice: DocumentFindings = serde_json::from_str(&f_body).unwrap();
+    assert!(before_choice.items.is_empty());
+
+    // GET /documents/{docId}/review-ab returns the same blind comparison.
+    let (p_st, p_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{doc_id}/review-ab"),
+        None,
+    )
+    .await;
+    assert_eq!(p_st, StatusCode::OK);
+    let pending_resp: PendingReviewAbComparisonResponse = serde_json::from_str(&p_body).unwrap();
+    assert_eq!(
+        pending_resp.comparison.as_ref().unwrap().comparison_id,
+        blind.comparison_id
+    );
+
+    // 4. Submit blind choice (A) -> activates ONLY Option A's findings and completes 1-sample trial.
+    let chosen_note = blind.findings_a[0].note.clone();
+    let (c_st, c_body) = send_json(
+        &router,
+        "PUT",
+        &format!(
+            "/api/v1/documents/{doc_id}/review-ab/{}/choice",
+            blind.comparison_id
+        ),
+        Some(json!({ "choice": "a" })),
+    )
+    .await;
+    assert_eq!(c_st, StatusCode::OK, "{c_body}");
+    let choice_resp: DocumentReviewAbChoiceResponse = serde_json::from_str(&c_body).unwrap();
+    assert!(choice_resp.trial_completed);
+    assert!(!choice_resp.trial_active);
+    assert_eq!(choice_resp.findings.len(), blind.findings_a.len());
+    assert_eq!(choice_resp.findings[0].note, chosen_note);
+
+    // Persisted findings contain ONLY the chosen set.
+    let (_, after_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{doc_id}/findings"),
+        None,
+    )
+    .await;
+    let after_choice: DocumentFindings = serde_json::from_str(&after_body).unwrap();
+    assert_eq!(after_choice.items.len(), blind.findings_a.len());
+    assert_eq!(after_choice.items[0].note, chosen_note);
+
+    // 5. On a 64 GB machine, verify model-only and combined (model + prompt) trials + randomization.
+    let (_dir64, _store64, _coord64, router64) = setup_router(
+        provider,
+        PromptRegistry::embedded(),
+        Some(64),
+        RawPowerReading::default(),
+    )
+    .await;
+    let (st, _) = send_json(
+        &router64,
+        "POST",
+        "/api/v1/documents",
+        Some(json!({
+            "documentId": doc_id,
+            "parentId": null,
+            "beforeId": null,
+            "title": "Harbor Scene",
+            "markdown": prose
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // Combined trial (different model + different prompt).
+    let (st, body) = send_json(
+        &router64,
+        "PUT",
+        "/api/v1/pair-writer/ab-trial",
+        Some(json!({
+            "mode": "pauseReview",
+            "challengerModel": "muse-glimmer:30b-mlx",
+            "challengerPrompt": "pause-combined-strict",
+            "samplingPercent": 100,
+            "maxSamples": 20
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let comb: PairWriterAbTrialResponse = serde_json::from_str(&body).unwrap();
+    assert_eq!(comb.trial.as_ref().unwrap().varies, AbTrialVariation::Both);
+    assert!(
+        comb.trial
+            .as_ref()
+            .unwrap()
+            .cost_estimate
+            .requires_second_model_memory
+    );
+
+    // Verify randomized A/B ordering places both baseline and challenger in slot A.
+    let mut outcomes = BTreeSet::new();
+    for _ in 0..20 {
+        let (st, sse_loop) = send_json(
+            &router64,
+            "POST",
+            &format!("/api/v1/documents/{doc_id}/reviews"),
+            Some(json!({ "title": "Harbor Scene", "content": prose })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let raw = parse_sse(&sse_loop)
+            .into_iter()
+            .find(|(ev, _)| ev == "abReady")
+            .unwrap()
+            .1;
+        let b: PendingReviewAbComparison = serde_json::from_str(&raw).unwrap();
+        let (cst, cb) = send_json(
+            &router64,
+            "PUT",
+            &format!(
+                "/api/v1/documents/{doc_id}/review-ab/{}/choice",
+                b.comparison_id
+            ),
+            Some(json!({ "choice": "a" })),
+        )
+        .await;
+        assert_eq!(cst, StatusCode::OK);
+        let cr: DocumentReviewAbChoiceResponse = serde_json::from_str(&cb).unwrap();
+        outcomes.insert(format!("{:?}", cr.outcome));
+        if outcomes.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(outcomes.len(), 2, "blind slot assignment must randomize");
+
+    // Zero prose in stats and on disk.
+    let ab_disk =
+        std::fs::read_to_string(dir.path().join("workspace/.writer/agent/ab-stats.json")).unwrap();
+    assert!(!ab_disk.contains(DOC_MARKER));
+    assert!(!ab_disk.contains("blood ran cold"));
+    assert_no_canaries_in_logs();
+}
+
+#[tokio::test]
+async fn chapter_review_ab_trial_compares_continuity_sets_blindly_and_activates_winner() {
+    let provider =
+        fast_scripted_with_models("gemma4:31b-mlx", vec!["gemma4:31b-mlx", "qwen3.8:27b-mlx"]);
+    let (dir, _store, coord, router) = setup_router(
+        provider,
+        PromptRegistry::embedded(),
+        Some(64),
+        RawPowerReading::default(),
+    )
+    .await;
+
+    let book_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01";
+    let ch1_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02";
+    let ch2_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03";
+
+    let (st, _) = send_json(
+        &router,
+        "POST",
+        "/api/v1/folders",
+        Some(json!({
+            "folderId": book_id,
+            "parentId": null,
+            "beforeId": null,
+            "title": "Harbor Novel"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let filler = "The harbor wind carried salt across the granite seawall while fishing boats creaked beside the old customs pier and lanterns flickered through the grey mist along the narrow quay. ".repeat(30);
+    let ch1_text = format!(
+        "Mara had bright green eyes and carried a weathered brass compass beside {DOC_MARKER}.\n\n{filler}\n"
+    );
+    let ch2_text = format!(
+        "Mara had dark brown eyes when she crossed the eastern footbridge at dawn.\n\n{filler}\n"
+    );
+
+    for (id, title, md) in [
+        (ch1_id, "Chapter 1", &ch1_text),
+        (ch2_id, "Chapter 2", &ch2_text),
+    ] {
+        let (st, _) = send_json(
+            &router,
+            "POST",
+            "/api/v1/documents",
+            Some(json!({
+                "documentId": id,
+                "parentId": book_id,
+                "beforeId": null,
+                "title": title,
+                "markdown": md
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+
+    // Settle Chapter 1 first without an A/B trial so Story notes capture Mara's green eyes.
+    let ch1_item = writer_domain::ItemId::parse(ch1_id).unwrap();
+    assert!(coord.settle_document_now(ch1_item, true).await);
+
+    // Start a chapter-settled review A/B trial (varying both model and prompt).
+    let (st, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/pair-writer/ab-trial",
+        Some(json!({
+            "mode": "review",
+            "challengerModel": "qwen3.8:27b-mlx",
+            "challengerPrompt": "continuity-strict",
+            "samplingPercent": 100,
+            "maxSamples": 3
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let tr: PairWriterAbTrialResponse = serde_json::from_str(&body).unwrap();
+    assert_eq!(tr.trial.as_ref().unwrap().mode, AbTrialMode::Review);
+    assert_eq!(tr.trial.as_ref().unwrap().varies, AbTrialVariation::Both);
+
+    // Settle Chapter 2 -> creates a blind side-by-side continuity comparison without persisting findings yet.
+    let ch2_item = writer_domain::ItemId::parse(ch2_id).unwrap();
+    assert!(coord.settle_document_now(ch2_item, true).await);
+
+    let (_, f_before) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{ch2_id}/findings"),
+        None,
+    )
+    .await;
+    let before: DocumentFindings = serde_json::from_str(&f_before).unwrap();
+    assert!(
+        before.items.is_empty(),
+        "continuity findings stay inactive until blind choice"
+    );
+
+    let (p_st, p_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{ch2_id}/review-ab"),
+        None,
+    )
+    .await;
+    assert_eq!(p_st, StatusCode::OK);
+    assert!(!p_body.contains("gemma4:31b-mlx"));
+    assert!(!p_body.contains("qwen3.8:27b-mlx"));
+    assert!(!p_body.contains("continuity-focused"));
+    assert!(!p_body.contains("continuity-strict"));
+    let pending: PendingReviewAbComparisonResponse = serde_json::from_str(&p_body).unwrap();
+    let cmp = pending.comparison.expect("expected review comparison");
+    assert_eq!(cmp.mode, AbTrialMode::Review);
+    assert!(!cmp.findings_a.is_empty());
+    assert!(!cmp.findings_b.is_empty());
+    assert_ne!(cmp.findings_a[0].note, cmp.findings_b[0].note);
+
+    // Pick Tie -> keeps baseline finding set active and records a Review tie.
+    let (c_st, c_body) = send_json(
+        &router,
+        "PUT",
+        &format!(
+            "/api/v1/documents/{ch2_id}/review-ab/{}/choice",
+            cmp.comparison_id
+        ),
+        Some(json!({ "choice": "tie" })),
+    )
+    .await;
+    assert_eq!(c_st, StatusCode::OK, "{c_body}");
+    let cr: DocumentReviewAbChoiceResponse = serde_json::from_str(&c_body).unwrap();
+    assert_eq!(cr.outcome, AbOutcome::Tie);
+    assert!(!cr.findings.is_empty());
+    assert_eq!(cr.findings[0].agent, BackgroundAgent::Continuity);
+
+    let (_, stats_body) = send_json(&router, "GET", "/api/v1/pair-writer/ab-stats", None).await;
+    let stats: PairWriterAbStatsResponse = serde_json::from_str(&stats_body).unwrap();
+    assert_eq!(stats.matchups.len(), 1);
+    assert_eq!(stats.matchups[0].mode, AbTrialMode::Review);
+    assert_eq!(stats.matchups[0].ties, 1);
+
+    let ab_disk =
+        std::fs::read_to_string(dir.path().join("workspace/.writer/agent/ab-stats.json")).unwrap();
+    assert!(!ab_disk.contains(DOC_MARKER));
+    assert!(!ab_disk.contains("Mara"));
+    assert_no_canaries_in_logs();
+}
+
+#[tokio::test]
+async fn implicit_outcomes_track_finding_act_dismiss_and_suggestion_adoption_with_zero_prose() {
+    let provider = fast_scripted_with_models("gemma4:31b-mlx", vec!["gemma4:31b-mlx"]);
+    let (dir, _store, _coord, router) = setup_router(
+        provider,
+        PromptRegistry::embedded(),
+        Some(48),
+        RawPowerReading::default(),
+    )
+    .await;
+
+    let doc_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01";
+    let thread_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb02";
+
+    // Two distinct paragraphs with detectable weak prose so we get two findings to act vs dismiss.
+    let filler = "The harbor watch kept steady count along the timber jetty as grey clouds drifted past the iron lighthouse tower and cold tide water rose against the granite pilings. ".repeat(12);
+    let prose = format!(
+        "The harbor felt very dark beneath the low pier beside {DOC_MARKER}.\n\nThe salt wind felt very cold across the wet timber deck.\n\n{filler}\n"
+    );
+
+    let (st, doc_body) = send_json(
+        &router,
+        "POST",
+        "/api/v1/documents",
+        Some(json!({
+            "documentId": doc_id,
+            "parentId": null,
+            "beforeId": null,
+            "title": "Harbor Watch",
+            "markdown": prose
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let created_doc: Document = serde_json::from_str(&doc_body).unwrap();
+
+    // Run normal (non-A/B) pause review for WeakProse to produce two findings to act vs dismiss.
+    let (st, _) = send_json(
+        &router,
+        "POST",
+        &format!("/api/v1/documents/{doc_id}/reviews"),
+        Some(json!({
+            "title": "Harbor Watch",
+            "content": prose,
+            "agents": ["weakProse"]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, f_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{doc_id}/findings"),
+        None,
+    )
+    .await;
+    let df: DocumentFindings = serde_json::from_str(&f_body).unwrap();
+    assert_eq!(df.items.len(), 2, "expected 2 weak-prose findings");
+    let f_act = &df.items[0];
+    let f_dismiss = &df.items[1];
+
+    // Act on finding 1 via PUT /findings/{id}/outcome (idempotent) AND save edited passage.
+    let (st, _) = send_json(
+        &router,
+        "PUT",
+        &format!("/api/v1/findings/{}/outcome", f_act.id),
+        Some(json!({ "outcome": "acted" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    // Repeat call + saving edited document must not double-count.
+    let (st, _) = send_json(
+        &router,
+        "PUT",
+        &format!("/api/v1/findings/{}/outcome", f_act.id),
+        Some(json!({ "outcome": "acted" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let edited_prose = prose.replace(
+        "The harbor felt very dark beneath the low pier",
+        "Black tidewater lapped beneath the tarred pilings",
+    );
+    let (st, _) = send_json(
+        &router,
+        "PUT",
+        &format!("/api/v1/documents/{doc_id}/content"),
+        Some(json!({
+            "markdown": edited_prose,
+            "baseRevision": created_doc.revision
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Dismiss finding 2, then undo the dismissal -> dismissed count must survive undo!
+    let dis_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb09";
+    let (st, _) = send_json(
+        &router,
+        "POST",
+        &format!("/api/v1/documents/{doc_id}/dismissals"),
+        Some(json!({
+            "dismissalId": dis_id,
+            "agent": f_dismiss.agent,
+            "quote": f_dismiss.passages[0].quote
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = send_json(
+        &router,
+        "DELETE",
+        &format!("/api/v1/documents/{doc_id}/dismissals/{dis_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // Create a chat thread and complete 3 turns to record kept, edited, and discarded outcomes.
+    let (st, _) = send_json(
+        &router,
+        "POST",
+        "/api/v1/threads",
+        Some(json!({
+            "threadId": thread_id,
+            "documentId": doc_id,
+            "documentTitle": "Harbor Watch"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let turn_ids = [
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb11",
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb12",
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb13",
+    ];
+    for (idx, tid) in turn_ids.iter().enumerate() {
+        let (st, sse) = send_json(
+            &router,
+            "POST",
+            &format!("/api/v1/threads/{thread_id}/turns"),
+            Some(json!({
+                "turnId": tid,
+                "message": format!("Check beat {idx} beside {MSG_MARKER}."),
+                "document": {
+                    "title": "Harbor Watch",
+                    "content": edited_prose
+                }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(parse_sse(&sse).iter().any(|(ev, _)| ev == "done"));
+    }
+
+    // Turn 1: kept; Turn 2: kept -> edited transition; Turn 3: discarded.
+    for (tid, outcome) in [
+        (turn_ids[0], "kept"),
+        (turn_ids[1], "kept"),
+        (turn_ids[1], "edited"),
+        (turn_ids[2], "discarded"),
+    ] {
+        let (st, _) = send_json(
+            &router,
+            "PUT",
+            &format!("/api/v1/threads/{thread_id}/turns/{tid}/suggestion-outcome"),
+            Some(json!({ "outcome": outcome })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+    }
+
+    // Delete both the thread and the document -> durable zero-prose counters must survive!
+    let (st, _) = send_json(
+        &router,
+        "DELETE",
+        &format!("/api/v1/threads/{thread_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = send_json(
+        &router,
+        "DELETE",
+        &format!("/api/v1/documents/{doc_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // Check /ab-stats and /ab-stats/export for exact rates and ZERO prose.
+    let (st, stats_body) = send_json(&router, "GET", "/api/v1/pair-writer/ab-stats", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let stats: PairWriterAbStatsResponse = serde_json::from_str(&stats_body).unwrap();
+    assert_eq!(stats.finding_outcomes.len(), 1);
+    assert_eq!(stats.finding_outcomes[0].mode, AbTrialMode::PauseReview);
+    assert_eq!(stats.finding_outcomes[0].agent, BackgroundAgent::WeakProse);
+    assert_eq!(stats.finding_outcomes[0].acted, 1);
+    assert_eq!(stats.finding_outcomes[0].dismissed, 1);
+    assert_eq!(stats.finding_outcomes[0].act_rate, Some(0.5));
+    assert_eq!(stats.finding_outcomes[0].dismiss_rate, Some(0.5));
+
+    assert_eq!(stats.suggestion_outcomes.len(), 1);
+    assert_eq!(stats.suggestion_outcomes[0].mode, AbTrialMode::Conversation);
+    assert_eq!(stats.suggestion_outcomes[0].kept, 1);
+    assert_eq!(stats.suggestion_outcomes[0].edited, 1);
+    assert_eq!(stats.suggestion_outcomes[0].discarded, 1);
+    assert_eq!(stats.suggestion_outcomes[0].total, 3);
+
+    let (st, export_body) =
+        send_json(&router, "GET", "/api/v1/pair-writer/ab-stats/export", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let export: AbStatsExport = serde_json::from_str(&export_body).unwrap();
+    assert_eq!(export.kind, AbStatsExportKind::AbTrials);
+    assert_eq!(export.finding_outcomes.len(), 1);
+    assert_eq!(export.suggestion_outcomes.len(), 1);
+
+    let ab_disk =
+        std::fs::read_to_string(dir.path().join("workspace/.writer/agent/ab-stats.json")).unwrap();
+    for payload in [&stats_body, &export_body, &ab_disk] {
+        for forbidden in [DOC_MARKER, MSG_MARKER, "blood ran cold", "Harbor Watch"] {
+            assert!(
+                !payload.contains(forbidden),
+                "zero-prose invariant violated: found `{forbidden}` in:\n{payload}"
+            );
+        }
+    }
+    assert_no_canaries_in_logs();
 }

@@ -1,4 +1,5 @@
 import type {
+  AbChoice,
   BackgroundAgent,
   BlockKind,
   Finding,
@@ -6,9 +7,11 @@ import type {
   FindingsUpdatedEvent,
   PairWriterStatus,
   PauseChangedEvent,
+  PendingReviewAbComparison,
   PersistedFindingCategory,
   PowerChangedEvent,
   PowerPolicyStatus,
+  ReviewAbReadyEvent,
   ReviewFindingEvent,
   WhatItRead,
 } from "../api/client";
@@ -102,6 +105,9 @@ export interface FindingsSnapshot {
   power: PowerPolicyStatus;
   reviewStatus: ReviewStatus;
   reviewing: boolean;
+  pendingComparison: PendingReviewAbComparison | null;
+  submittingComparisonChoice: AbChoice | null;
+  comparisonError: string | null;
   announcement: { id: number; text: string } | null;
 }
 
@@ -109,6 +115,9 @@ export type FindingsAssistant = Pick<
   Assistant,
   | "streamDocumentReview"
   | "listDocumentFindings"
+  | "getDocumentPendingReviewComparison"
+  | "submitDocumentReviewAbChoice"
+  | "replaceFindingOutcome"
   | "deleteFinding"
   | "createDocumentDismissal"
   | "replacePairWriterPause"
@@ -133,6 +142,7 @@ interface InFlightReview {
   changedPassages: readonly HashedPassage[];
   streamedFindings: ReviewFindingEvent[];
   streamedPassageIds: Set<string>;
+  receivedAbComparison: boolean;
   controller: AbortController;
 }
 
@@ -258,6 +268,10 @@ export class FindingsStore {
   } | null = null;
   private lastHandle: EditorHandle | null = null;
   private pendingServerSync = false;
+  private pendingComparison: PendingReviewAbComparison | null = null;
+  private submittingComparisonChoice: AbChoice | null = null;
+  private comparisonError: string | null = null;
+  private readonly actedReportedIds = new Set<string>();
   private announcement: { id: number; text: string } | null = null;
   private nextAnnouncementId = 1;
   private cachedSnapshot: FindingsSnapshot | null = null;
@@ -353,6 +367,9 @@ export class FindingsStore {
         power: this.power,
         reviewStatus,
         reviewing: this.inFlight !== null,
+        pendingComparison: this.pendingComparison,
+        submittingComparisonChoice: this.submittingComparisonChoice,
+        comparisonError: this.comparisonError,
         announcement: this.announcement,
       };
     }
@@ -455,8 +472,89 @@ export class FindingsStore {
     void this.loadDocumentFindings(event.documentId, true);
   }
 
+  handleReviewAbReady(event: ReviewAbReadyEvent): void {
+    if (this.disposed || event.documentId !== this.openDocumentId) return;
+    if (this.pendingComparison?.comparisonId === event.comparisonId) return;
+    void this.loadPendingReviewComparison(event.documentId, true);
+  }
+
+  private async loadPendingReviewComparison(
+    documentId: string,
+    announceIfNew: boolean,
+  ): Promise<void> {
+    if (
+      !isDocumentId(documentId) ||
+      !this.assistant.getDocumentPendingReviewComparison
+    ) {
+      return;
+    }
+    try {
+      const response =
+        await this.assistant.getDocumentPendingReviewComparison(documentId);
+      if (this.disposed || this.openDocumentId !== documentId) return;
+      const prevId = this.pendingComparison?.comparisonId ?? null;
+      this.pendingComparison = response.comparison;
+      this.comparisonError = null;
+      if (
+        announceIfNew &&
+        response.comparison &&
+        response.comparison.comparisonId !== prevId
+      ) {
+        this.announce("Blind review comparison ready in Findings.");
+      }
+      this.emit();
+    } catch {
+      // Ignore transient fetch error; reconnect will resync.
+    }
+  }
+
+  async submitReviewAbChoice(choice: AbChoice): Promise<void> {
+    const cmp = this.pendingComparison;
+    if (
+      !cmp ||
+      this.submittingComparisonChoice !== null ||
+      !this.assistant.submitDocumentReviewAbChoice
+    ) {
+      return;
+    }
+    this.submittingComparisonChoice = choice;
+    this.comparisonError = null;
+    this.emit();
+    try {
+      const result = await this.assistant.submitDocumentReviewAbChoice(
+        cmp.documentId,
+        cmp.comparisonId,
+        choice,
+      );
+      if (this.disposed || this.openDocumentId !== cmp.documentId) return;
+      this.pendingComparison = null;
+      this.submittingComparisonChoice = null;
+      this.comparisonError = null;
+      this.pendingRestore = {
+        documentId: cmp.documentId,
+        findings: result.findings,
+      };
+      this.tryApplyPendingRestore(cmp.documentId, true);
+      const choiceLabel =
+        choice === "a" ? "Option A" : choice === "b" ? "Option B" : "Tie";
+      this.announce(
+        result.trialCompleted
+          ? `Recorded ${choiceLabel}. Review A/B trial complete.`
+          : `Recorded ${choiceLabel}. Activated chosen findings.`,
+      );
+      this.emit();
+    } catch {
+      if (this.disposed) return;
+      this.submittingComparisonChoice = null;
+      this.comparisonError =
+        "Could not save your choice. Check the service and try again.";
+      this.emit();
+    }
+  }
+
   resyncAfterReconnect(): void {
     if (this.disposed || !this.openDocumentId) return;
+    void this.loadPendingReviewComparison(this.openDocumentId, false);
     if (this.inFlight || this.typingActive || this.heldReviews.length > 0) {
       this.pendingServerSync = true;
       return;
@@ -483,10 +581,15 @@ export class FindingsStore {
     this.pendingRestore = null;
     this.lastHandle = null;
     this.pendingServerSync = false;
+    this.pendingComparison = null;
+    this.submittingComparisonChoice = null;
+    this.comparisonError = null;
+    this.actedReportedIds.clear();
     this.emit();
 
     if (documentId) {
       void this.loadDocumentFindings(documentId, false);
+      void this.loadPendingReviewComparison(documentId, false);
     }
   }
 
@@ -822,6 +925,16 @@ export class FindingsStore {
     });
   }
 
+  private reportFindingActed(findingId: string): void {
+    if (this.actedReportedIds.has(findingId)) return;
+    this.actedReportedIds.add(findingId);
+    void this.assistant
+      .replaceFindingOutcome?.(findingId, "acted")
+      .catch(() => {
+        // Ignore transient network or 404 errors; autosave reconciles server-side.
+      });
+  }
+
   private handleTransaction(report: EditorTransactionReport): void {
     if (!this.openDocumentId || report.documentId !== this.openDocumentId) {
       return;
@@ -840,6 +953,9 @@ export class FindingsStore {
           continue;
         }
         if (update.status === "deleted") {
+          if (finding.status === "active") {
+            this.reportFindingActed(finding.findingId);
+          }
           deletedIds.push(finding.findingId);
           stateChanged = true;
           if (this.selectedFindingId === finding.findingId) {
@@ -852,6 +968,9 @@ export class FindingsStore {
           finding.to !== update.to ||
           finding.status !== update.status
         ) {
+          if (finding.status === "active" && update.status === "changed") {
+            this.reportFindingActed(finding.findingId);
+          }
           stateChanged = true;
           next.push({
             ...finding,
@@ -1105,6 +1224,7 @@ export class FindingsStore {
       changedPassages,
       streamedFindings: [],
       streamedPassageIds: new Set(),
+      receivedAbComparison: false,
       controller,
     };
     this.inFlight = flight;
@@ -1141,6 +1261,20 @@ export class FindingsStore {
             this.applyStreamedFinding(documentId, event);
           }
         },
+        onAbReady: (comparison) => {
+          if (
+            controller.signal.aborted ||
+            this.inFlight?.controller !== controller ||
+            this.openDocumentId !== documentId
+          ) {
+            return;
+          }
+          flight.receivedAbComparison = true;
+          this.pendingComparison = comparison;
+          this.comparisonError = null;
+          this.announce("Blind review comparison ready in Findings.");
+          this.emit();
+        },
         onDone: (done) => {
           if (
             controller.signal.aborted ||
@@ -1151,6 +1285,14 @@ export class FindingsStore {
           this.inFlight = null;
 
           if (this.openDocumentId !== documentId) {
+            this.emit();
+            return;
+          }
+
+          if (flight.receivedAbComparison) {
+            for (const p of changedPassages) {
+              this.reviewedHashes.set(p.passageId, p.contentHash);
+            }
             this.emit();
             return;
           }

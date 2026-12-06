@@ -265,6 +265,40 @@ pub fn scripted_review(request: &ReviewRequest, model: &str) -> ReviewResponse {
     }
 }
 
+/// Deterministic scripted pause review that subtly varies note phrasing across
+/// distinct `(model, prompt_name)` variants without ever revealing model or
+/// prompt names, so blind background-review A/B comparisons remain genuinely blind.
+pub fn scripted_review_for_variant(
+    request: &ReviewRequest,
+    model: &str,
+    default_model: &str,
+    prompt_name: Option<&str>,
+) -> ReviewResponse {
+    let mut resp = scripted_review(request, model);
+    let is_default_model = model == default_model;
+    let is_default_prompt =
+        prompt_name.is_none() || prompt_name == Some(crate::prompt::PAUSE_REVIEW_PROMPT_NAME);
+    if is_default_model && is_default_prompt {
+        return resp;
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(model.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(prompt_name.unwrap_or("default").as_bytes());
+    let variant_hash = hasher.finalize()[0];
+
+    let suffix = match variant_hash % 3 {
+        0 => " Consider whether tightening this beat sharpens the scene.",
+        1 => " A concrete detail here could ground the line more cleanly.",
+        _ => " Check whether this wording carries the exact tension you want.",
+    };
+    for item in &mut resp.items {
+        item.note.push_str(suffix);
+    }
+    resp
+}
+
 fn spans_overlap(a: &Candidate, b: &Candidate) -> bool {
     a.byte_start < b.byte_end && b.byte_start < a.byte_end
 }

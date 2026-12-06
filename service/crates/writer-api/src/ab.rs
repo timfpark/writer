@@ -176,17 +176,67 @@ pub struct AbTrialChangedEvent {
 
 // --- A/B trial configuration & zero-prose statistics ---
 
-/// Execution mode covered by an A/B trial.
+/// Execution mode covered by an A/B trial or implicit outcome counter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AbTrialMode {
     Conversation,
+    PauseReview,
+    Review,
 }
 
 impl From<domain::AbTrialMode> for AbTrialMode {
     fn from(mode: domain::AbTrialMode) -> Self {
         match mode {
             domain::AbTrialMode::Conversation => Self::Conversation,
+            domain::AbTrialMode::PauseReview => Self::PauseReview,
+            domain::AbTrialMode::Review => Self::Review,
+        }
+    }
+}
+
+impl From<AbTrialMode> for domain::AbTrialMode {
+    fn from(mode: AbTrialMode) -> Self {
+        match mode {
+            AbTrialMode::Conversation => Self::Conversation,
+            AbTrialMode::PauseReview => Self::PauseReview,
+            AbTrialMode::Review => Self::Review,
+        }
+    }
+}
+
+/// Implicit writer action observed on a background finding (zero prose).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum FindingImplicitOutcome {
+    Acted,
+    Dismissed,
+}
+
+impl From<FindingImplicitOutcome> for domain::FindingImplicitOutcome {
+    fn from(outcome: FindingImplicitOutcome) -> Self {
+        match outcome {
+            FindingImplicitOutcome::Acted => Self::Acted,
+            FindingImplicitOutcome::Dismissed => Self::Dismissed,
+        }
+    }
+}
+
+/// Implicit writer adoption outcome observed on a conversation reply's suggestion (zero prose).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SuggestionOutcome {
+    Kept,
+    Edited,
+    Discarded,
+}
+
+impl From<SuggestionOutcome> for domain::SuggestionOutcome {
+    fn from(outcome: SuggestionOutcome) -> Self {
+        match outcome {
+            SuggestionOutcome::Kept => Self::Kept,
+            SuggestionOutcome::Edited => Self::Edited,
+            SuggestionOutcome::Discarded => Self::Discarded,
         }
     }
 }
@@ -353,17 +403,21 @@ impl From<agent::PairWriterAbTrialSnapshot> for PairWriterAbTrialResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReplacePairWriterAbTrialRequest {
-    /// Challenger model tag (omit to keep the active conversation model for a prompt-only trial).
+    /// Execution mode to trial (`conversation`, `pauseReview`, or `review`). Defaults to `conversation`.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub mode: Option<AbTrialMode>,
+    /// Challenger model tag (omit to keep the active mode's model for a prompt-only trial).
     #[serde(default)]
     #[schema(nullable = false)]
     pub challenger_model: Option<String>,
-    /// Challenger conversation prompt name (omit to keep the active prompt for a model-only trial).
+    /// Challenger prompt name for the chosen mode (omit to keep the active prompt for a model-only trial).
     #[serde(default)]
     #[schema(nullable = false)]
     pub challenger_prompt: Option<String>,
-    /// Share of eligible chat turns sampled for blind comparison (1 to 100).
+    /// Share of eligible turns or reviews sampled for blind comparison (1 to 100).
     pub sampling_percent: u8,
-    /// Optional cap on sampled turns (1 to 50).
+    /// Optional cap on sampled comparisons (1 to 50).
     #[serde(default)]
     #[schema(nullable = false)]
     pub max_samples: Option<u32>,
@@ -474,13 +528,111 @@ impl From<domain::AbMatchupStats> for AbMatchupStatsView {
     }
 }
 
-/// Zero-prose A/B statistics summary returned by `GET /api/v1/pair-writer/ab-stats`.
+/// Durable zero-prose implicit finding act/dismiss statistics per `(mode, agent, variant)`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FindingOutcomeStatsView {
+    pub mode: AbTrialMode,
+    pub agent: crate::reviews::BackgroundAgent,
+    pub agent_label: String,
+    pub model: String,
+    pub prompt_name: String,
+    pub prompt_digest: String,
+    pub prompt_version: String,
+    pub acted: u64,
+    pub dismissed: u64,
+    pub total: u64,
+    #[schema(required = true)]
+    pub act_rate: Option<f64>,
+    #[schema(required = true)]
+    pub dismiss_rate: Option<f64>,
+    pub first_recorded_at: String,
+    pub last_recorded_at: String,
+}
+
+impl From<domain::FindingOutcomeStats> for FindingOutcomeStatsView {
+    fn from(f: domain::FindingOutcomeStats) -> Self {
+        let total = f.total();
+        let act_rate = f.act_rate().map(round_four);
+        let dismiss_rate = f.dismiss_rate().map(round_four);
+        let prompt_version = f.variant.prompt_version();
+        Self {
+            mode: f.mode.into(),
+            agent: f.agent.into(),
+            agent_label: f.agent.label().to_owned(),
+            model: f.variant.model,
+            prompt_name: f.variant.prompt_name,
+            prompt_digest: f.variant.prompt_digest,
+            prompt_version,
+            acted: f.acted,
+            dismissed: f.dismissed,
+            total,
+            act_rate,
+            dismiss_rate,
+            first_recorded_at: f.first_recorded_at,
+            last_recorded_at: f.last_recorded_at,
+        }
+    }
+}
+
+/// Durable zero-prose implicit conversation suggestion outcomes per `(mode, variant)`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestionOutcomeStatsView {
+    pub mode: AbTrialMode,
+    pub model: String,
+    pub prompt_name: String,
+    pub prompt_digest: String,
+    pub prompt_version: String,
+    pub kept: u64,
+    pub edited: u64,
+    pub discarded: u64,
+    pub total: u64,
+    #[schema(required = true)]
+    pub kept_rate: Option<f64>,
+    #[schema(required = true)]
+    pub edited_rate: Option<f64>,
+    #[schema(required = true)]
+    pub discarded_rate: Option<f64>,
+    pub first_recorded_at: String,
+    pub last_recorded_at: String,
+}
+
+impl From<domain::SuggestionOutcomeStats> for SuggestionOutcomeStatsView {
+    fn from(s: domain::SuggestionOutcomeStats) -> Self {
+        let total = s.total();
+        let kept_rate = s.kept_rate().map(round_four);
+        let edited_rate = s.edited_rate().map(round_four);
+        let discarded_rate = s.discarded_rate().map(round_four);
+        let prompt_version = s.variant.prompt_version();
+        Self {
+            mode: s.mode.into(),
+            model: s.variant.model,
+            prompt_name: s.variant.prompt_name,
+            prompt_digest: s.variant.prompt_digest,
+            prompt_version,
+            kept: s.kept,
+            edited: s.edited,
+            discarded: s.discarded,
+            total,
+            kept_rate,
+            edited_rate,
+            discarded_rate,
+            first_recorded_at: s.first_recorded_at,
+            last_recorded_at: s.last_recorded_at,
+        }
+    }
+}
+
+/// Zero-prose A/B and implicit outcome statistics returned by `GET /api/v1/pair-writer/ab-stats`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairWriterAbStatsResponse {
     pub total_samples: u64,
     pub variants: Vec<AbVariantStatsView>,
     pub matchups: Vec<AbMatchupStatsView>,
+    pub finding_outcomes: Vec<FindingOutcomeStatsView>,
+    pub suggestion_outcomes: Vec<SuggestionOutcomeStatsView>,
 }
 
 impl From<domain::AbStats> for PairWriterAbStatsResponse {
@@ -490,6 +642,12 @@ impl From<domain::AbStats> for PairWriterAbStatsResponse {
             total_samples,
             variants: stats.variants.into_iter().map(Into::into).collect(),
             matchups: stats.matchups.into_iter().map(Into::into).collect(),
+            finding_outcomes: stats.finding_outcomes.into_iter().map(Into::into).collect(),
+            suggestion_outcomes: stats
+                .suggestion_outcomes
+                .into_iter()
+                .map(Into::into)
+                .collect(),
         }
     }
 }
@@ -511,6 +669,8 @@ pub struct AbStatsExport {
     pub total_samples: u64,
     pub variants: Vec<AbVariantStatsView>,
     pub matchups: Vec<AbMatchupStatsView>,
+    pub finding_outcomes: Vec<FindingOutcomeStatsView>,
+    pub suggestion_outcomes: Vec<SuggestionOutcomeStatsView>,
 }
 
 fn round_four(value: f64) -> f64 {
@@ -616,20 +776,22 @@ pub(crate) async fn replace_pair_writer_prompts(
         agent
             .default_prompts()
             .apply_persisted_update(&mut persisted, &normalized);
-        let active_model = agent.model_settings().conversation;
+        let active_models = agent.model_settings();
         let mut next_prompts = agent.prompt_settings();
         if let Some(ref conv) = normalized.conversation {
             next_prompts.conversation = conv.clone();
         }
-        let next_conv_info = agent
-            .prompts_snapshot_for(&next_prompts)
-            .settings
-            .conversation;
+        if let Some(ref pause) = normalized.pause_review {
+            next_prompts.pause_review = pause.clone();
+        }
+        if let Some(ref rev) = normalized.review {
+            next_prompts.review = rev.clone();
+        }
+        let next_prompt_view = agent.prompts_snapshot_for(&next_prompts).settings;
         let ended_trial = agent::end_ab_trial_if_baseline_changed(
             &mut persisted,
-            active_model.as_deref(),
-            &next_conv_info.prompt,
-            &next_conv_info.digest,
+            &active_models,
+            &next_prompt_view,
         );
         let updated_trial = persisted.active_ab_trial.clone();
         agent_store.replace_settings(persisted).await?;
@@ -705,6 +867,10 @@ pub(crate) async fn replace_pair_writer_ab_trial(
     Json(body): Json<ReplacePairWriterAbTrialRequest>,
 ) -> Result<AxumJson<PairWriterAbTrialResponse>, Problem> {
     let req = agent::AbTrialConfigureRequest {
+        mode: body
+            .mode
+            .map(Into::into)
+            .unwrap_or(domain::AbTrialMode::Conversation),
         challenger_model: body.challenger_model,
         challenger_prompt: body.challenger_prompt,
         sampling_percent: body.sampling_percent,
@@ -836,5 +1002,11 @@ pub(crate) async fn export_pair_writer_ab_stats(
         total_samples,
         variants: stats.variants.into_iter().map(Into::into).collect(),
         matchups: stats.matchups.into_iter().map(Into::into).collect(),
+        finding_outcomes: stats.finding_outcomes.into_iter().map(Into::into).collect(),
+        suggestion_outcomes: stats
+            .suggestion_outcomes
+            .into_iter()
+            .map(Into::into)
+            .collect(),
     }))
 }

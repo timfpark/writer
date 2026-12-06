@@ -1113,6 +1113,169 @@
         }
       }
     },
+    "/api/v1/documents/{documentId}/review-ab": {
+      "get": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Inspect any pending blind background-review A/B comparison awaiting writer\nchoice on a document. Never exposes model or prompt identity.",
+        "operationId": "getDocumentPendingReviewComparison",
+        "parameters": [
+          {
+            "name": "documentId",
+            "in": "path",
+            "description": "The document's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pending blind background-review comparison for this document, or `null` when none is awaiting a choice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingReviewAbComparisonResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document identifier is invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/documents/{documentId}/review-ab/{comparisonId}/choice": {
+      "put": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Record the writer's blind choice (`a`, `b`, or `tie`) for a sampled\nbackground review, activate only the chosen finding set (or baseline on a\ntie), and persist zero-prose A/B statistics.",
+        "operationId": "replaceDocumentReviewAbChoice",
+        "parameters": [
+          {
+            "name": "documentId",
+            "in": "path",
+            "description": "The document's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "comparisonId",
+            "in": "path",
+            "description": "The pending blind review comparison identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceDocumentReviewAbChoiceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Activated the chosen finding set and recorded zero-prose statistics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentReviewAbChoiceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No pending review comparison matches this document and comparison identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/documents/{documentId}/reviews": {
       "post": {
         "tags": [
@@ -1445,6 +1608,101 @@
           },
           "404": {
             "description": "No finding has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/findings/{findingId}/outcome": {
+      "put": {
+        "tags": [
+          "findings"
+        ],
+        "summary": "Record a durable zero-prose implicit `acted` outcome when the writer edits\nthe passage cited by an active background finding (idempotent per findingId).",
+        "operationId": "replaceFindingOutcome",
+        "parameters": [
+          {
+            "name": "findingId",
+            "in": "path",
+            "description": "The finding's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceFindingOutcomeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Recorded the zero-prose implicit finding outcome."
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No active finding has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3473,6 +3731,120 @@
         }
       }
     },
+    "/api/v1/threads/{threadId}/turns/{turnId}/suggestion-outcome": {
+      "put": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Record or update a durable zero-prose implicit suggestion outcome (`kept`,\n`edited`, or `discarded`) for one completed conversation turn.",
+        "operationId": "replaceThreadTurnSuggestionOutcome",
+        "parameters": [
+          {
+            "name": "threadId",
+            "in": "path",
+            "description": "The thread's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "turnId",
+            "in": "path",
+            "description": "The completed turn's identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceThreadTurnSuggestionOutcomeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Recorded the zero-prose implicit suggestion outcome."
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No thread or turn matches the identifiers.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The turn is not yet completed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/workspace": {
       "get": {
         "tags": [
@@ -3650,11 +4022,19 @@
           "exportedAt",
           "totalSamples",
           "variants",
-          "matchups"
+          "matchups",
+          "findingOutcomes",
+          "suggestionOutcomes"
         ],
         "properties": {
           "exportedAt": {
             "type": "string"
+          },
+          "findingOutcomes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingOutcomeStatsView"
+            }
           },
           "kind": {
             "$ref": "#/components/schemas/AbStatsExportKind"
@@ -3669,6 +4049,12 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "suggestionOutcomes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SuggestionOutcomeStatsView"
+            }
           },
           "totalSamples": {
             "type": "integer",
@@ -3844,9 +4230,11 @@
       },
       "AbTrialMode": {
         "type": "string",
-        "description": "Execution mode covered by an A/B trial.",
+        "description": "Execution mode covered by an A/B trial or implicit outcome counter.",
         "enum": [
-          "conversation"
+          "conversation",
+          "pauseReview",
+          "review"
         ]
       },
       "AbTrialVariation": {
@@ -4288,6 +4676,57 @@
           "characterVoice",
           "writerRules"
         ]
+      },
+      "BlindReviewFinding": {
+        "type": "object",
+        "description": "One background-review finding presented blindly during a sampled A/B trial.\nDeliberately omits model name, prompt name, prompt digest, and `WhatItRead`.",
+        "required": [
+          "agent",
+          "agentLabel",
+          "category",
+          "quote",
+          "note",
+          "passages"
+        ],
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/BackgroundAgent"
+          },
+          "agentLabel": {
+            "type": "string"
+          },
+          "category": {
+            "$ref": "#/components/schemas/PersistedFindingCategory"
+          },
+          "note": {
+            "type": "string"
+          },
+          "passages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlindReviewPassage"
+            }
+          },
+          "quote": {
+            "type": "string"
+          }
+        }
+      },
+      "BlindReviewPassage": {
+        "type": "object",
+        "description": "One passage reference shown on a blind background-review finding.",
+        "required": [
+          "documentId",
+          "quote"
+        ],
+        "properties": {
+          "documentId": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          }
+        }
       },
       "BlockKind": {
         "type": "string",
@@ -4820,6 +5259,33 @@
           }
         }
       },
+      "DocumentReviewAbChoiceResponse": {
+        "type": "object",
+        "description": "Response returned by `PUT /api/v1/documents/{documentId}/review-ab/{comparisonId}/choice`.",
+        "required": [
+          "findings",
+          "outcome",
+          "trialCompleted",
+          "trialActive"
+        ],
+        "properties": {
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            }
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AbOutcome"
+          },
+          "trialActive": {
+            "type": "boolean"
+          },
+          "trialCompleted": {
+            "type": "boolean"
+          }
+        }
+      },
       "DocumentReviewPassage": {
         "type": "object",
         "description": "One changed passage submitted for SSE pause-triggered review.",
@@ -4915,6 +5381,92 @@
           },
           "whatItRead": {
             "$ref": "#/components/schemas/WhatItRead"
+          }
+        }
+      },
+      "FindingImplicitOutcome": {
+        "type": "string",
+        "description": "Implicit writer action observed on a background finding (zero prose).",
+        "enum": [
+          "acted",
+          "dismissed"
+        ]
+      },
+      "FindingOutcomeStatsView": {
+        "type": "object",
+        "description": "Durable zero-prose implicit finding act/dismiss statistics per `(mode, agent, variant)`.",
+        "required": [
+          "mode",
+          "agent",
+          "agentLabel",
+          "model",
+          "promptName",
+          "promptDigest",
+          "promptVersion",
+          "acted",
+          "dismissed",
+          "total",
+          "actRate",
+          "dismissRate",
+          "firstRecordedAt",
+          "lastRecordedAt"
+        ],
+        "properties": {
+          "actRate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "acted": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "agent": {
+            "$ref": "#/components/schemas/BackgroundAgent"
+          },
+          "agentLabel": {
+            "type": "string"
+          },
+          "dismissRate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "dismissed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "firstRecordedAt": {
+            "type": "string"
+          },
+          "lastRecordedAt": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/AbTrialMode"
+          },
+          "model": {
+            "type": "string"
+          },
+          "promptDigest": {
+            "type": "string"
+          },
+          "promptName": {
+            "type": "string"
+          },
+          "promptVersion": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -5256,17 +5808,31 @@
       },
       "PairWriterAbStatsResponse": {
         "type": "object",
-        "description": "Zero-prose A/B statistics summary returned by `GET /api/v1/pair-writer/ab-stats`.",
+        "description": "Zero-prose A/B and implicit outcome statistics returned by `GET /api/v1/pair-writer/ab-stats`.",
         "required": [
           "totalSamples",
           "variants",
-          "matchups"
+          "matchups",
+          "findingOutcomes",
+          "suggestionOutcomes"
         ],
         "properties": {
+          "findingOutcomes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingOutcomeStatsView"
+            }
+          },
           "matchups": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AbMatchupStatsView"
+            }
+          },
+          "suggestionOutcomes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SuggestionOutcomeStatsView"
             }
           },
           "totalSamples": {
@@ -5621,6 +6187,59 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PendingAbComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PendingReviewAbComparison": {
+        "type": "object",
+        "description": "Blind side-by-side finding sets awaiting writer choice on a document.\nDeliberately omits model names, prompt names, and prompt digests.",
+        "required": [
+          "comparisonId",
+          "documentId",
+          "mode",
+          "findingsA",
+          "findingsB"
+        ],
+        "properties": {
+          "comparisonId": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "findingsA": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlindReviewFinding"
+            }
+          },
+          "findingsB": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlindReviewFinding"
+            }
+          },
+          "mode": {
+            "$ref": "#/components/schemas/AbTrialMode"
+          }
+        }
+      },
+      "PendingReviewAbComparisonResponse": {
+        "type": "object",
+        "description": "Response returned by `GET /api/v1/documents/{documentId}/review-ab`.",
+        "required": [
+          "comparison"
+        ],
+        "properties": {
+          "comparison": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PendingReviewAbComparison"
               },
               {
                 "type": "null"
@@ -6123,6 +6742,32 @@
         },
         "additionalProperties": false
       },
+      "ReplaceDocumentReviewAbChoiceRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/documents/{documentId}/review-ab/{comparisonId}/choice`.",
+        "required": [
+          "choice"
+        ],
+        "properties": {
+          "choice": {
+            "$ref": "#/components/schemas/AbChoice"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReplaceFindingOutcomeRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/findings/{findingId}/outcome`.",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/FindingImplicitOutcome"
+          }
+        },
+        "additionalProperties": false
+      },
       "ReplaceLanguageRequest": {
         "type": "object",
         "description": "A new language for a document.",
@@ -6146,11 +6791,11 @@
         "properties": {
           "challengerModel": {
             "type": "string",
-            "description": "Challenger model tag (omit to keep the active conversation model for a prompt-only trial)."
+            "description": "Challenger model tag (omit to keep the active mode's model for a prompt-only trial)."
           },
           "challengerPrompt": {
             "type": "string",
-            "description": "Challenger conversation prompt name (omit to keep the active prompt for a model-only trial)."
+            "description": "Challenger prompt name for the chosen mode (omit to keep the active prompt for a model-only trial)."
           },
           "durationHours": {
             "type": "integer",
@@ -6165,13 +6810,17 @@
           "maxSamples": {
             "type": "integer",
             "format": "int32",
-            "description": "Optional cap on sampled turns (1 to 50).",
+            "description": "Optional cap on sampled comparisons (1 to 50).",
             "minimum": 0
+          },
+          "mode": {
+            "$ref": "#/components/schemas/AbTrialMode",
+            "description": "Execution mode to trial (`conversation`, `pauseReview`, or `review`). Defaults to `conversation`."
           },
           "samplingPercent": {
             "type": "integer",
             "format": "int32",
-            "description": "Share of eligible chat turns sampled for blind comparison (1 to 100).",
+            "description": "Share of eligible turns or reviews sampled for blind comparison (1 to 100).",
             "minimum": 0
           }
         },
@@ -6285,6 +6934,19 @@
         },
         "additionalProperties": false
       },
+      "ReplaceThreadTurnSuggestionOutcomeRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/threads/{threadId}/turns/{turnId}/suggestion-outcome`.",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/SuggestionOutcome"
+          }
+        },
+        "additionalProperties": false
+      },
       "ReplaceTitleRequest": {
         "type": "object",
         "description": "A new title for a folder or document.",
@@ -6298,6 +6960,26 @@
           }
         },
         "additionalProperties": false
+      },
+      "ReviewAbReadyEvent": {
+        "type": "object",
+        "description": "Payload of a `reviewAbReady` event on `GET /api/v1/pair-writer/events`.",
+        "required": [
+          "documentId",
+          "comparisonId",
+          "mode"
+        ],
+        "properties": {
+          "comparisonId": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/AbTrialMode"
+          }
+        }
       },
       "ReviewDoneEvent": {
         "type": "object",
@@ -6338,6 +7020,99 @@
           },
           "finding": {
             "$ref": "#/components/schemas/Finding"
+          }
+        }
+      },
+      "SuggestionOutcome": {
+        "type": "string",
+        "description": "Implicit writer adoption outcome observed on a conversation reply's suggestion (zero prose).",
+        "enum": [
+          "kept",
+          "edited",
+          "discarded"
+        ]
+      },
+      "SuggestionOutcomeStatsView": {
+        "type": "object",
+        "description": "Durable zero-prose implicit conversation suggestion outcomes per `(mode, variant)`.",
+        "required": [
+          "mode",
+          "model",
+          "promptName",
+          "promptDigest",
+          "promptVersion",
+          "kept",
+          "edited",
+          "discarded",
+          "total",
+          "keptRate",
+          "editedRate",
+          "discardedRate",
+          "firstRecordedAt",
+          "lastRecordedAt"
+        ],
+        "properties": {
+          "discarded": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "discardedRate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "edited": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "editedRate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "firstRecordedAt": {
+            "type": "string"
+          },
+          "kept": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "keptRate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "lastRecordedAt": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/AbTrialMode"
+          },
+          "model": {
+            "type": "string"
+          },
+          "promptDigest": {
+            "type": "string"
+          },
+          "promptName": {
+            "type": "string"
+          },
+          "promptVersion": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },

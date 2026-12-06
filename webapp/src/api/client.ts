@@ -79,6 +79,28 @@ export type ModeReadiness = components["schemas"]["ModeReadiness"];
 export type PairWriterModes = components["schemas"]["PairWriterModes"];
 export type FindingsUpdatedEvent =
   components["schemas"]["FindingsUpdatedEvent"];
+export type ReviewAbReadyEvent = components["schemas"]["ReviewAbReadyEvent"];
+export type BlindReviewPassage = components["schemas"]["BlindReviewPassage"];
+export type BlindReviewFinding = components["schemas"]["BlindReviewFinding"];
+export type PendingReviewAbComparison =
+  components["schemas"]["PendingReviewAbComparison"];
+export type PendingReviewAbComparisonResponse =
+  components["schemas"]["PendingReviewAbComparisonResponse"];
+export type ReplaceDocumentReviewAbChoiceRequest =
+  components["schemas"]["ReplaceDocumentReviewAbChoiceRequest"];
+export type DocumentReviewAbChoiceResponse =
+  components["schemas"]["DocumentReviewAbChoiceResponse"];
+export type FindingImplicitOutcome =
+  components["schemas"]["FindingImplicitOutcome"];
+export type SuggestionOutcome = components["schemas"]["SuggestionOutcome"];
+export type FindingOutcomeStatsView =
+  components["schemas"]["FindingOutcomeStatsView"];
+export type SuggestionOutcomeStatsView =
+  components["schemas"]["SuggestionOutcomeStatsView"];
+export type ReplaceFindingOutcomeRequest =
+  components["schemas"]["ReplaceFindingOutcomeRequest"];
+export type ReplaceThreadTurnSuggestionOutcomeRequest =
+  components["schemas"]["ReplaceThreadTurnSuggestionOutcomeRequest"];
 export type ArtifactsUpdatedEvent =
   components["schemas"]["ArtifactsUpdatedEvent"];
 export type PauseChangedEvent = components["schemas"]["PauseChangedEvent"];

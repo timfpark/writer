@@ -93,6 +93,11 @@ export function createAssistantRuntime(
             hasConnectedOnce = true;
             findings.handleFindingsUpdated(ev);
           },
+          onReviewAbReady: (ev) => {
+            reconnectAttempt = 0;
+            hasConnectedOnce = true;
+            findings.handleReviewAbReady(ev);
+          },
           onArtifactsUpdated: (ev) => {
             reconnectAttempt = 0;
             hasConnectedOnce = true;

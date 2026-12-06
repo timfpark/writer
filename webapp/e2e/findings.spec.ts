@@ -58,7 +58,8 @@ async function closeAssistant(
 ) {
   if (assistantDocked(viewport)) {
     await press(assistantToggle(page), hasTouch);
-  } else {
+  } else if (await assistantPane(page).isVisible()) {
+    await assistantPane(page).focus();
     await page.keyboard.press("Escape");
   }
   await expect(assistantPane(page)).toBeHidden();
@@ -805,4 +806,181 @@ test("stops background review requests while a Chat reply streams and resumes on
     timeout: 10_000,
   });
   expect(reviewRequests).toBe(1);
+});
+
+test("runs a blind background-review A/B trial without overlapping underlines, tracks implicit outcomes, and adopts a review variant", async ({
+  page,
+  viewport,
+  hasTouch,
+}) => {
+  const canaryDoc = "SYNTHETIC-E2E-REVIEW-AB-CANARY-4e72";
+  const title = unique("Review AB Draft");
+  const documentId = await createDocument(
+    page,
+    title,
+    [
+      `The harbor felt very dark beneath the low pier near ${canaryDoc}.`,
+      "She never told the keeper where the brass key lay.",
+      CLEAN_FICTION_PADDING,
+    ].join("\n\n") + "\n",
+  );
+
+  try {
+    await page.goto(`/documents/${documentId}`);
+    const editor = page.getByRole("textbox", { name: title });
+    await expect(editor).toBeVisible();
+    await openFindingsTab(page, viewport, hasTouch);
+
+    // 1. Configure an opt-in Short-pause review prompt-only A/B trial (100%, 1 sample).
+    await press(
+      assistantPane(page).getByRole("button", { name: "Model settings" }),
+      hasTouch,
+    );
+    const dialog = page.getByRole("dialog", { name: "Model settings" });
+    await expect(dialog).toBeVisible();
+    await press(dialog.getByRole("tab", { name: "A/B trials" }), hasTouch);
+
+    const configSection = dialog.getByRole("region", {
+      name: "Configure A/B trial",
+    });
+    await press(
+      configSection.getByRole("button", { name: /Trial mode/i }),
+      hasTouch,
+    );
+    await press(
+      page.getByRole("option", { name: "Short-pause review" }),
+      hasTouch,
+    );
+    await press(
+      configSection.getByRole("button", { name: /Challenger prompt/i }),
+      hasTouch,
+    );
+    await press(
+      page.getByRole("option", { name: /pause-combined-strict@/i }),
+      hasTouch,
+    );
+    await configSection
+      .getByRole("textbox", { name: /Max samples/i })
+      .fill("1");
+    await press(
+      configSection.getByRole("button", { name: "Start A/B trial" }),
+      hasTouch,
+    );
+
+    const currentSection = dialog.getByRole("region", {
+      name: "Current A/B trial",
+    });
+    await expect(currentSection).toContainText(
+      "Active Short-pause review A/B trial",
+    );
+    await expectAccessible(page);
+    await press(dialog.getByRole("button", { name: "Close" }), hasTouch);
+    await expect(dialog).toBeHidden();
+
+    // 2. Edit the two paragraphs and pause -> blind comparison appears in Findings with ZERO colliding underlines in the editor.
+    if (!assistantDocked(viewport)) {
+      await closeAssistant(page, viewport, hasTouch);
+    }
+    const paragraphs = editor.locator("p");
+    await moveCaretToEnd(paragraphs.nth(0), hasTouch);
+    await page.keyboard.type(" ");
+    await moveCaretToEnd(paragraphs.nth(1), hasTouch);
+    await page.keyboard.type(" ");
+
+    await openFindingsTab(page, viewport, hasTouch);
+    const compareRegion = assistantPane(page).getByRole("region", {
+      name: "Blind review A/B comparison",
+    });
+    await expect(compareRegion).toBeVisible({ timeout: 12_000 });
+    await expect(editor.locator(".writer-finding-underline")).toHaveCount(0);
+
+    const blindText = await compareRegion.innerText();
+    expect(blindText).not.toContain("scripted-pair-writer");
+    expect(blindText).not.toContain("pause-combined-focused");
+    expect(blindText).not.toContain("pause-combined-strict");
+    await expectAccessible(page);
+
+    // 3. Pick Option A -> activates ONLY Option A's findings and draws its underlines.
+    await press(
+      compareRegion.getByRole("button", { name: "Prefer A" }),
+      hasTouch,
+    );
+    await expect(compareRegion).toBeHidden({ timeout: 10_000 });
+    const underlines = editor.locator(".writer-finding-underline");
+    await expect(underlines).toHaveCount(2, { timeout: 10_000 });
+
+    // 4. Dismiss one finding and act on the other (edit its cited passage).
+    const cards = assistantPane(page)
+      .getByRole("list", { name: "Findings" })
+      .locator(":scope > li");
+    await expect(cards).toHaveCount(2);
+    await press(
+      cards.nth(1).getByRole("button", { name: "Dismiss" }),
+      hasTouch,
+    );
+    await expect(cards).toHaveCount(1);
+
+    if (!assistantDocked(viewport)) {
+      await closeAssistant(page, viewport, hasTouch);
+    }
+    const remainingUnderline = editor
+      .locator(".writer-finding-underline")
+      .first();
+    await editor.focus();
+    await remainingUnderline.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const sel = globalThis.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    });
+    await page.keyboard.type("pitch black");
+    await expect(underlines).toHaveCount(0);
+
+    // 5. Open Statistics tab -> verify background-review A/B stats + implicit finding outcomes, adopt a review variant, and verify zero-prose export.
+    await openFindingsTab(page, viewport, hasTouch);
+    await press(
+      assistantPane(page).getByRole("button", { name: "Model settings" }),
+      hasTouch,
+    );
+    await expect(dialog).toBeVisible();
+    await press(dialog.getByRole("tab", { name: "Statistics" }), hasTouch);
+
+    const implicitFindings = dialog.getByRole("region", {
+      name: "Implicit finding outcomes",
+    });
+    await expect(implicitFindings).toBeVisible({ timeout: 10_000 });
+    await expect(implicitFindings).toContainText("Short-pause review");
+    await expectAccessible(page);
+
+    const exportResp = await page.request.get(
+      "/api/v1/pair-writer/ab-stats/export",
+    );
+    expect(exportResp.status()).toBe(200);
+    const exportText = await exportResp.text();
+    expect(exportText).toContain('"findingOutcomes"');
+    expect(exportText).not.toContain(canaryDoc);
+    expect(exportText).not.toContain("very dark");
+
+    const adoptBtn = dialog
+      .getByRole("region", { name: "Per-variant statistics" })
+      .getByRole("row", { name: /pause-combined-strict@/i })
+      .getByRole("button", { name: "Adopt" });
+    await press(adoptBtn, hasTouch);
+    await expect(dialog).toContainText(/Adopted .*pause-combined-strict/i);
+
+    await press(dialog.getByRole("button", { name: "Close" }), hasTouch);
+  } finally {
+    await page.request.delete("/api/v1/pair-writer/ab-trial").catch(() => {});
+    await page.request
+      .put("/api/v1/pair-writer/models", {
+        data: { pauseReview: "scripted-pair-writer" },
+      })
+      .catch(() => {});
+    await page.request
+      .put("/api/v1/pair-writer/prompts", {
+        data: { pauseReview: "pause-combined-focused" },
+      })
+      .catch(() => {});
+  }
 });

@@ -1422,6 +1422,43 @@ pub fn scripted_extract_timeline(
     parse_timeline_response(&raw, book_root_id, document_id, markdown).unwrap_or_default()
 }
 
+/// Deterministic offline Continuity checker that subtly varies note phrasing
+/// across distinct `(model, prompt_name)` variants without revealing identity,
+/// so blind chapter-review A/B comparisons remain genuinely blind.
+pub fn scripted_check_continuity_for_variant(
+    book_root_id: &ItemId,
+    document_id: &ItemId,
+    markdown: &str,
+    merged: &[ArtifactEntry],
+    model: &str,
+    default_model: &str,
+    prompt_name: Option<&str>,
+) -> Vec<ResolvedContinuityCandidate> {
+    let mut items = scripted_check_continuity(book_root_id, document_id, markdown, merged);
+    let is_default_model = model == default_model;
+    let is_default_prompt =
+        prompt_name.is_none() || prompt_name == Some(crate::prompt::CONTINUITY_PROMPT_NAME);
+    if is_default_model && is_default_prompt {
+        return items;
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(model.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(prompt_name.unwrap_or("default").as_bytes());
+    let variant_hash = hasher.finalize()[0];
+
+    let suffix = match variant_hash % 3 {
+        0 => " Reconcile these two details so the chapter stays consistent.",
+        1 => " Confirm which version of this fact the book should follow.",
+        _ => " These two statements conflict directly across the draft.",
+    };
+    for item in &mut items {
+        item.note.push_str(suffix);
+    }
+    items
+}
+
 /// Deterministic offline Continuity checker used by `ScriptedProvider`.
 /// Compares the chapter's extracted facts against merged Story notes & Timeline
 /// (strictly respecting `Edited by you` overrides!) and also checks within-chapter conflicts.

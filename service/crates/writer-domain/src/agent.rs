@@ -594,6 +594,21 @@ impl BackgroundAgent {
         }
     }
 
+    /// The A/B trial execution mode responsible for producing findings from this agent.
+    pub const fn trial_mode(self) -> AbTrialMode {
+        match self {
+            Self::WeakProse
+            | Self::Clarity
+            | Self::OpenQuestions
+            | Self::PovAndTense
+            | Self::Repetition => AbTrialMode::PauseReview,
+            Self::Continuity
+            | Self::ScenePurposeAndPacing
+            | Self::CharacterVoice
+            | Self::WriterRules => AbTrialMode::Review,
+        }
+    }
+
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "weakProse" | "weak-prose" => Some(Self::WeakProse),
@@ -740,23 +755,28 @@ pub struct ReviewedPassageHash {
     pub reviewed_at: String,
 }
 
-/// Execution mode covered by an A/B trial (extensible to background review in
-/// future stories).
+/// Execution mode covered by an A/B trial or implicit outcome counter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AbTrialMode {
     Conversation,
+    PauseReview,
+    Review,
 }
 
 impl AbTrialMode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Conversation => "conversation",
+            Self::PauseReview => "pauseReview",
+            Self::Review => "review",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "conversation" => Some(Self::Conversation),
+            "pauseReview" => Some(Self::PauseReview),
+            "review" => Some(Self::Review),
             _ => None,
         }
     }
@@ -774,7 +794,66 @@ pub struct AbVariant {
 
 impl AbVariant {
     pub fn prompt_version(&self) -> String {
-        format!("{}@{}", self.prompt_name, self.prompt_digest)
+        if self.prompt_digest.is_empty() {
+            self.prompt_name.clone()
+        } else {
+            format!("{}@{}", self.prompt_name, self.prompt_digest)
+        }
+    }
+
+    /// Derives a zero-prose variant key from a persisted `WhatItRead` and
+    /// optional full `AuditRecord::prompt_digest`, using `fallback_prompt`
+    /// (`(promptName, promptDigest)`) when the record omitted a prompt version
+    /// (for example in scripted chat mode).
+    pub fn from_what_it_read(
+        what_it_read: &WhatItRead,
+        audit_prompt_digest: Option<&str>,
+        fallback_prompt: Option<(&str, &str)>,
+    ) -> Self {
+        let model = {
+            let trimmed = what_it_read.model.trim();
+            if trimmed.is_empty() {
+                "unknown".to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        };
+        let short_audit = audit_prompt_digest
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(12).collect::<String>());
+
+        let (prompt_name, prompt_digest) = match what_it_read
+            .prompt_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(version) => {
+                if let Some((name, digest)) = version.split_once('@')
+                    && !name.is_empty()
+                    && !digest.is_empty()
+                {
+                    (name.to_owned(), digest.to_owned())
+                } else if let Some(digest) = short_audit {
+                    (version.to_owned(), digest)
+                } else if let Some((fb_name, fb_digest)) = fallback_prompt {
+                    (fb_name.to_owned(), fb_digest.to_owned())
+                } else {
+                    (version.to_owned(), String::new())
+                }
+            }
+            None => match fallback_prompt {
+                Some((fb_name, fb_digest)) => (fb_name.to_owned(), fb_digest.to_owned()),
+                None => ("default".to_owned(), short_audit.unwrap_or_default()),
+            },
+        };
+
+        Self {
+            model,
+            prompt_name,
+            prompt_digest,
+        }
     }
 }
 
@@ -960,11 +1039,156 @@ impl AbMatchupStats {
     }
 }
 
-/// Zero-prose A/B statistics persisted in `AgentStore` and `AgentStateDump`.
+/// Implicit writer action observed on a background finding (zero prose).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FindingImplicitOutcome {
+    Acted,
+    Dismissed,
+}
+
+impl FindingImplicitOutcome {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Acted => "acted",
+            Self::Dismissed => "dismissed",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "acted" => Some(Self::Acted),
+            "dismissed" => Some(Self::Dismissed),
+            _ => None,
+        }
+    }
+}
+
+/// Implicit writer adoption outcome observed on a conversation reply's
+/// suggestion (zero prose).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SuggestionOutcome {
+    Kept,
+    Edited,
+    Discarded,
+}
+
+impl SuggestionOutcome {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Kept => "kept",
+            Self::Edited => "edited",
+            Self::Discarded => "discarded",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "kept" => Some(Self::Kept),
+            "edited" => Some(Self::Edited),
+            "discarded" => Some(Self::Discarded),
+            _ => None,
+        }
+    }
+}
+
+/// Durable zero-prose implicit finding act/dismiss counters keyed by
+/// `(mode, agent, model, promptName, promptDigest)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindingOutcomeStats {
+    pub mode: AbTrialMode,
+    pub agent: BackgroundAgent,
+    pub variant: AbVariant,
+    pub acted: u64,
+    pub dismissed: u64,
+    pub first_recorded_at: String,
+    pub last_recorded_at: String,
+}
+
+impl FindingOutcomeStats {
+    pub fn total(&self) -> u64 {
+        self.acted.saturating_add(self.dismissed)
+    }
+
+    pub fn act_rate(&self) -> Option<f64> {
+        let total = self.total();
+        if total == 0 {
+            None
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            Some(self.acted as f64 / total as f64)
+        }
+    }
+
+    pub fn dismiss_rate(&self) -> Option<f64> {
+        let total = self.total();
+        if total == 0 {
+            None
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            Some(self.dismissed as f64 / total as f64)
+        }
+    }
+}
+
+/// Durable zero-prose implicit conversation suggestion keep/edit/discard
+/// counters keyed by `(mode, model, promptName, promptDigest)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuggestionOutcomeStats {
+    pub mode: AbTrialMode,
+    pub variant: AbVariant,
+    pub kept: u64,
+    pub edited: u64,
+    pub discarded: u64,
+    pub first_recorded_at: String,
+    pub last_recorded_at: String,
+}
+
+impl SuggestionOutcomeStats {
+    pub fn total(&self) -> u64 {
+        self.kept
+            .saturating_add(self.edited)
+            .saturating_add(self.discarded)
+    }
+
+    pub fn kept_rate(&self) -> Option<f64> {
+        let total = self.total();
+        if total == 0 {
+            None
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            Some(self.kept as f64 / total as f64)
+        }
+    }
+
+    pub fn edited_rate(&self) -> Option<f64> {
+        let total = self.total();
+        if total == 0 {
+            None
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            Some(self.edited as f64 / total as f64)
+        }
+    }
+
+    pub fn discarded_rate(&self) -> Option<f64> {
+        let total = self.total();
+        if total == 0 {
+            None
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            Some(self.discarded as f64 / total as f64)
+        }
+    }
+}
+
+/// Zero-prose A/B and implicit outcome statistics persisted in `AgentStore`
+/// and `AgentStateDump`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AbStats {
     pub variants: Vec<AbVariantStats>,
     pub matchups: Vec<AbMatchupStats>,
+    pub finding_outcomes: Vec<FindingOutcomeStats>,
+    pub suggestion_outcomes: Vec<SuggestionOutcomeStats>,
 }
 
 impl AbStats {

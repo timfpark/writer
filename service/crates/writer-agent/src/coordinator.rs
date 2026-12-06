@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot, watch};
 use writer_domain::{
-    AbTrialConfig, AbTrialEndedReason, AbVariant, AgentSettings, ArtifactEntry, ArtifactKind,
-    ArtifactOverlays, ArtifactSlice, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent,
-    BlockKind, Dismissal, DocumentContent, DocumentFindings, Finding,
+    AbTrialConfig, AbTrialEndedReason, AbTrialMode, AbVariant, AgentSettings, ArtifactEntry,
+    ArtifactKind, ArtifactOverlays, ArtifactSlice, AuditErrorCode, AuditOutcome, AuditRecord,
+    BackgroundAgent, BlockKind, Dismissal, DocumentContent, DocumentFindings, Finding,
     FindingCategory as DomainFindingCategory, FindingId, FindingPassage, FindingWithAudit,
     FindingsUpdate, ItemId, ItemKind, Markdown, NewTurn, Page, PageQuery,
     ReadSource as DomainReadSource, ReadSourceKind as DomainReadSourceKind,
@@ -26,14 +26,15 @@ use writer_domain::{
 
 use crate::ab::{
     AbSlot, AbTrialConfigureError, AbTrialConfigureRequest, PairWriterAbTrialSnapshot,
-    PendingAbComparison, PendingAbComparisonRecord, SampleDecision, build_trial_view,
-    evaluate_trial_sampling, random_bool, random_uuid_v4, validate_and_build_ab_trial,
+    PendingAbComparison, PendingAbComparisonRecord, PendingReviewAbComparison,
+    PendingReviewAbComparisonRecord, SampleDecision, build_trial_view, evaluate_trial_sampling,
+    random_bool, random_uuid_v4, validate_and_build_ab_trial,
 };
 use crate::artifacts::{
     ResolvedContinuityCandidate, anchor_quote_in_blocks, compute_entry_id, continuity_finding_id,
     continuity_schema, deduplicate_continuity_candidates, format_story_notes_for_prompt,
     format_timeline_for_prompt, merge_book_artifacts, parse_continuity_response,
-    parse_story_notes_response, parse_timeline_response, scripted_check_continuity,
+    parse_story_notes_response, parse_timeline_response, scripted_check_continuity_for_variant,
     scripted_extract_story_notes, scripted_extract_timeline, story_notes_schema, timeline_schema,
 };
 use crate::diff::compute_revival_diff;
@@ -57,10 +58,9 @@ use crate::quietness::{
 };
 use crate::reading::{AssembledReading, assemble_reading, count_words, format_words};
 use crate::review::{
-    DocumentBlock, ReviewAgentKind, ReviewPassageInput, ReviewRequest,
-    SCRIPTED_REVIEW_PROMPT_VERSION, deterministic_uuid_v5, parse_structured_findings,
-    pause_findings_schema, resolve_quote_in_text, scripted_review, sha256_hex,
-    split_document_blocks,
+    DocumentBlock, ReviewAgentKind, ReviewPassageInput, ReviewRequest, deterministic_uuid_v5,
+    parse_structured_findings, pause_findings_schema, resolve_quote_in_text,
+    scripted_review_for_variant, sha256_hex, split_document_blocks,
 };
 use crate::{
     AgentFuture, ChatTurnRequest, ContextDocument, DocumentInput, FindingContext, HistoryMessage,
@@ -237,6 +237,14 @@ pub trait FindingsRepository: Send + Sync {
         hashes: Vec<ReviewedPassageHash>,
         active_passage_hashes: Option<Vec<String>>,
     ) -> AgentFuture<'_, Result<(), RepositoryError>>;
+    fn expire_ab_trial(
+        &self,
+        _trial_id: String,
+        _reason: AbTrialEndedReason,
+        _ended_at: String,
+    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// One changed passage submitted to `POST /api/v1/documents/{documentId}/reviews`.
@@ -293,6 +301,7 @@ pub enum DocumentReviewDoneStatus {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DocumentReviewEvent {
     Finding(Box<LiveReviewFinding>),
+    AbReady(Box<PendingReviewAbComparison>),
     Done {
         status: DocumentReviewDoneStatus,
         findings_count: usize,
@@ -381,6 +390,14 @@ pub trait ChapterArtifactsContext: Send + Sync {
         document_id: ItemId,
     ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>>;
     fn delete_finding(&self, id: FindingId) -> AgentFuture<'_, Result<(), RepositoryError>>;
+    fn expire_ab_trial(
+        &self,
+        _trial_id: String,
+        _reason: AbTrialEndedReason,
+        _ended_at: String,
+    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Workspace-wide asynchronous events broadcast on `GET /api/v1/pair-writer/events`.
@@ -389,6 +406,11 @@ pub enum WorkspaceAgentEvent {
     FindingsUpdated {
         document_id: ItemId,
         count: usize,
+    },
+    ReviewAbReady {
+        document_id: ItemId,
+        comparison_id: String,
+        mode: AbTrialMode,
     },
     ArtifactsUpdated {
         book_root_id: ItemId,
@@ -857,6 +879,8 @@ pub struct AgentCoordinator {
     prompt_settings: Arc<std::sync::RwLock<PromptSettings>>,
     ab_trial: Arc<std::sync::RwLock<Option<AbTrialConfig>>>,
     pending_comparisons: Arc<std::sync::Mutex<HashMap<ThreadId, PendingAbComparisonRecord>>>,
+    pending_review_comparisons:
+        Arc<std::sync::Mutex<HashMap<ItemId, PendingReviewAbComparisonRecord>>>,
     settings_lock: Arc<tokio::sync::Mutex<()>>,
     gpu_permit: Arc<Semaphore>,
     active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
@@ -913,6 +937,7 @@ impl AgentCoordinator {
             prompt_settings,
             ab_trial: Arc::new(std::sync::RwLock::new(None)),
             pending_comparisons: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            pending_review_comparisons: Arc::new(std::sync::Mutex::new(HashMap::new())),
             settings_lock: Arc::new(tokio::sync::Mutex::new(())),
             gpu_permit: Arc::new(Semaphore::new(1)),
             active_turn: Arc::new(std::sync::Mutex::new(None)),
@@ -1056,8 +1081,9 @@ impl AgentCoordinator {
             .send(WorkspaceAgentEvent::AbTrialChanged { active });
     }
 
-    /// Validates and constructs a new Chat A/B trial configuration against the
-    /// active conversation baseline, pulled models, prompt catalog, and host memory.
+    /// Validates and constructs a new A/B trial configuration against the
+    /// active baseline for `request.mode`, pulled models, prompt catalog, and
+    /// host memory.
     pub async fn validate_ab_trial_config(
         &self,
         request: &AbTrialConfigureRequest,
@@ -1070,10 +1096,24 @@ impl AgentCoordinator {
             .await
             .map_err(|err| AbTrialConfigureError::Unavailable { detail: err.detail })?;
         let machine_memory_gb = self.memory_monitor.total_memory_gb().await;
+        let (baseline_model, baseline_prompt) = match request.mode {
+            AbTrialMode::Conversation => (
+                active_models.conversation.as_deref(),
+                active_prompts.conversation.as_str(),
+            ),
+            AbTrialMode::PauseReview => (
+                active_models.pause_review.as_deref(),
+                active_prompts.pause_review.as_str(),
+            ),
+            AbTrialMode::Review => (
+                active_models.review.as_deref(),
+                active_prompts.review.as_str(),
+            ),
+        };
         validate_and_build_ab_trial(
             request,
-            active_models.conversation.as_deref(),
-            &active_prompts.conversation,
+            baseline_model,
+            baseline_prompt,
             self.provider.provider_name(),
             &installed,
             &self.prompts,
@@ -1163,6 +1203,69 @@ impl AgentCoordinator {
             unread,
             status,
         });
+    }
+
+    /// Returns the blind background-review finding pair awaiting writer choice
+    /// on `document_id`, if any.
+    pub fn pending_review_comparison(
+        &self,
+        document_id: &ItemId,
+    ) -> Option<PendingReviewAbComparison> {
+        self.pending_review_comparisons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(document_id)
+            .map(PendingReviewAbComparisonRecord::blind_view)
+    }
+
+    /// Atomically takes a pending blind review comparison matching
+    /// `(document_id, comparison_id)` so duplicate choices cannot double-record.
+    pub fn take_pending_review_comparison(
+        &self,
+        document_id: &ItemId,
+        comparison_id: &str,
+    ) -> Option<PendingReviewAbComparisonRecord> {
+        let mut map = self
+            .pending_review_comparisons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let matches = map
+            .get(document_id)
+            .is_some_and(|record| record.comparison_id == comparison_id);
+        if matches {
+            map.remove(document_id)
+        } else {
+            None
+        }
+    }
+
+    /// Restores a pending review comparison if persisting the winning finding
+    /// set failed transiently.
+    pub fn restore_pending_review_comparison(&self, record: PendingReviewAbComparisonRecord) {
+        let mut map = self
+            .pending_review_comparisons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.insert(record.document_id.clone(), record);
+    }
+
+    /// Removes any pending review comparison for `document_id`.
+    pub fn cancel_pending_review_comparison(
+        &self,
+        document_id: &ItemId,
+    ) -> Option<PendingReviewAbComparisonRecord> {
+        self.pending_review_comparisons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(document_id)
+    }
+
+    /// Broadcasts a `findingsUpdated` workspace event (used after activating a
+    /// chosen review A/B finding set).
+    pub fn notify_findings_updated(&self, document_id: ItemId, count: usize) {
+        let _ = self
+            .events_tx
+            .send(WorkspaceAgentEvent::FindingsUpdated { document_id, count });
     }
 
     /// Serializes read-modify-write persistence and in-memory application of
@@ -1467,6 +1570,15 @@ impl AgentCoordinator {
                 *entry = entry.wrapping_add(1);
             }
         }
+        {
+            let mut map = self
+                .pending_review_comparisons
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for doc_id in document_ids {
+                map.remove(doc_id);
+            }
+        }
         self.cancel_chapter_jobs_for_documents(document_ids, ChapterCancelReason::Deleted);
         let done = {
             let guard = self
@@ -1692,8 +1804,12 @@ impl AgentCoordinator {
             .unwrap_or(0);
         let provider = Arc::clone(&self.provider);
         let prompts = Arc::clone(&self.prompts);
+        let default_pause_model = self.default_models.pause_review.clone();
         let model_settings = Arc::clone(&self.model_settings);
         let prompt_settings = Arc::clone(&self.prompt_settings);
+        let ab_trial = Arc::clone(&self.ab_trial);
+        let pending_review_comparisons = Arc::clone(&self.pending_review_comparisons);
+        let settings_lock = Arc::clone(&self.settings_lock);
         let power_monitor = Arc::clone(&self.power_monitor);
         let gpu_permit = Arc::clone(&self.gpu_permit);
         let active_turn = Arc::clone(&self.active_turn);
@@ -1709,8 +1825,12 @@ impl AgentCoordinator {
                 start_deletion_seq,
                 provider,
                 prompts,
+                default_pause_model,
                 model_settings,
                 prompt_settings,
+                ab_trial,
+                pending_review_comparisons,
+                settings_lock,
                 power_monitor,
                 gpu_permit,
                 active_turn,
@@ -1840,8 +1960,12 @@ impl AgentCoordinator {
 
         let provider = Arc::clone(&self.provider);
         let prompts = Arc::clone(&self.prompts);
+        let default_review_model = self.default_models.review.clone();
         let model_settings = Arc::clone(&self.model_settings);
         let prompt_settings = Arc::clone(&self.prompt_settings);
+        let ab_trial = Arc::clone(&self.ab_trial);
+        let pending_review_comparisons = Arc::clone(&self.pending_review_comparisons);
+        let settings_lock = Arc::clone(&self.settings_lock);
         let power_monitor = Arc::clone(&self.power_monitor);
         let gpu_permit = Arc::clone(&self.gpu_permit);
         let pause_state = Arc::clone(&self.pause_state);
@@ -1862,8 +1986,12 @@ impl AgentCoordinator {
             run_chapter_worker(
                 provider,
                 prompts,
+                default_review_model,
                 model_settings,
                 prompt_settings,
+                ab_trial,
+                pending_review_comparisons,
+                settings_lock,
                 power_monitor,
                 gpu_permit,
                 pause_state,
@@ -1973,8 +2101,12 @@ impl AgentCoordinator {
         let outcome = execute_chapter_job(
             &self.provider,
             &self.prompts,
+            self.default_models.review.as_deref(),
             &self.model_settings,
             &self.prompt_settings,
+            &self.ab_trial,
+            &self.pending_review_comparisons,
+            &self.settings_lock,
             &self.power_monitor,
             &self.gpu_permit,
             &self.pause_state,
@@ -2211,8 +2343,14 @@ async fn recover_changed_chapters(
 async fn run_chapter_worker(
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
+    default_review_model: Option<String>,
     model_settings: Arc<std::sync::RwLock<ModelSettings>>,
     prompt_settings: Arc<std::sync::RwLock<PromptSettings>>,
+    ab_trial: Arc<std::sync::RwLock<Option<AbTrialConfig>>>,
+    pending_review_comparisons: Arc<
+        std::sync::Mutex<HashMap<ItemId, PendingReviewAbComparisonRecord>>,
+    >,
+    settings_lock: Arc<tokio::sync::Mutex<()>>,
     power_monitor: Arc<dyn PowerMonitor>,
     gpu_permit: Arc<Semaphore>,
     pause_state: Arc<std::sync::RwLock<PauseState>>,
@@ -2307,8 +2445,12 @@ async fn run_chapter_worker(
         let job_clone = job.clone();
         let p = Arc::clone(&provider);
         let pr = Arc::clone(&prompts);
+        let drm = default_review_model.clone();
         let ms = Arc::clone(&model_settings);
         let prs = Arc::clone(&prompt_settings);
+        let abt = Arc::clone(&ab_trial);
+        let prc = Arc::clone(&pending_review_comparisons);
+        let sl = Arc::clone(&settings_lock);
         let pm = Arc::clone(&power_monitor);
         let gp = Arc::clone(&gpu_permit);
         let ps = Arc::clone(&pause_state);
@@ -2320,7 +2462,23 @@ async fn run_chapter_worker(
 
         let task_handle = tokio::spawn(async move {
             execute_chapter_job(
-                &p, &pr, &ms, &prs, &pm, &gp, &ps, &rs, &ctx_clone, &cq, &cn, &etx, job_clone,
+                &p,
+                &pr,
+                drm.as_deref(),
+                &ms,
+                &prs,
+                &abt,
+                &prc,
+                &sl,
+                &pm,
+                &gp,
+                &ps,
+                &rs,
+                &ctx_clone,
+                &cq,
+                &cn,
+                &etx,
+                job_clone,
                 cancel_rx,
             )
             .await
@@ -2375,8 +2533,14 @@ async fn run_chapter_worker(
 async fn execute_chapter_job(
     provider: &Arc<dyn ModelProvider>,
     prompts: &Arc<PromptRegistry>,
+    default_review_model: Option<&str>,
     model_settings: &Arc<std::sync::RwLock<ModelSettings>>,
     prompt_settings: &Arc<std::sync::RwLock<PromptSettings>>,
+    ab_trial: &Arc<std::sync::RwLock<Option<AbTrialConfig>>>,
+    pending_review_comparisons: &Arc<
+        std::sync::Mutex<HashMap<ItemId, PendingReviewAbComparisonRecord>>,
+    >,
+    settings_lock: &Arc<tokio::sync::Mutex<()>>,
     power_monitor: &Arc<dyn PowerMonitor>,
     gpu_permit: &Arc<Semaphore>,
     pause_state: &Arc<std::sync::RwLock<PauseState>>,
@@ -2743,47 +2907,85 @@ async fn execute_chapter_job(
         |id| doc_contents.get(id).map(|md| md.as_str().to_owned()),
     );
 
-    // 4. Run Continuity check on `doc_id` against merged Story notes & Timeline.
+    // 4. Run Continuity check on `doc_id` against merged Story notes & Timeline
+    //    (or two sequential blind variants when an opt-in Review A/B trial samples this chapter).
     let trigger = match job {
         ChapterJob::RecheckContinuity { trigger, .. } => trigger,
         ChapterJob::SettleChapter { .. } => TriggerKind::ChapterSettled,
     };
-    let continuity_started = utc_rfc3339_now();
     let review_prompt_name = prompt_settings
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .review
         .clone();
-    let cont_res = run_continuity_check(
-        provider,
-        prompts,
-        &review_prompt_name,
-        review_model,
-        uses_prompt,
-        &book_root_id,
-        &doc_id,
-        &doc_title,
-        markdown,
-        &merged,
-        &doc_contents,
-        &mut cancel_rx,
-    )
-    .await;
-    let (candidates, model_name, prompt_version, prompt_digest, metrics) = match cont_res {
-        Ok(v) => v,
-        Err(outcome) => return outcome,
+    let review_prompt_tpl = prompts.resolve_continuity(&review_prompt_name);
+
+    let sampled_review_trial: Option<AbTrialConfig> = {
+        let current = ab_trial
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        match current {
+            Some(trial) if trial.active && trial.mode == AbTrialMode::Review => {
+                let now = utc_rfc3339_now();
+                let variant_prompt_matches = |v: &AbVariant| -> bool {
+                    prompts.get(&v.prompt_name).is_some_and(|e| {
+                        e.mode == PromptMode::Review && e.template.digest == v.prompt_digest
+                    })
+                };
+                let baseline_model_matches = review_model.as_deref().is_some_and(|active| {
+                    model_matches(active, &trial.baseline.model)
+                        || model_matches(&trial.baseline.model, active)
+                });
+                let baseline_prompt_matches = review_prompt_tpl.name == trial.baseline.prompt_name
+                    && review_prompt_tpl.digest == trial.baseline.prompt_digest;
+                let decision = if !variant_prompt_matches(&trial.baseline)
+                    || !variant_prompt_matches(&trial.challenger)
+                {
+                    SampleDecision::Expired(AbTrialEndedReason::Stopped)
+                } else if !baseline_model_matches || !baseline_prompt_matches {
+                    SampleDecision::Expired(AbTrialEndedReason::BaselineChanged)
+                } else {
+                    evaluate_trial_sampling(&trial, &now)
+                };
+                match decision {
+                    SampleDecision::Sample => Some(trial),
+                    SampleDecision::Skip => None,
+                    SampleDecision::Expired(reason) => {
+                        let _guard = settings_lock.lock().await;
+                        let should_expire = {
+                            let mut guard = ab_trial
+                                .write()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if let Some(ref mut cur) = *guard
+                                && cur.trial_id == trial.trial_id
+                                && cur.active
+                            {
+                                cur.active = false;
+                                cur.ended_reason = Some(reason);
+                                cur.ended_at = Some(now.clone());
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if should_expire {
+                            let _ = events_tx
+                                .send(WorkspaceAgentEvent::AbTrialChanged { active: false });
+                            let _ = ctx.expire_ab_trial(trial.trial_id, reason, now).await;
+                        }
+                        None
+                    }
+                }
+            }
+            _ => None,
+        }
     };
 
-    // 5. Persist deduplicated continuity findings for `doc_id` (preserving pause findings!).
     let blocks = split_document_blocks(markdown);
     let active_hashes: Vec<String> = blocks.iter().map(|b| b.content_hash.clone()).collect();
     let doc_snap_id = sha256_snapshot_id(markdown.as_bytes());
     let word_count = u32::try_from(shape.word_count).unwrap_or(u32::MAX);
-
-    let mut snapshots_to_persist = vec![doc_content.markdown.clone()];
-    let mut findings_with_audit = Vec::new();
-    let mut persisted_snapshots: HashSet<SnapshotId> = HashSet::new();
-    persisted_snapshots.insert(doc_snap_id.clone());
 
     let mut base_sources = vec![DomainReadSource {
         kind: DomainReadSourceKind::Document,
@@ -2829,163 +3031,207 @@ async fn execute_chapter_job(
             label: format!("Timeline · {}", format_words(tl_words)),
         });
     }
-
     let total_words = word_count
         .saturating_add(u32::try_from(notes_words).unwrap_or(0))
         .saturating_add(u32::try_from(tl_words).unwrap_or(0));
-    let wir = WhatItRead {
-        sources: base_sources,
-        reason: if trigger == TriggerKind::ArtifactEdited {
-            "Continuity re-evaluation after Story notes or Timeline edit".to_owned()
+
+    let default_rev_model = default_review_model.unwrap_or("scripted");
+
+    if let Some(trial) = sampled_review_trial {
+        let slot_a_is_baseline = random_bool();
+        let (variant_a, variant_b) = if slot_a_is_baseline {
+            (&trial.baseline, &trial.challenger)
         } else {
-            "Chapter settled continuity check against Story notes and Timeline".to_owned()
-        },
-        trigger,
-        model: model_name,
-        prompt_version,
-        total_words,
-        dropped_history_turns: 0,
-    };
+            (&trial.challenger, &trial.baseline)
+        };
 
-    // Cross-document deduplication (ADR 0013): ensure each canonical continuity
-    // finding ID is stored under at most one owner document across the book,
-    // preferring the later chapter in workspace order when both chapters flag
-    // the same contradiction, and respecting cross-chapter dismissals.
-    let mut other_findings_cache: HashMap<ItemId, Vec<Finding>> = HashMap::new();
-    let mut other_dismissals_cache: HashMap<ItemId, Vec<Dismissal>> = HashMap::new();
-    let doc_rank = |id: &ItemId| -> (usize, ItemId) {
-        (doc_order.get(id).copied().unwrap_or(usize::MAX), id.clone())
-    };
-
-    for cand in deduplicate_continuity_candidates(candidates) {
-        // Order passages so the current document's passage comes FIRST (for primary_hash & editor underline)
-        // followed by any cross-chapter comparison passages.
-        let mut ordered_passages = cand.passages.clone();
-        ordered_passages.sort_by_key(|(pid, _, _)| if pid == &doc_id { 0usize } else { 1usize });
-        if ordered_passages
-            .first()
-            .is_none_or(|(pid, _, _)| pid != &doc_id)
+        let start_a_ts = utc_rfc3339_now();
+        let start_a = Instant::now();
+        let (cands_a, model_a, pv_a, pd_a, metrics_a) = match run_continuity_check(
+            provider,
+            prompts,
+            &variant_a.prompt_name,
+            Some(variant_a.model.clone()),
+            default_rev_model,
+            uses_prompt,
+            &book_root_id,
+            &doc_id,
+            &doc_title,
+            markdown,
+            &merged,
+            &doc_contents,
+            &mut cancel_rx,
+        )
+        .await
         {
-            continue;
-        }
-        let finding_id = continuity_finding_id(&ordered_passages);
-
-        // Check referenced sibling chapters for dismissals or an existing copy
-        // of the same canonical FindingId.
-        let mut skip_candidate = false;
-        let mut displaced_owners: Vec<ItemId> = Vec::new();
-        for (pid, _, quote) in &ordered_passages {
-            if pid == &doc_id {
-                continue;
-            }
-            if !other_dismissals_cache.contains_key(pid) {
-                let list = ctx.list_dismissals(pid.clone()).await.unwrap_or_default();
-                other_dismissals_cache.insert(pid.clone(), list);
-            }
-            let qhash = sha256_hex(quote.as_bytes());
-            if other_dismissals_cache.get(pid).is_some_and(|list| {
-                list.iter()
-                    .any(|d| d.agent == BackgroundAgent::Continuity && d.quote_sha256 == qhash)
-            }) {
-                skip_candidate = true;
-                break;
-            }
-
-            if !other_findings_cache.contains_key(pid) {
-                let list = ctx
-                    .list_document_findings(pid.clone())
-                    .await
-                    .map(|df| df.items)
-                    .unwrap_or_default();
-                other_findings_cache.insert(pid.clone(), list);
-            }
-            if other_findings_cache
-                .get(pid)
-                .is_some_and(|list| list.iter().any(|f| f.id == finding_id))
-            {
-                if doc_rank(&doc_id) > doc_rank(pid) {
-                    displaced_owners.push(pid.clone());
-                } else {
-                    skip_candidate = true;
-                    break;
-                }
-            }
-        }
-        if skip_candidate {
-            continue;
-        }
-        for old_owner in displaced_owners {
-            if ctx.delete_finding(finding_id.clone()).await.is_ok()
-                && let Some(cached) = other_findings_cache.get_mut(&old_owner)
-            {
-                cached.retain(|f| f.id != finding_id);
-                let _ = events_tx.send(WorkspaceAgentEvent::FindingsUpdated {
-                    document_id: old_owner,
-                    count: cached.len(),
-                });
-            }
-        }
-
-        let mut domain_passages = Vec::with_capacity(ordered_passages.len());
-        for (pid, block_hash, quote) in ordered_passages {
-            let snap_id = if pid == doc_id {
-                doc_snap_id.clone()
-            } else if let Some(other_md) = doc_contents.get(&pid) {
-                let sid = sha256_snapshot_id(other_md.as_str().as_bytes());
-                if persisted_snapshots.insert(sid.clone()) {
-                    snapshots_to_persist.push(other_md.clone());
-                }
-                sid
-            } else {
-                doc_snap_id.clone()
-            };
-            domain_passages.push(FindingPassage {
-                document_id: pid,
-                content_hash: block_hash,
-                block_kind: BlockKind::Paragraph,
-                quote,
-                snapshot_id: snap_id,
-            });
-        }
-
-        let finding = Finding {
-            id: finding_id,
-            document_id: doc_id.clone(),
-            agent: BackgroundAgent::Continuity,
-            category: DomainFindingCategory::Continuity,
-            confidence: 0.9,
-            note: cand.note,
-            passages: domain_passages,
-            what_it_read: wir.clone(),
-            created_at: String::new(),
+            Ok(v) => v,
+            Err(outcome) => return outcome,
         };
-        let audit = AuditRecord {
-            what_it_read: wir.clone(),
-            prompt_digest: prompt_digest.clone(),
-            outcome: AuditOutcome::Completed,
-            error_code: None,
-            started_at: continuity_started.clone(),
-            completed_at: Some(utc_rfc3339_now()),
-            metrics: metrics.clone().map(to_domain_metrics),
-        };
-        findings_with_audit.push(FindingWithAudit { finding, audit });
-    }
+        let total_ms_a = metrics_a
+            .as_ref()
+            .and_then(|m| m.total_ms)
+            .or_else(|| Some(u64::try_from(start_a.elapsed().as_millis()).unwrap_or(u64::MAX)));
 
-    if let Ok(updated) = ctx
-        .replace_document_findings(FindingsUpdate {
+        let start_b_ts = utc_rfc3339_now();
+        let start_b = Instant::now();
+        let (cands_b, model_b, pv_b, pd_b, metrics_b) = match run_continuity_check(
+            provider,
+            prompts,
+            &variant_b.prompt_name,
+            Some(variant_b.model.clone()),
+            default_rev_model,
+            uses_prompt,
+            &book_root_id,
+            &doc_id,
+            &doc_title,
+            markdown,
+            &merged,
+            &doc_contents,
+            &mut cancel_rx,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(outcome) => return outcome,
+        };
+        let total_ms_b = metrics_b
+            .as_ref()
+            .and_then(|m| m.total_ms)
+            .or_else(|| Some(u64::try_from(start_b.elapsed().as_millis()).unwrap_or(u64::MAX)));
+
+        let (findings_a, snapshots_a) = build_continuity_findings_set(
+            ctx,
+            events_tx,
+            &doc_id,
+            &doc_content.markdown,
+            &doc_snap_id,
+            &doc_order,
+            &doc_contents,
+            &base_sources,
+            trigger,
+            total_words,
+            cands_a,
+            model_a,
+            pv_a,
+            pd_a,
+            metrics_a,
+            &start_a_ts,
+            false,
+        )
+        .await;
+        let (findings_b, snapshots_b) = build_continuity_findings_set(
+            ctx,
+            events_tx,
+            &doc_id,
+            &doc_content.markdown,
+            &doc_snap_id,
+            &doc_order,
+            &doc_contents,
+            &base_sources,
+            trigger,
+            total_words,
+            cands_b,
+            model_b,
+            pv_b,
+            pd_b,
+            metrics_b,
+            &start_b_ts,
+            false,
+        )
+        .await;
+
+        let comparison_id = random_uuid_v4();
+        let record = PendingReviewAbComparisonRecord {
+            comparison_id: comparison_id.clone(),
+            trial_id: Some(trial.trial_id),
             document_id: doc_id.clone(),
+            mode: AbTrialMode::Review,
+            slot_a_is_baseline,
+            baseline: trial.baseline,
+            challenger: trial.challenger,
+            findings_a,
+            findings_b,
+            snapshots_a,
+            snapshots_b,
             replaced_agents: vec![BackgroundAgent::Continuity],
             replaced_passage_hashes: None,
             active_passage_hashes: Some(active_hashes),
-            findings: findings_with_audit,
-            snapshots: snapshots_to_persist,
-        })
-        .await
-    {
-        let _ = events_tx.send(WorkspaceAgentEvent::FindingsUpdated {
+            reviewed_hashes_a: Vec::new(),
+            reviewed_hashes_b: Vec::new(),
+            total_ms_a,
+            total_ms_b,
+        };
+        {
+            let mut map = pending_review_comparisons
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.insert(doc_id.clone(), record);
+        }
+        let _ = events_tx.send(WorkspaceAgentEvent::ReviewAbReady {
             document_id: doc_id.clone(),
-            count: updated.len(),
+            comparison_id,
+            mode: AbTrialMode::Review,
         });
+    } else {
+        let continuity_started = utc_rfc3339_now();
+        let cont_res = run_continuity_check(
+            provider,
+            prompts,
+            &review_prompt_name,
+            review_model,
+            default_rev_model,
+            uses_prompt,
+            &book_root_id,
+            &doc_id,
+            &doc_title,
+            markdown,
+            &merged,
+            &doc_contents,
+            &mut cancel_rx,
+        )
+        .await;
+        let (candidates, model_name, prompt_version, prompt_digest, metrics) = match cont_res {
+            Ok(v) => v,
+            Err(outcome) => return outcome,
+        };
+
+        let (findings_with_audit, snapshots_to_persist) = build_continuity_findings_set(
+            ctx,
+            events_tx,
+            &doc_id,
+            &doc_content.markdown,
+            &doc_snap_id,
+            &doc_order,
+            &doc_contents,
+            &base_sources,
+            trigger,
+            total_words,
+            candidates,
+            model_name,
+            prompt_version,
+            prompt_digest,
+            metrics,
+            &continuity_started,
+            true,
+        )
+        .await;
+
+        if let Ok(updated) = ctx
+            .replace_document_findings(FindingsUpdate {
+                document_id: doc_id.clone(),
+                replaced_agents: vec![BackgroundAgent::Continuity],
+                replaced_passage_hashes: None,
+                active_passage_hashes: Some(active_hashes),
+                findings: findings_with_audit,
+                snapshots: snapshots_to_persist,
+            })
+            .await
+        {
+            let _ = events_tx.send(WorkspaceAgentEvent::FindingsUpdated {
+                document_id: doc_id.clone(),
+                count: updated.len(),
+            });
+        }
     }
 
     // 6. Entity-aware sibling chapter rechecks: if this settle changed facts for
@@ -3196,12 +3442,173 @@ async fn run_timeline_extraction(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn build_continuity_findings_set(
+    ctx: &Arc<dyn ChapterArtifactsContext>,
+    events_tx: &broadcast::Sender<WorkspaceAgentEvent>,
+    doc_id: &ItemId,
+    doc_markdown: &Markdown,
+    doc_snap_id: &SnapshotId,
+    doc_order: &HashMap<ItemId, usize>,
+    doc_contents: &HashMap<ItemId, Markdown>,
+    base_sources: &[DomainReadSource],
+    trigger: TriggerKind,
+    total_words: u32,
+    candidates: Vec<ResolvedContinuityCandidate>,
+    model_name: String,
+    prompt_version: Option<String>,
+    prompt_digest: Option<String>,
+    metrics: Option<ReplyMetrics>,
+    continuity_started: &str,
+    displace_siblings: bool,
+) -> (Vec<FindingWithAudit>, Vec<Markdown>) {
+    let mut snapshots_to_persist = vec![doc_markdown.clone()];
+    let mut findings_with_audit = Vec::new();
+    let mut persisted_snapshots: HashSet<SnapshotId> = HashSet::new();
+    persisted_snapshots.insert(doc_snap_id.clone());
+
+    let wir = WhatItRead {
+        sources: base_sources.to_vec(),
+        reason: if trigger == TriggerKind::ArtifactEdited {
+            "Continuity re-evaluation after Story notes or Timeline edit".to_owned()
+        } else {
+            "Chapter settled continuity check against Story notes and Timeline".to_owned()
+        },
+        trigger,
+        model: model_name,
+        prompt_version,
+        total_words,
+        dropped_history_turns: 0,
+    };
+
+    let mut other_findings_cache: HashMap<ItemId, Vec<Finding>> = HashMap::new();
+    let mut other_dismissals_cache: HashMap<ItemId, Vec<Dismissal>> = HashMap::new();
+    let doc_rank = |id: &ItemId| -> (usize, ItemId) {
+        (doc_order.get(id).copied().unwrap_or(usize::MAX), id.clone())
+    };
+
+    for cand in deduplicate_continuity_candidates(candidates) {
+        let mut ordered_passages = cand.passages.clone();
+        ordered_passages.sort_by_key(|(pid, _, _)| if pid == doc_id { 0usize } else { 1usize });
+        if ordered_passages
+            .first()
+            .is_none_or(|(pid, _, _)| pid != doc_id)
+        {
+            continue;
+        }
+        let finding_id = continuity_finding_id(&ordered_passages);
+
+        let mut skip_candidate = false;
+        let mut displaced_owners: Vec<ItemId> = Vec::new();
+        for (pid, _, quote) in &ordered_passages {
+            if pid == doc_id {
+                continue;
+            }
+            if !other_dismissals_cache.contains_key(pid) {
+                let list = ctx.list_dismissals(pid.clone()).await.unwrap_or_default();
+                other_dismissals_cache.insert(pid.clone(), list);
+            }
+            let qhash = sha256_hex(quote.as_bytes());
+            if other_dismissals_cache.get(pid).is_some_and(|list| {
+                list.iter()
+                    .any(|d| d.agent == BackgroundAgent::Continuity && d.quote_sha256 == qhash)
+            }) {
+                skip_candidate = true;
+                break;
+            }
+
+            if displace_siblings {
+                if !other_findings_cache.contains_key(pid) {
+                    let list = ctx
+                        .list_document_findings(pid.clone())
+                        .await
+                        .map(|df| df.items)
+                        .unwrap_or_default();
+                    other_findings_cache.insert(pid.clone(), list);
+                }
+                if other_findings_cache
+                    .get(pid)
+                    .is_some_and(|list| list.iter().any(|f| f.id == finding_id))
+                {
+                    if doc_rank(doc_id) > doc_rank(pid) {
+                        displaced_owners.push(pid.clone());
+                    } else {
+                        skip_candidate = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if skip_candidate {
+            continue;
+        }
+        for old_owner in displaced_owners {
+            if ctx.delete_finding(finding_id.clone()).await.is_ok()
+                && let Some(cached) = other_findings_cache.get_mut(&old_owner)
+            {
+                cached.retain(|f| f.id != finding_id);
+                let _ = events_tx.send(WorkspaceAgentEvent::FindingsUpdated {
+                    document_id: old_owner,
+                    count: cached.len(),
+                });
+            }
+        }
+
+        let mut domain_passages = Vec::with_capacity(ordered_passages.len());
+        for (pid, block_hash, quote) in ordered_passages {
+            let snap_id = if pid == *doc_id {
+                doc_snap_id.clone()
+            } else if let Some(other_md) = doc_contents.get(&pid) {
+                let sid = sha256_snapshot_id(other_md.as_str().as_bytes());
+                if persisted_snapshots.insert(sid.clone()) {
+                    snapshots_to_persist.push(other_md.clone());
+                }
+                sid
+            } else {
+                doc_snap_id.clone()
+            };
+            domain_passages.push(FindingPassage {
+                document_id: pid,
+                content_hash: block_hash,
+                block_kind: BlockKind::Paragraph,
+                quote,
+                snapshot_id: snap_id,
+            });
+        }
+
+        let finding = Finding {
+            id: finding_id,
+            document_id: doc_id.clone(),
+            agent: BackgroundAgent::Continuity,
+            category: DomainFindingCategory::Continuity,
+            confidence: 0.9,
+            note: cand.note,
+            passages: domain_passages,
+            what_it_read: wir.clone(),
+            created_at: String::new(),
+        };
+        let audit = AuditRecord {
+            what_it_read: wir.clone(),
+            prompt_digest: prompt_digest.clone(),
+            outcome: AuditOutcome::Completed,
+            error_code: None,
+            started_at: continuity_started.to_owned(),
+            completed_at: Some(utc_rfc3339_now()),
+            metrics: metrics.clone().map(to_domain_metrics),
+        };
+        findings_with_audit.push(FindingWithAudit { finding, audit });
+    }
+
+    (findings_with_audit, snapshots_to_persist)
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 async fn run_continuity_check(
     provider: &Arc<dyn ModelProvider>,
     prompts: &Arc<PromptRegistry>,
     review_prompt_name: &str,
     model: Option<String>,
+    default_review_model: &str,
     uses_prompt: bool,
     book_root_id: &ItemId,
     document_id: &ItemId,
@@ -3220,6 +3627,7 @@ async fn run_continuity_check(
     ),
     ChapterJobOutcome,
 > {
+    let tpl = prompts.resolve_continuity(review_prompt_name);
     if !uses_prompt {
         if let Some(delay) = provider.scripted_review_delay()
             && !delay.is_zero()
@@ -3235,19 +3643,27 @@ async fn run_continuity_check(
                 () = tokio::time::sleep(delay) => {}
             }
         }
-        let candidates = scripted_check_continuity(book_root_id, document_id, markdown, merged);
+        let model_name = model.unwrap_or_else(|| default_review_model.to_owned());
+        let candidates = scripted_check_continuity_for_variant(
+            book_root_id,
+            document_id,
+            markdown,
+            merged,
+            &model_name,
+            default_review_model,
+            Some(&tpl.name),
+        );
         return Ok((
             candidates,
-            model.unwrap_or_else(|| "scripted".to_owned()),
-            Some("scripted-continuity@v1".to_owned()),
-            None,
+            model_name,
+            Some(tpl.version()),
+            Some(tpl.full_digest.clone()),
             None,
         ));
     }
 
     let notes_text = format_story_notes_for_prompt(merged, Some(document_id));
     let timeline_text = format_timeline_for_prompt(merged, Some(document_id));
-    let tpl = prompts.resolve_continuity(review_prompt_name);
     let messages = tpl.render_continuity_check(
         document_id.as_str(),
         title,
@@ -3494,7 +3910,7 @@ async fn run_thread_turn_task(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         match current {
-            Some(trial) if trial.active => {
+            Some(trial) if trial.active && trial.mode == AbTrialMode::Conversation => {
                 let now = utc_rfc3339_now();
                 let variant_prompt_matches_catalog = |variant: &AbVariant| -> bool {
                     prompts.get(&variant.prompt_name).is_some_and(|entry| {
@@ -4340,8 +4756,14 @@ async fn run_document_review_task(
     start_deletion_seq: u64,
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
+    default_pause_model: Option<String>,
     model_settings: Arc<std::sync::RwLock<ModelSettings>>,
     prompt_settings: Arc<std::sync::RwLock<PromptSettings>>,
+    ab_trial: Arc<std::sync::RwLock<Option<AbTrialConfig>>>,
+    pending_review_comparisons: Arc<
+        std::sync::Mutex<HashMap<ItemId, PendingReviewAbComparisonRecord>>,
+    >,
+    settings_lock: Arc<tokio::sync::Mutex<()>>,
     power_monitor: Arc<dyn PowerMonitor>,
     gpu_permit: Arc<Semaphore>,
     active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
@@ -4509,73 +4931,153 @@ async fn run_document_review_task(
         }
     };
 
-    // 6. Skip unchanged passages whose (documentId, passageContentHash, agent, promptVersion)
+    // 6. Check opt-in PauseReview A/B trial sampling and skip unchanged
+    //    passages whose (documentId, passageContentHash, agent, promptVersion)
     //    is already persisted (ADR 0013 / ADR 0014) — zero model calls.
-    let uses_prompt = provider.uses_prompt_template();
     let pause_prompt_name = prompt_settings
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .pause_review
         .clone();
     let prompt_template = prompts.resolve_pause_review(&pause_prompt_name);
-    let prompt_version = if uses_prompt {
-        prompt_template.version()
-    } else {
-        SCRIPTED_REVIEW_PROMPT_VERSION.to_owned()
-    };
-    let prompt_digest = uses_prompt.then(|| prompt_template.full_digest.clone());
+    let prompt_version = prompt_template.version();
+    let active_models_now = model_settings
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
 
-    let existing_reviewed = match repo.reviewed_hashes(request.document_id.clone()).await {
-        Ok(list) => list,
-        Err(_) => {
-            let _ = tx
-                .send(DocumentReviewEvent::Error(ReplyError {
-                    kind: ReplyErrorKind::UpstreamFailed,
-                    detail: "Could not read reviewed passage hashes.".to_owned(),
-                }))
-                .await;
-            return;
+    let sampled_pause_trial: Option<AbTrialConfig> = {
+        let current = ab_trial
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        match current {
+            Some(trial) if trial.active && trial.mode == AbTrialMode::PauseReview => {
+                let now = utc_rfc3339_now();
+                let variant_prompt_matches = |v: &AbVariant| -> bool {
+                    prompts.get(&v.prompt_name).is_some_and(|e| {
+                        e.mode == PromptMode::PauseReview && e.template.digest == v.prompt_digest
+                    })
+                };
+                let baseline_model_matches =
+                    active_models_now
+                        .pause_review
+                        .as_deref()
+                        .is_some_and(|active| {
+                            model_matches(active, &trial.baseline.model)
+                                || model_matches(&trial.baseline.model, active)
+                        });
+                let baseline_prompt_matches = prompt_template.name == trial.baseline.prompt_name
+                    && prompt_template.digest == trial.baseline.prompt_digest;
+                let decision = if !variant_prompt_matches(&trial.baseline)
+                    || !variant_prompt_matches(&trial.challenger)
+                {
+                    SampleDecision::Expired(AbTrialEndedReason::Stopped)
+                } else if !baseline_model_matches || !baseline_prompt_matches {
+                    SampleDecision::Expired(AbTrialEndedReason::BaselineChanged)
+                } else {
+                    evaluate_trial_sampling(&trial, &now)
+                };
+                match decision {
+                    SampleDecision::Sample => Some(trial),
+                    SampleDecision::Skip => None,
+                    SampleDecision::Expired(reason) => {
+                        let _guard = settings_lock.lock().await;
+                        let should_expire = {
+                            let mut guard = ab_trial
+                                .write()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if let Some(ref mut cur) = *guard
+                                && cur.trial_id == trial.trial_id
+                                && cur.active
+                            {
+                                cur.active = false;
+                                cur.ended_reason = Some(reason);
+                                cur.ended_at = Some(now.clone());
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if should_expire {
+                            let _ = events_tx
+                                .send(WorkspaceAgentEvent::AbTrialChanged { active: false });
+                            let _ = repo.expire_ab_trial(trial.trial_id, reason, now).await;
+                        }
+                        None
+                    }
+                }
+            }
+            _ => None,
         }
     };
-    let reviewed_set: HashSet<(&str, BackgroundAgent, &str)> = existing_reviewed
-        .iter()
-        .map(|h| {
-            (
-                h.passage_content_hash.as_str(),
-                h.agent,
-                h.prompt_version.as_str(),
-            )
-        })
-        .collect();
 
-    let unreviewed_passages: Vec<DocumentReviewPassageInput> = passages
-        .iter()
-        .filter(|p| {
-            active_agents.iter().any(|agent| {
-                !reviewed_set.contains(&(p.content_hash.as_str(), *agent, prompt_version.as_str()))
+    let (unreviewed_passages, unreviewed_agents) = if sampled_pause_trial.is_some() {
+        // Sampled A/B pause reviews run both candidate variants on the submitted
+        // passages even if the baseline prompt previously cached reviewed hashes.
+        (passages.clone(), active_agents.clone())
+    } else {
+        let existing_reviewed = match repo.reviewed_hashes(request.document_id.clone()).await {
+            Ok(list) => list,
+            Err(_) => {
+                let _ = tx
+                    .send(DocumentReviewEvent::Error(ReplyError {
+                        kind: ReplyErrorKind::UpstreamFailed,
+                        detail: "Could not read reviewed passage hashes.".to_owned(),
+                    }))
+                    .await;
+                return;
+            }
+        };
+        let reviewed_set: HashSet<(&str, BackgroundAgent, &str)> = existing_reviewed
+            .iter()
+            .map(|h| {
+                (
+                    h.passage_content_hash.as_str(),
+                    h.agent,
+                    h.prompt_version.as_str(),
+                )
             })
-        })
-        .cloned()
-        .collect();
+            .collect();
 
-    if unreviewed_passages.is_empty() {
-        tracing::debug!(
-            document_id = request.document_id.as_str(),
-            "skipping pause review: all requested passages already reviewed"
-        );
-        send_done(&tx, DocumentReviewDoneStatus::Completed, 0).await;
-        return;
-    }
-
-    let unreviewed_agents: Vec<BackgroundAgent> = active_agents
-        .iter()
-        .copied()
-        .filter(|agent| {
-            unreviewed_passages.iter().any(|p| {
-                !reviewed_set.contains(&(p.content_hash.as_str(), *agent, prompt_version.as_str()))
+        let unreviewed_p: Vec<DocumentReviewPassageInput> = passages
+            .iter()
+            .filter(|p| {
+                active_agents.iter().any(|agent| {
+                    !reviewed_set.contains(&(
+                        p.content_hash.as_str(),
+                        *agent,
+                        prompt_version.as_str(),
+                    ))
+                })
             })
-        })
-        .collect();
+            .cloned()
+            .collect();
+
+        if unreviewed_p.is_empty() {
+            tracing::debug!(
+                document_id = request.document_id.as_str(),
+                "skipping pause review: all requested passages already reviewed"
+            );
+            send_done(&tx, DocumentReviewDoneStatus::Completed, 0).await;
+            return;
+        }
+
+        let unreviewed_a: Vec<BackgroundAgent> = active_agents
+            .iter()
+            .copied()
+            .filter(|agent| {
+                unreviewed_p.iter().any(|p| {
+                    !reviewed_set.contains(&(
+                        p.content_hash.as_str(),
+                        *agent,
+                        prompt_version.as_str(),
+                    ))
+                })
+            })
+            .collect();
+        (unreviewed_p, unreviewed_a)
+    };
 
     // 7. Register active review for preemption / Pause / edit-inside / delete
     //    cancellation and acquire the single GPU execution permit.
@@ -4648,9 +5150,7 @@ async fn run_document_review_task(
     // 8. Run provider (scripted or schema-constrained Ollama) under cancellation.
     //    Once the model call starts, `rate_guard` ensures GPU elapsed time and the
     //    per-document review count are recorded even on cancel, disconnect, or error.
-    let started_at = utc_rfc3339_now();
     let on_battery = raw_power.source == PowerSource::Battery;
-    let mut rate_guard: ReviewRateGuard;
     let snapshot_id = sha256_snapshot_id(request.content.as_str().as_bytes());
     let doc_words = u32::try_from(count_words(request.content.as_str())).unwrap_or(u32::MAX);
     let scope_phrase = if unreviewed_passages.len() == 1 {
@@ -4658,374 +5158,296 @@ async fn run_document_review_task(
     } else {
         format!("{} changed paragraphs", unreviewed_passages.len())
     };
+    let default_p_model = default_pause_model
+        .as_deref()
+        .unwrap_or("scripted-pair-writer");
 
-    let active_models_now = model_settings
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let mut rate_guard = ReviewRateGuard {
+        rate_state: Arc::clone(&rate_state),
+        document_id: request.document_id.clone(),
+        started: Instant::now(),
+        on_battery,
+        recorded: false,
+    };
 
-    type FindingCandidate = CapCandidate<(LiveReviewFinding, AuditRecord)>;
-    let (candidates, metrics, model_name): (Vec<FindingCandidate>, Option<ReplyMetrics>, String) =
-        if let Some(delay) = provider.scripted_review_delay() {
-            let status_info = provider.status_for(&active_models_now).await;
-            if !status_info.modes.pause_review.ready {
-                let _ = tx
-                    .send(DocumentReviewEvent::Error(ReplyError {
-                        kind: ReplyErrorKind::Unavailable,
-                        detail: status_info.modes.pause_review.detail.unwrap_or_else(|| {
-                            "The configured pair-writer model is not installed.".to_owned()
-                        }),
-                    }))
-                    .await;
+    if let Some(trial) = sampled_pause_trial {
+        let slot_a_is_baseline = random_bool();
+        let (variant_a, variant_b) = if slot_a_is_baseline {
+            (&trial.baseline, &trial.challenger)
+        } else {
+            (&trial.challenger, &trial.baseline)
+        };
+
+        let start_a = Instant::now();
+        let pass_a = run_one_pause_review_pass(
+            &provider,
+            &prompts,
+            Some(variant_a.model.clone()),
+            default_p_model,
+            &variant_a.prompt_name,
+            &request,
+            &passages,
+            &unreviewed_passages,
+            &unreviewed_agents,
+            &doc_blocks,
+            &snapshot_id,
+            doc_words,
+            &scope_phrase,
+            &tx,
+            &mut cancel_rx,
+        )
+        .await;
+        let (cands_a, metrics_a, _model_a, pv_a) = match pass_a {
+            PausePassOutcome::Completed(res) => res,
+            PausePassOutcome::Cancelled(status) => {
+                send_done(&tx, status, 0).await;
                 return;
             }
-            rate_guard = ReviewRateGuard {
-                rate_state: Arc::clone(&rate_state),
-                document_id: request.document_id.clone(),
-                started: Instant::now(),
-                on_battery,
-                recorded: false,
-            };
-            if !delay.is_zero() {
-                tokio::select! {
-                    biased;
-                    () = tx.closed() => return,
-                    _ = cancel_rx.changed() => {
-                        let status = cancel_to_done_status(*cancel_rx.borrow());
-                        send_done(&tx, status, 0).await;
-                        return;
-                    }
-                    () = tokio::time::sleep(delay) => {}
-                }
+            PausePassOutcome::ClientClosed => return,
+            PausePassOutcome::Failed(err) => {
+                let _ = tx.send(DocumentReviewEvent::Error(err)).await;
+                return;
             }
-            if *cancel_rx.borrow() != ReviewCancelReason::Running {
+        };
+        let total_ms_a = metrics_a
+            .as_ref()
+            .and_then(|m| m.total_ms)
+            .or_else(|| Some(u64::try_from(start_a.elapsed().as_millis()).unwrap_or(u64::MAX)));
+
+        let start_b = Instant::now();
+        let pass_b = run_one_pause_review_pass(
+            &provider,
+            &prompts,
+            Some(variant_b.model.clone()),
+            default_p_model,
+            &variant_b.prompt_name,
+            &request,
+            &passages,
+            &unreviewed_passages,
+            &unreviewed_agents,
+            &doc_blocks,
+            &snapshot_id,
+            doc_words,
+            &scope_phrase,
+            &tx,
+            &mut cancel_rx,
+        )
+        .await;
+        let (cands_b, metrics_b, _model_b, pv_b) = match pass_b {
+            PausePassOutcome::Completed(res) => res,
+            PausePassOutcome::Cancelled(status) => {
+                send_done(&tx, status, 0).await;
+                return;
+            }
+            PausePassOutcome::ClientClosed => return,
+            PausePassOutcome::Failed(err) => {
+                let _ = tx.send(DocumentReviewEvent::Error(err)).await;
+                return;
+            }
+        };
+        let total_ms_b = metrics_b
+            .as_ref()
+            .and_then(|m| m.total_ms)
+            .or_else(|| Some(u64::try_from(start_b.elapsed().as_millis()).unwrap_or(u64::MAX)));
+
+        let cancel_now = *cancel_rx.borrow();
+        if cancel_now != ReviewCancelReason::Running || is_doc_deleted() {
+            send_done(&tx, cancel_to_done_status(cancel_now), 0).await;
+            return;
+        }
+
+        let dismissals = tokio::select! {
+            biased;
+            () = tx.closed() => return,
+            _ = cancel_rx.changed() => {
                 let status = cancel_to_done_status(*cancel_rx.borrow());
                 send_done(&tx, status, 0).await;
                 return;
             }
-
-            let model_name = status_info
-                .modes
-                .pause_review
-                .model
-                .unwrap_or_else(|| "scripted-pair-writer".to_owned());
-            let review_req = ReviewRequest {
-                document_id: request.document_id.as_str().to_owned(),
-                title: request.title.as_str().to_owned(),
-                passages: unreviewed_passages
-                    .iter()
-                    .map(|p| ReviewPassageInput {
-                        passage_id: p.passage_id.clone(),
-                        index: p.index,
-                        text: p.text.clone(),
-                        content_hash: p.content_hash.clone(),
-                    })
-                    .collect(),
-                document_word_count: Some(doc_words),
-            };
-            let resp = scripted_review(&review_req, &model_name);
-            let completed_at = utc_rfc3339_now();
-            let mut built = Vec::new();
-            for item in resp.items {
-                let agent = map_provisional_agent(item.agent);
-                if !unreviewed_agents.contains(&agent) {
-                    continue;
-                }
-                let matching_passage = unreviewed_passages
-                    .iter()
-                    .find(|p| p.passage_id == item.anchor.passage_id);
-                let block_kind = matching_passage.map_or(BlockKind::Paragraph, |p| p.block_kind);
-                let passage_index = matching_passage.map_or(0, |p| p.index);
-                let quote = item.anchor.quote.clone();
-                let quote_sha = sha256_hex(quote.as_bytes());
-                let fid = FindingId::parse(&item.finding_id).unwrap_or_else(|_| {
-                    FindingId::parse(&deterministic_uuid_v5(
-                        agent.as_str(),
-                        &item.anchor.passage_id,
-                        &quote,
-                    ))
-                    .expect("valid uuid")
-                });
-                let confidence = (f64::from(item.confidence) / 100.0).clamp(0.0, 1.0);
-                let what_it_read = WhatItRead {
-                    sources: vec![DomainReadSource {
-                        kind: DomainReadSourceKind::Document,
-                        document_id: Some(request.document_id.clone()),
-                        title: Some(request.title.as_str().to_owned()),
-                        scope: Some(DomainReadingScope::Whole),
-                        snapshot_id: Some(snapshot_id.clone()),
-                        artifact_kind: None,
-                        word_count: doc_words,
-                        label: format!(
-                            "{} · {} · {}",
-                            request.title.as_str(),
-                            scope_phrase,
-                            format_words(doc_words as usize)
-                        ),
-                    }],
-                    reason: format!("Pause review by {} on {}", agent.label(), scope_phrase),
-                    trigger: TriggerKind::TypingPause,
-                    model: model_name.clone(),
-                    prompt_version: Some(prompt_version.clone()),
-                    total_words: doc_words,
-                    dropped_history_turns: 0,
-                };
-                let finding = Finding {
-                    id: fid,
-                    document_id: request.document_id.clone(),
-                    agent,
-                    category: agent.category(),
-                    confidence,
-                    note: item.note,
-                    passages: vec![FindingPassage {
-                        document_id: request.document_id.clone(),
-                        content_hash: item.anchor.content_hash.clone(),
-                        block_kind,
-                        quote: quote.clone(),
-                        snapshot_id: snapshot_id.clone(),
-                    }],
-                    what_it_read: what_it_read.clone(),
-                    created_at: completed_at.clone(),
-                };
-                let audit = AuditRecord {
-                    what_it_read,
-                    prompt_digest: prompt_digest.clone(),
-                    outcome: AuditOutcome::Completed,
-                    error_code: None,
-                    started_at: started_at.clone(),
-                    completed_at: Some(completed_at.clone()),
-                    metrics: None,
-                };
-                let live = LiveReviewFinding {
-                    finding,
-                    anchor: LiveFindingAnchor {
-                        document_id: request.document_id.clone(),
-                        passage_id: Some(item.anchor.passage_id.clone()),
-                        block_kind,
-                        content_hash: item.anchor.content_hash,
-                        start_offset: item.anchor.start_offset,
-                        end_offset: item.anchor.end_offset,
-                        quote,
-                        snapshot_id: snapshot_id.clone(),
-                    },
-                };
-                let scene_index = scene_for_passage(
-                    &live.anchor.content_hash,
-                    Some(&live.anchor.quote),
-                    Some(passage_index),
-                );
-                built.push(CapCandidate {
-                    agent,
-                    quote_sha256: quote_sha,
-                    passage_key: item.anchor.passage_id,
-                    scene_index,
-                    passage_index,
-                    start_offset: live.anchor.start_offset,
-                    end_offset: live.anchor.end_offset,
-                    confidence,
-                    item: (live, audit),
-                });
-            }
-            (built, None, model_name)
-        } else {
-            // Real LLM provider: schema-constrained structured JSON via `/api/chat` `format`.
-            let changed_texts: Vec<&str> = unreviewed_passages
-                .iter()
-                .map(|p| p.text.as_str())
-                .collect();
-            let messages = prompt_template.render_pause_review(
-                request.document_id.as_str(),
-                request.title.as_str(),
-                request.content.as_str(),
-                &changed_texts,
-            );
-            // Always give Ollama's structured grammar all five pause kinds matching
-            // `pause-combined-focused.txt` so it never mislabels one agent's finding
-            // under another kind when a subset is requested; `parse_structured_findings`
-            // filters strictly to `unreviewed_agents`.
-            let schema = pause_findings_schema(&BackgroundAgent::PAUSE_AGENTS);
-            let num_ctx = context_for_words(doc_words as usize, 2_048);
-
-            let mut last_err: Option<ReplyError> = None;
-            let mut parsed_result = None;
-            let mut final_model = String::new();
-            let mut final_metrics: Option<ReplyMetrics> = None;
-
-            rate_guard = ReviewRateGuard {
-                rate_state: Arc::clone(&rate_state),
-                document_id: request.document_id.clone(),
-                started: Instant::now(),
-                on_battery,
-                recorded: false,
-            };
-
-            // Bounded JSON-parse retry (at most 1 retry per ADR 0013).
-            for attempt in 0..2 {
-                let fut = provider.complete_structured(ModelStructuredRequest {
-                    model: active_models_now.pause_review.clone(),
-                    messages: messages.clone(),
-                    schema: schema.clone(),
-                    num_ctx,
-                    num_predict: 2_048,
-                    think_override: None,
-                });
-                let completion = tokio::select! {
-                    biased;
-                    () = tx.closed() => return,
-                    _ = cancel_rx.changed() => {
-                        let status = cancel_to_done_status(*cancel_rx.borrow());
-                        send_done(&tx, status, 0).await;
-                        return;
-                    }
-                    res = fut => match res {
-                        Ok(c) => c,
-                        Err(err) => {
-                            let _ = tx.send(DocumentReviewEvent::Error(err)).await;
-                            return;
-                        }
-                    }
-                };
-                final_model = completion.model;
-                final_metrics = completion.metrics;
-                match parse_structured_findings(&completion.content, &unreviewed_agents) {
-                    Ok(parsed) => {
-                        parsed_result = Some(parsed);
-                        break;
-                    }
-                    Err(_) if attempt == 0 => {
-                        tracing::debug!(
-                            document_id = request.document_id.as_str(),
-                            "retrying pause review after malformed JSON response"
-                        );
-                    }
-                    Err(_) => {
-                        last_err = Some(ReplyError {
-                            kind: ReplyErrorKind::UpstreamFailed,
-                            detail: "The pair writer returned malformed findings JSON.".to_owned(),
-                        });
-                    }
-                }
-            }
-
-            let Some(parsed_findings) = parsed_result else {
-                let _ = tx
-                    .send(DocumentReviewEvent::Error(last_err.unwrap_or_else(|| {
-                        ReplyError {
-                            kind: ReplyErrorKind::UpstreamFailed,
-                            detail: "The pair writer returned malformed findings JSON.".to_owned(),
-                        }
-                    })))
-                    .await;
-                return;
-            };
-
-            let completed_at = utc_rfc3339_now();
-            let domain_metrics = final_metrics.clone().map(to_domain_metrics);
-            let mut built = Vec::new();
-            for (idx, item) in parsed_findings.into_iter().enumerate() {
-                let Some(resolved) = anchor_parsed_finding(
-                    &request.document_id,
-                    &item.quotes,
-                    &passages,
-                    &doc_blocks,
-                ) else {
-                    continue;
-                };
-                let confidence = (0.95 - (idx as f64) * 0.05).clamp(0.5, 0.99);
-                let quote = resolved.quote.clone();
-                let quote_sha = sha256_hex(quote.as_bytes());
-                let passage_key = resolved
-                    .passage_id
-                    .clone()
-                    .unwrap_or_else(|| resolved.content_hash.clone());
-                let fid = FindingId::parse(&deterministic_uuid_v5(
-                    item.agent.as_str(),
-                    &passage_key,
-                    &quote,
-                ))
-                .expect("valid deterministic uuid");
-
-                let what_it_read = WhatItRead {
-                    sources: vec![DomainReadSource {
-                        kind: DomainReadSourceKind::Document,
-                        document_id: Some(request.document_id.clone()),
-                        title: Some(request.title.as_str().to_owned()),
-                        scope: Some(DomainReadingScope::Whole),
-                        snapshot_id: Some(snapshot_id.clone()),
-                        artifact_kind: None,
-                        word_count: doc_words,
-                        label: format!(
-                            "{} · {} · {}",
-                            request.title.as_str(),
-                            scope_phrase,
-                            format_words(doc_words as usize)
-                        ),
-                    }],
-                    reason: format!("Pause review by {} on {}", item.agent.label(), scope_phrase),
-                    trigger: TriggerKind::TypingPause,
-                    model: final_model.clone(),
-                    prompt_version: Some(prompt_version.clone()),
-                    total_words: doc_words,
-                    dropped_history_turns: 0,
-                };
-                let finding = Finding {
-                    id: fid,
-                    document_id: request.document_id.clone(),
-                    agent: item.agent,
-                    category: item.agent.category(),
-                    confidence,
-                    note: item.text,
-                    passages: vec![FindingPassage {
-                        document_id: request.document_id.clone(),
-                        content_hash: resolved.content_hash.clone(),
-                        block_kind: resolved.block_kind,
-                        quote: quote.clone(),
-                        snapshot_id: snapshot_id.clone(),
-                    }],
-                    what_it_read: what_it_read.clone(),
-                    created_at: completed_at.clone(),
-                };
-                let audit = AuditRecord {
-                    what_it_read,
-                    prompt_digest: prompt_digest.clone(),
-                    outcome: AuditOutcome::Completed,
-                    error_code: None,
-                    started_at: started_at.clone(),
-                    completed_at: Some(completed_at.clone()),
-                    metrics: domain_metrics.clone(),
-                };
-                let live = LiveReviewFinding {
-                    finding,
-                    anchor: LiveFindingAnchor {
-                        document_id: request.document_id.clone(),
-                        passage_id: resolved.passage_id,
-                        block_kind: resolved.block_kind,
-                        content_hash: resolved.content_hash,
-                        start_offset: resolved.start_offset,
-                        end_offset: resolved.end_offset,
-                        quote,
-                        snapshot_id: snapshot_id.clone(),
-                    },
-                };
-                let scene_index = scene_for_passage(
-                    &live.anchor.content_hash,
-                    Some(&live.anchor.quote),
-                    Some(resolved.passage_index),
-                );
-                built.push(CapCandidate {
-                    agent: item.agent,
-                    quote_sha256: quote_sha,
-                    passage_key,
-                    scene_index,
-                    passage_index: resolved.passage_index,
-                    start_offset: live.anchor.start_offset,
-                    end_offset: live.anchor.end_offset,
-                    confidence,
-                    item: (live, audit),
-                });
-            }
-            (built, final_metrics, final_model)
+            res = repo.list_dismissals(request.document_id.clone()) => res.unwrap_or_default(),
         };
+        let dismissed_set: HashSet<(BackgroundAgent, String)> = dismissals
+            .into_iter()
+            .map(|d| (d.agent, d.quote_sha256))
+            .collect();
+
+        let existing_findings = tokio::select! {
+            biased;
+            () = tx.closed() => return,
+            _ = cancel_rx.changed() => {
+                let status = cancel_to_done_status(*cancel_rx.borrow());
+                send_done(&tx, status, 0).await;
+                return;
+            }
+            res = repo.list_document_findings(request.document_id.clone()) => {
+                res.map(|d| d.items).unwrap_or_default()
+            }
+        };
+        let replaced_hashes: Vec<String> = unreviewed_passages
+            .iter()
+            .map(|p| p.content_hash.clone())
+            .collect();
+        let mut existing_per_scene: HashMap<usize, usize> = HashMap::new();
+        let mut surviving_existing = 0usize;
+        for f in &existing_findings {
+            let primary_passage = f.passages.first();
+            let primary_hash = primary_passage
+                .map(|p| p.content_hash.as_str())
+                .unwrap_or_default();
+            let primary_quote = primary_passage.map(|p| p.quote.as_str());
+            let survives = active_passage_hashes.iter().any(|h| h == primary_hash)
+                && !(unreviewed_agents.contains(&f.agent)
+                    && replaced_hashes.iter().any(|h| h == primary_hash));
+            if survives {
+                surviving_existing += 1;
+                let scene_idx = scene_for_passage(primary_hash, primary_quote, None);
+                *existing_per_scene.entry(scene_idx).or_insert(0) += 1;
+            }
+        }
+        let remaining_chapter_budget = MAX_FINDINGS_PER_CHAPTER.saturating_sub(surviving_existing);
+        let pairs_a: Vec<(LiveReviewFinding, AuditRecord)> = apply_scene_density_caps(
+            cands_a,
+            &dismissed_set,
+            MAX_PAUSE_FINDINGS_PER_SCENE,
+            remaining_chapter_budget,
+            &existing_per_scene,
+        );
+        let pairs_b: Vec<(LiveReviewFinding, AuditRecord)> = apply_scene_density_caps(
+            cands_b,
+            &dismissed_set,
+            MAX_PAUSE_FINDINGS_PER_SCENE,
+            remaining_chapter_budget,
+            &existing_per_scene,
+        );
+
+        let cancel_now = *cancel_rx.borrow();
+        if cancel_now != ReviewCancelReason::Running || is_doc_deleted() {
+            send_done(&tx, cancel_to_done_status(cancel_now), 0).await;
+            return;
+        }
+        if tx.is_closed() {
+            return;
+        }
+
+        let findings_a: Vec<FindingWithAudit> = pairs_a
+            .into_iter()
+            .map(|(live, audit)| FindingWithAudit {
+                finding: live.finding,
+                audit,
+            })
+            .collect();
+        let findings_b: Vec<FindingWithAudit> = pairs_b
+            .into_iter()
+            .map(|(live, audit)| FindingWithAudit {
+                finding: live.finding,
+                audit,
+            })
+            .collect();
+        let snapshots_a = if findings_a.is_empty() {
+            Vec::new()
+        } else {
+            vec![request.content.clone()]
+        };
+        let snapshots_b = if findings_b.is_empty() {
+            Vec::new()
+        } else {
+            vec![request.content.clone()]
+        };
+
+        let now_ts = utc_rfc3339_now();
+        let make_hashes = |pv: &str| -> Vec<ReviewedPassageHash> {
+            let mut out = Vec::with_capacity(unreviewed_passages.len() * unreviewed_agents.len());
+            for p in &unreviewed_passages {
+                for agent in &unreviewed_agents {
+                    out.push(ReviewedPassageHash {
+                        document_id: request.document_id.clone(),
+                        passage_content_hash: p.content_hash.clone(),
+                        agent: *agent,
+                        prompt_version: pv.to_owned(),
+                        reviewed_at: now_ts.clone(),
+                    });
+                }
+            }
+            out
+        };
+
+        let reviewed_hashes_a = make_hashes(&pv_a);
+        let reviewed_hashes_b = make_hashes(&pv_b);
+        let comparison_id = random_uuid_v4();
+        let record = PendingReviewAbComparisonRecord {
+            comparison_id: comparison_id.clone(),
+            trial_id: Some(trial.trial_id),
+            document_id: request.document_id.clone(),
+            mode: AbTrialMode::PauseReview,
+            slot_a_is_baseline,
+            baseline: trial.baseline,
+            challenger: trial.challenger,
+            findings_a,
+            findings_b,
+            snapshots_a,
+            snapshots_b,
+            replaced_agents: unreviewed_agents,
+            replaced_passage_hashes: Some(replaced_hashes),
+            active_passage_hashes: Some(active_passage_hashes),
+            reviewed_hashes_a,
+            reviewed_hashes_b,
+            total_ms_a,
+            total_ms_b,
+        };
+        let blind_view = record.blind_view();
+        {
+            let mut map = pending_review_comparisons
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.insert(request.document_id.clone(), record);
+        }
+
+        rate_guard.record_now();
+        drop(permit);
+        review_guard.release_now();
+
+        let _ = events_tx.send(WorkspaceAgentEvent::ReviewAbReady {
+            document_id: request.document_id.clone(),
+            comparison_id,
+            mode: AbTrialMode::PauseReview,
+        });
+        let _ = tx
+            .send(DocumentReviewEvent::AbReady(Box::new(blind_view)))
+            .await;
+        send_done(&tx, DocumentReviewDoneStatus::Completed, 0).await;
+        return;
+    }
+
+    let (candidates, metrics, model_name, _pv) = match run_one_pause_review_pass(
+        &provider,
+        &prompts,
+        active_models_now.pause_review.clone(),
+        default_p_model,
+        &pause_prompt_name,
+        &request,
+        &passages,
+        &unreviewed_passages,
+        &unreviewed_agents,
+        &doc_blocks,
+        &snapshot_id,
+        doc_words,
+        &scope_phrase,
+        &tx,
+        &mut cancel_rx,
+    )
+    .await
+    {
+        PausePassOutcome::Completed(res) => res,
+        PausePassOutcome::Cancelled(status) => {
+            send_done(&tx, status, 0).await;
+            return;
+        }
+        PausePassOutcome::ClientClosed => return,
+        PausePassOutcome::Failed(err) => {
+            let _ = tx.send(DocumentReviewEvent::Error(err)).await;
+            return;
+        }
+    };
 
     // Cancellation check before reading persistence state for capping.
     let cancel_now = *cancel_rx.borrow();
@@ -5200,6 +5622,398 @@ async fn run_document_review_task(
         count,
     });
     send_done(&tx, DocumentReviewDoneStatus::Completed, count).await;
+}
+
+type PauseFindingCandidate = CapCandidate<(LiveReviewFinding, AuditRecord)>;
+
+enum PausePassOutcome {
+    Completed(
+        (
+            Vec<PauseFindingCandidate>,
+            Option<ReplyMetrics>,
+            String,
+            String,
+        ),
+    ),
+    Cancelled(DocumentReviewDoneStatus),
+    ClientClosed,
+    Failed(ReplyError),
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_one_pause_review_pass(
+    provider: &Arc<dyn ModelProvider>,
+    prompts: &Arc<PromptRegistry>,
+    target_model: Option<String>,
+    default_pause_model: &str,
+    prompt_name: &str,
+    request: &StartDocumentReviewRequest,
+    passages: &[DocumentReviewPassageInput],
+    unreviewed_passages: &[DocumentReviewPassageInput],
+    unreviewed_agents: &[BackgroundAgent],
+    doc_blocks: &[DocumentBlock],
+    snapshot_id: &SnapshotId,
+    doc_words: u32,
+    scope_phrase: &str,
+    tx: &mpsc::Sender<DocumentReviewEvent>,
+    cancel_rx: &mut watch::Receiver<ReviewCancelReason>,
+) -> PausePassOutcome {
+    let prompt_template = prompts.resolve_pause_review(prompt_name);
+    let prompt_version = prompt_template.version();
+    let prompt_digest = Some(prompt_template.full_digest.clone());
+    let started_at = utc_rfc3339_now();
+
+    let scene_for_passage =
+        |content_hash: &str, quote: Option<&str>, passage_index: Option<u32>| -> usize {
+            if let Some(block) = doc_blocks.iter().find(|b| b.content_hash == content_hash) {
+                return block.scene_index;
+            }
+            if let Some(q) = quote.filter(|q| !q.is_empty())
+                && let Some(block) = doc_blocks.iter().find(|b| b.plain_text.contains(q))
+            {
+                return block.scene_index;
+            }
+            if let Some(idx) = passage_index {
+                return doc_blocks
+                    .iter()
+                    .rev()
+                    .find(|b| b.index <= idx)
+                    .map_or(0, |b| b.scene_index);
+            }
+            0
+        };
+
+    if let Some(delay) = provider.scripted_review_delay() {
+        let check_models = ModelSettings {
+            conversation: target_model.clone(),
+            pause_review: target_model.clone(),
+            review: target_model.clone(),
+        };
+        let status_info = provider.status_for(&check_models).await;
+        if !status_info.modes.pause_review.ready {
+            return PausePassOutcome::Failed(ReplyError {
+                kind: ReplyErrorKind::Unavailable,
+                detail: status_info.modes.pause_review.detail.unwrap_or_else(|| {
+                    "The configured pair-writer model is not installed.".to_owned()
+                }),
+            });
+        }
+        if !delay.is_zero() {
+            tokio::select! {
+                biased;
+                () = tx.closed() => return PausePassOutcome::ClientClosed,
+                _ = cancel_rx.changed() => {
+                    return PausePassOutcome::Cancelled(cancel_to_done_status(*cancel_rx.borrow()));
+                }
+                () = tokio::time::sleep(delay) => {}
+            }
+        }
+        if *cancel_rx.borrow() != ReviewCancelReason::Running {
+            return PausePassOutcome::Cancelled(cancel_to_done_status(*cancel_rx.borrow()));
+        }
+
+        let model_name = status_info
+            .modes
+            .pause_review
+            .model
+            .unwrap_or_else(|| default_pause_model.to_owned());
+        let review_req = ReviewRequest {
+            document_id: request.document_id.as_str().to_owned(),
+            title: request.title.as_str().to_owned(),
+            passages: unreviewed_passages
+                .iter()
+                .map(|p| ReviewPassageInput {
+                    passage_id: p.passage_id.clone(),
+                    index: p.index,
+                    text: p.text.clone(),
+                    content_hash: p.content_hash.clone(),
+                })
+                .collect(),
+            document_word_count: Some(doc_words),
+        };
+        let resp = scripted_review_for_variant(
+            &review_req,
+            &model_name,
+            default_pause_model,
+            Some(&prompt_template.name),
+        );
+        let completed_at = utc_rfc3339_now();
+        let mut built = Vec::new();
+        for item in resp.items {
+            let agent = map_provisional_agent(item.agent);
+            if !unreviewed_agents.contains(&agent) {
+                continue;
+            }
+            let matching_passage = unreviewed_passages
+                .iter()
+                .find(|p| p.passage_id == item.anchor.passage_id);
+            let block_kind = matching_passage.map_or(BlockKind::Paragraph, |p| p.block_kind);
+            let passage_index = matching_passage.map_or(0, |p| p.index);
+            let quote = item.anchor.quote.clone();
+            let quote_sha = sha256_hex(quote.as_bytes());
+            let fid = FindingId::parse(&item.finding_id).unwrap_or_else(|_| {
+                FindingId::parse(&deterministic_uuid_v5(
+                    agent.as_str(),
+                    &item.anchor.passage_id,
+                    &quote,
+                ))
+                .expect("valid uuid")
+            });
+            let confidence = (f64::from(item.confidence) / 100.0).clamp(0.0, 1.0);
+            let what_it_read = WhatItRead {
+                sources: vec![DomainReadSource {
+                    kind: DomainReadSourceKind::Document,
+                    document_id: Some(request.document_id.clone()),
+                    title: Some(request.title.as_str().to_owned()),
+                    scope: Some(DomainReadingScope::Whole),
+                    snapshot_id: Some(snapshot_id.clone()),
+                    artifact_kind: None,
+                    word_count: doc_words,
+                    label: format!(
+                        "{} · {} · {}",
+                        request.title.as_str(),
+                        scope_phrase,
+                        format_words(doc_words as usize)
+                    ),
+                }],
+                reason: format!("Pause review by {} on {}", agent.label(), scope_phrase),
+                trigger: TriggerKind::TypingPause,
+                model: model_name.clone(),
+                prompt_version: Some(prompt_version.clone()),
+                total_words: doc_words,
+                dropped_history_turns: 0,
+            };
+            let finding = Finding {
+                id: fid,
+                document_id: request.document_id.clone(),
+                agent,
+                category: agent.category(),
+                confidence,
+                note: item.note,
+                passages: vec![FindingPassage {
+                    document_id: request.document_id.clone(),
+                    content_hash: item.anchor.content_hash.clone(),
+                    block_kind,
+                    quote: quote.clone(),
+                    snapshot_id: snapshot_id.clone(),
+                }],
+                what_it_read: what_it_read.clone(),
+                created_at: completed_at.clone(),
+            };
+            let audit = AuditRecord {
+                what_it_read,
+                prompt_digest: prompt_digest.clone(),
+                outcome: AuditOutcome::Completed,
+                error_code: None,
+                started_at: started_at.clone(),
+                completed_at: Some(completed_at.clone()),
+                metrics: None,
+            };
+            let live = LiveReviewFinding {
+                finding,
+                anchor: LiveFindingAnchor {
+                    document_id: request.document_id.clone(),
+                    passage_id: Some(item.anchor.passage_id.clone()),
+                    block_kind,
+                    content_hash: item.anchor.content_hash,
+                    start_offset: item.anchor.start_offset,
+                    end_offset: item.anchor.end_offset,
+                    quote,
+                    snapshot_id: snapshot_id.clone(),
+                },
+            };
+            let scene_index = scene_for_passage(
+                &live.anchor.content_hash,
+                Some(&live.anchor.quote),
+                Some(passage_index),
+            );
+            built.push(CapCandidate {
+                agent,
+                quote_sha256: quote_sha,
+                passage_key: item.anchor.passage_id,
+                scene_index,
+                passage_index,
+                start_offset: live.anchor.start_offset,
+                end_offset: live.anchor.end_offset,
+                confidence,
+                item: (live, audit),
+            });
+        }
+        return PausePassOutcome::Completed((built, None, model_name, prompt_version));
+    }
+
+    // Real LLM provider: schema-constrained structured JSON via `/api/chat` `format`.
+    let changed_texts: Vec<&str> = unreviewed_passages
+        .iter()
+        .map(|p| p.text.as_str())
+        .collect();
+    let messages = prompt_template.render_pause_review(
+        request.document_id.as_str(),
+        request.title.as_str(),
+        request.content.as_str(),
+        &changed_texts,
+    );
+    let schema = pause_findings_schema(&BackgroundAgent::PAUSE_AGENTS);
+    let num_ctx = context_for_words(doc_words as usize, 2_048);
+
+    let mut last_err: Option<ReplyError> = None;
+    let mut parsed_result = None;
+    let mut final_model = String::new();
+    let mut final_metrics: Option<ReplyMetrics> = None;
+
+    for attempt in 0..2 {
+        let fut = provider.complete_structured(ModelStructuredRequest {
+            model: target_model.clone(),
+            messages: messages.clone(),
+            schema: schema.clone(),
+            num_ctx,
+            num_predict: 2_048,
+            think_override: None,
+        });
+        let completion = tokio::select! {
+            biased;
+            () = tx.closed() => return PausePassOutcome::ClientClosed,
+            _ = cancel_rx.changed() => {
+                return PausePassOutcome::Cancelled(cancel_to_done_status(*cancel_rx.borrow()));
+            }
+            res = fut => match res {
+                Ok(c) => c,
+                Err(err) => return PausePassOutcome::Failed(err),
+            }
+        };
+        final_model = completion.model;
+        final_metrics = completion.metrics;
+        match parse_structured_findings(&completion.content, unreviewed_agents) {
+            Ok(parsed) => {
+                parsed_result = Some(parsed);
+                break;
+            }
+            Err(_) if attempt == 0 => {
+                tracing::debug!(
+                    document_id = request.document_id.as_str(),
+                    "retrying pause review after malformed JSON response"
+                );
+            }
+            Err(_) => {
+                last_err = Some(ReplyError {
+                    kind: ReplyErrorKind::UpstreamFailed,
+                    detail: "The pair writer returned malformed findings JSON.".to_owned(),
+                });
+            }
+        }
+    }
+
+    let Some(parsed_findings) = parsed_result else {
+        return PausePassOutcome::Failed(last_err.unwrap_or_else(|| ReplyError {
+            kind: ReplyErrorKind::UpstreamFailed,
+            detail: "The pair writer returned malformed findings JSON.".to_owned(),
+        }));
+    };
+
+    let completed_at = utc_rfc3339_now();
+    let domain_metrics = final_metrics.clone().map(to_domain_metrics);
+    let mut built = Vec::new();
+    for (idx, item) in parsed_findings.into_iter().enumerate() {
+        let Some(resolved) =
+            anchor_parsed_finding(&request.document_id, &item.quotes, passages, doc_blocks)
+        else {
+            continue;
+        };
+        let confidence = (0.95 - (idx as f64) * 0.05).clamp(0.5, 0.99);
+        let quote = resolved.quote.clone();
+        let quote_sha = sha256_hex(quote.as_bytes());
+        let passage_key = resolved
+            .passage_id
+            .clone()
+            .unwrap_or_else(|| resolved.content_hash.clone());
+        let fid = FindingId::parse(&deterministic_uuid_v5(
+            item.agent.as_str(),
+            &passage_key,
+            &quote,
+        ))
+        .expect("valid deterministic uuid");
+
+        let what_it_read = WhatItRead {
+            sources: vec![DomainReadSource {
+                kind: DomainReadSourceKind::Document,
+                document_id: Some(request.document_id.clone()),
+                title: Some(request.title.as_str().to_owned()),
+                scope: Some(DomainReadingScope::Whole),
+                snapshot_id: Some(snapshot_id.clone()),
+                artifact_kind: None,
+                word_count: doc_words,
+                label: format!(
+                    "{} · {} · {}",
+                    request.title.as_str(),
+                    scope_phrase,
+                    format_words(doc_words as usize)
+                ),
+            }],
+            reason: format!("Pause review by {} on {}", item.agent.label(), scope_phrase),
+            trigger: TriggerKind::TypingPause,
+            model: final_model.clone(),
+            prompt_version: Some(prompt_version.clone()),
+            total_words: doc_words,
+            dropped_history_turns: 0,
+        };
+        let finding = Finding {
+            id: fid,
+            document_id: request.document_id.clone(),
+            agent: item.agent,
+            category: item.agent.category(),
+            confidence,
+            note: item.text,
+            passages: vec![FindingPassage {
+                document_id: request.document_id.clone(),
+                content_hash: resolved.content_hash.clone(),
+                block_kind: resolved.block_kind,
+                quote: quote.clone(),
+                snapshot_id: snapshot_id.clone(),
+            }],
+            what_it_read: what_it_read.clone(),
+            created_at: completed_at.clone(),
+        };
+        let audit = AuditRecord {
+            what_it_read,
+            prompt_digest: prompt_digest.clone(),
+            outcome: AuditOutcome::Completed,
+            error_code: None,
+            started_at: started_at.clone(),
+            completed_at: Some(completed_at.clone()),
+            metrics: domain_metrics.clone(),
+        };
+        let live = LiveReviewFinding {
+            finding,
+            anchor: LiveFindingAnchor {
+                document_id: request.document_id.clone(),
+                passage_id: resolved.passage_id,
+                block_kind: resolved.block_kind,
+                content_hash: resolved.content_hash,
+                start_offset: resolved.start_offset,
+                end_offset: resolved.end_offset,
+                quote,
+                snapshot_id: snapshot_id.clone(),
+            },
+        };
+        let scene_index = scene_for_passage(
+            &live.anchor.content_hash,
+            Some(&live.anchor.quote),
+            Some(resolved.passage_index),
+        );
+        built.push(CapCandidate {
+            agent: item.agent,
+            quote_sha256: quote_sha,
+            passage_key,
+            scene_index,
+            passage_index: resolved.passage_index,
+            start_offset: live.anchor.start_offset,
+            end_offset: live.anchor.end_offset,
+            confidence,
+            item: (live, audit),
+        });
+    }
+
+    PausePassOutcome::Completed((built, final_metrics, final_model, prompt_version))
 }
 
 fn reviewed_block_requirements(
@@ -5982,6 +6796,7 @@ mod tests {
         while let Some(ev) = stream.recv().await {
             match ev {
                 DocumentReviewEvent::Finding(_) => saw_finding = true,
+                DocumentReviewEvent::AbReady(_) => panic!("unexpected abReady event"),
                 DocumentReviewEvent::Done { status, .. } => done_status = Some(status),
                 DocumentReviewEvent::Error(e) => panic!("unexpected error: {e:?}"),
             }
@@ -6354,6 +7169,7 @@ mod tests {
             &prompts_arc,
             &coordinator.prompt_settings().review,
             Some("rec-model".to_owned()),
+            "rec-model",
             true,
             &doc_id,
             &doc_id,

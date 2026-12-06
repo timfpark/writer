@@ -7,7 +7,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Button, ToggleButton } from "react-aria-components";
-import type { ReadSource, TriggerKind } from "../api/client";
+import type {
+  AbTrialMode,
+  BlindReviewFinding,
+  ReadSource,
+  TriggerKind,
+} from "../api/client";
 import {
   FINDING_FILTERS,
   type FindingsStore,
@@ -47,6 +52,38 @@ function renderFormattedNote(note: string) {
     }
     return <Fragment key={idx}>{seg.text}</Fragment>;
   });
+}
+
+const AB_MODE_LABELS: Record<AbTrialMode, string> = {
+  conversation: "Conversation",
+  pauseReview: "Short-pause review",
+  review: "Chapter review",
+};
+
+function renderBlindColumn(
+  title: string,
+  items: readonly BlindReviewFinding[],
+) {
+  return (
+    <section className={styles.abColumn} aria-label={title}>
+      <h4 className={styles.abColumnTitle}>{title}</h4>
+      {items.length === 0 ? (
+        <p className={styles.abEmpty}>No findings.</p>
+      ) : (
+        <ul className={styles.abFindingList}>
+          {items.map((item, idx) => (
+            <li key={idx} className={styles.abFindingItem}>
+              <span className={styles.agentLabel}>{item.agentLabel}</span>
+              {item.quote ? (
+                <p className={styles.abQuote}>{`“${item.quote}”`}</p>
+              ) : null}
+              <p className={styles.note}>{renderFormattedNote(item.note)}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
 }
 
 // ADR 0011 and ADR 0012's Findings tab: category filters, reading-order
@@ -136,7 +173,69 @@ export function FindingsTab({
           </fieldset>
 
           <div className={styles.listWrap}>
-            {visibleFindings.length === 0 ? (
+            {snapshot.pendingComparison ? (
+              <section
+                className={styles.abCompare}
+                aria-label="Blind review A/B comparison"
+              >
+                <div className={styles.abHeader}>
+                  <h3 className={styles.abTitle}>
+                    {`Blind ${AB_MODE_LABELS[snapshot.pendingComparison.mode]} comparison`}
+                  </h3>
+                  <p className={styles.abBanner}>
+                    Choose the finding set to keep active in this document (Tie
+                    keeps the baseline). Editor underlines stay clear until you
+                    choose.
+                  </p>
+                </div>
+                <div className={styles.abGrid}>
+                  {renderBlindColumn(
+                    "Option A",
+                    snapshot.pendingComparison.findingsA,
+                  )}
+                  {renderBlindColumn(
+                    "Option B",
+                    snapshot.pendingComparison.findingsB,
+                  )}
+                </div>
+                {snapshot.comparisonError ? (
+                  <p className={styles.abError} role="alert">
+                    {snapshot.comparisonError}
+                  </p>
+                ) : null}
+                <div className={styles.abActions}>
+                  <Button
+                    className={styles.abChoiceButton}
+                    isDisabled={snapshot.submittingComparisonChoice !== null}
+                    onPress={() => void store.submitReviewAbChoice("a")}
+                  >
+                    {snapshot.submittingComparisonChoice === "a"
+                      ? "Saving…"
+                      : "Prefer A"}
+                  </Button>
+                  <Button
+                    className={styles.abChoiceButton}
+                    isDisabled={snapshot.submittingComparisonChoice !== null}
+                    onPress={() => void store.submitReviewAbChoice("b")}
+                  >
+                    {snapshot.submittingComparisonChoice === "b"
+                      ? "Saving…"
+                      : "Prefer B"}
+                  </Button>
+                  <Button
+                    className={styles.abChoiceButton}
+                    isDisabled={snapshot.submittingComparisonChoice !== null}
+                    onPress={() => void store.submitReviewAbChoice("tie")}
+                  >
+                    {snapshot.submittingComparisonChoice === "tie"
+                      ? "Saving…"
+                      : "Tie"}
+                  </Button>
+                </div>
+              </section>
+            ) : null}
+
+            {visibleFindings.length === 0 && !snapshot.pendingComparison ? (
               <p className={styles.emptyHint}>
                 {snapshot.findings.length > 0
                   ? "No findings in this category."

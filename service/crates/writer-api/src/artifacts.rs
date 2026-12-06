@@ -152,6 +152,34 @@ impl ChapterArtifactsContext for StoreChapterArtifactsContext {
                 .map_err(map_store_err)
         })
     }
+
+    fn expire_ab_trial(
+        &self,
+        trial_id: String,
+        reason: domain::AbTrialEndedReason,
+        ended_at: String,
+    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
+        Box::pin(async move {
+            let mut settings = self
+                .agent_store
+                .get_settings()
+                .await
+                .map_err(map_store_err)?;
+            if let Some(ref mut trial) = settings.active_ab_trial
+                && trial.trial_id == trial_id
+                && trial.active
+            {
+                trial.active = false;
+                trial.ended_reason = Some(reason);
+                trial.ended_at = Some(ended_at);
+                self.agent_store
+                    .replace_settings(settings)
+                    .await
+                    .map_err(map_store_err)?;
+            }
+            Ok(())
+        })
+    }
 }
 
 // --- Shared book artifact merge helper ---

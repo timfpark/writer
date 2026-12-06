@@ -742,13 +742,32 @@ def _ms_to_s(value: Optional[float]) -> str:
     return _fmt(float(value) / 1000.0, 2)
 
 
+def _ab_mode_matches_task(mode: str, task: Optional[str], agent: Optional[str] = None) -> bool:
+    if task is None:
+        return True
+    if task == mode:
+        return True
+    if mode == "pauseReview" and task in ("pause-review", "pause-agents"):
+        return True
+    if mode == "review" and task == "continuity":
+        return True
+    if agent is not None:
+        norm_agent = agent.lower().replace("-", "")
+        norm_task = task.lower().replace("-", "")
+        if norm_agent == norm_task:
+            return True
+    return False
+
+
 def _ab_trial_sections(exports: List[Dict], task: Optional[str] = None) -> List[str]:
     variant_rows: List[List[str]] = []
     matchup_rows: List[List[str]] = []
+    finding_outcome_rows: List[List[str]] = []
+    suggestion_outcome_rows: List[List[str]] = []
     for data in exports:
         for v in data.get("variants", []):
             mode = str(v.get("mode") or "conversation")
-            if task is not None and mode != task:
+            if not _ab_mode_matches_task(mode, task):
                 continue
             win_rate = v.get("winRate")
             variant_rows.append([
@@ -766,7 +785,7 @@ def _ab_trial_sections(exports: List[Dict], task: Optional[str] = None) -> List[
             ])
         for m in data.get("matchups", []):
             mode = str(m.get("mode") or "conversation")
-            if task is not None and mode != task:
+            if not _ab_mode_matches_task(mode, task):
                 continue
             base = m.get("baseline") or {}
             chal = m.get("challenger") or {}
@@ -787,6 +806,47 @@ def _ab_trial_sections(exports: List[Dict], task: Optional[str] = None) -> List[
                 _pct(chal_rate if isinstance(chal_rate, (int, float)) else None, 0),
                 _ms_to_s(m.get("baselineMeanFirstTokenMs")),
                 _ms_to_s(m.get("challengerMeanFirstTokenMs")),
+                _ms_to_s(m.get("baselineMeanTotalMs")),
+                _ms_to_s(m.get("challengerMeanTotalMs")),
+            ])
+        for fo in data.get("findingOutcomes", []):
+            mode = str(fo.get("mode") or "pauseReview")
+            agent = str(fo.get("agent") or "")
+            if not _ab_mode_matches_task(mode, task, agent=agent):
+                continue
+            act_rate = fo.get("actRate")
+            dismiss_rate = fo.get("dismissRate")
+            finding_outcome_rows.append([
+                mode,
+                agent,
+                str(fo.get("model") or ""),
+                str(fo.get("promptName") or ""),
+                str(fo.get("promptDigest") or ""),
+                str(fo.get("total", 0)),
+                str(fo.get("acted", 0)),
+                str(fo.get("dismissed", 0)),
+                _pct(act_rate if isinstance(act_rate, (int, float)) else None, 0),
+                _pct(dismiss_rate if isinstance(dismiss_rate, (int, float)) else None, 0),
+            ])
+        for so in data.get("suggestionOutcomes", []):
+            mode = str(so.get("mode") or "conversation")
+            if not _ab_mode_matches_task(mode, task):
+                continue
+            kept_rate = so.get("keptRate")
+            edited_rate = so.get("editedRate")
+            discarded_rate = so.get("discardedRate")
+            suggestion_outcome_rows.append([
+                mode,
+                str(so.get("model") or ""),
+                str(so.get("promptName") or ""),
+                str(so.get("promptDigest") or ""),
+                str(so.get("total", 0)),
+                str(so.get("kept", 0)),
+                str(so.get("edited", 0)),
+                str(so.get("discarded", 0)),
+                _pct(kept_rate if isinstance(kept_rate, (int, float)) else None, 0),
+                _pct(edited_rate if isinstance(edited_rate, (int, float)) else None, 0),
+                _pct(discarded_rate if isinstance(discarded_rate, (int, float)) else None, 0),
             ])
 
     sections: List[str] = []
@@ -799,8 +859,20 @@ def _ab_trial_sections(exports: List[Dict], task: Optional[str] = None) -> List[
     if matchup_rows:
         sections.append(_table(
             ["Mode", "Varies", "Baseline", "Challenger", "Samples", "Base W", "Chal W", "Ties",
-             "Base %", "Chal %", "Base TTFT s", "Chal TTFT s"],
+             "Base %", "Chal %", "Base TTFT s", "Chal TTFT s", "Base total s", "Chal total s"],
             matchup_rows,
+        ))
+    if finding_outcome_rows:
+        sections.append(_table(
+            ["Mode", "Agent", "Model", "Prompt", "Digest", "Total", "Acted", "Dismissed",
+             "Act %", "Dismiss %"],
+            finding_outcome_rows,
+        ))
+    if suggestion_outcome_rows:
+        sections.append(_table(
+            ["Mode", "Model", "Prompt", "Digest", "Total", "Kept", "Edited", "Discarded",
+             "Kept %", "Edited %", "Discarded %"],
+            suggestion_outcome_rows,
         ))
     return sections
 

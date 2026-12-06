@@ -26,9 +26,10 @@ use tokio::sync::mpsc;
 
 pub use ab::{
     AbChoice, AbChoiceResolution, AbSlot, AbTrialConfigureError, AbTrialConfigureRequest,
-    AbTrialCostEstimate, AbTrialView, MAX_TRIAL_DURATION_HOURS, MAX_TRIAL_SAMPLES,
-    PairWriterAbTrialSnapshot, PendingAbComparison, PendingAbComparisonRecord, SampleDecision,
-    build_trial_cost_estimate, build_trial_view, end_ab_trial_if_baseline_changed,
+    AbTrialCostEstimate, AbTrialView, BlindReviewFinding, BlindReviewPassage,
+    MAX_TRIAL_DURATION_HOURS, MAX_TRIAL_SAMPLES, PairWriterAbTrialSnapshot, PendingAbComparison,
+    PendingAbComparisonRecord, PendingReviewAbComparison, PendingReviewAbComparisonRecord,
+    SampleDecision, build_trial_cost_estimate, build_trial_view, end_ab_trial_if_baseline_changed,
     evaluate_trial_sampling, random_bool, random_uuid_v4, validate_and_build_ab_trial,
 };
 
@@ -37,8 +38,8 @@ pub use artifacts::{
     deduplicate_continuity_candidates, facts_indicate_conflict, format_story_notes_for_prompt,
     format_timeline_for_prompt, living_artifacts_for_chat, merge_book_artifacts,
     parse_continuity_response, parse_story_notes_response, parse_timeline_response,
-    scripted_check_continuity, scripted_extract_story_notes, scripted_extract_timeline,
-    story_notes_schema, timeline_schema,
+    scripted_check_continuity, scripted_check_continuity_for_variant, scripted_extract_story_notes,
+    scripted_extract_timeline, story_notes_schema, timeline_schema,
 };
 pub use coordinator::{
     AgentCoordinator, ChapterArtifactsContext, ConversationRepository, CoordinatorError,
