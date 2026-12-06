@@ -330,9 +330,10 @@ The development server reads settings from its environment or from a
 `webapp/.env` file, which Git ignores. [.env.example](./.env.example) lists
 every setting. None of them reaches the browser bundle.
 
-| Variable              | Default | Effect                                                     |
-|-----------------------|---------|------------------------------------------------------------|
-| `WRITER_SERVICE_PORT` | `8888`  | Loopback port, from 1 to 65535, that `/api/` is proxied to |
+| Variable               | Default | Effect                                                                   |
+|------------------------|---------|--------------------------------------------------------------------------|
+| `WRITER_SERVICE_PORT`  | `8888`  | Loopback port, from 1 to 65535, that `/api/` is proxied to               |
+| `WRITER_ALLOWED_HOSTS` | (empty) | Comma-separated hostnames added to Vite's `server.allowedHosts` check    |
 
 When the service runs on another port, point the proxy at it:
 

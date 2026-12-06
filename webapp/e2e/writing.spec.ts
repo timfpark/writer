@@ -217,6 +217,7 @@ test("starts the title over the document's text, with docked panes meeting the p
   page,
   viewport,
   hasTouch,
+  browserName,
 }) => {
   const title = unique(
     "Harbor at the end of a very long day of rain, wind, and gulls over the quay",
@@ -226,11 +227,18 @@ test("starts the title over the document's text, with docked panes meeting the p
     title,
     "Gulls wheeled over the harbor at dawn.\n",
   );
-  await openDocument(page, documentId, title);
+  const editor = await openDocument(page, documentId, title);
   await expect(saveStatus(page, "Saved")).toBeVisible();
   await expect(
     page.getByRole("banner").getByRole("button", { name: title }),
   ).toBeVisible();
+  // WebKit skips painting edited or traversed paragraphs under
+  // content-visibility: auto; Chromium keeps it for long-manuscript layout.
+  const blockVisibility = await editor
+    .locator(":scope > p")
+    .first()
+    .evaluate((element) => getComputedStyle(element).contentVisibility);
+  expect(blockVisibility).toBe(browserName === "webkit" ? "visible" : "auto");
 
   const expectLayout = async () => {
     const layout = await headerLayout(page);

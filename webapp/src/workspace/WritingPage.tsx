@@ -1,8 +1,16 @@
 import type { ReactNode } from "react";
+import { isWebKit } from "../shell/shortcuts";
 import styles from "./WritingPage.module.css";
 
 export function WritingPage({ children }: { children: ReactNode }) {
-  return <div className={styles.page}>{children}</div>;
+  return (
+    <div
+      className={styles.page}
+      data-content-visibility={isWebKit() ? undefined : "auto"}
+    >
+      {children}
+    </div>
+  );
 }
 
 interface PageMessageProps {

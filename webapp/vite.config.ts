@@ -17,6 +17,16 @@ function servicePort(mode: string): number {
   return port;
 }
 
+// Reads optional comma-separated hostnames allowed by Vite's Host header check
+// from WRITER_ALLOWED_HOSTS in the environment or webapp/.env.
+function allowedHosts(mode: string): string[] {
+  const value = loadEnv(mode, ".", "WRITER_")["WRITER_ALLOWED_HOSTS"] ?? "";
+  return value
+    .split(",")
+    .map((host) => host.trim())
+    .filter((host) => host.length > 0);
+}
+
 // The font files name their license but do not carry its text, which the SIL
 // Open Font License asks every copy to include, so the build emits each
 // typeface's license beside its fonts.
@@ -45,59 +55,65 @@ function emitFontLicenses(): Plugin {
   };
 }
 
-export default defineConfig(({ mode }) => ({
-  plugins: [
-    patchCssModules({ generateSourceTypes: true }),
-    react(),
-    emitFontLicenses(),
-  ],
-  // scripts/bundle-budget.js reads the manifest to find each chunk's imports.
-  build: {
-    manifest: true,
-    rolldownOptions: {
-      output: {
-        // Keep shared UI primitives in one chunk rather than fragmenting them
-        // across small files with separate gzip dictionaries, while leaving
-        // primitives used only by one lazy chunk (such as Tabs) inside it.
-        codeSplitting: {
-          groups: [
-            {
-              name: "ui",
-              minShareCount: 2,
-              test: /node_modules\/(react-aria-components|@react-aria|@react-stately|@internationalized)/,
-            },
-          ],
+export default defineConfig(({ mode }) => {
+  const extraAllowedHosts = allowedHosts(mode);
+  return {
+    plugins: [
+      patchCssModules({ generateSourceTypes: true }),
+      react(),
+      emitFontLicenses(),
+    ],
+    // scripts/bundle-budget.js reads the manifest to find each chunk's imports.
+    build: {
+      manifest: true,
+      rolldownOptions: {
+        output: {
+          // Keep shared UI primitives in one chunk rather than fragmenting them
+          // across small files with separate gzip dictionaries, while leaving
+          // primitives used only by one lazy chunk (such as Tabs) inside it.
+          codeSplitting: {
+            groups: [
+              {
+                name: "ui",
+                minShareCount: 2,
+                test: /node_modules\/(react-aria-components|@react-aria|@react-stately|@internationalized)/,
+              },
+            ],
+          },
         },
       },
     },
-  },
-  // Browser test runs serve packages' production exports, as the build does,
-  // so the responsiveness test measures what ships rather than development
-  // builds with assertions, such as micromark's. Their pre-bundled
-  // dependencies are cached apart from the development server's.
-  ...(mode === "e2e"
-    ? {
-        resolve: { conditions: ["module", "browser", "production"] },
-        cacheDir: "node_modules/.vite-e2e",
-      }
-    : {}),
-  server: {
-    host: "127.0.0.1",
-    port: 5180,
-    strictPort: true,
-    proxy: {
-      // The IPv4 literal matches the service's loopback bind; localhost can
-      // resolve to ::1 first. Paths are forwarded unchanged.
-      "/api/": { target: `http://127.0.0.1:${servicePort(mode)}` },
+    // Browser test runs serve packages' production exports, as the build does,
+    // so the responsiveness test measures what ships rather than development
+    // builds with assertions, such as micromark's. Their pre-bundled
+    // dependencies are cached apart from the development server's.
+    ...(mode === "e2e"
+      ? {
+          resolve: { conditions: ["module", "browser", "production"] },
+          cacheDir: "node_modules/.vite-e2e",
+        }
+      : {}),
+    server: {
+      host: "127.0.0.1",
+      port: 5180,
+      strictPort: true,
+      ...(extraAllowedHosts.length > 0
+        ? { allowedHosts: extraAllowedHosts }
+        : {}),
+      proxy: {
+        // The IPv4 literal matches the service's loopback bind; localhost can
+        // resolve to ::1 first. Paths are forwarded unchanged.
+        "/api/": { target: `http://127.0.0.1:${servicePort(mode)}` },
+      },
     },
-  },
-  test: {
-    // Playwright runs the browser tests in e2e/.
-    include: ["src/**/*.test.{ts,tsx}"],
-    environment: "jsdom",
-    unstubGlobals: true,
-    // Vitest loads CSS as empty unless listed here; the contrast test reads
-    // the tokens.
-    css: { include: [/\/src\/styles\/tokens\.css/] },
-  },
-}));
+    test: {
+      // Playwright runs the browser tests in e2e/.
+      include: ["src/**/*.test.{ts,tsx}"],
+      environment: "jsdom",
+      unstubGlobals: true,
+      // Vitest loads CSS as empty unless listed here; the contrast test reads
+      // the tokens.
+      css: { include: [/\/src\/styles\/tokens\.css/] },
+    },
+  };
+});

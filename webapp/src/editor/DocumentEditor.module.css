@@ -21,9 +21,11 @@
 /*
  * Blocks out of view skip layout and paint until they near it, so a long
  * manuscript becomes editable sooner, as ADR 0008's responsiveness targets
- * require.
+ * require. Skipped on WebKit (Safari on iPadOS, iOS, and macOS), where
+ * content-visibility: auto inside contenteditable can stop painting a
+ * visible paragraph while editing or moving through it.
  */
-.content > * {
+:global([data-content-visibility="auto"]) .content > * {
   content-visibility: auto;
   contain-intrinsic-size: auto 3lh;
 }
