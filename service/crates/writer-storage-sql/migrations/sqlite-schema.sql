@@ -56,8 +56,8 @@ CREATE TABLE agent_dismissals (
 );
 
 CREATE TABLE agent_findings (
-    finding_id TEXT PRIMARY KEY NOT NULL,
     document_id TEXT NOT NULL,
+    finding_id TEXT NOT NULL,
     agent TEXT NOT NULL,
     category TEXT NOT NULL,
     confidence REAL NOT NULL,
@@ -66,7 +66,8 @@ CREATE TABLE agent_findings (
     what_it_read_json TEXT NOT NULL,
     audit_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    acted_recorded INTEGER NOT NULL DEFAULT 0 CHECK (acted_recorded IN (0, 1))
+    acted_recorded INTEGER NOT NULL DEFAULT 0 CHECK (acted_recorded IN (0, 1)),
+    PRIMARY KEY (document_id, finding_id)
 );
 
 CREATE TABLE agent_open_thread_states (
@@ -171,7 +172,7 @@ CREATE INDEX idx_agent_artifact_slices_book_kind
 
 CREATE INDEX idx_agent_dismissals_document ON agent_dismissals (document_id);
 
-CREATE INDEX idx_agent_findings_document ON agent_findings (document_id);
+CREATE INDEX idx_agent_findings_finding_id ON agent_findings (finding_id);
 
 CREATE INDEX idx_agent_snapshot_refs_owner ON agent_snapshot_refs (owner_kind, owner_id);
 

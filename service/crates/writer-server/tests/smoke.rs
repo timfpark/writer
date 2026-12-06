@@ -762,7 +762,31 @@ fn copy_command_round_trips_filesystem_to_sqlite_and_back() {
     let (exit, stderr) = terminate(&mut seed);
     assert_eq!(exit.code(), Some(0), "seed server stderr: {stderr}");
 
-    // 2. Copy filesystem -> sqlite.
+    let snapshot_dir =
+        |root: &std::path::Path| -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+            fn walk(
+                base: &std::path::Path,
+                dir: &std::path::Path,
+                out: &mut std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+            ) {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let entry = entry.unwrap();
+                    let path = entry.path();
+                    if entry.file_type().unwrap().is_dir() {
+                        walk(base, &path, out);
+                    } else {
+                        let rel = path.strip_prefix(base).unwrap().to_path_buf();
+                        out.insert(rel, std::fs::read(&path).unwrap());
+                    }
+                }
+            }
+            let mut out = std::collections::BTreeMap::new();
+            walk(root, root, &mut out);
+            out
+        };
+
+    // 2. Copy filesystem -> sqlite and verify source files are byte-for-byte unchanged.
+    let fs_src_before = snapshot_dir(&fs_src);
     let copy_to_sql = Command::new(env!("CARGO_BIN_EXE_writer-server"))
         .args([
             "copy",
@@ -784,8 +808,14 @@ fn copy_command_round_trips_filesystem_to_sqlite_and_back() {
         String::from_utf8_lossy(&copy_to_sql.stderr)
     );
     assert!(sqlite_dst.join("writer.db").is_file());
+    assert_eq!(
+        snapshot_dir(&fs_src),
+        fs_src_before,
+        "copy must not modify any file in the filesystem source"
+    );
 
-    // 3. Copy sqlite -> filesystem (round-trip back).
+    // 3. Copy sqlite -> filesystem (round-trip back) and verify sqlite source is byte-for-byte unchanged.
+    let sqlite_src_before = snapshot_dir(&sqlite_dst);
     let copy_back = Command::new(env!("CARGO_BIN_EXE_writer-server"))
         .args([
             "copy",
@@ -805,6 +835,11 @@ fn copy_command_round_trips_filesystem_to_sqlite_and_back() {
         Some(0),
         "copy back stderr: {}",
         String::from_utf8_lossy(&copy_back.stderr)
+    );
+    assert_eq!(
+        snapshot_dir(&sqlite_dst),
+        sqlite_src_before,
+        "copy must not modify writer.db or any file in the SQLite source"
     );
 
     // 4. Start server on the round-tripped filesystem copy and assert exact equality.
@@ -923,4 +958,65 @@ fn copy_command_round_trips_filesystem_to_sqlite_and_back() {
         .output()
         .expect("bad args executes");
     assert_eq!(bad_args.status.code(), Some(2));
+
+    // 7. Non-empty destination fails with exit 1 without modifying or deleting existing destination.
+    let populated_before = snapshot_dir(&sqlite_dst);
+    let non_empty = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .args([
+            "copy",
+            "--from",
+            "filesystem",
+            "--from-dir",
+            fs_src.to_str().unwrap(),
+            "--to",
+            "sqlite",
+            "--to-dir",
+            sqlite_dst.to_str().unwrap(),
+        ])
+        .output()
+        .expect("non-empty destination copy executes");
+    assert_eq!(non_empty.status.code(), Some(1));
+    assert_eq!(snapshot_dir(&sqlite_dst), populated_before);
+
+    // 8. A failed copy removes the newly created destination so a retry is not blocked.
+    let snapshots_root = fs_src.join("workspace/.writer/agent/snapshots");
+    let mut tampered = false;
+    for shard in std::fs::read_dir(&snapshots_root).unwrap() {
+        let shard = shard.unwrap();
+        if shard.file_type().unwrap().is_dir() {
+            for file in std::fs::read_dir(shard.path()).unwrap() {
+                let file = file.unwrap();
+                if file.path().extension().is_some_and(|e| e == "md") {
+                    std::fs::write(file.path(), "corrupted snapshot bytes\n").unwrap();
+                    tampered = true;
+                    break;
+                }
+            }
+        }
+        if tampered {
+            break;
+        }
+    }
+    assert!(tampered, "expected at least one snapshot file to corrupt");
+
+    let failed_dst = dir.path().join("failed-sqlite-dst");
+    let failed_copy = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .args([
+            "copy",
+            "--from",
+            "filesystem",
+            "--from-dir",
+            fs_src.to_str().unwrap(),
+            "--to",
+            "sqlite",
+            "--to-dir",
+            failed_dst.to_str().unwrap(),
+        ])
+        .output()
+        .expect("failed copy executes");
+    assert_eq!(failed_copy.status.code(), Some(1));
+    assert!(
+        !failed_dst.exists(),
+        "failed copy must remove the newly created destination folder"
+    );
 }

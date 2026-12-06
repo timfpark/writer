@@ -5,6 +5,7 @@
 mod agent;
 mod workspace;
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -49,6 +50,9 @@ pub enum SqlOpenError {
     MigrationMismatch { path: PathBuf, version: i64 },
     /// The database has a migration version unknown to this binary (newer Writer).
     NewerSchema { path: PathBuf, version: i64 },
+    /// The database has not yet applied all migrations required by this binary
+    /// and cannot be migrated in read-only mode.
+    PendingMigrations { path: PathBuf },
     /// Applying migrations failed for another reason.
     Migration { path: PathBuf },
     /// Connecting, configuring pragmas, or startup recovery failed (code only).
@@ -76,6 +80,11 @@ impl fmt::Display for SqlOpenError {
             Self::NewerSchema { path, version } => write!(
                 f,
                 "SQLite database {} was migrated to schema version {version}, which this version of Writer cannot read",
+                path.display()
+            ),
+            Self::PendingMigrations { path } => write!(
+                f,
+                "SQLite database {} has pending migrations; start Writer once to migrate it or use the matching Writer build before copying",
                 path.display()
             ),
             Self::Migration { path } => {
@@ -107,7 +116,7 @@ pub struct SqliteStore {
     write_lock: Arc<AsyncMutex<()>>,
     last_ts: Arc<Mutex<String>>,
     path: Arc<PathBuf>,
-    _lock: Arc<File>,
+    _lock: Arc<Option<File>>,
 }
 
 /// Holds both the in-process write serializer lock and an active SQLite
@@ -244,6 +253,93 @@ impl SqliteStore {
             write_lock: Arc::new(AsyncMutex::new(())),
             last_ts: Arc::new(Mutex::new(last_ts)),
             path: Arc::new(path),
+            _lock: Arc::new(Some(lock_file)),
+        })
+    }
+
+    /// Opens an existing SQLite database strictly read-only without running
+    /// migrations or startup recovery. Used by the `copy` command so the
+    /// source database is never modified.
+    pub async fn open_read_only(db_path: impl Into<PathBuf>) -> Result<Self, SqlOpenError> {
+        Self::open_read_only_with_migrator(db_path, &MIGRATOR).await
+    }
+
+    /// Opens an existing SQLite database strictly read-only and verifies its
+    /// applied migrations against `migrator` without applying any pending
+    /// migrations or modifying the database.
+    pub async fn open_read_only_with_migrator(
+        db_path: impl Into<PathBuf>,
+        migrator: &Migrator,
+    ) -> Result<Self, SqlOpenError> {
+        let path = db_path.into();
+        if !path.is_file() {
+            return Err(SqlOpenError::Io {
+                path,
+                kind: io::ErrorKind::NotFound,
+            });
+        }
+
+        let lock_path = lock_path_for(&path);
+        let lock_file = if lock_path.is_file() {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+                .map_err(|error| SqlOpenError::Io {
+                    path: lock_path.clone(),
+                    kind: error.kind(),
+                })?;
+            match file.try_lock() {
+                Ok(()) => Some(file),
+                Err(TryLockError::WouldBlock) => {
+                    return Err(SqlOpenError::Locked { path });
+                }
+                Err(TryLockError::Error(error)) => {
+                    return Err(SqlOpenError::Io {
+                        path: lock_path,
+                        kind: error.kind(),
+                    });
+                }
+            }
+        } else {
+            None
+        };
+
+        let mut wal_os: OsString = path.as_os_str().to_os_string();
+        wal_os.push("-wal");
+        let wal_exists = PathBuf::from(wal_os).exists();
+
+        // When no `-wal` file is present (cleanly closed DB under our advisory
+        // lock), `immutable(true)` prevents SQLite from creating empty `-wal`
+        // or `-shm` sidecar files in the source directory. When a `-wal` file
+        // exists from an unclean stop, keep `immutable(false)` so SQLite reads
+        // committed WAL frames without modifying `writer.db` or `writer.db-wal`.
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(false)
+            .read_only(true)
+            .immutable(!wal_exists)
+            .busy_timeout(BUSY_TIMEOUT);
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(MAX_CONNECTIONS)
+            .connect_with(options)
+            .await
+            .map_err(|error| SqlOpenError::Database {
+                path: path.clone(),
+                code: error_code_only(&error),
+            })?;
+
+        if let Err(error) = verify_migrations_read_only(&pool, &path, migrator).await {
+            pool.close().await;
+            return Err(error);
+        }
+
+        Ok(Self {
+            pool,
+            write_lock: Arc::new(AsyncMutex::new(())),
+            last_ts: Arc::new(Mutex::new(String::new())),
+            path: Arc::new(path),
             _lock: Arc::new(lock_file),
         })
     }
@@ -335,6 +431,76 @@ impl SqliteStore {
             *guard = ts.to_owned();
         }
     }
+}
+
+/// Verifies that `_sqlx_migrations` matches `migrator` without applying any
+/// pending migrations or mutating the database.
+async fn verify_migrations_read_only(
+    pool: &SqlitePool,
+    path: &Path,
+    migrator: &Migrator,
+) -> Result<(), SqlOpenError> {
+    let map_err = |error: sqlx::Error| SqlOpenError::Database {
+        path: path.to_owned(),
+        code: error_code_only(&error),
+    };
+
+    let has_table: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(map_err)?;
+    if has_table.is_none() {
+        return Err(SqlOpenError::PendingMigrations {
+            path: path.to_owned(),
+        });
+    }
+
+    let rows = sqlx::query(
+        "SELECT version, checksum, success
+         FROM _sqlx_migrations
+         ORDER BY version ASC",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(map_err)?;
+
+    let mut applied = BTreeSet::new();
+    for row in rows {
+        let version: i64 = row.try_get("version").map_err(map_err)?;
+        let checksum: Vec<u8> = row.try_get("checksum").map_err(map_err)?;
+        let success: bool = row.try_get("success").map_err(map_err)?;
+        if !success {
+            return Err(SqlOpenError::Migration {
+                path: path.to_owned(),
+            });
+        }
+        let expected = migrator
+            .iter()
+            .find(|m| !m.migration_type.is_down_migration() && m.version == version)
+            .ok_or_else(|| SqlOpenError::NewerSchema {
+                path: path.to_owned(),
+                version,
+            })?;
+        if checksum.as_slice() != expected.checksum.as_ref() {
+            return Err(SqlOpenError::MigrationMismatch {
+                path: path.to_owned(),
+                version,
+            });
+        }
+        applied.insert(version);
+    }
+
+    for migration in migrator.iter() {
+        if !migration.migration_type.is_down_migration() && !applied.contains(&migration.version) {
+            return Err(SqlOpenError::PendingMigrations {
+                path: path.to_owned(),
+            });
+        }
+    }
+
+    Ok(())
 }
 
 /// Recovers any turns left in `streaming` after an abrupt stop and computes

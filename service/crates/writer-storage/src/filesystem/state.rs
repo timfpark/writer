@@ -83,8 +83,8 @@ pub(crate) struct State {
     /// into `AgentState::on_items_moved` before releasing the workspace lock.
     pub moved: MovedItems,
     /// Held for the life of the store, including blocking tasks that outlive
-    /// a dropped request.
-    pub _lock: File,
+    /// a dropped request (`None` only when opened read-only without `.writer/lock`).
+    pub _lock: Option<File>,
 }
 
 /// The outcome of a read under the shared lock: an answer, or a missing
@@ -128,6 +128,12 @@ impl State {
 
     fn save_index(&self) -> io::Result<()> {
         index::save(&self.disk, &self.index, self.pending.as_ref())
+    }
+
+    pub fn reconcile_in_memory(&mut self, operation: Operation) -> Result<(), StoreError> {
+        let _ = reconcile::reconcile(&self.disk.root, &mut self.index)
+            .map_err(io_error(operation, None))?;
+        Ok(())
     }
 
     pub fn reconcile(&mut self, operation: Operation) -> Result<(), StoreError> {

@@ -457,6 +457,14 @@ async fn insert_snapshot_if_missing_tx(
     Ok(())
 }
 
+fn finding_owner_id_str(doc_id: &str, finding_id: &str) -> String {
+    format!("{doc_id}:{finding_id}")
+}
+
+fn finding_owner_id(doc_id: &ItemId, finding_id: &FindingId) -> String {
+    finding_owner_id_str(doc_id.as_str(), finding_id.as_str())
+}
+
 async fn add_snapshot_refs_tx(
     tx: &mut Transaction<'_, Sqlite>,
     owner_kind: &str,
@@ -1045,7 +1053,7 @@ pub(crate) async fn on_documents_deleted_tx(
             let fid: String = row
                 .try_get("finding_id")
                 .map_err(|e| db_err(OP, Some(doc_id.as_str()), &e))?;
-            removed_finding_owners.push(("finding", fid));
+            removed_finding_owners.push(("finding", finding_owner_id_str(doc_id.as_str(), &fid)));
         }
 
         sqlx::query("DELETE FROM agent_findings WHERE document_id = ?")
@@ -2464,7 +2472,8 @@ impl AgentStore for SqliteStore {
 
             // Claim snapshot ownership for newly added findings before releasing removed ones.
             for (fid, snap_ids) in &added_owners {
-                add_snapshot_refs_tx(&mut tx, "finding", fid.as_str(), snap_ids, OP).await?;
+                let owner_id = finding_owner_id(&doc_id, fid);
+                add_snapshot_refs_tx(&mut tx, "finding", &owner_id, snap_ids, OP).await?;
             }
 
             let mut retained_owners: BTreeMap<(&str, String), BTreeSet<SnapshotId>> =
@@ -2476,7 +2485,7 @@ impl AgentStore for SqliteStore {
                     &item.audit,
                 );
                 retained_owners
-                    .entry(("finding", item.finding.id.as_str().to_owned()))
+                    .entry(("finding", finding_owner_id(&doc_id, &item.finding.id)))
                     .or_default()
                     .extend(snap_ids);
             }
@@ -2507,12 +2516,12 @@ impl AgentStore for SqliteStore {
                 )?;
                 sqlx::query(
                     "INSERT INTO agent_findings (
-                        finding_id, document_id, agent, category, confidence, note,
+                        document_id, finding_id, agent, category, confidence, note,
                         passages_json, what_it_read_json, audit_json, created_at, acted_recorded
                      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 )
-                .bind(item.finding.id.as_str())
                 .bind(doc_id.as_str())
+                .bind(item.finding.id.as_str())
                 .bind(item.finding.agent.as_str())
                 .bind(item.finding.category.as_str())
                 .bind(item.finding.confidence)
@@ -2529,7 +2538,7 @@ impl AgentStore for SqliteStore {
 
             let removed_owners: Vec<(&str, String)> = removed_ids
                 .iter()
-                .map(|fid| ("finding", fid.as_str().to_owned()))
+                .map(|fid| ("finding", finding_owner_id(&doc_id, fid)))
                 .collect();
             release_snapshot_refs_except_tx(
                 &mut tx,
@@ -2548,12 +2557,17 @@ impl AgentStore for SqliteStore {
     fn finding_audit(&self, id: FindingId) -> StoreFuture<'_, AuditRecord> {
         Box::pin(async move {
             const OP: Operation = Operation::FindingAudit;
-            let raw: Option<String> =
-                sqlx::query_scalar("SELECT audit_json FROM agent_findings WHERE finding_id = ?")
-                    .bind(id.as_str())
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
+            let raw: Option<String> = sqlx::query_scalar(
+                "SELECT audit_json
+                 FROM agent_findings
+                 WHERE finding_id = ?
+                 ORDER BY document_id ASC
+                 LIMIT 1",
+            )
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
             let raw = raw.ok_or(StoreError::NotFound)?;
             let stored: StoredAuditRecord = parse_json(&raw, OP, Some(id.as_str()))?;
             stored
@@ -2567,18 +2581,32 @@ impl AgentStore for SqliteStore {
             const OP: Operation = Operation::DeleteFinding;
             let mut tx = self.begin_write(OP, Some(id.as_str())).await?;
 
-            let res = sqlx::query("DELETE FROM agent_findings WHERE finding_id = ?")
+            let doc_rows =
+                sqlx::query("SELECT document_id FROM agent_findings WHERE finding_id = ?")
+                    .bind(id.as_str())
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
+            if doc_rows.is_empty() {
+                return Err(StoreError::NotFound);
+            }
+            let mut removed_owners: Vec<(&str, String)> = Vec::with_capacity(doc_rows.len());
+            for row in doc_rows {
+                let doc_id: String = row
+                    .try_get("document_id")
+                    .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
+                removed_owners.push(("finding", finding_owner_id_str(&doc_id, id.as_str())));
+            }
+
+            sqlx::query("DELETE FROM agent_findings WHERE finding_id = ?")
                 .bind(id.as_str())
                 .execute(&mut **tx)
                 .await
                 .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
-            if res.rows_affected() == 0 {
-                return Err(StoreError::NotFound);
-            }
 
             release_snapshot_refs_except_tx(
                 &mut tx,
-                &[("finding", id.as_str().to_owned())],
+                &removed_owners,
                 &BTreeMap::new(),
                 OP,
                 Some(id.as_str()),
@@ -2723,12 +2751,15 @@ impl AgentStore for SqliteStore {
                     .iter()
                     .any(|p| quote_sha256_hex(&p.quote) == input.quote_sha256);
                 if matches {
-                    sqlx::query("DELETE FROM agent_findings WHERE finding_id = ?")
-                        .bind(item.finding.id.as_str())
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(|e| db_err(OP, Some(item.finding.id.as_str()), &e))?;
-                    removed_owners.push(("finding", item.finding.id.as_str().to_owned()));
+                    sqlx::query(
+                        "DELETE FROM agent_findings WHERE document_id = ? AND finding_id = ?",
+                    )
+                    .bind(doc_id.as_str())
+                    .bind(item.finding.id.as_str())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|e| db_err(OP, Some(item.finding.id.as_str()), &e))?;
+                    removed_owners.push(("finding", finding_owner_id(&doc_id, &item.finding.id)));
                     if !item.acted_recorded {
                         let variant = AbVariant::from_what_it_read(
                             &item.finding.what_it_read,
@@ -3025,25 +3056,37 @@ impl AgentStore for SqliteStore {
             const OP: Operation = Operation::RecordFindingActed;
             let mut tx = self.begin_write(OP, Some(finding_id.as_str())).await?;
 
-            let row = sqlx::query(
+            let rows = sqlx::query(
                 "SELECT finding_id, document_id, agent, category, confidence, note,
                         passages_json, what_it_read_json, audit_json, created_at, acted_recorded
                  FROM agent_findings
-                 WHERE finding_id = ?",
+                 WHERE finding_id = ?
+                 ORDER BY document_id ASC",
             )
             .bind(finding_id.as_str())
-            .fetch_optional(&mut **tx)
+            .fetch_all(&mut **tx)
             .await
-            .map_err(|e| db_err(OP, Some(finding_id.as_str()), &e))?
-            .ok_or(StoreError::NotFound)?;
+            .map_err(|e| db_err(OP, Some(finding_id.as_str()), &e))?;
+            if rows.is_empty() {
+                return Err(StoreError::NotFound);
+            }
 
-            let item = decode_finding_row(&row, OP)?;
+            let mut decoded = Vec::with_capacity(rows.len());
+            for row in &rows {
+                decoded.push(decode_finding_row(row, OP)?);
+            }
             let mut stats = load_ab_stats_conn(&mut tx, OP).await?;
-            if item.acted_recorded {
+            if decoded.iter().any(|item| item.acted_recorded) {
+                sqlx::query("UPDATE agent_findings SET acted_recorded = 1 WHERE finding_id = ?")
+                    .bind(finding_id.as_str())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|e| db_err(OP, Some(finding_id.as_str()), &e))?;
                 tx.commit(OP, Some(finding_id.as_str())).await?;
                 return Ok(stats);
             }
 
+            let item = &decoded[0];
             let mode = item.finding.agent.trial_mode();
             let variant = AbVariant::from_what_it_read(
                 &item.finding.what_it_read,
@@ -4005,12 +4048,12 @@ impl AgentStore for SqliteStore {
 
                     sqlx::query(
                         "INSERT OR REPLACE INTO agent_findings (
-                            finding_id, document_id, agent, category, confidence, note,
+                            document_id, finding_id, agent, category, confidence, note,
                             passages_json, what_it_read_json, audit_json, created_at, acted_recorded
                          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     )
-                    .bind(&fid)
                     .bind(&doc_id_str)
+                    .bind(&fid)
                     .bind(f.finding.agent.as_str())
                     .bind(f.finding.category.as_str())
                     .bind(f.finding.confidence)
@@ -4029,7 +4072,8 @@ impl AgentStore for SqliteStore {
                         &f.finding.what_it_read,
                         &f.audit,
                     );
-                    add_snapshot_refs_tx(&mut tx, "finding", &fid, &snap_ids, OP).await?;
+                    let owner_id = finding_owner_id_str(&doc_id_str, &fid);
+                    add_snapshot_refs_tx(&mut tx, "finding", &owner_id, &snap_ids, OP).await?;
                 }
 
                 for d in doc_dump.dismissals {

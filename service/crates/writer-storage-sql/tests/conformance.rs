@@ -820,3 +820,317 @@ async fn copy_round_trip_filesystem_to_sqlite_and_back_preserves_everything() {
     assert!(empty_agent.artifacts.is_empty());
     assert_eq!(empty_agent.settings, AgentSettings::default());
 }
+
+fn dir_bytes(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+    fn walk(
+        base: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut BTreeMap<std::path::PathBuf, Vec<u8>>,
+    ) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                walk(base, &path, out);
+            } else {
+                let rel = path.strip_prefix(base).unwrap().to_path_buf();
+                out.insert(rel, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+#[tokio::test]
+async fn copy_round_trip_preserves_shared_finding_id_across_documents() {
+    let fs_src_dir = TempDir::new().unwrap();
+    let sqlite_dir = TempDir::new().unwrap();
+    let fs_back_dir = TempDir::new().unwrap();
+
+    let fs_src = FilesystemStore::open(fs_src_dir.path()).await.unwrap();
+    let doc_a = item_id(10);
+    let doc_b = item_id(11);
+    let text_a = "Mara carried the bronze compass across the pier.\n";
+    let text_b = "Mara checked the silver compass on the stairs.\n";
+
+    fs_src
+        .create(NewItem::document(
+            doc_a.clone(),
+            title("Chapter A"),
+            Placement::default(),
+            markdown(text_a),
+            Language::En,
+        ))
+        .await
+        .unwrap();
+    fs_src
+        .create(NewItem::document(
+            doc_b.clone(),
+            title("Chapter B"),
+            Placement::default(),
+            markdown(text_b),
+            Language::En,
+        ))
+        .await
+        .unwrap();
+
+    let shared_fid = FindingId::parse("f0000000-0000-4000-8000-000000000099").unwrap();
+    let snap_a = snapshot_id_of(text_a.as_bytes());
+    let snap_b = snapshot_id_of(text_b.as_bytes());
+
+    let make_finding = |doc: ItemId, snap: writer_domain::SnapshotId, hash: &str, quote: &str| {
+        let wir = WhatItRead {
+            sources: vec![ReadSource {
+                kind: ReadSourceKind::Document,
+                document_id: Some(doc.clone()),
+                title: Some("Chapter".to_owned()),
+                scope: Some(ReadingScope::Whole),
+                snapshot_id: Some(snap.clone()),
+                artifact_kind: None,
+                word_count: 8,
+                label: "Chapter · whole · 8 words".to_owned(),
+            }],
+            reason: "Continuity review".to_owned(),
+            trigger: TriggerKind::ChapterSettled,
+            model: "scripted".to_owned(),
+            prompt_version: Some("continuity-focused@test".to_owned()),
+            total_words: 8,
+            dropped_history_turns: 0,
+        };
+        FindingWithAudit {
+            finding: Finding {
+                id: shared_fid.clone(),
+                document_id: doc.clone(),
+                agent: BackgroundAgent::Continuity,
+                category: BackgroundAgent::Continuity.category(),
+                confidence: 0.9,
+                note: "Compass metal changes between chapters.".to_owned(),
+                passages: vec![FindingPassage {
+                    document_id: doc,
+                    content_hash: hash.to_owned(),
+                    block_kind: BlockKind::Paragraph,
+                    quote: quote.to_owned(),
+                    snapshot_id: snap,
+                }],
+                what_it_read: wir.clone(),
+                created_at: String::new(),
+            },
+            audit: AuditRecord {
+                what_it_read: wir,
+                prompt_digest: Some("c".repeat(64)),
+                outcome: AuditOutcome::Completed,
+                error_code: None,
+                started_at: "2026-12-05T10:00:00.000000Z".to_owned(),
+                completed_at: Some("2026-12-05T10:00:01.000000Z".to_owned()),
+                metrics: None,
+            },
+            acted_recorded: false,
+        }
+    };
+
+    fs_src
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_a.clone(),
+            replaced_agents: vec![BackgroundAgent::Continuity],
+            replaced_passage_hashes: None,
+            active_passage_hashes: Some(vec!["hash-a".to_owned()]),
+            findings: vec![make_finding(
+                doc_a.clone(),
+                snap_a,
+                "hash-a",
+                "Mara carried the bronze compass across the pier.",
+            )],
+            snapshots: vec![markdown(text_a)],
+        })
+        .await
+        .unwrap();
+    fs_src
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_b.clone(),
+            replaced_agents: vec![BackgroundAgent::Continuity],
+            replaced_passage_hashes: None,
+            active_passage_hashes: Some(vec!["hash-b".to_owned()]),
+            findings: vec![make_finding(
+                doc_b.clone(),
+                snap_b,
+                "hash-b",
+                "Mara checked the silver compass on the stairs.",
+            )],
+            snapshots: vec![markdown(text_b)],
+        })
+        .await
+        .unwrap();
+    drop(fs_src);
+
+    let fs_ro = FilesystemStore::open_read_only(fs_src_dir.path())
+        .await
+        .unwrap();
+    let sqlite_dst = SqliteStore::open(sqlite_dir.path().join(DATABASE_FILE))
+        .await
+        .unwrap();
+    let report = copy_workspace(
+        &fs_ro,
+        &fs_ro,
+        &sqlite_dst,
+        &sqlite_dst,
+        CopyOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.findings, 2);
+    sqlite_dst.close().await;
+    drop(sqlite_dst);
+    drop(fs_ro);
+
+    let sqlite_ro = SqliteStore::open_read_only(sqlite_dir.path().join(DATABASE_FILE))
+        .await
+        .unwrap();
+    let fs_back = FilesystemStore::open(fs_back_dir.path()).await.unwrap();
+    let back_report = copy_workspace(
+        &sqlite_ro,
+        &sqlite_ro,
+        &fs_back,
+        &fs_back,
+        CopyOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(back_report.findings, 2);
+    assert_eq!(
+        fs_back
+            .list_document_findings(doc_a)
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert_eq!(
+        fs_back
+            .list_document_findings(doc_b)
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    sqlite_ro.close().await;
+}
+
+#[tokio::test]
+async fn open_read_only_never_modifies_database_and_refuses_pending_migrations() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join(DATABASE_FILE);
+
+    let store = SqliteStore::open(&db_path).await.unwrap();
+    store
+        .create(NewItem::document(
+            item_id(1),
+            title("Harbor"),
+            Placement::default(),
+            markdown("Harbor wind rattled the sash.\n"),
+            Language::En,
+        ))
+        .await
+        .unwrap();
+    let snap = store
+        .put_snapshot(markdown("Harbor wind rattled the sash.\n"))
+        .await
+        .unwrap();
+    store
+        .create_thread(NewThread {
+            id: thread_id(1),
+            document_id: item_id(1),
+            document_title: title("Harbor"),
+            finding_id: None,
+            pinned_finding: None,
+            title: title("Interrupted turn"),
+        })
+        .await
+        .unwrap();
+    let wir = WhatItRead {
+        sources: vec![ReadSource {
+            kind: ReadSourceKind::Document,
+            document_id: Some(item_id(1)),
+            title: Some("Harbor".to_owned()),
+            scope: Some(ReadingScope::Whole),
+            snapshot_id: Some(snap.snapshot_id.clone()),
+            artifact_kind: None,
+            word_count: 5,
+            label: "Harbor · whole · 5 words".to_owned(),
+        }],
+        reason: "Writer message in chat thread".to_owned(),
+        trigger: TriggerKind::WriterMessage,
+        model: "scripted".to_owned(),
+        prompt_version: None,
+        total_words: 5,
+        dropped_history_turns: 0,
+    };
+    // Leave an orphaned streaming turn in the database.
+    store
+        .begin_turn(NewTurn {
+            id: turn_id(1),
+            thread_id: thread_id(1),
+            initiator: TurnInitiator::Writer,
+            user_message: "Check pacing.".to_owned(),
+            document_title: None,
+            document_snapshot_id: snap.snapshot_id.clone(),
+            draft_snapshot_id: snap.snapshot_id.clone(),
+            continued_against_current_draft: false,
+            selection: None,
+            added_documents: vec![],
+            what_it_read: wir,
+            prompt_digest: None,
+            snapshots: vec![],
+        })
+        .await
+        .unwrap();
+    store.close().await;
+    drop(store);
+
+    let before = dir_bytes(dir.path());
+
+    // Read-only open must not run recovery or mutate writer.db.
+    let ro = SqliteStore::open_read_only(&db_path).await.unwrap();
+    assert_eq!(ro.workspace().await.unwrap().len(), 1);
+    let dump = ro.export_agent_state().await.unwrap();
+    assert_eq!(dump.threads.len(), 1);
+    assert_eq!(dump.threads[0].turns[0].turn.status, TurnStatus::Streaming);
+    ro.close().await;
+    drop(ro);
+
+    assert_eq!(
+        dir_bytes(dir.path()),
+        before,
+        "read-only SQLite open must not modify writer.db or source directory"
+    );
+
+    // Read-only open with a pending 0002 migration must refuse without mutating writer.db.
+    let mig_dir = TempDir::new().unwrap();
+    fs::write(
+        mig_dir.path().join("0001_initial.sql"),
+        include_str!("../migrations/sqlite/0001_initial.sql"),
+    )
+    .unwrap();
+    fs::write(
+        mig_dir.path().join("0002_future.sql"),
+        "CREATE TABLE future_table (id TEXT PRIMARY KEY NOT NULL);\n",
+    )
+    .unwrap();
+    let newer_migrator = Migrator::new(mig_dir.path()).await.unwrap();
+    let err = SqliteStore::open_read_only_with_migrator(&db_path, &newer_migrator)
+        .await
+        .err()
+        .expect("pending migration must fail read-only open");
+    assert!(
+        matches!(err, SqlOpenError::PendingMigrations { .. }),
+        "expected PendingMigrations, got {err:?}"
+    );
+    assert_eq!(
+        dir_bytes(dir.path()),
+        before,
+        "refused read-only open must not modify writer.db"
+    );
+}

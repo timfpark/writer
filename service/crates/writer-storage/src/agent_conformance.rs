@@ -57,6 +57,7 @@ macro_rules! agent_conformance_tests {
             on_documents_deleted_marks_threads_and_preserves_snapshots,
             export_and_import_agent_state_round_trip,
             findings_replace_audit_delete_and_gc_superseded_snapshots,
+            shared_finding_id_across_documents,
             dismissals_create_idempotently_clear_findings_and_suppress_replacements,
             reviewed_hashes_record_prune_and_survive_reopen,
             settings_persist_pause_across_reopen,
@@ -1139,6 +1140,292 @@ pub async fn findings_replace_audit_delete_and_gc_superseded_snapshots<H: AgentH
     ));
     assert!(matches!(
         store.delete_finding(finding_id(2)).await,
+        Err(StoreError::NotFound)
+    ));
+}
+
+pub async fn shared_finding_id_across_documents<H: AgentHarness>() {
+    let harness = H::open().await;
+    let store = harness.agent_store();
+
+    let shared_fid = finding_id(99);
+    let doc_a = doc_id(10);
+    let doc_b = doc_id(11);
+
+    let draft_a = markdown("Mara carried the bronze compass across the pier.\n");
+    let snap_a = snapshot_id_of(draft_a.as_str().as_bytes());
+    let draft_b = markdown("Mara checked the silver compass on the stairs.\n");
+    let snap_b = snapshot_id_of(draft_b.as_str().as_bytes());
+
+    let f_a = sample_finding(
+        shared_fid.clone(),
+        doc_a.clone(),
+        BackgroundAgent::Continuity,
+        "hash-a",
+        "Mara carried the bronze compass across the pier.",
+        snap_a.clone(),
+    );
+    let f_b = sample_finding(
+        shared_fid.clone(),
+        doc_b.clone(),
+        BackgroundAgent::Continuity,
+        "hash-b",
+        "Mara checked the silver compass on the stairs.",
+        snap_b.clone(),
+    );
+
+    store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_a.clone(),
+            replaced_agents: vec![BackgroundAgent::Continuity],
+            replaced_passage_hashes: None,
+            active_passage_hashes: Some(vec!["hash-a".to_owned()]),
+            findings: vec![f_a.clone()],
+            snapshots: vec![draft_a.clone()],
+        })
+        .await
+        .unwrap();
+    store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_b.clone(),
+            replaced_agents: vec![BackgroundAgent::Continuity],
+            replaced_passage_hashes: None,
+            active_passage_hashes: Some(vec!["hash-b".to_owned()]),
+            findings: vec![f_b.clone()],
+            snapshots: vec![draft_b.clone()],
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store
+            .list_document_findings(doc_a.clone())
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .list_document_findings(doc_b.clone())
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert!(store.finding_audit(shared_fid.clone()).await.is_ok());
+
+    // Export and import preserves both documents' rows with the same FindingId.
+    let dump = store.export_agent_state().await.unwrap();
+    let total_exported: usize = dump.findings.iter().map(|d| d.findings.len()).sum();
+    assert_eq!(total_exported, 2);
+
+    let copy_harness = H::open().await;
+    let copy_store = copy_harness.agent_store();
+    copy_store.import_agent_state(dump.clone()).await.unwrap();
+    let reexported = copy_store.export_agent_state().await.unwrap();
+    let total_reexported: usize = reexported.findings.iter().map(|d| d.findings.len()).sum();
+    assert_eq!(total_reexported, 2);
+    assert_eq!(
+        copy_store
+            .list_document_findings(doc_a.clone())
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert_eq!(
+        copy_store
+            .list_document_findings(doc_b.clone())
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    drop(copy_store);
+    drop(copy_harness);
+
+    // Recording acted is idempotent across both copies and counts once.
+    let stats1 = store
+        .record_finding_acted(shared_fid.clone(), FindingFallbackPrompts::default())
+        .await
+        .unwrap();
+    let stats2 = store
+        .record_finding_acted(shared_fid.clone(), FindingFallbackPrompts::default())
+        .await
+        .unwrap();
+    assert_eq!(stats1, stats2);
+    assert_eq!(stats1.finding_outcomes[0].acted, 1);
+
+    // Replacing findings on doc A drops doc A's copy and GCs snap_a,
+    // while leaving doc B's finding and snap_b intact.
+    store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_a.clone(),
+            replaced_agents: vec![BackgroundAgent::Continuity],
+            replaced_passage_hashes: None,
+            active_passage_hashes: Some(vec![]),
+            findings: vec![],
+            snapshots: vec![],
+        })
+        .await
+        .unwrap();
+    assert!(
+        store
+            .list_document_findings(doc_a.clone())
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .list_document_findings(doc_b.clone())
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert!(matches!(
+        store.get_snapshot(&snap_a).await,
+        Err(StoreError::NotFound)
+    ));
+    assert!(store.get_snapshot(&snap_b).await.is_ok());
+    assert!(store.finding_audit(shared_fid.clone()).await.is_ok());
+
+    // Re-add on doc A, then delete doc A via on_documents_deleted: doc B's finding and snap_b survive.
+    store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_a.clone(),
+            replaced_agents: vec![BackgroundAgent::Continuity],
+            replaced_passage_hashes: None,
+            active_passage_hashes: Some(vec!["hash-a".to_owned()]),
+            findings: vec![f_a.clone()],
+            snapshots: vec![draft_a.clone()],
+        })
+        .await
+        .unwrap();
+    store
+        .on_documents_deleted(std::slice::from_ref(&doc_a), &[])
+        .await
+        .unwrap();
+    assert!(
+        store
+            .list_document_findings(doc_a.clone())
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .list_document_findings(doc_b.clone())
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert!(matches!(
+        store.get_snapshot(&snap_a).await,
+        Err(StoreError::NotFound)
+    ));
+    assert!(store.get_snapshot(&snap_b).await.is_ok());
+
+    // Re-add on doc A, then dismiss on doc A: doc B's finding and snap_b must remain.
+    store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_a.clone(),
+            replaced_agents: vec![BackgroundAgent::Continuity],
+            replaced_passage_hashes: None,
+            active_passage_hashes: Some(vec!["hash-a".to_owned()]),
+            findings: vec![f_a.clone()],
+            snapshots: vec![draft_a.clone()],
+        })
+        .await
+        .unwrap();
+    let quote_a = "Mara carried the bronze compass across the pier.";
+    store
+        .create_dismissal(NewDismissal {
+            id: dismissal_id(99),
+            document_id: doc_a.clone(),
+            agent: BackgroundAgent::Continuity,
+            quote: quote_a.to_owned(),
+            quote_sha256: snapshot_id_of(quote_a.as_bytes()).as_str().to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        store
+            .list_document_findings(doc_a.clone())
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .list_document_findings(doc_b.clone())
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert!(store.get_snapshot(&snap_b).await.is_ok());
+
+    // Re-add on doc A (removing dismissal first) so both doc A and doc B hold shared_fid,
+    // then delete_finding clears both copies and GCs both snapshots across reopen.
+    store
+        .delete_dismissal(doc_a.clone(), dismissal_id(99))
+        .await
+        .unwrap();
+    store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_a.clone(),
+            replaced_agents: vec![BackgroundAgent::Continuity],
+            replaced_passage_hashes: None,
+            active_passage_hashes: Some(vec!["hash-a".to_owned()]),
+            findings: vec![f_a],
+            snapshots: vec![draft_a],
+        })
+        .await
+        .unwrap();
+    store.delete_finding(shared_fid.clone()).await.unwrap();
+    drop(store);
+    let harness = harness.reopen().await;
+    let store = harness.agent_store();
+    assert!(
+        store
+            .list_document_findings(doc_a)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(
+        store
+            .list_document_findings(doc_b)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(matches!(
+        store.get_snapshot(&snap_a).await,
+        Err(StoreError::NotFound)
+    ));
+    assert!(matches!(
+        store.get_snapshot(&snap_b).await,
+        Err(StoreError::NotFound)
+    ));
+    assert!(matches!(
+        store.finding_audit(shared_fid).await,
         Err(StoreError::NotFound)
     ));
 }

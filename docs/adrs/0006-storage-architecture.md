@@ -53,9 +53,9 @@ SHA-256 text snapshots, findings, dismissals, living artifacts, writer rules,
 session recaps, and audit records as plain atomic files under
 `<data>/workspace/.writer/agent/` (skipped by reconciliation and excluded from
 future workspace commits) using the existing `.writer/lock` and `.writer/tmp/`
-atomic write steps; SQLite and PostgreSQL in `writer-storage-sql` (planned)
+atomic write steps; SQLite (and PostgreSQL, planned) in `writer-storage-sql`
 store matching `agent_*` tables in the same database via SQLx migrations; and
-the planned copy command copies both workspace and agent state by default
+the copy command copies both workspace and agent state by default
 (with `--workspace-only` for manuscript-only export).
 
 Amended on 2026-12-03 by [ADR 0015](./0015-change-control.md), which replaces
@@ -110,10 +110,10 @@ copy command `writer-server copy --from <backend> --from-dir <dir> --to
   one async read-write lock serializes writes, and each operation runs its
   file I/O in one `spawn_blocking` task behind a bounded permit that owns the
   lock guard.
-* SQLite and PostgreSQL backends use SQLx 0.9 in a `writer-storage-sql`
-  crate (planned) that owns forward-only, per-dialect migrations embedded with
-  `sqlx::migrate!` and applied at startup. A copy command moves the working
-  state between backends with identifiers and revisions intact.
+* SQLite (and PostgreSQL, planned) backends use SQLx 0.9 in a
+  `writer-storage-sql` crate that owns forward-only, per-dialect migrations
+  embedded with `sqlx::migrate!` and applied at startup. A copy command moves
+  the working state between backends with identifiers and revisions intact.
 * `WRITER_DATA_DIR` sets the data location: the platform's per-user data
   folder in release builds and the ignored `.local/data/` in debug builds.
   `WRITER_STORAGE` selects a backend once a second one exists. Tests use only
@@ -304,10 +304,10 @@ resolves to the existing file.
 
 ### Storage crates
 
-| Crate                          | Kind    | Responsibility                                                                                         | May depend on                                                                                                          |
-|--------------------------------|---------|--------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------|
-| `writer-storage`               | Library | `WorkspaceStore`, `StoreError`, revision derivation, the conformance suite, and the filesystem backend | `writer-domain`, Tokio, serde, `serde_json`, `sha2`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing` |
-| `writer-storage-sql` (planned) | Library | The SQLite and PostgreSQL backends, their schemas, and their migrations                                | `writer-storage`, `writer-domain`, SQLx                                                                                |
+| Crate                | Kind    | Responsibility                                                                                         | May depend on                                                                                                          |
+|----------------------|---------|--------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------|
+| `writer-storage`     | Library | `WorkspaceStore`, `StoreError`, revision derivation, the conformance suite, and the filesystem backend | `writer-domain`, Tokio, serde, `serde_json`, `sha2`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing` |
+| `writer-storage-sql` | Library | The SQLite (and PostgreSQL, planned) backends, their schemas, and their migrations                     | `writer-storage`, `writer-domain`, SQLx                                                                                |
 
 Backlog 18, the workspace storage story, built `writer-storage`; the story
 that delivers the second backend creates `writer-storage-sql`. The
@@ -849,7 +849,7 @@ The SQLite and PostgreSQL backends are not built yet. When they are:
 
 ### Moving between backends
 
-A one-shot command of the service executable (planned) copies the working
+A one-shot command of the service executable copies the working
 state from one backend to another while the service is stopped, taking each
 backend's ownership lock. It reads the source's tree and every document's
 content and imports them into an empty destination with the bulk operation
@@ -868,7 +868,7 @@ The service reads storage settings from its environment, as it reads
 | Variable                        | Default             | Effect                                                                                                                                    |
 |---------------------------------|---------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
 | `WRITER_DATA_DIR`               | Per build, as below | The folder holding Writer's data. The filesystem backend keeps its workspace in `workspace/` inside it, and SQLite its database file.     |
-| `WRITER_STORAGE` (planned)      | `filesystem`        | The backend: `filesystem`, then `sqlite`, then `postgres`. It arrives with the second backend; until then the filesystem is the only one. |
+| `WRITER_STORAGE`                | `filesystem`        | The backend: `filesystem`, `sqlite`, or (planned) `postgres`.                                                                             |
 | `WRITER_DATABASE_URL` (planned) | None                | The PostgreSQL connection URL, required with `postgres`. `.env.example` shows it with a placeholder password.                             |
 
 * Backlog 18 added `WRITER_DATA_DIR` to `service/.env.example` and the

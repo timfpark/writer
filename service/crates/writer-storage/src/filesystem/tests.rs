@@ -1552,3 +1552,135 @@ async fn place_and_external_move_rescope_artifact_slices_and_overlays() {
             .any(|item| item.kind == ItemKind::Document && item.parent_id == Some(id(1)))
     );
 }
+
+fn snapshot_tree_bytes(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(base: &Path, dir: &Path, out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                walk(base, &path, out);
+            } else {
+                let rel = path.strip_prefix(base).unwrap().to_path_buf();
+                out.insert(rel, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+#[tokio::test]
+async fn open_read_only_never_modifies_source_and_refuses_pending_recovery() {
+    use writer_domain::{
+        NewThread, NewTurn, ReadSource, ReadSourceKind, ReadingScope, ThreadId, TriggerKind,
+        TurnId, TurnInitiator, TurnStatus, WhatItRead,
+    };
+
+    let fs_store = Fs::open().await;
+    let data = fs_store.data();
+    let root = fs_store.root();
+    let store = &fs_store.store;
+
+    document(store, 1, "Chapter 1", at(None, None), "Harbor lights.\n").await;
+    let snap = store
+        .put_snapshot(markdown("Harbor lights.\n"))
+        .await
+        .unwrap();
+    let tid = ThreadId::parse("b0000000-0000-4000-8000-000000000077").unwrap();
+    store
+        .create_thread(NewThread {
+            id: tid.clone(),
+            document_id: id(1),
+            document_title: title("Chapter 1"),
+            finding_id: None,
+            pinned_finding: None,
+            title: title("Open stream"),
+        })
+        .await
+        .unwrap();
+    store
+        .begin_turn(NewTurn {
+            id: TurnId::parse("c0000000-0000-4000-8000-000000000077").unwrap(),
+            thread_id: tid.clone(),
+            initiator: TurnInitiator::Writer,
+            user_message: "Review this.".to_owned(),
+            document_title: None,
+            document_snapshot_id: snap.snapshot_id.clone(),
+            draft_snapshot_id: snap.snapshot_id.clone(),
+            continued_against_current_draft: false,
+            selection: None,
+            added_documents: vec![],
+            what_it_read: WhatItRead {
+                sources: vec![ReadSource {
+                    kind: ReadSourceKind::Document,
+                    document_id: Some(id(1)),
+                    title: Some("Chapter 1".to_owned()),
+                    scope: Some(ReadingScope::Whole),
+                    snapshot_id: Some(snap.snapshot_id.clone()),
+                    artifact_kind: None,
+                    word_count: 2,
+                    label: "Chapter 1 · whole · 2 words".to_owned(),
+                }],
+                reason: "Writer message in chat thread".to_owned(),
+                trigger: TriggerKind::WriterMessage,
+                model: "scripted".to_owned(),
+                prompt_version: None,
+                total_words: 2,
+                dropped_history_turns: 0,
+            },
+            prompt_digest: None,
+            snapshots: vec![],
+        })
+        .await
+        .unwrap();
+    drop(fs_store.store);
+
+    // Add an outside document so a read-write open would rewrite workspace.json.
+    fs::write(root.join("Outside.md"), "Added outside Writer.\n").unwrap();
+
+    let before = snapshot_tree_bytes(&data);
+    let ro = FilesystemStore::open_read_only(&data).await.unwrap();
+    let items = ro.workspace().await.unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        ro.content(id(1)).await.unwrap().markdown.as_str(),
+        "Harbor lights.\n"
+    );
+    let dump = ro.export_agent_state().await.unwrap();
+    assert_eq!(dump.threads.len(), 1);
+    assert_eq!(dump.threads[0].turns[0].turn.status, TurnStatus::Streaming);
+    drop(ro);
+
+    let after = snapshot_tree_bytes(&data);
+    assert_eq!(
+        after, before,
+        "read-only open and reads must not modify any file in the source directory"
+    );
+
+    // A pending structural change must be rejected by open_read_only without modifying files.
+    let identity = super::disk::identity(&fs::metadata(root.join("Chapter 1.md")).unwrap());
+    let index_path = root.join(".writer/workspace.json");
+    let mut index_val: serde_json::Value =
+        serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+    index_val["pending"] = serde_json::json!({
+        "operation": "create",
+        "id": id(1).as_str(),
+        "source": [".writer", "tmp", "staged.md"],
+        "target": ["Chapter 1.md"],
+        "sourceIdentity": identity,
+        "previous": null
+    });
+    fs::write(&index_path, serde_json::to_vec_pretty(&index_val).unwrap()).unwrap();
+    let before_pending = snapshot_tree_bytes(&data);
+    let err = FilesystemStore::open_read_only(&data)
+        .await
+        .err()
+        .expect("pending recovery must fail read-only open");
+    assert!(
+        matches!(err, OpenError::PendingRecovery { .. }),
+        "expected PendingRecovery, got {err:?}"
+    );
+    assert_eq!(snapshot_tree_bytes(&data), before_pending);
+}

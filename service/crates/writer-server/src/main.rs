@@ -18,7 +18,9 @@ use writer_agent::{
     RawPowerReading, ScriptedConfig, ScriptedMode, ScriptedProvider, UnconfiguredProvider,
     normalize_ollama_host, ollama_host_is_loopback,
 };
-use writer_storage::{AgentStore, CopyOptions, FilesystemStore, WorkspaceStore, copy_workspace};
+use writer_storage::{
+    AgentStore, CopyError, CopyOptions, FilesystemStore, WorkspaceStore, copy_workspace,
+};
 use writer_storage_sql::{DATABASE_FILE as SQLITE_DATABASE_FILE, SqliteStore};
 
 /// Overrides the loopback port the service listens on.
@@ -441,6 +443,50 @@ async fn open_store(backend: StorageBackend, data_dir: &Path) -> Result<OpenStor
     }
 }
 
+async fn open_source_store(backend: StorageBackend, data_dir: &Path) -> Result<OpenStore, String> {
+    match backend {
+        StorageBackend::Filesystem => FilesystemStore::open_read_only(data_dir)
+            .await
+            .map(|store| OpenStore::Filesystem(Arc::new(store)))
+            .map_err(|error| error.to_string()),
+        StorageBackend::Sqlite => SqliteStore::open_read_only(data_dir.join(SQLITE_DATABASE_FILE))
+            .await
+            .map(|store| OpenStore::Sqlite(Arc::new(store)))
+            .map_err(|error| error.to_string()),
+    }
+}
+
+fn cleanup_created_destination(
+    backend: StorageBackend,
+    to_dir: &Path,
+    dir_existed: bool,
+) -> std::io::Result<()> {
+    match backend {
+        StorageBackend::Filesystem => {
+            let workspace_dir = to_dir.join("workspace");
+            if workspace_dir.exists() {
+                std::fs::remove_dir_all(&workspace_dir)?;
+            }
+        }
+        StorageBackend::Sqlite => {
+            let db_path = to_dir.join(SQLITE_DATABASE_FILE);
+            for suffix in ["", "-wal", "-shm", ".lock"] {
+                let mut os = db_path.as_os_str().to_os_string();
+                os.push(suffix);
+                match std::fs::remove_file(PathBuf::from(os)) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    if !dir_existed {
+        let _ = std::fs::remove_dir(to_dir);
+    }
+    Ok(())
+}
+
 fn print_usage() {
     println!(
         "Usage:
@@ -603,13 +649,20 @@ async fn run_copy_command(args: &[OsString]) -> ExitCode {
         }
     }
 
-    let source = match open_store(parsed.from_backend, &parsed.from_dir).await {
+    let source = match open_source_store(parsed.from_backend, &parsed.from_dir).await {
         Ok(store) => store,
         Err(error) => {
             tracing::error!("{error}");
             return ExitCode::FAILURE;
         }
     };
+
+    let dest_dir_existed = parsed.to_dir.exists();
+    let dest_target_existed = match parsed.to_backend {
+        StorageBackend::Filesystem => parsed.to_dir.join("workspace").exists(),
+        StorageBackend::Sqlite => parsed.to_dir.join(SQLITE_DATABASE_FILE).exists(),
+    };
+
     let dest = match open_store(parsed.to_backend, &parsed.to_dir).await {
         Ok(store) => store,
         Err(error) => {
@@ -675,6 +728,31 @@ async fn run_copy_command(args: &[OsString]) -> ExitCode {
         }
         Err(error) => {
             tracing::error!("{error}");
+            if !matches!(error, CopyError::NonEmptyDestination) {
+                if !dest_target_existed {
+                    match cleanup_created_destination(
+                        parsed.to_backend,
+                        &parsed.to_dir,
+                        dest_dir_existed,
+                    ) {
+                        Ok(()) => {
+                            tracing::info!(
+                                "removed partial destination created during failed copy"
+                            );
+                        }
+                        Err(cleanup_err) => {
+                            tracing::warn!(
+                                kind = ?cleanup_err.kind(),
+                                "could not remove partial destination; delete it before retrying"
+                            );
+                        }
+                    }
+                } else {
+                    tracing::warn!(
+                        "partial copy may remain in destination; delete the destination folder or database before retrying"
+                    );
+                }
+            }
             ExitCode::FAILURE
         }
     }

@@ -428,12 +428,16 @@ cargo run -p writer-server -- copy \
   --workspace-only
 ```
 
-The command acquires each backend's ownership lock, refuses to overwrite a
-non-empty destination or create a missing source, never modifies the source,
-and verifies the destination's tree, document revisions, content bytes,
-snapshot SHA-256 digests, and agent counts against the source before exiting
-`0` (`1` on I/O, lock, non-empty destination, or verification failure; `2` on
-usage errors).
+The command opens the source read-only while holding each backend's ownership
+lock, refuses to overwrite a non-empty destination, create a missing source,
+or copy a source with pending migrations or unfinished structural recovery,
+never modifies the source, and verifies the destination's tree, document
+revisions, content bytes, snapshot SHA-256 digests, and agent counts against
+the source before exiting `0` (`1` on I/O, lock, non-empty destination, or
+verification failure; `2` on usage errors). If a copy fails mid-way, the
+command removes a newly created destination workspace or database; if you
+supplied a pre-existing empty destination, delete its `workspace/` folder or
+`writer.db` before retrying.
 
 ## Walk through the workspace API
 
