@@ -25,11 +25,11 @@ use writer_domain::{
     AbStats, AgentSettings, AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
     ArtifactOverlays, ArtifactOverride, ArtifactSlice, ArtifactSuppression, AuditRecord,
     BookScopeChange, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
-    DocumentContent, DocumentFindings, Finding, FindingId, FindingsUpdate, Item, ItemId, ItemKind,
-    Language, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread, NewTurn, OpenThreadState,
-    Page, PageQuery, Placement, ReviewedPassageHash, Revision, SnapshotId, TextSnapshot, Thread,
-    ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion,
-    WorkspaceItem, book_root_map,
+    DocumentContent, DocumentFindings, Finding, FindingFallbackPrompts, FindingId, FindingsUpdate,
+    Item, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread,
+    NewTurn, OpenThreadState, Page, PageQuery, Placement, ReviewedPassageHash, Revision,
+    SnapshotId, SuggestionOutcome, TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary,
+    Title, Turn, TurnAudit, TurnCompletion, TurnId, WorkspaceItem, book_root_map,
 };
 
 use self::agent::{AgentState, open_agent};
@@ -669,6 +669,43 @@ impl AgentStore for FilesystemStore {
             self.agent_exclusive(Operation::RecordAbOutcome, None, move |agent| {
                 agent.record_ab_outcome(outcome)
             })
+            .await
+        })
+    }
+
+    fn record_finding_acted(
+        &self,
+        finding_id: FindingId,
+        fallback_prompts: FindingFallbackPrompts,
+    ) -> StoreFuture<'_, AbStats> {
+        Box::pin(async move {
+            let id_str = finding_id.as_str().to_owned();
+            self.agent_exclusive(Operation::RecordFindingActed, Some(&id_str), move |agent| {
+                agent.record_finding_acted(&finding_id, &fallback_prompts)
+            })
+            .await
+        })
+    }
+
+    fn record_turn_suggestion_outcome(
+        &self,
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        outcome: SuggestionOutcome,
+        fallback_prompt: Option<(String, String)>,
+    ) -> StoreFuture<'_, AbStats> {
+        Box::pin(async move {
+            let id_str = thread_id.as_str().to_owned();
+            self.agent_exclusive(
+                Operation::RecordTurnSuggestionOutcome,
+                Some(&id_str),
+                move |agent| {
+                    let fb = fallback_prompt
+                        .as_ref()
+                        .map(|(n, d)| (n.as_str(), d.as_str()));
+                    agent.record_turn_suggestion_outcome(&thread_id, &turn_id, outcome, fb)
+                },
+            )
             .await
         })
     }

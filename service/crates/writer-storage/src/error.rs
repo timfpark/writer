@@ -148,6 +148,8 @@ pub enum Operation {
     ReplaceSettings,
     GetAbStats,
     RecordAbOutcome,
+    RecordFindingActed,
+    RecordTurnSuggestionOutcome,
     ListArtifactSlices,
     ListArtifactBookRoots,
     ReplaceArtifactSlice,

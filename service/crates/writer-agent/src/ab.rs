@@ -11,17 +11,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 use writer_domain::{
     AbOutcome, AbTrialConfig, AbTrialEndedReason, AbTrialMode, AbTrialVariation, AbVariant,
-    AgentSettings, ReplyMetrics, SnapshotId, ThreadId, Turn, TurnId, WhatItRead,
+    AgentSettings, BackgroundAgent, FindingCategory, FindingWithAudit, ItemId, Markdown,
+    ReplyMetrics, ReviewedPassageHash, SnapshotId, ThreadId, Turn, TurnId, WhatItRead,
     format_utc_rfc3339, utc_rfc3339_now,
 };
 
 use crate::models::{
-    InstalledModel, available_model_memory_gb, estimate_model_memory_gb, lookup_measured_model,
-    normalize_requested_model, recommended_machine_gb_for,
+    InstalledModel, ModelSettings, available_model_memory_gb, estimate_model_memory_gb,
+    lookup_measured_model, normalize_requested_model, recommended_machine_gb_for,
 };
 use crate::ollama::model_matches;
 use crate::power::{PowerPolicyStatus, PowerSource};
-use crate::prompt::{PromptMode, PromptRegistry};
+use crate::prompt::{PromptMode, PromptRegistry, PromptSettingsView};
 
 /// Maximum sample cap allowed on a single A/B trial so trials stay short.
 pub const MAX_TRIAL_SAMPLES: u32 = 50;
@@ -44,9 +45,11 @@ pub enum AbChoice {
     Tie,
 }
 
-/// Request to configure and start an opt-in Chat A/B trial.
+/// Request to configure and start an opt-in A/B trial for conversation or
+/// background review (`pauseReview` or `review`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AbTrialConfigureRequest {
+    pub mode: AbTrialMode,
     pub challenger_model: Option<String>,
     pub challenger_prompt: Option<String>,
     pub sampling_percent: u8,
@@ -187,7 +190,145 @@ pub struct AbChoiceResolution {
     pub trial_active: bool,
 }
 
-/// Whether an eligible conversation turn should sample an A/B comparison.
+/// One passage reference shown on a blind background-review finding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlindReviewPassage {
+    pub document_id: ItemId,
+    pub quote: String,
+}
+
+/// One background-review finding presented blindly during an A/B comparison.
+/// Deliberately omits model name, prompt name, prompt digest, and `WhatItRead`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlindReviewFinding {
+    pub agent: BackgroundAgent,
+    pub category: FindingCategory,
+    pub quote: String,
+    pub note: String,
+    pub passages: Vec<BlindReviewPassage>,
+}
+
+impl BlindReviewFinding {
+    pub fn from_finding(finding: &writer_domain::Finding) -> Self {
+        let quote = finding
+            .passages
+            .first()
+            .map(|p| p.quote.clone())
+            .unwrap_or_default();
+        let passages = finding
+            .passages
+            .iter()
+            .map(|p| BlindReviewPassage {
+                document_id: p.document_id.clone(),
+                quote: p.quote.clone(),
+            })
+            .collect();
+        Self {
+            agent: finding.agent,
+            category: finding.category,
+            quote,
+            note: finding.note.clone(),
+            passages,
+        }
+    }
+}
+
+/// Blind side-by-side finding sets awaiting writer choice on one document.
+/// Deliberately omits model names, prompt names, and prompt digests.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingReviewAbComparison {
+    pub comparison_id: String,
+    pub document_id: ItemId,
+    pub mode: AbTrialMode,
+    pub findings_a: Vec<BlindReviewFinding>,
+    pub findings_b: Vec<BlindReviewFinding>,
+}
+
+/// Server-side state for an awaiting blind background-review comparison; never
+/// serialized to statistics or exposed before the writer picks A, B, or tie.
+#[derive(Debug, Clone)]
+pub struct PendingReviewAbComparisonRecord {
+    pub comparison_id: String,
+    pub trial_id: Option<String>,
+    pub document_id: ItemId,
+    pub mode: AbTrialMode,
+    pub slot_a_is_baseline: bool,
+    pub baseline: AbVariant,
+    pub challenger: AbVariant,
+    pub findings_a: Vec<FindingWithAudit>,
+    pub findings_b: Vec<FindingWithAudit>,
+    pub snapshots_a: Vec<Markdown>,
+    pub snapshots_b: Vec<Markdown>,
+    pub replaced_agents: Vec<BackgroundAgent>,
+    pub replaced_passage_hashes: Option<Vec<String>>,
+    pub active_passage_hashes: Option<Vec<String>>,
+    /// Exact block-hash sequence of the document snapshot when this review ran,
+    /// used to invalidate stale comparisons after edits or newer reviews.
+    pub document_passage_hashes: Vec<String>,
+    pub reviewed_hashes_a: Vec<ReviewedPassageHash>,
+    pub reviewed_hashes_b: Vec<ReviewedPassageHash>,
+    pub total_ms_a: Option<u64>,
+    pub total_ms_b: Option<u64>,
+}
+
+impl PendingReviewAbComparisonRecord {
+    pub fn blind_view(&self) -> PendingReviewAbComparison {
+        PendingReviewAbComparison {
+            comparison_id: self.comparison_id.clone(),
+            document_id: self.document_id.clone(),
+            mode: self.mode,
+            findings_a: self
+                .findings_a
+                .iter()
+                .map(|entry| BlindReviewFinding::from_finding(&entry.finding))
+                .collect(),
+            findings_b: self
+                .findings_b
+                .iter()
+                .map(|entry| BlindReviewFinding::from_finding(&entry.finding))
+                .collect(),
+        }
+    }
+
+    pub fn resolve_outcome(&self, choice: AbChoice) -> AbOutcome {
+        match choice {
+            AbChoice::Tie => AbOutcome::Tie,
+            AbChoice::A => {
+                if self.slot_a_is_baseline {
+                    AbOutcome::Baseline
+                } else {
+                    AbOutcome::Challenger
+                }
+            }
+            AbChoice::B => {
+                if self.slot_a_is_baseline {
+                    AbOutcome::Challenger
+                } else {
+                    AbOutcome::Baseline
+                }
+            }
+        }
+    }
+
+    /// Picks the winning finding set to activate in the document: the chosen
+    /// slot on A/B, or the baseline slot on a tie.
+    pub fn winning_slot(&self, choice: AbChoice) -> AbSlot {
+        match choice {
+            AbChoice::A => AbSlot::A,
+            AbChoice::B => AbSlot::B,
+            AbChoice::Tie => {
+                if self.slot_a_is_baseline {
+                    AbSlot::A
+                } else {
+                    AbSlot::B
+                }
+            }
+        }
+    }
+}
+
+/// Whether an eligible conversation turn or background review should sample an
+/// A/B comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleDecision {
     Sample,
@@ -196,13 +337,12 @@ pub enum SampleDecision {
 }
 
 /// If `persisted.active_ab_trial` is active and its baseline no longer matches
-/// the active conversation `(model, prompt_name, prompt_digest)`, ends the
+/// the active `(model, prompt_name, prompt_digest)` for `trial.mode`, ends the
 /// trial with [`AbTrialEndedReason::BaselineChanged`] and returns `true`.
 pub fn end_ab_trial_if_baseline_changed(
     persisted: &mut AgentSettings,
-    active_model: Option<&str>,
-    active_prompt_name: &str,
-    active_prompt_digest: &str,
+    active_models: &ModelSettings,
+    active_prompts: &PromptSettingsView,
 ) -> bool {
     let Some(ref mut trial) = persisted.active_ab_trial else {
         return false;
@@ -210,11 +350,22 @@ pub fn end_ab_trial_if_baseline_changed(
     if !trial.active {
         return false;
     }
+    let (active_model, active_prompt) = match trial.mode {
+        AbTrialMode::Conversation => (
+            active_models.conversation.as_deref(),
+            &active_prompts.conversation,
+        ),
+        AbTrialMode::PauseReview => (
+            active_models.pause_review.as_deref(),
+            &active_prompts.pause_review,
+        ),
+        AbTrialMode::Review => (active_models.review.as_deref(), &active_prompts.review),
+    };
     let model_same = active_model.is_some_and(|active| {
         model_matches(active, &trial.baseline.model) || model_matches(&trial.baseline.model, active)
     });
-    let prompt_same = trial.baseline.prompt_name == active_prompt_name
-        && trial.baseline.prompt_digest == active_prompt_digest;
+    let prompt_same = trial.baseline.prompt_name == active_prompt.prompt
+        && trial.baseline.prompt_digest == active_prompt.digest;
     if model_same && prompt_same {
         return false;
     }
@@ -264,9 +415,20 @@ pub fn validate_and_build_ab_trial(
     prompts: &PromptRegistry,
     machine_memory_gb: Option<u32>,
 ) -> Result<AbTrialConfig, AbTrialConfigureError> {
+    let mode_label = match request.mode {
+        AbTrialMode::Conversation => "conversation",
+        AbTrialMode::PauseReview => "short-pause review",
+        AbTrialMode::Review => "chapter review",
+    };
+    let expected_prompt_mode = match request.mode {
+        AbTrialMode::Conversation => PromptMode::Conversation,
+        AbTrialMode::PauseReview => PromptMode::PauseReview,
+        AbTrialMode::Review => PromptMode::Review,
+    };
+
     let Some(base_model) = baseline_model.map(str::trim).filter(|s| !s.is_empty()) else {
         return Err(AbTrialConfigureError::Unavailable {
-            detail: "Configure a conversation model before starting an A/B trial.".to_owned(),
+            detail: format!("Configure a {mode_label} model before starting an A/B trial."),
         });
     };
 
@@ -362,7 +524,11 @@ pub fn validate_and_build_ab_trial(
         None => base_model.to_owned(),
     };
 
-    let base_prompt_tpl = prompts.resolve_conversation(baseline_prompt_name);
+    let base_prompt_tpl = match request.mode {
+        AbTrialMode::Conversation => prompts.resolve_conversation(baseline_prompt_name),
+        AbTrialMode::PauseReview => prompts.resolve_pause_review(baseline_prompt_name),
+        AbTrialMode::Review => prompts.resolve_continuity(baseline_prompt_name),
+    };
     let challenger_prompt_tpl = match request.challenger_prompt.as_deref() {
         Some(raw) => {
             let trimmed = raw.trim();
@@ -379,10 +545,12 @@ pub fn validate_and_build_ab_trial(
                         .to_owned(),
                 });
             };
-            if entry.mode != PromptMode::Conversation {
+            if entry.mode != expected_prompt_mode {
                 return Err(AbTrialConfigureError::Validation {
                     pointer: "/challengerPrompt",
-                    detail: "Chat A/B trials require a conversation prompt template.".to_owned(),
+                    detail: format!(
+                        "A {mode_label} A/B trial requires a {mode_label} prompt template."
+                    ),
                 });
             }
             &entry.template
@@ -451,7 +619,7 @@ pub fn validate_and_build_ab_trial(
 
     Ok(AbTrialConfig {
         trial_id: random_uuid_v4(),
-        mode: AbTrialMode::Conversation,
+        mode: request.mode,
         baseline,
         challenger,
         sampling_percent: request.sampling_percent,
@@ -488,34 +656,48 @@ pub fn build_trial_cost_estimate(
         }
     };
 
-    // Estimate extra time for the second sequential reply (~200 output tokens + TTFT).
+    // Estimate extra time for the second sequential pass.
     let estimated_extra_seconds_per_sample =
         lookup_measured_model(&trial.challenger.model).map(|m| {
-            let ttft = m.ttft_seconds.unwrap_or(2.0);
+            let (default_ttft, est_tokens, fallback_gen) = match trial.mode {
+                AbTrialMode::Conversation => (2.0, 200.0, 6.0),
+                AbTrialMode::PauseReview => (2.0, 160.0, 5.0),
+                AbTrialMode::Review => (2.5, 350.0, 10.0),
+            };
+            let ttft = m.ttft_seconds.unwrap_or(default_ttft);
             let generation_secs = if m.tokens_per_second > 0 {
-                200.0 / f64::from(m.tokens_per_second)
+                est_tokens / f64::from(m.tokens_per_second)
             } else {
-                6.0
+                fallback_gen
             };
             round_tenths(ttft + generation_secs)
         });
 
+    let unit_noun = match trial.mode {
+        AbTrialMode::Conversation => "chat turn",
+        AbTrialMode::PauseReview => "short-pause review",
+        AbTrialMode::Review => "chapter review",
+    };
     let on_battery = power.source == PowerSource::Battery;
     let memory_unverified = !same_model && (available_gb.is_none() || combined_memory_gb.is_none());
     let mut battery_note = if on_battery {
         if same_model {
-            "On battery: each sampled turn runs two sequential replies on the active model, roughly doubling chat GPU time and battery draw."
-                .to_owned()
+            format!(
+                "On battery: each sampled {unit_noun} runs two sequential passes on the active model, roughly doubling GPU time and battery draw."
+            )
         } else {
-            "On battery: each sampled turn runs two different models sequentially, increasing GPU load, memory pressure, and battery draw."
-                .to_owned()
+            format!(
+                "On battery: each sampled {unit_noun} runs two different models sequentially, increasing GPU load, memory pressure, and battery draw."
+            )
         }
     } else if same_model {
-        "Prompt-only trial reuses the active model in memory; each sampled turn adds one sequential reply."
-            .to_owned()
+        format!(
+            "Prompt-only trial reuses the active model in memory; each sampled {unit_noun} adds one sequential pass."
+        )
     } else {
-        "Two-model trial keeps both models in memory and runs both replies sequentially on each sampled turn."
-            .to_owned()
+        format!(
+            "Two-model trial keeps both models in memory and runs both passes sequentially on each sampled {unit_noun}."
+        )
     };
     if memory_unverified {
         battery_note.push_str(
@@ -745,6 +927,7 @@ mod tests {
         // 32 GB machine -> 20.0 GB budget.
         // gemma4:31b-mlx (18.3 GB) + muse-glimmer:30b-mlx (17.3 GB) = 35.6 GB > 20.0 GB -> refused!
         let two_model_req = AbTrialConfigureRequest {
+            mode: AbTrialMode::Conversation,
             challenger_model: Some("muse-glimmer:30b-mlx".to_owned()),
             challenger_prompt: None,
             sampling_percent: 100,
@@ -773,6 +956,7 @@ mod tests {
 
         // Same 32 GB machine, prompt-only trial on gemma4:31b-mlx (18.3 GB <= 20.0 GB) -> allowed!
         let prompt_only_req = AbTrialConfigureRequest {
+            mode: AbTrialMode::Conversation,
             challenger_model: Some("gemma4:31b-mlx".to_owned()),
             challenger_prompt: Some("conversation-concise".to_owned()),
             sampling_percent: 100,
@@ -817,6 +1001,7 @@ mod tests {
         let prompts = PromptRegistry::embedded();
         let installed = installed_pair();
         let req = AbTrialConfigureRequest {
+            mode: AbTrialMode::Conversation,
             challenger_model: None,
             challenger_prompt: Some("conversation-sharp".to_owned()),
             sampling_percent: 100,
@@ -873,6 +1058,7 @@ mod tests {
         let prompts = PromptRegistry::embedded();
         let installed = installed_pair();
         let past_req = AbTrialConfigureRequest {
+            mode: AbTrialMode::Conversation,
             challenger_model: None,
             challenger_prompt: Some("conversation-sharp".to_owned()),
             sampling_percent: 100,
@@ -919,6 +1105,7 @@ mod tests {
             },
         ];
         let req = AbTrialConfigureRequest {
+            mode: AbTrialMode::Conversation,
             challenger_model: Some("custom-unmeasured:latest".to_owned()),
             challenger_prompt: None,
             sampling_percent: 100,

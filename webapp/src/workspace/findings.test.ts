@@ -924,4 +924,199 @@ describe("FindingsStore", () => {
     ]);
     store.dispose();
   });
+
+  it("holds blind review A/B comparisons without colliding underlines and activates only the chosen set", async () => {
+    const bridge = new EditorBridge();
+    const p1 = makePassage("p-1", 0, "The harbor felt very dark tonight.");
+    const passages = new Map<string, PassageDescriptor>([["p-1", p1]]);
+    const { syncedDecorations } = createFakeEditor(bridge, passages);
+
+    const chosenFinding = makeReviewEvent(p1, "very dark", "f-chosen").finding;
+    const submitChoiceMock = vi
+      .fn<NonNullable<FindingsAssistant["submitDocumentReviewAbChoice"]>>()
+      .mockResolvedValue({
+        findings: [chosenFinding],
+        outcome: "challenger",
+        trialCompleted: false,
+        trialActive: true,
+      });
+
+    const streamMock = vi.fn<FindingsAssistant["streamDocumentReview"]>(
+      async (_docId, _req, handlers) => {
+        handlers.onAbReady?.({
+          comparisonId: "cmp-review-1",
+          documentId: DOC_ID,
+          mode: "pauseReview",
+          findingsA: [
+            {
+              agent: "weakProse",
+              agentLabel: "Weak prose",
+              category: "prose",
+              quote: "very dark",
+              note: "Option A note.",
+              passages: [{ documentId: DOC_ID, quote: "very dark" }],
+            },
+          ],
+          findingsB: [
+            {
+              agent: "weakProse",
+              agentLabel: "Weak prose",
+              category: "prose",
+              quote: "very dark",
+              note: "Option B note.",
+              passages: [{ documentId: DOC_ID, quote: "very dark" }],
+            },
+          ],
+        });
+        handlers.onDone({ status: "completed", findingsCount: 0 });
+      },
+    );
+
+    const assistant = makeFindingsAssistant({
+      streamDocumentReview: streamMock,
+      submitDocumentReviewAbChoice: submitChoiceMock,
+    });
+
+    const store = new FindingsStore(assistant, bridge, { pauseWindowMs: 2600 });
+    store.setOpenDocument(DOC_ID, "Chapter 1");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    bridge.reportTransaction({
+      documentId: DOC_ID,
+      editedPassageIds: ["p-1"],
+      findingUpdates: [],
+    });
+    await vi.advanceTimersByTimeAsync(2_600);
+    await Promise.resolve();
+
+    // Pending blind comparison is ready, and editor underlines remain clear.
+    expect(store.getSnapshot().pendingComparison?.comparisonId).toBe(
+      "cmp-review-1",
+    );
+    expect(store.getSnapshot().findings).toHaveLength(0);
+    const beforeChoiceRanges =
+      syncedDecorations[syncedDecorations.length - 1]?.ranges ?? [];
+    expect(beforeChoiceRanges).toHaveLength(0);
+
+    // Choose Option B -> activates only chosen findings and draws its underline.
+    await store.submitReviewAbChoice("b");
+    expect(submitChoiceMock).toHaveBeenCalledWith(DOC_ID, "cmp-review-1", "b");
+    expect(store.getSnapshot().pendingComparison).toBeNull();
+    expect(store.getSnapshot().findings.map((f) => f.findingId)).toEqual([
+      "f-chosen",
+    ]);
+    const afterChoiceRanges =
+      syncedDecorations[syncedDecorations.length - 1]?.ranges ?? [];
+    expect(afterChoiceRanges).toHaveLength(1);
+    store.dispose();
+  });
+
+  it("reports implicit finding acted outcome once when the writer edits the cited passage", async () => {
+    const bridge = new EditorBridge();
+    const p1 = makePassage("p-1", 0, "The harbor felt very dark at dusk.");
+    const passages = new Map<string, PassageDescriptor>([["p-1", p1]]);
+    createFakeEditor(bridge, passages);
+
+    const replaceFindingOutcome = vi
+      .fn<NonNullable<FindingsAssistant["replaceFindingOutcome"]>>()
+      .mockResolvedValue();
+    const restoredFinding = makeReviewEvent(
+      p1,
+      "very dark",
+      "f-implicit-1",
+    ).finding;
+
+    const assistant = makeFindingsAssistant({
+      listDocumentFindings: vi
+        .fn<FindingsAssistant["listDocumentFindings"]>()
+        .mockResolvedValue({
+          items: [restoredFinding],
+          readerReaction: null,
+        }),
+      replaceFindingOutcome,
+    });
+
+    const store = new FindingsStore(assistant, bridge, { pauseWindowMs: 2600 });
+    store.setOpenDocument(DOC_ID, "Chapter 1");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getSnapshot().activeCount).toBe(1);
+
+    // First edit transitions active -> changed and reports acted once.
+    bridge.reportTransaction({
+      documentId: DOC_ID,
+      editedPassageIds: ["p-1"],
+      findingUpdates: [
+        { findingId: "f-implicit-1", status: "changed", from: 16, to: 26 },
+      ],
+    });
+    // Subsequent edit on the same changed finding does not double-report.
+    bridge.reportTransaction({
+      documentId: DOC_ID,
+      editedPassageIds: ["p-1"],
+      findingUpdates: [{ findingId: "f-implicit-1", status: "deleted" }],
+    });
+
+    expect(replaceFindingOutcome).toHaveBeenCalledTimes(1);
+    expect(replaceFindingOutcome).toHaveBeenCalledWith("f-implicit-1", "acted");
+    store.dispose();
+  });
+
+  it("clears a pending blind review comparison when the writer edits the document", async () => {
+    const bridge = new EditorBridge();
+    const p1 = makePassage("p-1", 0, "The harbor felt very dark at dusk.");
+    const passages = new Map<string, PassageDescriptor>([["p-1", p1]]);
+    createFakeEditor(bridge, passages);
+
+    const comparison = {
+      comparisonId: "cmp-stale-1",
+      documentId: DOC_ID,
+      mode: "pauseReview" as const,
+      findingsA: [
+        {
+          agent: "weakProse" as const,
+          agentLabel: "Weak prose",
+          category: "prose" as const,
+          quote: "very dark",
+          note: "Option A note",
+          passages: [{ documentId: DOC_ID, quote: "very dark" }],
+        },
+      ],
+      findingsB: [
+        {
+          agent: "weakProse" as const,
+          agentLabel: "Weak prose",
+          category: "prose" as const,
+          quote: "very dark",
+          note: "Option B note",
+          passages: [{ documentId: DOC_ID, quote: "very dark" }],
+        },
+      ],
+    };
+
+    const assistant = makeFindingsAssistant({
+      getDocumentPendingReviewComparison: vi
+        .fn<
+          NonNullable<FindingsAssistant["getDocumentPendingReviewComparison"]>
+        >()
+        .mockResolvedValue({ comparison }),
+    });
+
+    const store = new FindingsStore(assistant, bridge, { pauseWindowMs: 2600 });
+    store.setOpenDocument(DOC_ID, "Chapter 1");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getSnapshot().pendingComparison?.comparisonId).toBe(
+      "cmp-stale-1",
+    );
+
+    bridge.reportTransaction({
+      documentId: DOC_ID,
+      editedPassageIds: ["p-1"],
+      findingUpdates: [],
+    });
+    expect(store.getSnapshot().pendingComparison).toBeNull();
+    store.dispose();
+  });
 });

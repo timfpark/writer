@@ -157,6 +157,136 @@ class AbReportTests(unittest.TestCase):
             self.assertIn("conversation-concise@aa11bb22cc33", md)
             self.assertIn("Win rate %", md)
 
+    def test_report_renders_background_review_ab_and_implicit_outcomes(self) -> None:
+        export = _sample_ab_export()
+        export["totalSamples"] = 14
+        export["variants"].append({
+            "mode": "pauseReview",
+            "model": "gemma4:31b-mlx",
+            "promptName": "pause-combined-strict",
+            "promptDigest": "112233445566",
+            "promptVersion": "pause-combined-strict@112233445566",
+            "wins": 3,
+            "losses": 1,
+            "ties": 0,
+            "samples": 4,
+            "winRate": 0.75,
+            "meanFirstTokenMs": None,
+            "meanTotalMs": 1450,
+        })
+        export["matchups"].append({
+            "mode": "pauseReview",
+            "varies": "prompt",
+            "baseline": {
+                "model": "gemma4:31b-mlx",
+                "promptName": "pause-combined-focused",
+                "promptDigest": "001122334455",
+                "promptVersion": "pause-combined-focused@001122334455",
+            },
+            "challenger": {
+                "model": "gemma4:31b-mlx",
+                "promptName": "pause-combined-strict",
+                "promptDigest": "112233445566",
+                "promptVersion": "pause-combined-strict@112233445566",
+            },
+            "baselineWins": 1,
+            "challengerWins": 3,
+            "ties": 0,
+            "samples": 4,
+            "baselineWinRate": 0.25,
+            "challengerWinRate": 0.75,
+            "baselineMeanFirstTokenMs": None,
+            "baselineMeanTotalMs": 1800,
+            "challengerMeanFirstTokenMs": None,
+            "challengerMeanTotalMs": 1450,
+            "firstRecordedAt": "2026-12-05T10:00:00.000000Z",
+            "lastRecordedAt": "2026-12-05T11:55:00.000000Z",
+        })
+        export["findingOutcomes"] = [
+            {
+                "mode": "pauseReview",
+                "agent": "weakProse",
+                "agentLabel": "Weak prose",
+                "model": "gemma4:31b-mlx",
+                "promptName": "pause-combined-strict",
+                "promptDigest": "112233445566",
+                "promptVersion": "pause-combined-strict@112233445566",
+                "acted": 6,
+                "dismissed": 2,
+                "total": 8,
+                "actRate": 0.75,
+                "dismissRate": 0.25,
+                "firstRecordedAt": "2026-12-05T10:00:00.000000Z",
+                "lastRecordedAt": "2026-12-05T11:55:00.000000Z",
+            },
+            {
+                "mode": "review",
+                "agent": "continuity",
+                "agentLabel": "Continuity check",
+                "model": "muse-glimmer:30b-mlx",
+                "promptName": "continuity-focused",
+                "promptDigest": "deadbeef1234",
+                "promptVersion": "continuity-focused@deadbeef1234",
+                "acted": 4,
+                "dismissed": 1,
+                "total": 5,
+                "actRate": 0.8,
+                "dismissRate": 0.2,
+                "firstRecordedAt": "2026-12-05T10:00:00.000000Z",
+                "lastRecordedAt": "2026-12-05T11:55:00.000000Z",
+            },
+        ]
+        export["suggestionOutcomes"] = [
+            {
+                "mode": "conversation",
+                "model": "gemma4:31b-mlx",
+                "promptName": "conversation-concise",
+                "promptDigest": "aa11bb22cc33",
+                "promptVersion": "conversation-concise@aa11bb22cc33",
+                "kept": 4,
+                "edited": 3,
+                "discarded": 3,
+                "total": 10,
+                "keptRate": 0.4,
+                "editedRate": 0.3,
+                "discardedRate": 0.3,
+                "firstRecordedAt": "2026-12-05T10:00:00.000000Z",
+                "lastRecordedAt": "2026-12-05T11:55:00.000000Z",
+            }
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ab_path = Path(tmp) / "ab-export.json"
+            ab_path.write_text(json.dumps(export), encoding="utf-8")
+
+            full_md = report([ab_path])
+            self.assertIn("pause-combined-strict", full_md)
+            self.assertIn("Base total s", full_md)
+            self.assertIn("1.45", full_md)
+            self.assertIn("Act %", full_md)
+            self.assertIn("Dismiss %", full_md)
+            self.assertIn("weakProse", full_md)
+            self.assertIn("continuity", full_md)
+            self.assertIn("Kept %", full_md)
+            self.assertIn("Edited %", full_md)
+            self.assertIn("Discarded %", full_md)
+
+            pause_only = report([ab_path], task="pause-agents")
+            self.assertIn("pause-combined-strict", pause_only)
+            self.assertIn("weakProse", pause_only)
+            self.assertNotIn("conversation-concise", pause_only)
+            self.assertNotIn("continuity-focused", pause_only)
+
+            review_only = report([ab_path], task="review")
+            self.assertIn("continuity-focused", review_only)
+            self.assertNotIn("weakProse", review_only)
+            self.assertNotIn("conversation-concise", review_only)
+
+            conv_only = report([ab_path], task="conversation")
+            self.assertIn("conversation-concise", conv_only)
+            self.assertIn("Kept %", conv_only)
+            self.assertNotIn("weakProse", conv_only)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -33,10 +33,11 @@ use writer_storage::{AgentStore, WorkspaceStore};
 pub use ab::{
     AbMatchupStatsView, AbStatsExport, AbStatsExportKind, AbTrial, AbTrialChangedEvent,
     AbTrialCostEstimate, AbTrialEndedReason, AbTrialMode, AbTrialVariation, AbVariantInfo,
-    AbVariantStatsView, AvailablePrompt, ModePromptSetting, PairWriterAbStatsResponse,
-    PairWriterAbTrialResponse, PairWriterPromptSettings, PairWriterPromptsResponse, PromptMode,
-    PromptSource, PromptsChangedEvent, ReplacePairWriterAbTrialRequest,
-    ReplacePairWriterPromptsRequest,
+    AbVariantStatsView, AvailablePrompt, FindingImplicitOutcome, FindingOutcomeStatsView,
+    ModePromptSetting, PairWriterAbStatsResponse, PairWriterAbTrialResponse,
+    PairWriterPromptSettings, PairWriterPromptsResponse, PromptMode, PromptSource,
+    PromptsChangedEvent, ReplacePairWriterAbTrialRequest, ReplacePairWriterPromptsRequest,
+    SuggestionOutcome, SuggestionOutcomeStatsView,
 };
 
 pub use artifacts::{
@@ -53,21 +54,25 @@ pub use pair_writer::{
     PairWriterModelSettings, PairWriterModelsResponse, PairWriterModes, PairWriterPauseStatus,
     PairWriterStatus, PauseChangedEvent, PowerChangedEvent, PowerPolicy, PowerPolicyStatus,
     PowerSource, ReadingScope, ReplacePairWriterModelsRequest, ReplacePairWriterPauseRequest,
-    ThreadActivityEvent,
+    ReviewAbReadyEvent, ThreadActivityEvent,
 };
 pub use problem::{Problem, ProblemCode, ProblemFieldError};
 pub use reviews::{
-    BackgroundAgent, BlockKind, CreateDocumentDismissalRequest, CreateDocumentReviewRequest,
-    Dismissal, DismissalList, DocumentFindings, DocumentReviewPassage, Finding, FindingPassage,
-    LiveFindingAnchor, PersistedFindingCategory, ReaderReaction, ReviewDoneEvent, ReviewDoneStatus,
-    ReviewFindingEvent,
+    BackgroundAgent, BlindReviewFinding, BlindReviewPassage, BlockKind,
+    CreateDocumentDismissalRequest, CreateDocumentReviewRequest, Dismissal, DismissalList,
+    DocumentFindings, DocumentReviewAbChoiceResponse, DocumentReviewPassage, Finding,
+    FindingPassage, LiveFindingAnchor, PendingReviewAbComparison,
+    PendingReviewAbComparisonResponse, PersistedFindingCategory, ReaderReaction,
+    ReplaceDocumentReviewAbChoiceRequest, ReplaceFindingOutcomeRequest, ReviewDoneEvent,
+    ReviewDoneStatus, ReviewFindingEvent,
 };
 pub use snapshots::TextSnapshot;
 pub use threads::{
     AbChoice, AbOutcome, AbSlot, AbTurnDeltaEvent, AuditOutcome, AuditRecord, CreateThreadRequest,
     CreateThreadTurnRequest, PendingAbComparison, PendingAbComparisonResponse, PinnedFinding,
     PinnedFindingInput, PinnedPassage, PinnedPassageInput, ReadSource, ReadSourceKind,
-    ReplaceThreadReadRequest, ReplaceThreadTurnChoiceRequest, Thread, ThreadAudit, ThreadExport,
+    ReplaceThreadReadRequest, ReplaceThreadTurnChoiceRequest,
+    ReplaceThreadTurnSuggestionOutcomeRequest, Thread, ThreadAudit, ThreadExport,
     ThreadExportFormat, ThreadList, ThreadTurnChoiceResponse, TriggerKind, Turn, TurnAddedDocument,
     TurnAudit, TurnDocumentInput, TurnDoneEvent, TurnInitiator, TurnList, TurnSelection,
     TurnStartedEvent, TurnStatus, WhatItRead,
@@ -143,6 +148,10 @@ impl FromRef<AppState> for Agent {
         ReviewDoneStatus,
         LiveFindingAnchor,
         FindingsUpdatedEvent,
+        ReviewAbReadyEvent,
+        BlindReviewPassage,
+        BlindReviewFinding,
+        PendingReviewAbComparison,
         ArtifactsUpdatedEvent,
         PauseChangedEvent,
         PowerChangedEvent,
@@ -184,12 +193,15 @@ fn v1() -> OpenApiRouter<AppState> {
                 .layer(DefaultBodyLimit::max(CONTENT_BODY_LIMIT)),
         )
         .routes(routes!(reviews::list_document_findings))
+        .routes(routes!(reviews::get_document_pending_review_comparison))
+        .routes(routes!(reviews::replace_document_review_ab_choice))
         .routes(routes!(
             reviews::list_document_dismissals,
             reviews::create_document_dismissal
         ))
         .routes(routes!(reviews::delete_document_dismissal))
         .routes(routes!(reviews::get_finding_audit))
+        .routes(routes!(reviews::replace_finding_outcome))
         .routes(routes!(reviews::delete_finding))
         .routes(routes!(artifacts::create_document_settlement))
         .routes(routes!(artifacts::list_artifacts))
@@ -224,6 +236,7 @@ fn v1() -> OpenApiRouter<AppState> {
         )
         .routes(routes!(threads::get_thread_pending_comparison))
         .routes(routes!(threads::replace_thread_turn_choice))
+        .routes(routes!(threads::replace_thread_turn_suggestion_outcome))
         .routes(routes!(threads::delete_thread_stream))
         .routes(routes!(threads::replace_thread_read))
         .routes(routes!(threads::get_thread_audit))

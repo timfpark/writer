@@ -19,10 +19,11 @@ use writer_domain::{
     ArtifactSlice, ArtifactSliceEntry, ArtifactSuppression, AuditErrorCode, AuditOutcome,
     AuditRecord, BackgroundAgent, BlockKind, BookArtifactsDump, BookScopeChange, Conflict,
     CreatedDismissal, CreatedThread, Dismissal, DismissalId, DocumentFindings,
-    DocumentFindingsDump, Finding, FindingCategory, FindingId, FindingPassage, FindingWithAudit,
-    FindingsUpdate, ItemId, Markdown, NewAbOutcome, NewDismissal, NewThread, NewTurn,
-    OpenThreadState, OpenThreadStatus, Page, PageQuery, PinnedFinding, PinnedPassage, ReadSource,
-    ReadSourceKind, ReadingScope, ReplyMetrics, ReviewedPassageHash, SnapshotId,
+    DocumentFindingsDump, Finding, FindingCategory, FindingFallbackPrompts, FindingId,
+    FindingOutcomeStats, FindingPassage, FindingWithAudit, FindingsUpdate, ItemId, Markdown,
+    NewAbOutcome, NewDismissal, NewThread, NewTurn, OpenThreadState, OpenThreadStatus, Page,
+    PageQuery, PinnedFinding, PinnedPassage, ReadSource, ReadSourceKind, ReadingScope,
+    ReplyMetrics, ReviewedPassageHash, SnapshotId, SuggestionOutcome, SuggestionOutcomeStats,
     SuppressedCitation, TextSnapshot, Thread, ThreadCursor, ThreadDump, ThreadId, ThreadListQuery,
     ThreadSummary, Title, TriggerKind, Turn, TurnAddedDocument, TurnAudit, TurnCompletion,
     TurnCursor, TurnId, TurnInitiator, TurnSelection, TurnStatus, TurnWithAudit, WhatItRead,
@@ -154,6 +155,8 @@ struct StoredTurn {
     audit: StoredAuditRecord,
     created_at: String,
     completed_at: Option<String>,
+    #[serde(default)]
+    suggestion_outcome: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +381,35 @@ struct StoredAbMatchupStats {
     last_recorded_at: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredFindingOutcomeStats {
+    mode: String,
+    agent: String,
+    variant: StoredAbVariant,
+    #[serde(default)]
+    acted: u64,
+    #[serde(default)]
+    dismissed: u64,
+    first_recorded_at: String,
+    last_recorded_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSuggestionOutcomeStats {
+    mode: String,
+    variant: StoredAbVariant,
+    #[serde(default)]
+    kept: u64,
+    #[serde(default)]
+    edited: u64,
+    #[serde(default)]
+    discarded: u64,
+    first_recorded_at: String,
+    last_recorded_at: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredAbStatsFile {
@@ -385,6 +417,10 @@ struct StoredAbStatsFile {
     variants: Vec<StoredAbVariantStats>,
     #[serde(default)]
     matchups: Vec<StoredAbMatchupStats>,
+    #[serde(default)]
+    finding_outcomes: Vec<StoredFindingOutcomeStats>,
+    #[serde(default)]
+    suggestion_outcomes: Vec<StoredSuggestionOutcomeStats>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -431,6 +467,8 @@ struct StoredFinding {
     what_it_read: StoredWhatItRead,
     audit: StoredAuditRecord,
     created_at: String,
+    #[serde(default)]
+    acted_recorded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -909,6 +947,16 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
             for m in &stats.matchups {
                 if m.last_recorded_at > last_ts {
                     last_ts = m.last_recorded_at.clone();
+                }
+            }
+            for f in &stats.finding_outcomes {
+                if f.last_recorded_at > last_ts {
+                    last_ts = f.last_recorded_at.clone();
+                }
+            }
+            for s in &stats.suggestion_outcomes {
+                if s.last_recorded_at > last_ts {
+                    last_ts = s.last_recorded_at.clone();
                 }
             }
             stats
@@ -1630,7 +1678,9 @@ impl AgentState {
             metrics: None,
         };
 
-        stored.turns.push(StoredTurn::from_domain(&turn, &audit));
+        stored
+            .turns
+            .push(StoredTurn::from_domain(&turn, &audit, None));
 
         let mut referenced = collect_thread_snapshot_ids(&stored);
         referenced.extend(required_snapshots.iter().cloned());
@@ -1935,6 +1985,13 @@ impl AgentState {
             .as_ref()
             .map(|hashes| hashes.iter().map(String::as_str).collect());
 
+        let previously_acted_ids: BTreeSet<String> = stored
+            .findings
+            .iter()
+            .filter(|f| f.acted_recorded)
+            .map(|f| f.id.clone())
+            .collect();
+
         let mut removed_finding_ids = Vec::new();
         let mut kept = Vec::with_capacity(stored.findings.len());
         for existing in stored.findings.drain(..) {
@@ -1983,7 +2040,10 @@ impl AgentState {
                 kept.remove(pos);
                 removed_finding_ids.push(item.finding.id.clone());
             }
-            let stored_finding = StoredFinding::from_domain(&item.finding, &item.audit);
+            let acted_recorded =
+                item.acted_recorded || previously_acted_ids.contains(item.finding.id.as_str());
+            let stored_finding =
+                StoredFinding::from_domain(&item.finding, &item.audit, acted_recorded);
             let snap_ids = collect_finding_snapshot_ids(&stored_finding);
             added_owners.push((item.finding.id.clone(), snap_ids));
             kept.push(stored_finding);
@@ -2122,14 +2182,16 @@ impl AgentState {
             agent: input.agent,
             quote: input.quote,
             quote_sha256: input.quote_sha256,
-            dismissed_at: now,
+            dismissed_at: now.clone(),
         };
         stored
             .dismissals
             .push(StoredDismissal::from_domain(&dismissal));
 
-        // Clear any active finding for this document + agent matching the dismissed quote.
+        // Clear any active finding for this document + agent matching the dismissed quote
+        // and record durable zero-prose implicit dismissed counts for un-acted findings.
         let mut removed_ids = Vec::new();
+        let mut dismissed_records: Vec<(AbTrialMode, BackgroundAgent, AbVariant)> = Vec::new();
         stored.findings.retain(|f| {
             let matches = f.agent == dismissal.agent.as_str()
                 && f.passages
@@ -2138,6 +2200,14 @@ impl AgentState {
             if matches {
                 if let Ok(fid) = FindingId::parse(&f.id) {
                     removed_ids.push(fid);
+                }
+                if !f.acted_recorded
+                    && let Some(agent_kind) = BackgroundAgent::parse(&f.agent)
+                    && let Some(wir) = f.what_it_read.to_domain()
+                {
+                    let variant =
+                        AbVariant::from_what_it_read(&wir, f.audit.prompt_digest.as_deref(), None);
+                    dismissed_records.push((agent_kind.trial_mode(), agent_kind, variant));
                 }
                 false
             } else {
@@ -2151,6 +2221,38 @@ impl AgentState {
         }
         let owners: Vec<String> = removed_ids.iter().map(finding_owner).collect();
         self.release_snapshot_owners(&owners, OP, Some(doc_id.as_str()))?;
+
+        if !dismissed_records.is_empty() {
+            let mut next_stats = self.ab_stats.clone();
+            for (mode, agent_kind, variant) in dismissed_records {
+                update_finding_outcome_stats(
+                    &mut next_stats.finding_outcomes,
+                    mode,
+                    agent_kind,
+                    &variant,
+                    0,
+                    1,
+                    &now,
+                );
+            }
+            let stored_stats = StoredAbStatsFile::from_domain(&next_stats);
+            match self.disk.step("agent.ab_stats_write").and_then(|()| {
+                write_json_atomic(&self.disk, &ab_stats_path(&self.disk), &stored_stats)
+            }) {
+                Ok(()) => {
+                    self.ab_stats = next_stats;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        operation = ?OP,
+                        id = doc_id.as_str(),
+                        error_kind = ?error.kind(),
+                        "dismissal saved, but failed to persist implicit dismissal statistics"
+                    );
+                }
+            }
+        }
+
         Ok(CreatedDismissal::New(dismissal))
     }
 
@@ -2320,6 +2422,117 @@ impl AgentState {
             let updated_settings = self.settings.clone();
             self.replace_settings(updated_settings)?;
         }
+
+        Ok(self.ab_stats.clone())
+    }
+
+    pub fn record_finding_acted(
+        &mut self,
+        id: &FindingId,
+        fallback_prompts: &FindingFallbackPrompts,
+    ) -> Result<AbStats, StoreError> {
+        const OP: Operation = Operation::RecordFindingActed;
+        let Some(doc_id) = self.finding_docs.get(id).cloned() else {
+            return Err(StoreError::NotFound);
+        };
+        let mut stored = self.load_findings_file(&doc_id, OP)?;
+        let Some(target) = stored.findings.iter_mut().find(|f| f.id == id.as_str()) else {
+            return Err(StoreError::NotFound);
+        };
+        if target.acted_recorded {
+            return Ok(self.ab_stats.clone());
+        }
+
+        let agent_kind = BackgroundAgent::parse(&target.agent)
+            .ok_or_else(|| StoreError::internal(OP, Some(id.as_str()), Cause::Corrupt))?;
+        let wir = target
+            .what_it_read
+            .to_domain()
+            .ok_or_else(|| StoreError::internal(OP, Some(id.as_str()), Cause::Corrupt))?;
+        let mode = agent_kind.trial_mode();
+        let variant = AbVariant::from_what_it_read(
+            &wir,
+            target.audit.prompt_digest.as_deref(),
+            fallback_prompts.for_mode(mode),
+        );
+        let now = self.next_timestamp();
+        let mut next_stats = self.ab_stats.clone();
+        update_finding_outcome_stats(
+            &mut next_stats.finding_outcomes,
+            mode,
+            agent_kind,
+            &variant,
+            1,
+            0,
+            &now,
+        );
+
+        target.acted_recorded = true;
+        self.save_findings_file(&doc_id, &stored, OP)?;
+
+        let stored_stats = StoredAbStatsFile::from_domain(&next_stats);
+        self.disk
+            .step("agent.ab_stats_write")
+            .and_then(|()| write_json_atomic(&self.disk, &ab_stats_path(&self.disk), &stored_stats))
+            .map_err(|error| StoreError::io(OP, Some(id.as_str()), &error))?;
+        self.ab_stats = next_stats;
+
+        Ok(self.ab_stats.clone())
+    }
+
+    pub fn record_turn_suggestion_outcome(
+        &mut self,
+        thread_id: &ThreadId,
+        turn_id: &TurnId,
+        outcome: SuggestionOutcome,
+        fallback_prompt: Option<(&str, &str)>,
+    ) -> Result<AbStats, StoreError> {
+        const OP: Operation = Operation::RecordTurnSuggestionOutcome;
+        let mut stored = self.load_thread_file(thread_id, OP)?;
+        let Some(stored_turn) = stored.turns.iter_mut().find(|t| t.id == turn_id.as_str()) else {
+            return Err(StoreError::NotFound);
+        };
+        if stored_turn.status != StoredTurnStatus::Completed {
+            return Err(StoreError::Conflict(Conflict::StreamActive));
+        }
+
+        let previous = stored_turn
+            .suggestion_outcome
+            .as_deref()
+            .and_then(SuggestionOutcome::parse);
+        if previous == Some(outcome) {
+            return Ok(self.ab_stats.clone());
+        }
+
+        let wir = stored_turn
+            .what_it_read
+            .to_domain()
+            .ok_or_else(|| StoreError::internal(OP, Some(thread_id.as_str()), Cause::Corrupt))?;
+        let variant = AbVariant::from_what_it_read(
+            &wir,
+            stored_turn.audit.prompt_digest.as_deref(),
+            fallback_prompt,
+        );
+        let now = self.next_timestamp();
+        let mut next_stats = self.ab_stats.clone();
+        update_suggestion_outcome_stats(
+            &mut next_stats.suggestion_outcomes,
+            AbTrialMode::Conversation,
+            &variant,
+            previous,
+            outcome,
+            &now,
+        );
+
+        stored_turn.suggestion_outcome = Some(outcome.as_str().to_owned());
+        self.save_thread_file(thread_id, &stored, OP)?;
+
+        let stored_stats = StoredAbStatsFile::from_domain(&next_stats);
+        self.disk
+            .step("agent.ab_stats_write")
+            .and_then(|()| write_json_atomic(&self.disk, &ab_stats_path(&self.disk), &stored_stats))
+            .map_err(|error| StoreError::io(OP, Some(thread_id.as_str()), &error))?;
+        self.ab_stats = next_stats;
 
         Ok(self.ab_stats.clone())
     }
@@ -3346,7 +3559,15 @@ impl AgentState {
                 let audit = raw.audit.to_domain().ok_or_else(|| {
                     StoreError::internal(OP, Some(thread_id.as_str()), Cause::Corrupt)
                 })?;
-                turns.push(TurnWithAudit { turn, audit });
+                let suggestion_outcome = raw
+                    .suggestion_outcome
+                    .as_deref()
+                    .and_then(SuggestionOutcome::parse);
+                turns.push(TurnWithAudit {
+                    turn,
+                    audit,
+                    suggestion_outcome,
+                });
             }
             turns.sort_by_key(|t| t.turn.sequence);
             threads.push(ThreadDump { thread, turns });
@@ -3379,7 +3600,11 @@ impl AgentState {
                 let audit = raw.audit.to_domain().ok_or_else(|| {
                     StoreError::internal(OP, Some(doc_id.as_str()), Cause::Corrupt)
                 })?;
-                doc_findings.push(FindingWithAudit { finding, audit });
+                doc_findings.push(FindingWithAudit {
+                    finding,
+                    audit,
+                    acted_recorded: raw.acted_recorded,
+                });
             }
             let mut dismissals = Vec::with_capacity(stored.dismissals.len());
             for raw in stored.dismissals {
@@ -3482,7 +3707,7 @@ impl AgentState {
                 turns: thread_dump
                     .turns
                     .iter()
-                    .map(|t| StoredTurn::from_domain(&t.turn, &t.audit))
+                    .map(|t| StoredTurn::from_domain(&t.turn, &t.audit, t.suggestion_outcome))
                     .collect(),
             };
             let referenced = collect_thread_snapshot_ids(&stored);
@@ -3505,7 +3730,7 @@ impl AgentState {
                 findings: doc_dump
                     .findings
                     .iter()
-                    .map(|f| StoredFinding::from_domain(&f.finding, &f.audit))
+                    .map(|f| StoredFinding::from_domain(&f.finding, &f.audit, f.acted_recorded))
                     .collect(),
                 dismissals: doc_dump
                     .dismissals
@@ -3623,6 +3848,16 @@ impl AgentState {
         for m in &dump.ab_stats.matchups {
             if m.last_recorded_at > self.last_ts {
                 self.last_ts = m.last_recorded_at.clone();
+            }
+        }
+        for f in &dump.ab_stats.finding_outcomes {
+            if f.last_recorded_at > self.last_ts {
+                self.last_ts = f.last_recorded_at.clone();
+            }
+        }
+        for s in &dump.ab_stats.suggestion_outcomes {
+            if s.last_recorded_at > self.last_ts {
+                self.last_ts = s.last_recorded_at.clone();
             }
         }
         self.ab_stats = dump.ab_stats;
@@ -3765,7 +4000,11 @@ impl StoredPinnedFinding {
 }
 
 impl StoredTurn {
-    fn from_domain(turn: &Turn, audit: &AuditRecord) -> Self {
+    fn from_domain(
+        turn: &Turn,
+        audit: &AuditRecord,
+        suggestion_outcome: Option<SuggestionOutcome>,
+    ) -> Self {
         Self {
             id: turn.id.as_str().to_owned(),
             thread_id: turn.thread_id.as_str().to_owned(),
@@ -3794,6 +4033,7 @@ impl StoredTurn {
             audit: StoredAuditRecord::from_domain(audit),
             created_at: turn.created_at.clone(),
             completed_at: turn.completed_at.clone(),
+            suggestion_outcome: suggestion_outcome.map(|o| o.as_str().to_owned()),
         }
     }
 
@@ -4217,6 +4457,32 @@ impl StoredAbStatsFile {
                     last_recorded_at: m.last_recorded_at.clone(),
                 })
                 .collect(),
+            finding_outcomes: s
+                .finding_outcomes
+                .iter()
+                .map(|f| StoredFindingOutcomeStats {
+                    mode: f.mode.as_str().to_owned(),
+                    agent: f.agent.as_str().to_owned(),
+                    variant: StoredAbVariant::from_domain(&f.variant),
+                    acted: f.acted,
+                    dismissed: f.dismissed,
+                    first_recorded_at: f.first_recorded_at.clone(),
+                    last_recorded_at: f.last_recorded_at.clone(),
+                })
+                .collect(),
+            suggestion_outcomes: s
+                .suggestion_outcomes
+                .iter()
+                .map(|sg| StoredSuggestionOutcomeStats {
+                    mode: sg.mode.as_str().to_owned(),
+                    variant: StoredAbVariant::from_domain(&sg.variant),
+                    kept: sg.kept,
+                    edited: sg.edited,
+                    discarded: sg.discarded,
+                    first_recorded_at: sg.first_recorded_at.clone(),
+                    last_recorded_at: sg.last_recorded_at.clone(),
+                })
+                .collect(),
         }
     }
 
@@ -4252,8 +4518,120 @@ impl StoredAbStatsFile {
                 last_recorded_at: m.last_recorded_at.clone(),
             });
         }
-        Some(AbStats { variants, matchups })
+        let mut finding_outcomes = Vec::with_capacity(self.finding_outcomes.len());
+        for f in &self.finding_outcomes {
+            finding_outcomes.push(FindingOutcomeStats {
+                mode: AbTrialMode::parse(&f.mode)?,
+                agent: BackgroundAgent::parse(&f.agent)?,
+                variant: f.variant.to_domain(),
+                acted: f.acted,
+                dismissed: f.dismissed,
+                first_recorded_at: f.first_recorded_at.clone(),
+                last_recorded_at: f.last_recorded_at.clone(),
+            });
+        }
+        let mut suggestion_outcomes = Vec::with_capacity(self.suggestion_outcomes.len());
+        for sg in &self.suggestion_outcomes {
+            suggestion_outcomes.push(SuggestionOutcomeStats {
+                mode: AbTrialMode::parse(&sg.mode)?,
+                variant: sg.variant.to_domain(),
+                kept: sg.kept,
+                edited: sg.edited,
+                discarded: sg.discarded,
+                first_recorded_at: sg.first_recorded_at.clone(),
+                last_recorded_at: sg.last_recorded_at.clone(),
+            });
+        }
+        Some(AbStats {
+            variants,
+            matchups,
+            finding_outcomes,
+            suggestion_outcomes,
+        })
     }
+}
+
+fn update_finding_outcome_stats(
+    outcomes: &mut Vec<FindingOutcomeStats>,
+    mode: AbTrialMode,
+    agent: BackgroundAgent,
+    variant: &AbVariant,
+    acted_delta: u64,
+    dismissed_delta: u64,
+    now: &str,
+) {
+    if let Some(existing) = outcomes
+        .iter_mut()
+        .find(|o| o.mode == mode && o.agent == agent && o.variant == *variant)
+    {
+        existing.acted = existing.acted.saturating_add(acted_delta);
+        existing.dismissed = existing.dismissed.saturating_add(dismissed_delta);
+        existing.last_recorded_at = now.to_owned();
+        return;
+    }
+    outcomes.push(FindingOutcomeStats {
+        mode,
+        agent,
+        variant: variant.clone(),
+        acted: acted_delta,
+        dismissed: dismissed_delta,
+        first_recorded_at: now.to_owned(),
+        last_recorded_at: now.to_owned(),
+    });
+    outcomes.sort_by(|a, b| {
+        a.mode
+            .cmp(&b.mode)
+            .then_with(|| a.agent.cmp(&b.agent))
+            .then_with(|| a.variant.cmp(&b.variant))
+    });
+}
+
+fn update_suggestion_outcome_stats(
+    outcomes: &mut Vec<SuggestionOutcomeStats>,
+    mode: AbTrialMode,
+    variant: &AbVariant,
+    previous: Option<SuggestionOutcome>,
+    next: SuggestionOutcome,
+    now: &str,
+) {
+    if let Some(existing) = outcomes
+        .iter_mut()
+        .find(|o| o.mode == mode && o.variant == *variant)
+    {
+        if let Some(prev) = previous {
+            match prev {
+                SuggestionOutcome::Kept => existing.kept = existing.kept.saturating_sub(1),
+                SuggestionOutcome::Edited => existing.edited = existing.edited.saturating_sub(1),
+                SuggestionOutcome::Discarded => {
+                    existing.discarded = existing.discarded.saturating_sub(1);
+                }
+            }
+        }
+        match next {
+            SuggestionOutcome::Kept => existing.kept = existing.kept.saturating_add(1),
+            SuggestionOutcome::Edited => existing.edited = existing.edited.saturating_add(1),
+            SuggestionOutcome::Discarded => {
+                existing.discarded = existing.discarded.saturating_add(1);
+            }
+        }
+        existing.last_recorded_at = now.to_owned();
+        return;
+    }
+    let (kept, edited, discarded) = match next {
+        SuggestionOutcome::Kept => (1, 0, 0),
+        SuggestionOutcome::Edited => (0, 1, 0),
+        SuggestionOutcome::Discarded => (0, 0, 1),
+    };
+    outcomes.push(SuggestionOutcomeStats {
+        mode,
+        variant: variant.clone(),
+        kept,
+        edited,
+        discarded,
+        first_recorded_at: now.to_owned(),
+        last_recorded_at: now.to_owned(),
+    });
+    outcomes.sort_by(|a, b| a.mode.cmp(&b.mode).then_with(|| a.variant.cmp(&b.variant)));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4391,7 +4769,7 @@ impl StoredAgentSettings {
 }
 
 impl StoredFinding {
-    fn from_domain(f: &Finding, audit: &AuditRecord) -> Self {
+    fn from_domain(f: &Finding, audit: &AuditRecord, acted_recorded: bool) -> Self {
         Self {
             id: f.id.as_str().to_owned(),
             document_id: f.document_id.as_str().to_owned(),
@@ -4413,6 +4791,7 @@ impl StoredFinding {
             what_it_read: StoredWhatItRead::from_domain(&f.what_it_read),
             audit: StoredAuditRecord::from_domain(audit),
             created_at: f.created_at.clone(),
+            acted_recorded,
         }
     }
 

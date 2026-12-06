@@ -36,7 +36,6 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 
 | #  | Work item                                                                                                         | Subsystems                       | Outcome                                                                                      | Prerequisite   |
 |----|-------------------------------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|----------------|
-| 71 | [Compare background reviews and track implicit outcomes](./0071-review-ab-and-implicit-outcomes.md)               | `service`, `webapp`, `evals`     | Background reviews support blind A/B trials, and act, dismiss, and edit stats accumulate.    | None           |
 | 67 | [Add transcript inspection and reference-solution validation](./0067-eval-transcripts-and-reference-solutions.md) | `evals`                          | An inspect command renders local transcripts, and cases carry verified references.           | None           |
 | 69 | [Add balanced negative and boundary cases for conversation and review](./0069-balanced-negative-eval-cases.md)    | `evals`                          | Conversation and review cases test restraint, missing facts, and non-contradictions.         | None           |
 | 70 | [Add multi-turn and stateful service evals through ServiceRuntime](./0070-multi-turn-stateful-service-evals.md)   | `evals`, `service`               | Service evals test multi-turn threads, history budgets, handoffs, and edit state.            | None           |
@@ -217,8 +216,11 @@ the multi-prompt catalog (`conversation-grounded`, `conversation-concise`,
 prompt selection, opt-in blind Chat A/B trials varying model, prompt, or both
 with host-memory enforcement and single-reply history commits, zero-prose
 `AgentStore` statistics, winner adoption, and `evals/` `report` export.
-Item 71 then extends that A/B engine to background reviews and adds durable
-implicit act, dismiss, and suggestion-adoption outcome counters.
+Item 71 extended that A/B engine to short-pause and chapter-settled background
+reviews with blind side-by-side finding sets, and added durable zero-prose
+implicit finding act/dismiss and conversation suggestion keep/edit/discard
+counters across `AgentStore`, the webapp summary, and `evals/` `report`
+exports.
 
 Items 67 through 70 then continue strengthening the `evals/` harness before
 scaling up to the remaining seven first-wave agents: item 67 adds local

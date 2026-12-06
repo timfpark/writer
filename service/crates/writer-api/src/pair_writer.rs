@@ -232,6 +232,15 @@ pub struct FindingsUpdatedEvent {
     pub count: usize,
 }
 
+/// Payload of a `reviewAbReady` event on `GET /api/v1/pair-writer/events`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewAbReadyEvent {
+    pub document_id: String,
+    pub comparison_id: String,
+    pub mode: crate::ab::AbTrialMode,
+}
+
 /// Payload of an `artifactsUpdated` event on `GET /api/v1/pair-writer/events`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -777,17 +786,19 @@ pub(crate) async fn replace_pair_writer_models(
         agent
             .default_models()
             .apply_persisted_update(&mut persisted, &normalized);
-        let next_conv_model = normalized
-            .conversation
-            .clone()
-            .or_else(|| agent.model_settings().conversation);
-        let conv_prompt = agent.prompts_snapshot().settings.conversation;
-        let ended_trial = agent::end_ab_trial_if_baseline_changed(
-            &mut persisted,
-            next_conv_model.as_deref(),
-            &conv_prompt.prompt,
-            &conv_prompt.digest,
-        );
+        let mut next_models = agent.model_settings();
+        if let Some(ref conv) = normalized.conversation {
+            next_models.conversation = Some(conv.clone());
+        }
+        if let Some(ref pause) = normalized.pause_review {
+            next_models.pause_review = Some(pause.clone());
+        }
+        if let Some(ref rev) = normalized.review {
+            next_models.review = Some(rev.clone());
+        }
+        let prompt_view = agent.prompts_snapshot().settings;
+        let ended_trial =
+            agent::end_ab_trial_if_baseline_changed(&mut persisted, &next_models, &prompt_view);
         let updated_trial = persisted.active_ab_trial.clone();
         agent_store.replace_settings(persisted).await?;
         agent.apply_model_update(&normalized);
@@ -851,6 +862,20 @@ impl Stream for WorkspaceEventsSseStream {
                         };
                         Event::default()
                             .event("findingsUpdated")
+                            .data(serde_json::to_string(&payload).unwrap_or_default())
+                    }
+                    WorkspaceAgentEvent::ReviewAbReady {
+                        document_id,
+                        comparison_id,
+                        mode,
+                    } => {
+                        let payload = ReviewAbReadyEvent {
+                            document_id: document_id.as_str().to_owned(),
+                            comparison_id,
+                            mode: mode.into(),
+                        };
+                        Event::default()
+                            .event("reviewAbReady")
                             .data(serde_json::to_string(&payload).unwrap_or_default())
                     }
                     WorkspaceAgentEvent::ArtifactsUpdated { book_root_id } => {

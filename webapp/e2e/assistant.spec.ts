@@ -837,7 +837,7 @@ test("switches prompts, runs a blind Chat A/B trial, keeps only the chosen reply
     // 2. Configure an opt-in prompt-only Chat A/B trial (100% share, 1 sample max).
     await press(dialog.getByRole("tab", { name: "A/B trials" }), hasTouch);
     const configSection = dialog.getByRole("region", {
-      name: "Configure Chat A/B trial",
+      name: "Configure A/B trial",
     });
     await expect(configSection).toBeVisible();
 
@@ -862,7 +862,7 @@ test("switches prompts, runs a blind Chat A/B trial, keeps only the chosen reply
     const currentSection = dialog.getByRole("region", {
       name: "Current A/B trial",
     });
-    await expect(currentSection).toContainText("Active Chat A/B trial");
+    await expect(currentSection).toContainText("Active Conversation A/B trial");
     await expect(currentSection).toContainText(
       "Prompt-only trial reuses the active model",
     );

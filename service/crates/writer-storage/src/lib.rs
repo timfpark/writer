@@ -20,11 +20,11 @@ use writer_domain::{
     AbStats, AgentSettings, AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
     ArtifactOverlays, ArtifactOverride, ArtifactSlice, ArtifactSuppression, AuditRecord,
     BookScopeChange, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
-    DocumentContent, DocumentFindings, Finding, FindingId, FindingsUpdate, Item, ItemId, ItemKind,
-    Language, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread, NewTurn, OpenThreadState,
-    Page, PageQuery, Placement, ReviewedPassageHash, Revision, SnapshotId, TextSnapshot, Thread,
-    ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion,
-    WorkspaceItem,
+    DocumentContent, DocumentFindings, Finding, FindingFallbackPrompts, FindingId, FindingsUpdate,
+    Item, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread,
+    NewTurn, OpenThreadState, Page, PageQuery, Placement, ReviewedPassageHash, Revision,
+    SnapshotId, SuggestionOutcome, TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary,
+    Title, Turn, TurnAudit, TurnCompletion, TurnId, WorkspaceItem,
 };
 
 pub use error::{Cause, InternalError, Operation, StoreError, Unreadable};
@@ -139,6 +139,18 @@ pub trait AgentStore: Send + Sync {
     fn replace_settings(&self, settings: AgentSettings) -> StoreFuture<'_, AgentSettings>;
     fn get_ab_stats(&self) -> StoreFuture<'_, AbStats>;
     fn record_ab_outcome(&self, outcome: NewAbOutcome) -> StoreFuture<'_, AbStats>;
+    fn record_finding_acted(
+        &self,
+        finding_id: FindingId,
+        fallback_prompts: FindingFallbackPrompts,
+    ) -> StoreFuture<'_, AbStats>;
+    fn record_turn_suggestion_outcome(
+        &self,
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        outcome: SuggestionOutcome,
+        fallback_prompt: Option<(String, String)>,
+    ) -> StoreFuture<'_, AbStats>;
 
     // Book-scoped living artifacts and writer overlays (ADR 0014)
     fn list_artifact_book_roots(&self) -> StoreFuture<'_, Vec<ItemId>>;

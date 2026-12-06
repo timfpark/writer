@@ -516,7 +516,6 @@
 .statsTable th {
   color: var(--color-text-muted);
   font-weight: var(--weight-semibold);
-  white-space: nowrap;
 }
 
 .adoptButton {

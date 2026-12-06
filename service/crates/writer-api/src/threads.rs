@@ -1763,6 +1763,64 @@ pub(crate) async fn replace_thread_turn_choice(
     }))
 }
 
+/// Request body for `PUT /api/v1/threads/{threadId}/turns/{turnId}/suggestion-outcome`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReplaceThreadTurnSuggestionOutcomeRequest {
+    pub outcome: crate::ab::SuggestionOutcome,
+}
+
+/// Record or update a durable zero-prose implicit suggestion outcome (`kept`,
+/// `edited`, or `discarded`) for one completed conversation turn.
+#[utoipa::path(
+    put,
+    path = "/threads/{threadId}/turns/{turnId}/suggestion-outcome",
+    operation_id = "replaceThreadTurnSuggestionOutcome",
+    tag = "threads",
+    params(
+        ("threadId" = String, Path, description = "The thread's identifier."),
+        ("turnId" = String, Path, description = "The completed turn's identifier.")
+    ),
+    request_body = ReplaceThreadTurnSuggestionOutcomeRequest,
+    responses(
+        (status = 204, description = "Recorded the zero-prose implicit suggestion outcome."),
+        (
+            status = 404,
+            description = "No thread or turn matches the identifiers.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
+            status = 409,
+            description = "The turn is not yet completed.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
+            status = 500,
+            description = "The service failed unexpectedly.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        BodyProblems,
+    )
+)]
+pub(crate) async fn replace_thread_turn_suggestion_outcome(
+    State(agent): State<Agent>,
+    State(agent_store): State<AgentStoreHandle>,
+    Path((thread_id, turn_id)): Path<(String, String)>,
+    Json(body): Json<ReplaceThreadTurnSuggestionOutcomeRequest>,
+) -> Result<StatusCode, Problem> {
+    let tid = path_thread_id(&thread_id)?;
+    let turn_id = TurnId::parse(&turn_id).map_err(|_| Problem::not_found())?;
+    let conv_prompt = agent.prompts_snapshot().settings.conversation;
+    let fallback = Some((conv_prompt.prompt, conv_prompt.digest));
+    agent_store
+        .record_turn_suggestion_outcome(tid, turn_id, body.outcome.into(), fallback)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Mark a conversation thread read (`unread = false`) or unread.
 #[utoipa::path(
     put,

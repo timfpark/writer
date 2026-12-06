@@ -934,4 +934,237 @@ describe("ConversationStore (service-backed)", () => {
       vi.useRealTimers();
     }
   });
+
+  it("tracks passive conversation suggestion adoption (kept, edited, discarded) without extra clicks", async () => {
+    vi.useFakeTimers();
+    try {
+      const turnId1 = "c9000000-0000-4000-8000-000000000011";
+      const turnId2 = "c9000000-0000-4000-8000-000000000012";
+      const recordedOutcomes: Array<[string, string, string]> = [];
+      let callCount = 0;
+
+      const replaceSuggestionOutcome = vi
+        .fn<NonNullable<Assistant["replaceThreadTurnSuggestionOutcome"]>>()
+        .mockImplementation(async (tid, turnId, outcome) => {
+          recordedOutcomes.push([tid, turnId, outcome]);
+        });
+
+      const streamThreadTurn = vi
+        .fn<Assistant["streamThreadTurn"]>()
+        .mockImplementation(async (_threadId, _req, handlers) => {
+          callCount += 1;
+          const id = callCount === 1 ? turnId1 : turnId2;
+          handlers.onStarted({
+            turnId: id,
+            sequence: callCount,
+            continuedAgainstCurrentDraft: false,
+            sources: [],
+          });
+          handlers.onDone({
+            turn: makeTurn({
+              id,
+              sequence: callCount,
+              userMessage: "Tighten this line.",
+              assistantReply:
+                '1. On "The harbor felt dark at dusk." try *cold brine hissed under the timber pier*.',
+            }),
+            unread: false,
+          });
+        });
+
+      const assistant = createMockAssistant({
+        listThreads: vi.fn<Assistant["listThreads"]>().mockResolvedValue({
+          items: [],
+          nextCursor: null,
+        }),
+        createThread: vi
+          .fn<Assistant["createThread"]>()
+          .mockImplementation(async (req) =>
+            makeThread({
+              id: req.threadId,
+              documentId: req.documentId,
+              documentTitle: req.documentTitle,
+              title: req.title ?? "New chat",
+              turnCount: 0,
+              lastTurnDocumentSnapshotId: null,
+              lastTurnDraftSnapshotId: null,
+            }),
+          ),
+        streamThreadTurn,
+        replaceThreadTurnSuggestionOutcome: replaceSuggestionOutcome,
+      });
+
+      const bridge = new EditorBridge();
+      let docMarkdown = "The harbor felt dark at dusk.\n";
+      let docVersion = 1;
+      bridge.register({
+        documentId: DOC_A,
+        readSnapshot: () => ({
+          documentId: DOC_A,
+          markdown: docMarkdown,
+          plainText: docMarkdown,
+          wordCount: 6,
+          selection: null,
+          selectionOffset: null,
+          cursorOffset: 0,
+          version: String(docVersion),
+        }),
+        hasExactQuote: () => true,
+        highlightQuote: () => true,
+        setSelectionIgnored: () => {},
+        readPassages: () => [],
+        resolveAnchor: () => null,
+        syncFindingDecorations: () => {},
+        focusFindingRange: () => true,
+      });
+
+      const store = new ConversationStore(assistant, bridge);
+      store.setOpenDocument(DOC_A, "Chapter One");
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Turn 1 completes -> writer adopts verbatim (*kept*), then tweaks it (*edited*), then undoes (*discarded*).
+      await store.send("Tighten this line.");
+      await vi.advanceTimersByTimeAsync(0);
+
+      docMarkdown = "Cold brine hissed under the timber pier.\n";
+      docVersion += 1;
+      bridge.reportTransaction({
+        documentId: DOC_A,
+        editedPassageIds: ["p-1"],
+        findingUpdates: [],
+      });
+      await vi.advanceTimersByTimeAsync(1_250);
+
+      docMarkdown = "Cold brine hissed beside the weathered stones.\n";
+      docVersion += 1;
+      bridge.reportTransaction({
+        documentId: DOC_A,
+        editedPassageIds: ["p-1"],
+        findingUpdates: [],
+      });
+      await vi.advanceTimersByTimeAsync(1_250);
+
+      docMarkdown = "The harbor felt dark at dusk.\n";
+      docVersion += 1;
+      bridge.reportTransaction({
+        documentId: DOC_A,
+        editedPassageIds: ["p-1"],
+        findingUpdates: [],
+      });
+      await vi.advanceTimersByTimeAsync(1_250);
+
+      // Turn 2 completes -> writer switches away from the document without editing -> *discarded*.
+      await store.send("Try another angle.");
+      await vi.advanceTimersByTimeAsync(0);
+      store.setOpenDocument(DOC_B, "Chapter Two");
+      await vi.advanceTimersByTimeAsync(0);
+
+      const activeThreadId = store.getSnapshot().threads[0]!.id;
+      expect(recordedOutcomes).toEqual([
+        [activeThreadId, turnId1, "kept"],
+        [activeThreadId, turnId1, "edited"],
+        [activeThreadId, turnId1, "discarded"],
+        [activeThreadId, turnId2, "discarded"],
+      ]);
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes a tracked suggestion as discarded when another thread on the same document completes with a new suggestion", async () => {
+    vi.useFakeTimers();
+    try {
+      const turnId1 = "c9000000-0000-4000-8000-000000000021";
+      const turnId2 = "c9000000-0000-4000-8000-000000000022";
+      const recordedOutcomes: Array<[string, string, string]> = [];
+      let callCount = 0;
+
+      const replaceSuggestionOutcome = vi
+        .fn<NonNullable<Assistant["replaceThreadTurnSuggestionOutcome"]>>()
+        .mockImplementation(async (tid, turnId, outcome) => {
+          recordedOutcomes.push([tid, turnId, outcome]);
+        });
+
+      const streamThreadTurn = vi
+        .fn<Assistant["streamThreadTurn"]>()
+        .mockImplementation(async (threadId, _req, handlers) => {
+          callCount += 1;
+          const id = callCount === 1 ? turnId1 : turnId2;
+          const reply =
+            callCount === 1
+              ? '1. On "The harbor felt dark at dusk." try *cold brine hissed under the timber pier*.'
+              : '1. On "The harbor felt dark at dusk." try *salt fog swallowed the eastern piling*.';
+          handlers.onStarted({
+            turnId: id,
+            sequence: 1,
+            continuedAgainstCurrentDraft: false,
+            sources: [],
+          });
+          handlers.onDone({
+            turn: makeTurn({
+              id,
+              threadId,
+              sequence: 1,
+              userMessage: "Tighten this line.",
+              assistantReply: reply,
+            }),
+            unread: false,
+          });
+        });
+
+      const assistant = createMockAssistant({
+        listThreads: vi.fn<Assistant["listThreads"]>().mockResolvedValue({
+          items: [],
+          nextCursor: null,
+        }),
+        createThread: vi
+          .fn<Assistant["createThread"]>()
+          .mockImplementation(async (req) =>
+            makeThread({
+              id: req.threadId,
+              documentId: req.documentId,
+              documentTitle: req.documentTitle,
+              title: req.title ?? "New chat",
+              turnCount: 0,
+              lastTurnDocumentSnapshotId: null,
+              lastTurnDraftSnapshotId: null,
+            }),
+          ),
+        streamThreadTurn,
+        replaceThreadTurnSuggestionOutcome: replaceSuggestionOutcome,
+      });
+
+      const bridge = new EditorBridge();
+      registerEditor(bridge, DOC_A, "The harbor felt dark at dusk.\n");
+
+      const store = new ConversationStore(assistant, bridge);
+      store.setOpenDocument(DOC_A, "Chapter One");
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Thread 1 completes with a suggestion; writer does not adopt it.
+      await store.send("Tighten this line.");
+      await vi.advanceTimersByTimeAsync(0);
+      const thread1Id = store.getSnapshot().activeThread!.id;
+
+      // Writer starts a second thread on the SAME open document and receives a new suggestion.
+      store.startNewThread();
+      await store.send("Give a second option.");
+      await vi.advanceTimersByTimeAsync(0);
+      const thread2Id = store.getSnapshot().activeThread!.id;
+      expect(thread2Id).not.toBe(thread1Id);
+
+      // Switching documents flushes Thread 2's un-adopted suggestion as well.
+      store.setOpenDocument(DOC_B, "Chapter Two");
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(recordedOutcomes).toEqual([
+        [thread1Id, turnId1, "discarded"],
+        [thread2Id, turnId2, "discarded"],
+      ]);
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

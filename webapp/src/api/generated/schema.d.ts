@@ -219,6 +219,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/documents/{documentId}/review-ab": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect any pending blind background-review A/B comparison awaiting writer
+         *     choice on a document. Never exposes model or prompt identity.
+         */
+        get: operations["getDocumentPendingReviewComparison"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/{documentId}/review-ab/{comparisonId}/choice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Record the writer's blind choice (`a`, `b`, or `tie`) for a sampled
+         *     background review, activate only the chosen finding set (or baseline on a
+         *     tie), and persist zero-prose A/B statistics.
+         */
+        put: operations["replaceDocumentReviewAbChoice"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/documents/{documentId}/reviews": {
         parameters: {
             query?: never;
@@ -310,6 +351,26 @@ export interface paths {
          */
         get: operations["getFindingAudit"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/findings/{findingId}/outcome": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Record a durable zero-prose implicit `acted` outcome when the writer edits
+         *     the passage cited by an active background finding (idempotent per findingId).
+         */
+        put: operations["replaceFindingOutcome"];
         post?: never;
         delete?: never;
         options?: never;
@@ -787,6 +848,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/threads/{threadId}/turns/{turnId}/suggestion-outcome": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Record or update a durable zero-prose implicit suggestion outcome (`kept`,
+         *     `edited`, or `discarded`) for one completed conversation turn.
+         */
+        put: operations["replaceThreadTurnSuggestionOutcome"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspace": {
         parameters: {
             query?: never;
@@ -855,10 +936,12 @@ export interface components {
         /** @description Strictly zero-prose JSON export readable by `evals/`'s `report` command. */
         AbStatsExport: {
             exportedAt: string;
+            findingOutcomes: components["schemas"]["FindingOutcomeStatsView"][];
             kind: components["schemas"]["AbStatsExportKind"];
             matchups: components["schemas"]["AbMatchupStatsView"][];
             /** Format: int32 */
             schemaVersion: number;
+            suggestionOutcomes: components["schemas"]["SuggestionOutcomeStatsView"][];
             /** Format: int64 */
             totalSamples: number;
             variants: components["schemas"]["AbVariantStatsView"][];
@@ -910,10 +993,10 @@ export interface components {
          */
         AbTrialEndedReason: "stopped" | "countReached" | "periodEnded" | "baselineChanged";
         /**
-         * @description Execution mode covered by an A/B trial.
+         * @description Execution mode covered by an A/B trial or implicit outcome counter.
          * @enum {string}
          */
-        AbTrialMode: "conversation";
+        AbTrialMode: "conversation" | "pauseReview" | "review";
         /**
          * @description Which dimension(s) differ between baseline and challenger.
          * @enum {string}
@@ -1036,6 +1119,23 @@ export interface components {
          * @enum {string}
          */
         BackgroundAgent: "weakProse" | "clarity" | "openQuestions" | "povAndTense" | "repetition" | "continuity" | "scenePurposeAndPacing" | "characterVoice" | "writerRules";
+        /**
+         * @description One background-review finding presented blindly during a sampled A/B trial.
+         *     Deliberately omits model name, prompt name, prompt digest, and `WhatItRead`.
+         */
+        BlindReviewFinding: {
+            agent: components["schemas"]["BackgroundAgent"];
+            agentLabel: string;
+            category: components["schemas"]["PersistedFindingCategory"];
+            note: string;
+            passages: components["schemas"]["BlindReviewPassage"][];
+            quote: string;
+        };
+        /** @description One passage reference shown on a blind background-review finding. */
+        BlindReviewPassage: {
+            documentId: string;
+            quote: string;
+        };
         /**
          * @description Top-level block kind addressed by a passage anchor (ADR 0013).
          * @enum {string}
@@ -1235,6 +1335,13 @@ export interface components {
             items: components["schemas"]["Finding"][];
             readerReaction: components["schemas"]["ReaderReaction"] | null;
         };
+        /** @description Response returned by `PUT /api/v1/documents/{documentId}/review-ab/{comparisonId}/choice`. */
+        DocumentReviewAbChoiceResponse: {
+            findings: components["schemas"]["Finding"][];
+            outcome: components["schemas"]["AbOutcome"];
+            trialActive: boolean;
+            trialCompleted: boolean;
+        };
         /** @description One changed passage submitted for SSE pause-triggered review. */
         DocumentReviewPassage: {
             blockKind?: components["schemas"]["BlockKind"];
@@ -1262,6 +1369,33 @@ export interface components {
             note: string;
             passages: components["schemas"]["FindingPassage"][];
             whatItRead: components["schemas"]["WhatItRead"];
+        };
+        /**
+         * @description Implicit writer action observed on a background finding (zero prose).
+         * @enum {string}
+         */
+        FindingImplicitOutcome: "acted" | "dismissed";
+        /** @description Durable zero-prose implicit finding act/dismiss statistics per `(mode, agent, variant)`. */
+        FindingOutcomeStatsView: {
+            /** Format: double */
+            actRate: number | null;
+            /** Format: int64 */
+            acted: number;
+            agent: components["schemas"]["BackgroundAgent"];
+            agentLabel: string;
+            /** Format: double */
+            dismissRate: number | null;
+            /** Format: int64 */
+            dismissed: number;
+            firstRecordedAt: string;
+            lastRecordedAt: string;
+            mode: components["schemas"]["AbTrialMode"];
+            model: string;
+            promptDigest: string;
+            promptName: string;
+            promptVersion: string;
+            /** Format: int64 */
+            total: number;
         };
         /** @description Durable passage anchor persisted on a background finding (ADR 0013 / ADR 0014). */
         FindingPassage: {
@@ -1363,9 +1497,11 @@ export interface components {
          * @enum {string}
          */
         OpenThreadStatus: "open" | "resolved" | "intentionallyOpen";
-        /** @description Zero-prose A/B statistics summary returned by `GET /api/v1/pair-writer/ab-stats`. */
+        /** @description Zero-prose A/B and implicit outcome statistics returned by `GET /api/v1/pair-writer/ab-stats`. */
         PairWriterAbStatsResponse: {
+            findingOutcomes: components["schemas"]["FindingOutcomeStatsView"][];
             matchups: components["schemas"]["AbMatchupStatsView"][];
+            suggestionOutcomes: components["schemas"]["SuggestionOutcomeStatsView"][];
             /** Format: int64 */
             totalSamples: number;
             variants: components["schemas"]["AbVariantStatsView"][];
@@ -1474,6 +1610,21 @@ export interface components {
         /** @description Response returned by `GET /api/v1/threads/{threadId}/pending-comparison`. */
         PendingAbComparisonResponse: {
             comparison: components["schemas"]["PendingAbComparison"] | null;
+        };
+        /**
+         * @description Blind side-by-side finding sets awaiting writer choice on a document.
+         *     Deliberately omits model names, prompt names, and prompt digests.
+         */
+        PendingReviewAbComparison: {
+            comparisonId: string;
+            documentId: string;
+            findingsA: components["schemas"]["BlindReviewFinding"][];
+            findingsB: components["schemas"]["BlindReviewFinding"][];
+            mode: components["schemas"]["AbTrialMode"];
+        };
+        /** @description Response returned by `GET /api/v1/documents/{documentId}/review-ab`. */
+        PendingReviewAbComparisonResponse: {
+            comparison: components["schemas"]["PendingReviewAbComparison"] | null;
         };
         /**
          * @description Finding category filter from ADR 0011 and ADR 0014.
@@ -1643,6 +1794,14 @@ export interface components {
             /** @description At most 1 MiB of UTF-8 without U+0000. */
             markdown: string;
         };
+        /** @description Request body for `PUT /api/v1/documents/{documentId}/review-ab/{comparisonId}/choice`. */
+        ReplaceDocumentReviewAbChoiceRequest: {
+            choice: components["schemas"]["AbChoice"];
+        };
+        /** @description Request body for `PUT /api/v1/findings/{findingId}/outcome`. */
+        ReplaceFindingOutcomeRequest: {
+            outcome: components["schemas"]["FindingImplicitOutcome"];
+        };
         /** @description A new language for a document. */
         ReplaceLanguageRequest: {
             /** @description A supported BCP 47 language tag (`en` or `es`). */
@@ -1650,9 +1809,9 @@ export interface components {
         };
         /** @description Request body for `PUT /api/v1/pair-writer/ab-trial`. */
         ReplacePairWriterAbTrialRequest: {
-            /** @description Challenger model tag (omit to keep the active conversation model for a prompt-only trial). */
+            /** @description Challenger model tag (omit to keep the active mode's model for a prompt-only trial). */
             challengerModel?: string;
-            /** @description Challenger conversation prompt name (omit to keep the active prompt for a model-only trial). */
+            /** @description Challenger prompt name for the chosen mode (omit to keep the active prompt for a model-only trial). */
             challengerPrompt?: string;
             /**
              * Format: int32
@@ -1663,12 +1822,14 @@ export interface components {
             endsAt?: string;
             /**
              * Format: int32
-             * @description Optional cap on sampled turns (1 to 50).
+             * @description Optional cap on sampled comparisons (1 to 50).
              */
             maxSamples?: number;
+            /** @description Execution mode to trial (`conversation`, `pauseReview`, or `review`). Defaults to `conversation`. */
+            mode?: components["schemas"]["AbTrialMode"];
             /**
              * Format: int32
-             * @description Share of eligible chat turns sampled for blind comparison (1 to 100).
+             * @description Share of eligible turns or reviews sampled for blind comparison (1 to 100).
              */
             samplingPercent: number;
         };
@@ -1713,6 +1874,10 @@ export interface components {
         ReplaceThreadTurnChoiceRequest: {
             choice: components["schemas"]["AbChoice"];
         };
+        /** @description Request body for `PUT /api/v1/threads/{threadId}/turns/{turnId}/suggestion-outcome`. */
+        ReplaceThreadTurnSuggestionOutcomeRequest: {
+            outcome: components["schemas"]["SuggestionOutcome"];
+        };
         /** @description A new title for a folder or document. */
         ReplaceTitleRequest: {
             /**
@@ -1720,6 +1885,12 @@ export interface components {
              *     characters.
              */
             title: string;
+        };
+        /** @description Payload of a `reviewAbReady` event on `GET /api/v1/pair-writer/events`. */
+        ReviewAbReadyEvent: {
+            comparisonId: string;
+            documentId: string;
+            mode: components["schemas"]["AbTrialMode"];
         };
         /** @description Payload of the terminal `done` SSE event emitted by `POST /api/v1/documents/{documentId}/reviews`. */
         ReviewDoneEvent: {
@@ -1735,6 +1906,35 @@ export interface components {
         ReviewFindingEvent: {
             anchor: components["schemas"]["LiveFindingAnchor"];
             finding: components["schemas"]["Finding"];
+        };
+        /**
+         * @description Implicit writer adoption outcome observed on a conversation reply's suggestion (zero prose).
+         * @enum {string}
+         */
+        SuggestionOutcome: "kept" | "edited" | "discarded";
+        /** @description Durable zero-prose implicit conversation suggestion outcomes per `(mode, variant)`. */
+        SuggestionOutcomeStatsView: {
+            /** Format: int64 */
+            discarded: number;
+            /** Format: double */
+            discardedRate: number | null;
+            /** Format: int64 */
+            edited: number;
+            /** Format: double */
+            editedRate: number | null;
+            firstRecordedAt: string;
+            /** Format: int64 */
+            kept: number;
+            /** Format: double */
+            keptRate: number | null;
+            lastRecordedAt: string;
+            mode: components["schemas"]["AbTrialMode"];
+            model: string;
+            promptDigest: string;
+            promptName: string;
+            promptVersion: string;
+            /** Format: int64 */
+            total: number;
         };
         /** @description An immutable UTF-8 text snapshot read by one or more turns or findings. */
         TextSnapshot: {
@@ -2823,6 +3023,130 @@ export interface operations {
             };
         };
     };
+    getDocumentPendingReviewComparison: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The document's identifier. */
+                documentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending blind background-review comparison for this document, or `null` when none is awaiting a choice. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingReviewAbComparisonResponse"];
+                };
+            };
+            /** @description The document identifier is invalid. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replaceDocumentReviewAbChoice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The document's identifier. */
+                documentId: string;
+                /** @description The pending blind review comparison identifier. */
+                comparisonId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceDocumentReviewAbChoiceRequest"];
+            };
+        };
+        responses: {
+            /** @description Activated the chosen finding set and recorded zero-prose statistics. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentReviewAbChoiceResponse"];
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No pending review comparison matches this document and comparison identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     createDocumentReview: {
         parameters: {
             query?: never;
@@ -3088,6 +3412,85 @@ export interface operations {
             };
             /** @description No finding has the identifier. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replaceFindingOutcome: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The finding's identifier. */
+                findingId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceFindingOutcomeRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded the zero-prose implicit finding outcome. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No active finding has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4712,6 +5115,96 @@ export interface operations {
             };
             /** @description No pending A/B comparison matches the thread and turn identifiers. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replaceThreadTurnSuggestionOutcome: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The thread's identifier. */
+                threadId: string;
+                /** @description The completed turn's identifier. */
+                turnId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceThreadTurnSuggestionOutcomeRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded the zero-prose implicit suggestion outcome. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No thread or turn matches the identifiers. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The turn is not yet completed. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
