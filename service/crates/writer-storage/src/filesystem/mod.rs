@@ -7,6 +7,7 @@ mod agent;
 mod disk;
 #[cfg(test)]
 mod faults;
+mod history;
 mod index;
 mod names;
 mod reconcile;
@@ -24,17 +25,19 @@ use tokio::sync::{RwLock, Semaphore};
 use writer_domain::{
     AbStats, AgentSettings, AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
     ArtifactOverlays, ArtifactOverride, ArtifactSlice, ArtifactSuppression, AuditRecord,
-    BookScopeChange, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
+    BookScopeChange, CommitDocument, CommitId, CommitListQuery, CommitMessage, CommitRecord,
+    CommitStats, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
     DocumentContent, DocumentFindings, Finding, FindingFallbackPrompts, FindingId, FindingsUpdate,
-    Item, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread,
-    NewTurn, OpenThreadState, Page, PageQuery, Placement, ReviewedPassageHash, Revision,
-    SnapshotId, SuggestionOutcome, TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary,
-    Title, Turn, TurnAudit, TurnCompletion, TurnId, WorkspaceImportItem, WorkspaceItem,
-    book_root_map,
+    HistoryDump, Item, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem,
+    NewThread, NewTurn, OpenThreadState, Page, PageQuery, Placement, RestoreOutcome,
+    ReviewedPassageHash, Revision, SnapshotId, SuggestionOutcome, TextSnapshot, Thread, ThreadId,
+    ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion, TurnId,
+    WorkspaceHistoryStatus, WorkspaceImportItem, WorkspaceItem, book_root_map,
 };
 
 use self::agent::{AgentState, open_agent, open_agent_read_only};
 use self::disk::Disk;
+use self::history::FileHashCache;
 use self::index::LoadError;
 use self::state::{DeletedItems, Lookup, MovedItems, State};
 use crate::{AgentStore, Cause, Created, Operation, StoreError, StoreFuture, WorkspaceStore};
@@ -372,6 +375,7 @@ fn open_read_only_blocking(disk: Disk) -> Result<(State, AgentState), OpenError>
         disk,
         index,
         pending: None,
+        hash_cache: FileHashCache::default(),
         deleted: DeletedItems::default(),
         moved: MovedItems::default(),
         _lock: lock,
@@ -430,6 +434,7 @@ fn open_blocking(disk: Disk) -> Result<(State, AgentState), OpenError> {
         disk,
         index,
         pending: None,
+        hash_cache: FileHashCache::default(),
         deleted: recovered_deleted,
         moved: MovedItems::default(),
         _lock: Some(lock),
@@ -561,6 +566,128 @@ impl WorkspaceStore for FilesystemStore {
         Box::pin(async move {
             self.exclusive(Operation::ImportWorkspace, None, move |state| {
                 state.import_workspace(&items)
+            })
+            .await
+        })
+    }
+
+    fn workspace_with_history(
+        &self,
+    ) -> StoreFuture<'_, (Vec<WorkspaceItem>, WorkspaceHistoryStatus)> {
+        if self.read_only {
+            return Box::pin(async move {
+                let mut guard = self.state.clone().write_owned().await;
+                let permit = self.permits.clone().acquire_owned().await;
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    history::workspace_with_history(&mut guard, true)
+                })
+                .await
+                .map_err(|_| {
+                    StoreError::internal(Operation::WorkspaceWithHistory, None, Cause::Task)
+                })?
+            });
+        }
+        Box::pin(
+            self.exclusive(Operation::WorkspaceWithHistory, None, |state| {
+                history::workspace_with_history(state, false)
+            }),
+        )
+    }
+
+    fn create_commit(&self, message: Option<CommitMessage>) -> StoreFuture<'_, CommitRecord> {
+        Box::pin(async move {
+            self.exclusive(Operation::CreateCommit, None, move |state| {
+                history::create_commit(state, message)
+            })
+            .await
+        })
+    }
+
+    fn create_snapshot(&self) -> StoreFuture<'_, Option<CommitRecord>> {
+        Box::pin(async move {
+            self.exclusive(Operation::CreateSnapshot, None, history::create_snapshot)
+                .await
+        })
+    }
+
+    fn list_commits(&self, query: CommitListQuery) -> StoreFuture<'_, Page<CommitRecord>> {
+        Box::pin(async move {
+            self.shared(Operation::ListCommits, None, move |state| {
+                history::list_commits(&state.disk, query)
+            })
+            .await?
+        })
+    }
+
+    fn commit(&self, id: CommitId) -> StoreFuture<'_, CommitRecord> {
+        Box::pin(async move {
+            self.shared(Operation::GetCommit, None, move |state| {
+                history::get_commit(&state.disk, &id)
+            })
+            .await?
+        })
+    }
+
+    fn commit_tree(&self, id: CommitId) -> StoreFuture<'_, Vec<WorkspaceItem>> {
+        Box::pin(async move {
+            self.shared(Operation::GetCommitTree, None, move |state| {
+                history::get_commit_tree(&state.disk, &id)
+            })
+            .await?
+        })
+    }
+
+    fn commit_document(
+        &self,
+        commit_id: CommitId,
+        doc_id: ItemId,
+    ) -> StoreFuture<'_, CommitDocument> {
+        Box::pin(async move {
+            let doc_id_clone = doc_id.clone();
+            self.shared(Operation::GetCommitDocument, Some(&doc_id), move |state| {
+                history::get_commit_document(&state.disk, &commit_id, &doc_id_clone)
+            })
+            .await?
+        })
+    }
+
+    fn commit_stats(&self, id: CommitId) -> StoreFuture<'_, CommitStats> {
+        Box::pin(async move {
+            self.shared(Operation::GetCommitStats, None, move |state| {
+                history::get_commit_stats(&state.disk, &id)
+            })
+            .await?
+        })
+    }
+
+    fn restore_commit(
+        &self,
+        commit_id: CommitId,
+        item_id: Option<ItemId>,
+    ) -> StoreFuture<'_, RestoreOutcome> {
+        Box::pin(async move {
+            let id_ref = item_id.clone();
+            self.exclusive(Operation::RestoreCommit, id_ref.as_ref(), move |state| {
+                history::restore_commit(state, &commit_id, item_id.as_ref())
+            })
+            .await
+        })
+    }
+
+    fn export_history(&self) -> StoreFuture<'_, HistoryDump> {
+        Box::pin(async move {
+            self.shared(Operation::ExportHistory, None, |state| {
+                history::export_history(&state.disk)
+            })
+            .await?
+        })
+    }
+
+    fn import_history(&self, dump: HistoryDump) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            self.exclusive(Operation::ImportHistory, None, move |state| {
+                history::import_history(state, dump)
             })
             .await
         })

@@ -124,7 +124,7 @@ function settle(
     }
   }
   queryClient.setQueryData(workspaceQueryOptions.queryKey, (data) =>
-    data ? { items: applyChange(data.items, change) } : data,
+    data ? { ...data, items: applyChange(data.items, change) } : data,
   );
   if (result && "revision" in result) {
     queryClient.setQueryData(documentQueryOptions(result.id).queryKey, result);

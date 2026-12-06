@@ -14,12 +14,12 @@ start with [README.md](./README.md).
 
 | Crate                                              | Responsibility                                                                                                                                                              | May depend on                                                                                                 |
 |----------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------|
-| [writer-server](./crates/writer-server/)           | Reads configuration (`WRITER_STORAGE`), logs, opens storage, runs `copy`, builds `AgentCoordinator`, binds `127.0.0.1`, serves, and shuts down; no routes or rules          | `writer-api`, `writer-storage`, `writer-storage-sql`, `writer-agent`, Tokio, axum                             |
-| [writer-api](./crates/writer-api/)                 | Routes, handlers, transport types, `Problem` errors, SSE streams, and the OpenAPI document                                                                                  | Lower internal crates, axum, `futures-core`, utoipa                                                           |
+| [writer-server](./crates/writer-server/)           | Reads configuration (`WRITER_STORAGE`, `WRITER_SNAPSHOT_*`), logs, opens storage, runs `copy`, runs automatic snapshots, builds `AgentCoordinator`, serves, and shuts down  | `writer-api`, `writer-storage`, `writer-storage-sql`, `writer-agent`, Tokio, axum                             |
+| [writer-api](./crates/writer-api/)                 | Routes, handlers, transport types, `Problem` errors, `SnapshotCoordinator`, SSE streams, and the OpenAPI document                                                           | Lower internal crates, axum, `futures-core`, Tokio, utoipa                                                    |
 | [writer-agent](./crates/writer-agent/)             | `ModelProvider`, `AgentCoordinator`, 19,000-word reading assembly with 2,000-word reserve, 500-word revival diff, `PromptRegistry`, `OllamaProvider`, `ScriptedProvider`    | `writer-domain`, Tokio, `reqwest`, `serde`, `serde_json`, `sha2`, `tracing`; no axum, Tower, or utoipa        |
-| [writer-storage-sql](./crates/writer-storage-sql/) | SQLite backend (`SqliteStore`) implementing `WorkspaceStore` and `AgentStore`, forward-only `migrations/sqlite/`, and committed `migrations/sqlite-schema.sql`              | `writer-storage`, `writer-domain`, SQLx 0.9 (`sqlite-bundled`), Tokio, serde, `serde_json`, `sha2`, `tracing` |
-| [writer-storage](./crates/writer-storage/)         | `WorkspaceStore` (including `import_workspace`), `AgentStore`, `copy_workspace`, `StoreError`, revisions/digests, conformance suites, and filesystem backend                | `writer-domain`, Tokio, serde, `sha2`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing`      |
-| [writer-domain](./crates/writer-domain/)           | Workspace and conversation domain types, opaque keyset cursors, limits, and the `Tree` checks every backend applies; no I/O                                                 | Nothing internal; no runtime or framework                                                                     |
+| [writer-storage-sql](./crates/writer-storage-sql/) | SQLite backend (`SqliteStore`) implementing `WorkspaceStore` (including history) and `AgentStore`, forward-only `migrations/sqlite/`, and `migrations/sqlite-schema.sql`    | `writer-storage`, `writer-domain`, SQLx 0.9 (`sqlite-bundled`), Tokio, serde, `serde_json`, `sha2`, `tracing` |
+| [writer-storage](./crates/writer-storage/)         | `WorkspaceStore` (including history and `import_workspace`), `AgentStore`, `copy_workspace`, `StoreError`, revisions/digests, conformance suites, and filesystem backend    | `writer-domain`, Tokio, serde, `sha2`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing`      |
+| [writer-domain](./crates/writer-domain/)           | Workspace, conversation, and history domain types, opaque cursors, stripped-Markdown UAX #29 word counting and Myers diffing, limits, and `Tree` checks; no I/O             | `pulldown-cmark`, `similar`, `unicode-segmentation`; nothing internal, no runtime or framework                |
 
 * Dependencies point downward: `writer-server` to `writer-api` to feature
   crates such as `writer-storage` or agent to `writer-domain`, with
@@ -63,6 +63,16 @@ start with [README.md](./README.md).
   transport types to lower-crate types before calling them. Raise a body limit
   per route with `routes!(...).layer(DefaultBodyLimit::max(...))`, as the
   operations that carry document content do.
+* Version history routes follow ADR 0015 under `/api/v1/commits`
+  (`listCommits`, `createCommit`, `getCommit`, `getCommitTree`,
+  `getCommitDocument`, `createCommitRestore`), with additive `Workspace`
+  fields (`headCommitId`, `latestManualCommitId`, `hasUncommittedChanges`,
+  `lastSnapshotError`) and `ProblemCode::UnreadableContent` (`409`).
+  `writer-server` runs `SnapshotCoordinator` background timers configured by
+  `WRITER_SNAPSHOT_IDLE_SECONDS` (default `300`) and
+  `WRITER_SNAPSHOT_MAX_SECONDS` (default `1800`, both `0` to disable timers)
+  plus an unconditional shutdown snapshot; never log commit messages, titles,
+  or content (verified in [writer-api/tests/commits.rs](./crates/writer-api/tests/commits.rs)).
 * Persisted conversation, background review, living-artifact, and snapshot routes follow ADR
   0013 and ADR 0014 under `/api/v1/threads` (`listThreads`, `createThread`,
   `getThread`, `listThreadTurns`, `createThreadTurn`,

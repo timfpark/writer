@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use writer_agent::{
     AgentCoordinator, DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, DEFAULT_PAUSE_REVIEW_MODEL,
     DEFAULT_REVIEW_MODEL, FixedMemoryMonitor, FixedPowerMonitor, HostMemoryMonitor, ModelProvider,
@@ -18,6 +18,7 @@ use writer_agent::{
     RawPowerReading, ScriptedConfig, ScriptedMode, ScriptedProvider, UnconfiguredProvider,
     normalize_ollama_host, ollama_host_is_loopback,
 };
+use writer_api::SnapshotCoordinator;
 use writer_storage::{
     AgentStore, CopyError, CopyOptions, FilesystemStore, WorkspaceStore, copy_workspace,
 };
@@ -30,6 +31,12 @@ const DEFAULT_PORT: u16 = 8888;
 const DATA_DIR_VAR: &str = "WRITER_DATA_DIR";
 /// Selects the storage backend (`filesystem` by default, or `sqlite`).
 const STORAGE_VAR: &str = "WRITER_STORAGE";
+/// Idle duration in seconds before taking an automatic snapshot (`0` disables idle timer).
+const SNAPSHOT_IDLE_SECONDS_VAR: &str = "WRITER_SNAPSHOT_IDLE_SECONDS";
+const DEFAULT_SNAPSHOT_IDLE_SECONDS: u64 = 300;
+/// Maximum interval in seconds between automatic snapshots during continuous work (`0` disables max timer).
+const SNAPSHOT_MAX_SECONDS_VAR: &str = "WRITER_SNAPSHOT_MAX_SECONDS";
+const DEFAULT_SNAPSHOT_MAX_SECONDS: u64 = 1_800;
 /// Selects the pair-writer provider (`ollama` by default, `scripted`, or `none`).
 const PAIR_WRITER_VAR: &str = "WRITER_PAIR_WRITER";
 /// Ollama server address, matching Ollama's own convention and ADR 0010.
@@ -704,7 +711,10 @@ async fn run_copy_command(args: &[OsString]) -> ExitCode {
                     items = report.items,
                     folders = report.folders,
                     documents = report.documents,
-                    "copied and verified workspace (workspace-only)"
+                    commits = report.commits,
+                    history_trees = report.history_trees,
+                    history_blobs = report.history_blobs,
+                    "copied and verified workspace and history (workspace-only)"
                 );
             } else {
                 tracing::info!(
@@ -713,6 +723,9 @@ async fn run_copy_command(args: &[OsString]) -> ExitCode {
                     items = report.items,
                     folders = report.folders,
                     documents = report.documents,
+                    commits = report.commits,
+                    history_trees = report.history_trees,
+                    history_blobs = report.history_blobs,
                     snapshots = report.snapshots,
                     threads = report.threads,
                     turns = report.turns,
@@ -721,7 +734,7 @@ async fn run_copy_command(args: &[OsString]) -> ExitCode {
                     reviewed_hashes = report.reviewed_hashes,
                     artifact_books = report.artifact_books,
                     artifact_slices = report.artifact_slices,
-                    "copied and verified workspace and agent state"
+                    "copied and verified workspace, history, and agent state"
                 );
             }
             ExitCode::SUCCESS
@@ -780,11 +793,24 @@ async fn main() -> ExitCode {
         }
     }
 
-    let (port, data_dir, storage_backend, (agent, agent_log_kind)) = match port_from_env()
+    let (
+        port,
+        data_dir,
+        storage_backend,
+        snapshot_idle_secs,
+        snapshot_max_secs,
+        (agent, agent_log_kind),
+    ) = match port_from_env()
         .and_then(|port| Ok((port, data_dir_from_env()?)))
         .and_then(|(port, data_dir)| Ok((port, data_dir, storage_from_env()?)))
-        .and_then(|(port, data_dir, storage)| Ok((port, data_dir, storage, agent_from_env()?)))
-    {
+        .and_then(|(port, data_dir, storage)| {
+            let idle = optional_u64_env(SNAPSHOT_IDLE_SECONDS_VAR, DEFAULT_SNAPSHOT_IDLE_SECONDS)?;
+            let max = optional_u64_env(SNAPSHOT_MAX_SECONDS_VAR, DEFAULT_SNAPSHOT_MAX_SECONDS)?;
+            Ok((port, data_dir, storage, idle, max))
+        })
+        .and_then(|(port, data_dir, storage, idle, max)| {
+            Ok((port, data_dir, storage, idle, max, agent_from_env()?))
+        }) {
         Ok(settings) => settings,
         Err(message) => {
             tracing::error!("{message}");
@@ -843,8 +869,22 @@ async fn main() -> ExitCode {
     tracing::info!("listening on http://{address}");
 
     let (signalled_tx, signalled_rx) = oneshot::channel();
+    let (snapshot_stop_tx, snapshot_stop_rx) = watch::channel(false);
+    let snapshots = Arc::new(SnapshotCoordinator::new());
+    let snapshot_task = tokio::spawn(Arc::clone(&snapshots).run_background_loop(
+        Arc::clone(&workspace_store),
+        Duration::from_secs(snapshot_idle_secs),
+        Duration::from_secs(snapshot_max_secs),
+        snapshot_stop_rx,
+    ));
+
     let agent_shutdown = Arc::clone(&agent);
-    let router = writer_api::router_with_agent(workspace_store, agent_store, agent);
+    let router = writer_api::router_with_agent_and_snapshots(
+        Arc::clone(&workspace_store),
+        agent_store,
+        agent,
+        Arc::clone(&snapshots),
+    );
     let server = axum::serve(listener, router).with_graceful_shutdown(async move {
         shutdown.await;
         tracing::info!("shutting down");
@@ -862,19 +902,27 @@ async fn main() -> ExitCode {
     let status = tokio::select! {
         result = server => match result {
             Ok(()) => {
+                let _ = snapshot_stop_tx.send(true);
+                let _ = snapshot_task.await;
+                snapshots.run_shutdown_snapshot(&workspace_store).await;
                 tracing::info!("stopped");
                 ExitCode::SUCCESS
             }
             Err(error) => {
+                let _ = snapshot_stop_tx.send(true);
+                let _ = snapshot_task.await;
                 tracing::error!("server failed: {error}");
                 ExitCode::FAILURE
             }
         },
         () = deadline => {
+            let _ = snapshot_stop_tx.send(true);
+            snapshot_task.abort();
             tracing::warn!("in-flight requests did not finish within {DRAIN_DEADLINE:?}");
             ExitCode::FAILURE
         }
     };
+    drop(workspace_store);
     store.close().await;
     status
 }

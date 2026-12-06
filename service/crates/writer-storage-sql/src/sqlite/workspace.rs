@@ -9,25 +9,27 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 use writer_domain::{
-    BookScopeChange, Conflict, CreateCheck, Document, DocumentContent, Folder, Item, ItemId,
-    ItemKind, Language, MAX_CONTENT_BYTES, Markdown, NewItem, Node, Placement, Revision, Title,
-    Tree, WorkspaceImportItem, WorkspaceItem, book_root_map,
+    BookScopeChange, CommitDocument, CommitId, CommitListQuery, CommitMessage, CommitRecord,
+    CommitStats, Conflict, CreateCheck, Document, DocumentContent, Folder, HistoryDump, Item,
+    ItemId, ItemKind, Language, MAX_CONTENT_BYTES, Markdown, NewItem, Node, Page, Placement,
+    RestoreOutcome, Revision, Title, Tree, WorkspaceHistoryStatus, WorkspaceImportItem,
+    WorkspaceItem, book_root_map,
 };
 use writer_storage::{
-    Cause, Created, Operation, StoreError, StoreFuture, Unreadable, WorkspaceStore, revision_of,
+    Cause, Created, Operation, StoreError, StoreFuture, Unreadable, WorkspaceStore, blob_hash_of,
 };
 
 use super::agent::{on_documents_deleted_tx, on_items_moved_tx};
 use super::{SqliteStore, db_err};
 
-fn kind_to_str(kind: ItemKind) -> &'static str {
+pub(super) fn kind_to_str(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Folder => "folder",
         ItemKind::Document => "document",
     }
 }
 
-fn kind_from_str(raw: &str) -> Option<ItemKind> {
+pub(super) fn kind_from_str(raw: &str) -> Option<ItemKind> {
     match raw {
         "folder" => Some(ItemKind::Folder),
         "document" => Some(ItemKind::Document),
@@ -63,7 +65,10 @@ struct ItemRow {
     language: Option<Language>,
 }
 
-async fn load_tree(conn: &mut SqliteConnection, op: Operation) -> Result<Tree<()>, StoreError> {
+pub(super) async fn load_tree(
+    conn: &mut SqliteConnection,
+    op: Operation,
+) -> Result<Tree<()>, StoreError> {
     let rows = sqlx::query(
         "SELECT id, kind, parent_id, title, language
          FROM items
@@ -215,7 +220,7 @@ async fn fetch_item(
     }
 }
 
-async fn renumber_siblings(
+pub(super) async fn renumber_siblings(
     tx: &mut Transaction<'_, Sqlite>,
     children: &[Node<()>],
     parent_id: Option<&ItemId>,
@@ -351,14 +356,19 @@ impl WorkspaceStore for SqliteStore {
             }
 
             if item.kind() == ItemKind::Document {
-                let rev = revision_of(item.markdown().as_str().as_bytes());
-                sqlx::query("INSERT INTO contents (item_id, markdown, revision) VALUES (?, ?, ?)")
-                    .bind(id.as_str())
-                    .bind(item.markdown().as_str())
-                    .bind(rev.as_str())
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(|error| db_err(OP, Some(id.as_str()), &error))?;
+                let blob_hash = blob_hash_of(item.markdown().as_str().as_bytes());
+                let rev = blob_hash.revision();
+                sqlx::query(
+                    "INSERT INTO contents (item_id, markdown, revision, blob_hash)
+                     VALUES (?, ?, ?, ?)",
+                )
+                .bind(id.as_str())
+                .bind(item.markdown().as_str())
+                .bind(rev.as_str())
+                .bind(blob_hash.as_str())
+                .execute(&mut **tx)
+                .await
+                .map_err(|error| db_err(OP, Some(id.as_str()), &error))?;
             }
 
             let created = fetch_item(&mut tx, &id, item.kind(), OP).await?;
@@ -524,14 +534,16 @@ impl WorkspaceStore for SqliteStore {
                 return Err(StoreError::Conflict(Conflict::StaleRevision));
             }
 
-            let next_revision = revision_of(markdown.as_str().as_bytes());
+            let next_blob = blob_hash_of(markdown.as_str().as_bytes());
+            let next_revision = next_blob.revision();
             let result = sqlx::query(
                 "UPDATE contents
-                 SET markdown = ?, revision = ?
+                 SET markdown = ?, revision = ?, blob_hash = ?
                  WHERE item_id = ? AND revision = ?",
             )
             .bind(markdown.as_str())
             .bind(next_revision.as_str())
+            .bind(next_blob.as_str())
             .bind(id.as_str())
             .bind(base.as_str())
             .execute(&mut **tx)
@@ -660,13 +672,16 @@ impl WorkspaceStore for SqliteStore {
                 .map_err(|error| db_err(OP, Some(item.id().as_str()), &error))?;
 
                 if let WorkspaceImportItem::Document { id, markdown, .. } = item {
-                    let rev = revision_of(markdown.as_str().as_bytes());
+                    let blob_hash = blob_hash_of(markdown.as_str().as_bytes());
+                    let rev = blob_hash.revision();
                     sqlx::query(
-                        "INSERT INTO contents (item_id, markdown, revision) VALUES (?, ?, ?)",
+                        "INSERT INTO contents (item_id, markdown, revision, blob_hash)
+                         VALUES (?, ?, ?, ?)",
                     )
                     .bind(id.as_str())
                     .bind(markdown.as_str())
                     .bind(rev.as_str())
+                    .bind(blob_hash.as_str())
                     .execute(&mut **tx)
                     .await
                     .map_err(|error| db_err(OP, Some(id.as_str()), &error))?;
@@ -676,5 +691,59 @@ impl WorkspaceStore for SqliteStore {
             tx.commit(OP, None).await?;
             Ok(())
         })
+    }
+
+    fn workspace_with_history(
+        &self,
+    ) -> StoreFuture<'_, (Vec<WorkspaceItem>, WorkspaceHistoryStatus)> {
+        Box::pin(self.workspace_with_history_impl())
+    }
+
+    fn create_commit(&self, message: Option<CommitMessage>) -> StoreFuture<'_, CommitRecord> {
+        Box::pin(self.create_commit_impl(message))
+    }
+
+    fn create_snapshot(&self) -> StoreFuture<'_, Option<CommitRecord>> {
+        Box::pin(self.create_snapshot_impl())
+    }
+
+    fn list_commits(&self, query: CommitListQuery) -> StoreFuture<'_, Page<CommitRecord>> {
+        Box::pin(self.list_commits_impl(query))
+    }
+
+    fn commit(&self, id: CommitId) -> StoreFuture<'_, CommitRecord> {
+        Box::pin(self.commit_impl(id))
+    }
+
+    fn commit_tree(&self, id: CommitId) -> StoreFuture<'_, Vec<WorkspaceItem>> {
+        Box::pin(self.commit_tree_impl(id))
+    }
+
+    fn commit_document(
+        &self,
+        commit_id: CommitId,
+        doc_id: ItemId,
+    ) -> StoreFuture<'_, CommitDocument> {
+        Box::pin(self.commit_document_impl(commit_id, doc_id))
+    }
+
+    fn commit_stats(&self, id: CommitId) -> StoreFuture<'_, CommitStats> {
+        Box::pin(self.commit_stats_impl(id))
+    }
+
+    fn restore_commit(
+        &self,
+        commit_id: CommitId,
+        item_id: Option<ItemId>,
+    ) -> StoreFuture<'_, RestoreOutcome> {
+        Box::pin(self.restore_commit_impl(commit_id, item_id))
+    }
+
+    fn export_history(&self) -> StoreFuture<'_, HistoryDump> {
+        Box::pin(self.export_history_impl())
+    }
+
+    fn import_history(&self, dump: HistoryDump) -> StoreFuture<'_, ()> {
+        Box::pin(self.import_history_impl(dump))
     }
 }

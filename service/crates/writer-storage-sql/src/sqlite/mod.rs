@@ -3,6 +3,7 @@
 //! migrations, and `BEGIN IMMEDIATE` serialized write transactions.
 
 mod agent;
+mod history;
 mod workspace;
 
 use std::collections::BTreeSet;
@@ -20,7 +21,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use writer_domain::utc_rfc3339_now;
-use writer_storage::{Operation, StoreError};
+use writer_storage::{Operation, StoreError, blob_hash_of};
 
 use crate::serde_dto::{
     StoredAuditOutcome, StoredAuditRecord, StoredErrorCode, bump_rfc3339_micros,
@@ -512,6 +513,24 @@ async fn recover_on_startup(pool: &SqlitePool, path: &Path) -> Result<String, Sq
     };
 
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(map_err)?;
+
+    // Backfill full 64-hex `blob_hash` for any working documents created before
+    // migration `0002_history.sql` (ADR 0015).
+    let missing_hashes = sqlx::query("SELECT item_id, markdown FROM contents WHERE blob_hash = ''")
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_err)?;
+    for row in missing_hashes {
+        let item_id: String = row.try_get("item_id").map_err(map_err)?;
+        let markdown: String = row.try_get("markdown").map_err(map_err)?;
+        let hash = blob_hash_of(markdown.as_bytes());
+        sqlx::query("UPDATE contents SET blob_hash = ? WHERE item_id = ?")
+            .bind(hash.as_str())
+            .bind(&item_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+    }
 
     let orphaned = sqlx::query(
         "SELECT turn_id, audit_json

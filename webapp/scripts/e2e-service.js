@@ -50,6 +50,8 @@ const binaryPath = join(targetDir, "debug", binaryName);
 const serviceEnv = {
   ...process.env,
   WRITER_DATA_DIR: dataDir,
+  WRITER_SNAPSHOT_IDLE_SECONDS: process.env.WRITER_SNAPSHOT_IDLE_SECONDS ?? "0",
+  WRITER_SNAPSHOT_MAX_SECONDS: process.env.WRITER_SNAPSHOT_MAX_SECONDS ?? "0",
   WRITER_PAIR_WRITER: process.env.WRITER_PAIR_WRITER ?? "scripted",
   WRITER_SCRIPTED_FIRST_TOKEN_MS:
     process.env.WRITER_SCRIPTED_FIRST_TOKEN_MS ?? "120",
