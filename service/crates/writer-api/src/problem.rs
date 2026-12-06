@@ -39,6 +39,7 @@ pub enum ProblemCode {
     NotFound,
     MethodNotAllowed,
     Conflict,
+    UnreadableContent,
     PayloadTooLarge,
     UnsupportedMediaType,
     ValidationFailed,
@@ -55,7 +56,7 @@ impl ProblemCode {
             Self::MalformedRequest => StatusCode::BAD_REQUEST,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            Self::Conflict => StatusCode::CONFLICT,
+            Self::Conflict | Self::UnreadableContent => StatusCode::CONFLICT,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::ValidationFailed => StatusCode::UNPROCESSABLE_ENTITY,
@@ -165,6 +166,10 @@ impl From<StoreError> for Problem {
             ),
             // The store has already logged the identifier and reason.
             StoreError::Unreadable { .. } => Self::internal_error(),
+            StoreError::UnreadableContent { .. } => Self::new(
+                ProblemCode::UnreadableContent,
+                "One or more documents in the workspace cannot be read.",
+            ),
             StoreError::Internal(error) => {
                 tracing::error!("{error}");
                 Self::internal_error()

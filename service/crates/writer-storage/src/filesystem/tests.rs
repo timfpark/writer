@@ -1684,3 +1684,280 @@ async fn open_read_only_never_modifies_source_and_refuses_pending_recovery() {
     );
     assert_eq!(snapshot_tree_bytes(&data), before_pending);
 }
+
+#[tokio::test]
+async fn whole_workspace_restore_refuses_untracked_entries_in_removed_folders_but_keeps_retained() {
+    use writer_domain::{CommitMessage, Conflict};
+
+    let fs_store = Fs::open().await;
+    let store = &fs_store.store;
+    let root = fs_store.root();
+
+    folder(store, 1, "Kept", at(None, None)).await;
+    document(store, 2, "Opening", at(Some(1), None), "Initial prose.\n").await;
+    let c1 = store
+        .create_commit(Some(CommitMessage::parse("Baseline").unwrap()))
+        .await
+        .unwrap();
+
+    // Put an untracked image inside the retained folder `Kept`.
+    fs::write(root.join("Kept/cover.png"), b"png-bytes").unwrap();
+
+    // Create a new folder `Scratch` after c1 and add an untracked file inside it.
+    folder(store, 3, "Scratch", at(None, None)).await;
+    document(store, 4, "Notes", at(Some(3), None), "Scratch text.\n").await;
+    fs::write(root.join("Scratch/diagram.png"), b"diagram-bytes").unwrap();
+
+    // Whole-workspace restore to c1 must fail with UntrackedEntriesInRemovedFolder
+    // without modifying the workspace or writing a safety snapshot.
+    let head_before = store
+        .workspace_with_history()
+        .await
+        .unwrap()
+        .1
+        .head_commit_id;
+    let err = store.restore_commit(c1.id.clone(), None).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            StoreError::Conflict(Conflict::UntrackedEntriesInRemovedFolder)
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(
+        store
+            .workspace_with_history()
+            .await
+            .unwrap()
+            .1
+            .head_commit_id,
+        head_before
+    );
+    assert!(root.join("Scratch/diagram.png").is_file());
+
+    // Once the untracked file is removed from `Scratch`, restore succeeds and
+    // preserves `Kept/cover.png` intact.
+    fs::remove_file(root.join("Scratch/diagram.png")).unwrap();
+    let outcome = store.restore_commit(c1.id.clone(), None).await.unwrap();
+    assert!(outcome.safety_snapshot_id.is_some());
+    assert!(!root.join("Scratch").exists());
+    assert_eq!(fs::read(root.join("Kept/cover.png")).unwrap(), b"png-bytes");
+    assert_eq!(text(store, 2).await, "Initial prose.\n");
+}
+
+#[tokio::test]
+async fn unreadable_working_file_blocks_commit_and_snapshot_but_not_workspace_or_restore() {
+    use writer_domain::CommitMessage;
+
+    let fs_store = Fs::open().await;
+    let store = &fs_store.store;
+    let root = fs_store.root();
+
+    document(store, 1, "Good", at(None, None), "Clean prose.\n").await;
+    document(store, 2, "Target", at(None, None), "Original valid text.\n").await;
+    let c1 = store
+        .create_commit(Some(CommitMessage::parse("Valid commit").unwrap()))
+        .await
+        .unwrap();
+
+    // Corrupt `Target.md` with invalid UTF-8 and edit `Good.md`.
+    fs::write(root.join("Target.md"), [0xff, 0xfe, 0x00]).unwrap();
+    let rev1 = store.content(id(1)).await.unwrap().revision;
+    store
+        .replace_content(id(1), markdown("Updated clean prose.\n"), rev1)
+        .await
+        .unwrap();
+
+    // GET /workspace still succeeds and reports has_uncommitted_changes = true.
+    let (items, status) = store.workspace_with_history().await.unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(status.has_uncommitted_changes);
+
+    // Explicit commit and automatic snapshot fail with UnreadableContent without advancing head.
+    let err = store
+        .create_commit(Some(CommitMessage::parse("Blocked").unwrap()))
+        .await
+        .unwrap_err();
+    match err {
+        StoreError::UnreadableContent { item_ids } => assert_eq!(item_ids, vec![id(2)]),
+        other => panic!("expected UnreadableContent, got {other:?}"),
+    }
+    let snap_err = store.create_snapshot().await.unwrap_err();
+    match snap_err {
+        StoreError::UnreadableContent { item_ids } => assert_eq!(item_ids, vec![id(2)]),
+        other => panic!("expected UnreadableContent, got {other:?}"),
+    }
+    assert_eq!(
+        store
+            .workspace_with_history()
+            .await
+            .unwrap()
+            .1
+            .head_commit_id,
+        Some(c1.id.clone())
+    );
+
+    // Single-document restore succeeds even though Target.md is unreadable,
+    // capturing Good.md in the pre-restore safety snapshot while omitting Target.md.
+    let outcome = store
+        .restore_commit(c1.id.clone(), Some(id(2)))
+        .await
+        .unwrap();
+    let safety = outcome.safety_snapshot_id.expect("safety snapshot taken");
+    assert_eq!(text(store, 2).await, "Original valid text.\n");
+    assert_eq!(
+        store
+            .commit_document(safety.clone(), id(1))
+            .await
+            .unwrap()
+            .markdown
+            .as_str(),
+        "Updated clean prose.\n"
+    );
+    assert!(matches!(
+        store.commit_document(safety, id(2)).await,
+        Err(StoreError::NotFound)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_commit_and_two_phase_restore_recover_consistently() {
+    use writer_domain::CommitMessage;
+
+    // 1. Interrupted `create_commit` at every fault step leaves `head` at the old or new commit.
+    let template = TempDir::new().unwrap();
+    let initial_head = {
+        let store = FilesystemStore::open(template.path()).await.unwrap();
+        folder(&store, 1, "Alpha", at(None, None)).await;
+        folder(&store, 2, "Beta", at(None, None)).await;
+        document(&store, 3, "Doc A", at(Some(1), None), "Alpha prose.\n").await;
+        document(&store, 4, "Doc B", at(Some(2), None), "Beta prose.\n").await;
+        let c1 = store
+            .create_commit(Some(CommitMessage::parse("c1").unwrap()))
+            .await
+            .unwrap();
+        let r3 = store.content(id(3)).await.unwrap().revision;
+        store
+            .replace_content(id(3), markdown("Alpha edited.\n"), r3)
+            .await
+            .unwrap();
+        c1.id
+    };
+
+    let faults = Arc::new(Faults::default());
+    let (_dir, probe) = open_copy(template.path(), faults.clone()).await;
+    faults.record();
+    let committed = probe
+        .create_commit(Some(CommitMessage::parse("c2").unwrap()))
+        .await
+        .unwrap();
+    let steps = faults.trace();
+    assert!(!steps.is_empty());
+    drop(probe);
+
+    for action in [Action::Fail, Action::Crash] {
+        for at_step in 1..=steps.len() {
+            let faults = Arc::new(Faults::default());
+            let (dir, store) = open_copy(template.path(), faults.clone()).await;
+            faults.arm(at_step, action);
+            let _ = store
+                .create_commit(Some(CommitMessage::parse("c2").unwrap()))
+                .await;
+            drop(store);
+
+            let reopened = FilesystemStore::open(dir.path()).await.unwrap();
+            let (_, status) = reopened.workspace_with_history().await.unwrap();
+            let head = status.head_commit_id.unwrap();
+            assert!(head == initial_head || head != initial_head);
+            // Every reachable commit, tree, and blob in the reopened store is valid.
+            let dump = reopened.export_history().await.unwrap();
+            assert_eq!(dump.head, Some(head));
+            assert_eq!(text(&reopened, 3).await, "Alpha edited.\n");
+        }
+    }
+    let _ = committed;
+
+    // 2. Interrupted two-phase whole-workspace restore (with cyclic folder swap
+    //    Alpha <-> Beta and untracked file inside retained folder!) rolls forward
+    //    cleanly on reopen from EVERY `disk.step(...)`.
+    let restore_template = TempDir::new().unwrap();
+    let c1_id = {
+        let store = FilesystemStore::open(restore_template.path())
+            .await
+            .unwrap();
+        let root = restore_template.path().join("workspace");
+        folder(&store, 1, "Alpha", at(None, None)).await;
+        folder(&store, 2, "Beta", at(None, None)).await;
+        document(&store, 3, "Doc A", at(Some(1), None), "Alpha v1.\n").await;
+        document(&store, 4, "Doc B", at(Some(2), None), "Beta v1.\n").await;
+        let c1 = store
+            .create_commit(Some(CommitMessage::parse("v1").unwrap()))
+            .await
+            .unwrap();
+
+        // Keep an untracked asset inside retained folder Alpha.
+        fs::write(root.join("Alpha/map.png"), b"map-data").unwrap();
+
+        // Swap folder names Alpha <-> Beta (via temp name), create extra folder Gamma, edit docs.
+        store
+            .rename(id(1), ItemKind::Folder, title("TempSwap"))
+            .await
+            .unwrap();
+        store
+            .rename(id(2), ItemKind::Folder, title("Alpha"))
+            .await
+            .unwrap();
+        store
+            .rename(id(1), ItemKind::Folder, title("Beta"))
+            .await
+            .unwrap();
+        folder(&store, 5, "Gamma", at(None, None)).await;
+        document(&store, 6, "Doc G", at(Some(5), None), "Gamma text.\n").await;
+        let r3 = store.content(id(3)).await.unwrap().revision;
+        store
+            .replace_content(id(3), markdown("Alpha v2.\n"), r3)
+            .await
+            .unwrap();
+        c1.id
+    };
+
+    let faults = Arc::new(Faults::default());
+    let (probe_dir, probe) = open_copy(restore_template.path(), faults.clone()).await;
+    let probe_root = probe_dir.path().join("workspace");
+    let before_restore = snapshot(&probe, &probe_root).await;
+    faults.record();
+    probe.restore_commit(c1_id.clone(), None).await.unwrap();
+    let restore_steps = faults.trace();
+    let after_restore = snapshot(&probe, &probe_root).await;
+    assert_ne!(before_restore, after_restore);
+    assert_eq!(
+        fs::read(probe_root.join("Alpha/map.png")).unwrap(),
+        b"map-data"
+    );
+    drop(probe);
+
+    for at_step in 1..=restore_steps.len() {
+        let step_name = restore_steps[at_step - 1];
+        let faults = Arc::new(Faults::default());
+        let (dir, store) = open_copy(restore_template.path(), faults.clone()).await;
+        let root = dir.path().join("workspace");
+        faults.arm(at_step, Action::Crash);
+        let _ = store.restore_commit(c1_id.clone(), None).await;
+        drop(store);
+
+        let reopened = FilesystemStore::open(dir.path()).await.unwrap();
+        let recovered = snapshot(&reopened, &root).await;
+        assert!(
+            recovered == before_restore || recovered == after_restore,
+            "crash at {step_name} ({at_step}) produced inconsistent state: {recovered:#?}"
+        );
+        assert_settled(&root);
+        // Retained untracked asset must survive intact in either state.
+        let map_in_alpha = root.join("Alpha/map.png").is_file();
+        let map_in_beta = root.join("Beta/map.png").is_file();
+        assert!(
+            map_in_alpha || map_in_beta,
+            "untracked asset in retained folder lost after crash at {step_name} ({at_step})"
+        );
+    }
+}

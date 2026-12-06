@@ -17,7 +17,7 @@ so that I can experiment freely without fear of losing a draft.
 
 ## Context
 
-[Backlog 29](./0029-service-history.md) exposes commits, historical reads,
+Item 29 exposes commits, historical reads,
 and restore through the contract.
 [ADR 0015](../adrs/0015-change-control.md) specifies explicit commits with
 collapsed automatic snapshots on one linear chain, opaque cursor pagination,
@@ -52,4 +52,4 @@ the view builds on.
 
 ## Prerequisites
 
-* [Record and restore commits in the service](./0029-service-history.md)
+None.

@@ -14,9 +14,10 @@ use writer_domain::{
 };
 
 use super::disk::{self, Disk, FileIdentity, ReadFailure, identity, new_id, sync_dir};
-use super::index::{self, Index, Pending, Previous};
+use super::history::{self, FileHashCache};
+use super::index::{self, Index, Pending, PendingMove, Previous};
 use super::reconcile;
-use crate::{Cause, Created, Operation, StoreError, Unreadable, revision_of};
+use crate::{Cause, Created, Operation, StoreError, Unreadable, blob_hash_of, revision_of};
 
 /// How many names a new document tries when other programs keep taking them.
 const CREATE_ATTEMPTS: usize = 8;
@@ -76,6 +77,9 @@ pub(crate) struct State {
     /// A committed change whose record could not be cleared from the index;
     /// every write retries clearing it first.
     pub pending: Option<Pending>,
+    /// In-memory stat-keyed cache mapping document `ItemId` to its SHA-256
+    /// `BlobHash` or `Unreadable` state (ADR 0015).
+    pub hash_cache: FileHashCache,
     /// Documents and book roots removed during this operation, drained into
     /// `AgentState::on_documents_deleted` before releasing the workspace lock.
     pub deleted: DeletedItems,
@@ -116,6 +120,10 @@ impl State {
     }
 
     /// The item's path as names relative to the workspace root.
+    pub(crate) fn relative_of(&self, id: &ItemId) -> Option<Vec<String>> {
+        self.relative(id)
+    }
+
     fn relative(&self, id: &ItemId) -> Option<Vec<String>> {
         self.index
             .lineage(id)
@@ -161,7 +169,7 @@ impl State {
         self.ensure_clear_opt(operation, Some(id))
     }
 
-    fn ensure_clear_opt(
+    pub(crate) fn ensure_clear_opt(
         &mut self,
         operation: Operation,
         id: Option<&ItemId>,
@@ -169,10 +177,36 @@ impl State {
         let Some(pending) = self.pending.take() else {
             return Ok(());
         };
-        let result = sync_dir(disk::parent(&self.disk.abs(&pending.source)))
-            .and_then(|()| sync_dir(disk::parent(&self.disk.abs(&pending.target))))
-            .and_then(|()| self.save_index());
-        result.map_err(|error| {
+        let result = match pending {
+            Pending::Create(ref m)
+            | Pending::Rename(ref m)
+            | Pending::Move(ref m)
+            | Pending::Delete(ref m) => sync_dir(disk::parent(&self.disk.abs(&m.source)))
+                .and_then(|()| sync_dir(disk::parent(&self.disk.abs(&m.target))))
+                .and_then(|()| self.save_index())
+                .map_err(|error| (error, pending)),
+            Pending::Restore(mut restore) => {
+                match history::run_restore_phases(&self.disk, &self.index, &mut restore) {
+                    Ok(target_index) => {
+                        let prev_index = std::mem::replace(&mut self.index, target_index);
+                        match self.save_index() {
+                            Ok(()) => {
+                                let _ = disk::empty_dir(&self.disk.tmp);
+                                let _ = disk::empty_dir(&self.disk.trash);
+                                self.hash_cache.clear();
+                                Ok(())
+                            }
+                            Err(error) => {
+                                self.index = prev_index;
+                                Err((error, Pending::Restore(restore)))
+                            }
+                        }
+                    }
+                    Err(error) => Err((error, Pending::Restore(restore))),
+                }
+            }
+        };
+        result.map_err(|(error, pending)| {
             self.pending = Some(pending);
             StoreError::io(operation, id.map(ItemId::as_str), &error)
         })
@@ -370,6 +404,16 @@ impl State {
                 }
             }
         }
+        if item.kind() == ItemKind::Document
+            && let Some(rel) = self.relative(id)
+        {
+            let path = self.disk.abs(&rel);
+            self.hash_cache.record_hash_for_path(
+                id,
+                &path,
+                blob_hash_of(item.markdown().as_str().as_bytes()),
+            );
+        }
         self.item_now(id, item.kind(), OP).map(Created::New)
     }
 
@@ -392,14 +436,13 @@ impl State {
         if self.index.insert(position, node).is_err() {
             return Err(io::ErrorKind::NotFound.into());
         }
-        let pending = Pending {
-            operation: index::Operation::Create,
+        let pending = Pending::Create(PendingMove {
             id: item.id().to_string(),
             source,
             target,
             source_identity,
             previous: None,
-        };
+        });
         self.commit(pending, before, rename)
     }
 
@@ -412,8 +455,16 @@ impl State {
         before: Index,
         rename: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
     ) -> io::Result<()> {
-        let source = self.disk.abs(&pending.source);
-        let target = self.disk.abs(&pending.target);
+        let (source, target) = match &pending {
+            Pending::Create(m) | Pending::Rename(m) | Pending::Move(m) | Pending::Delete(m) => {
+                (self.disk.abs(&m.source), self.disk.abs(&m.target))
+            }
+            Pending::Restore(_) => {
+                return Err(io::Error::other(
+                    "restore uses two-phase execution rather than commit()",
+                ));
+            }
+        };
         self.pending = Some(pending);
         let renamed = self
             .save_index()
@@ -498,8 +549,7 @@ impl State {
             node.data.clone_from(&name);
             let mut target = parent.to_vec();
             target.push(name);
-            let pending = Pending {
-                operation: index::Operation::Rename,
+            let pending = Pending::Rename(PendingMove {
                 id: id.to_string(),
                 source,
                 target,
@@ -509,7 +559,7 @@ impl State {
                     position: position.index,
                     entry: previous_entry,
                 }),
-            };
+            });
             self.commit(pending, before, &mut |from, to| fs::rename(from, to))
                 .map_err(io_error(OP, Some(id)))?;
         }
@@ -559,8 +609,7 @@ impl State {
         }
         let mut target = parent;
         target.push(name);
-        let pending = Pending {
-            operation: index::Operation::Move,
+        let pending = Pending::Move(PendingMove {
             id: id.to_string(),
             source,
             target,
@@ -570,7 +619,7 @@ impl State {
                 position: check.from.index,
                 entry: previous_entry,
             }),
-        };
+        });
         let commit_result = self.commit(pending, before, &mut |from, to| fs::rename(from, to));
         if commit_result.is_ok() || self.pending.is_some() {
             let new_roots = book_root_map(&self.index.items());
@@ -613,8 +662,7 @@ impl State {
             new_id().to_string(),
         ];
         let trashed = self.disk.abs(&target);
-        let pending = Pending {
-            operation: index::Operation::Delete,
+        let pending = Pending::Delete(PendingMove {
             id: id.to_string(),
             source,
             target,
@@ -624,7 +672,7 @@ impl State {
                 position: position.index,
                 entry: index::entry(&node),
             }),
-        };
+        });
         let commit_result = self.commit(pending, before, &mut |from, to| fs::rename(from, to));
         // If the rename committed (even if dir-sync or clearing `pending` failed),
         // queue the deleted IDs for `AgentState::on_documents_deleted`.
@@ -632,7 +680,12 @@ impl State {
             if position.parent_id.is_none() {
                 self.deleted.book_roots.push(node.id.clone());
             }
-            collect_subtree_documents(&node, &mut self.deleted.documents);
+            let mut removed_docs = Vec::new();
+            collect_subtree_documents(&node, &mut removed_docs);
+            for doc_id in &removed_docs {
+                self.hash_cache.remove(doc_id);
+            }
+            self.deleted.documents.extend(removed_docs);
         }
         commit_result.map_err(io_error(OP, Some(id)))?;
         if let Err(error) = self
@@ -716,12 +769,15 @@ impl State {
                 .step("save.sync")
                 .and_then(|()| sync_dir(disk::parent(&path)))
                 .map_err(&fail)?;
+            let blob_hash = blob_hash_of(markdown.as_str().as_bytes());
+            let revision = blob_hash.revision();
+            self.hash_cache.record_hash_for_path(id, &path, blob_hash);
             return Ok(Document {
                 id: id.clone(),
                 parent_id,
                 title,
                 language,
-                revision: revision_of(markdown.as_str().as_bytes()),
+                revision,
             });
         }
         Err(StoreError::Conflict(Conflict::StaleRevision))
@@ -864,24 +920,41 @@ impl State {
             return Err(StoreError::io(OP, None, &error));
         }
         self.index = next_index;
+        self.hash_cache.clear();
         Ok(())
     }
 }
 
 /// Settles a structural change recorded in the index when the store last
-/// stopped: keeps it if its rename happened, and otherwise restores the
-/// item's previous entry. Returns any documents/book roots whose deletion was
-/// committed so `AgentState::on_documents_deleted` can catch up on startup.
+/// stopped: keeps it if its rename happened, restores the item's previous
+/// entry otherwise, or rolls forward a two-phase `"restore"` (ADR 0015).
+/// Returns any documents/book roots whose deletion was committed so
+/// `AgentState::on_documents_deleted` can catch up on startup.
 pub(crate) fn recover(
     disk: &Disk,
     index: &mut Index,
     pending: Pending,
 ) -> io::Result<DeletedItems> {
-    let id = ItemId::parse(&pending.id).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-    let source = disk.abs(&pending.source);
-    let target = disk.abs(&pending.target);
+    let (is_delete, op_name, m) = match pending {
+        Pending::Create(m) => (false, "Create", m),
+        Pending::Rename(m) => (false, "Rename", m),
+        Pending::Move(m) => (false, "Move", m),
+        Pending::Delete(m) => (true, "Delete", m),
+        Pending::Restore(mut restore) => {
+            let target_index = history::run_restore_phases(disk, index, &mut restore)?;
+            *index = target_index;
+            tracing::info!(
+                commit_id = %restore.commit_id,
+                "rolled forward an interrupted restore"
+            );
+            return Ok(DeletedItems::default());
+        }
+    };
+    let id = ItemId::parse(&m.id).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    let source = disk.abs(&m.source);
+    let target = disk.abs(&m.target);
     let committed = match (disk::present(&source)?, disk::present(&target)?) {
-        (_, Some(found)) if found == pending.source_identity => Some(true),
+        (_, Some(found)) if found == m.source_identity => Some(true),
         (None, Some(_)) => Some(true),
         (Some(_), _) => Some(false),
         (None, None) => None,
@@ -891,8 +964,8 @@ pub(crate) fn recover(
         Some(true) => {
             sync_dir(disk::parent(&source))?;
             sync_dir(disk::parent(&target))?;
-            if pending.operation == index::Operation::Delete
-                && let Some(previous) = pending.previous
+            if is_delete
+                && let Some(previous) = m.previous
                 && let Ok(node) = index::node(previous.entry)
             {
                 if previous.parent_id.is_none() {
@@ -903,7 +976,7 @@ pub(crate) fn recover(
         }
         Some(false) => {
             index.remove(&id);
-            if let Some(previous) = pending.previous {
+            if let Some(previous) = m.previous {
                 let node = index::node(previous.entry)
                     .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
                 let position = Position {
@@ -923,8 +996,8 @@ pub(crate) fn recover(
         }
         None => {
             index.remove(&id);
-            if pending.operation == index::Operation::Delete
-                && let Some(previous) = pending.previous
+            if is_delete
+                && let Some(previous) = m.previous
                 && let Ok(node) = index::node(previous.entry)
             {
                 if previous.parent_id.is_none() {
@@ -939,11 +1012,11 @@ pub(crate) fn recover(
         Some(false) => "rolled back",
         None => "dropped",
     };
-    tracing::info!(%id, operation = ?pending.operation, outcome, "settled an interrupted change");
+    tracing::info!(%id, operation = op_name, outcome, "settled an interrupted change");
     Ok(deleted)
 }
 
-fn check_bytes(bytes: &[u8]) -> Result<&str, Unreadable> {
+pub(crate) fn check_bytes(bytes: &[u8]) -> Result<&str, Unreadable> {
     if bytes.len() > MAX_CONTENT_BYTES {
         return Err(Unreadable::TooLarge);
     }
@@ -954,7 +1027,7 @@ fn check_bytes(bytes: &[u8]) -> Result<&str, Unreadable> {
     Ok(text)
 }
 
-fn decode(bytes: Vec<u8>) -> Result<Markdown, Unreadable> {
+pub(crate) fn decode(bytes: Vec<u8>) -> Result<Markdown, Unreadable> {
     check_bytes(&bytes)?;
     let text = String::from_utf8(bytes).map_err(|_| Unreadable::NotUtf8)?;
     Markdown::parse(text).map_err(|_| Unreadable::TooLarge)

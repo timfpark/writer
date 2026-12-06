@@ -68,6 +68,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/commits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List commits newest-first with filter-bound opaque cursor pagination. */
+        get: operations["listCommits"];
+        put?: never;
+        /** Record an explicit commit over the current workspace state. */
+        post: operations["createCommit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/commits/{commitId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one commit record. */
+        get: operations["getCommit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/commits/{commitId}/documents/{documentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one document's metadata and Markdown content at a commit. */
+        get: operations["getCommitDocument"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/commits/{commitId}/restores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore the whole workspace or one item from a commit. */
+        post: operations["createCommitRestore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/commits/{commitId}/tree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a commit's full workspace tree in pre-order. */
+        get: operations["getCommitTree"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/documents": {
         parameters: {
             query?: never;
@@ -1208,6 +1294,79 @@ export interface components {
          * @enum {string}
          */
         ChatSourceKind: "document" | "selection" | "finding" | "contextDocument" | "livingArtifact" | "history" | "diff";
+        /** @description A recorded commit or automatic snapshot on the linear workspace history chain. */
+        Commit: {
+            /** @description UTC RFC 3339 timestamp with millisecond precision (`YYYY-MM-DDTHH:MM:SS.sssZ`). */
+            createdAt: string;
+            /** @description 64-character lowercase hexadecimal SHA-256 commit identifier. */
+            id: string;
+            kind: components["schemas"]["CommitKind"];
+            /** @description Optional explicit commit message, or `null` for snapshots or untitled commits. */
+            message: string | null;
+            /** @description Previous commit identifier, or `null` for the first commit. */
+            parentId: string | null;
+            stats: components["schemas"]["CommitDelta"];
+        };
+        /** @description Workspace-level word and character delta plus resulting totals for one commit. */
+        CommitDelta: {
+            /** Format: int64 */
+            charsAdded: number;
+            /** Format: int64 */
+            charsRemoved: number;
+            /** Format: int64 */
+            totalChars: number;
+            /** Format: int64 */
+            totalWords: number;
+            /** Format: int64 */
+            wordsAdded: number;
+            /** Format: int64 */
+            wordsRemoved: number;
+        };
+        /** @description A document's metadata and exact Markdown content at one commit (never carries `revision`). */
+        CommitDocument: {
+            commitId: string;
+            id: string;
+            language: string;
+            markdown: string;
+            title: string;
+        };
+        /**
+         * @description Whether a history entry is an explicit writer commit or an automatic snapshot.
+         * @enum {string}
+         */
+        CommitKind: "commit" | "snapshot";
+        /** @description A cursor-paginated page of commits ordered newest-first. */
+        CommitList: {
+            items: components["schemas"]["Commit"][];
+            /** @description Opaque filter-bound cursor for the next page, or `null` on the final page. */
+            nextCursor: string | null;
+        };
+        /** @description Outcome of restoring a commit or single item. */
+        CommitRestoreResult: {
+            restoredCommitId: string;
+            /** @description Restored item UUID when a single item was restored, or `null` for whole-workspace restore. */
+            restoredItemId: string | null;
+            /** @description Pre-restore safety snapshot identifier if the working state was dirty, else `null`. */
+            safetySnapshotId: string | null;
+        };
+        /** @description The complete workspace tree captured by one commit. */
+        CommitTree: {
+            commitId: string;
+            items: components["schemas"]["WorkspaceItem"][];
+        };
+        /** @description Request body to record an explicit commit. */
+        CreateCommitRequest: {
+            /**
+             * @description Optional commit message (1 to 2,000 characters, no surrounding whitespace
+             *     or disallowed control characters).
+             */
+            message?: string;
+        };
+        /** @description Request body to restore the whole workspace or a single item from a commit. */
+        CreateCommitRestoreRequest: {
+            /** @description Optional item UUID to restore; omit to restore the whole workspace. */
+            itemId?: string;
+        };
         /** @description Request body for `POST /api/v1/documents/{documentId}/dismissals`. */
         CreateDocumentDismissalRequest: {
             agent: components["schemas"]["BackgroundAgent"];
@@ -1717,7 +1876,7 @@ export interface components {
          * @description The kind of error; treat an unrecognized code according to the status.
          * @enum {string}
          */
-        ProblemCode: "malformedRequest" | "notFound" | "methodNotAllowed" | "conflict" | "payloadTooLarge" | "unsupportedMediaType" | "validationFailed" | "internalError" | "upstreamFailed" | "unavailable" | "upstreamTimeout";
+        ProblemCode: "malformedRequest" | "notFound" | "methodNotAllowed" | "conflict" | "unreadableContent" | "payloadTooLarge" | "unsupportedMediaType" | "validationFailed" | "internalError" | "upstreamFailed" | "unavailable" | "upstreamTimeout";
         /** @description One invalid field in a request body. */
         ProblemFieldError: {
             detail: string;
@@ -1906,6 +2065,14 @@ export interface components {
         ReviewFindingEvent: {
             anchor: components["schemas"]["LiveFindingAnchor"];
             finding: components["schemas"]["Finding"];
+        };
+        /** @description Details of the most recent failed background automatic snapshot. */
+        SnapshotError: {
+            /** @description UTC RFC 3339 timestamp when the failed snapshot ran. */
+            at: string;
+            code: components["schemas"]["ProblemCode"];
+            /** @description Affected document UUIDs for `unreadableContent`, or empty for I/O errors. */
+            itemIds: string[];
         };
         /**
          * @description Implicit writer adoption outcome observed on a conversation reply's suggestion (zero prose).
@@ -2105,13 +2272,24 @@ export interface components {
             totalWords: number;
             trigger: components["schemas"]["TriggerKind"];
         };
-        /** @description The whole workspace tree. */
+        /** @description The whole workspace tree and its current history status. */
         Workspace: {
+            /**
+             * @description `true` when the working tree differs from `latestManualCommitId`, when
+             *     the workspace is non-empty with no explicit commit, or when any working
+             *     document is unreadable.
+             */
+            hasUncommittedChanges: boolean;
+            /** @description The latest commit or automatic snapshot identifier, or `null` before any commit exists. */
+            headCommitId: string | null;
             /**
              * @description Every item in pre-order: each folder is followed by its subtree before
              *     its next sibling, and siblings appear in their order.
              */
             items: components["schemas"]["WorkspaceItem"][];
+            lastSnapshotError: components["schemas"]["SnapshotError"] | null;
+            /** @description The latest explicit `commit` identifier, or `null` before any explicit commit exists. */
+            latestManualCommitId: string | null;
         };
         /** @description One folder or document in the tree, without content. */
         WorkspaceItem: {
@@ -2318,6 +2496,348 @@ export interface operations {
                 content?: never;
             };
             /** @description No writer override exists for the entry identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listCommits: {
+        parameters: {
+            query?: {
+                /** @description Opaque filter-bound cursor from a previous page. */
+                cursor?: string;
+                /** @description Page size from 1 to 100 (default 50). */
+                limit?: number;
+                /** @description Filter to explicit commits (`commit`) or automatic snapshots (`snapshot`). */
+                kind?: components["schemas"]["CommitKind"];
+                /** @description Filter to commits where this folder or document changed. */
+                itemId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Commits ordered newest-first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitList"];
+                };
+            };
+            /** @description A query parameter, cursor, or page limit is invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createCommit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCommitRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded the explicit commit. */
+            201: {
+                headers: {
+                    /** @description The path of the new commit. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Commit"];
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Nothing changed since the last explicit commit (`conflict`), or a workspace document cannot be read (`unreadableContent`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getCommit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 64-character lowercase SHA-256 commit identifier. */
+                commitId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The commit record. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Commit"];
+                };
+            };
+            /** @description No commit has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getCommitDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 64-character lowercase SHA-256 commit identifier. */
+                commitId: string;
+                /** @description The document's UUID. */
+                documentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The document at the commit. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitDocument"];
+                };
+            };
+            /** @description No commit or document at that commit has the identifier. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createCommitRestore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 64-character lowercase SHA-256 commit identifier. */
+                commitId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCommitRestoreRequest"];
+            };
+        };
+        responses: {
+            /** @description Restored the workspace or item. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitRestoreResult"];
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The commit or requested item in that commit does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Target is an existing folder or wrong kind, or a removed folder contains untracked entries. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getCommitTree: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 64-character lowercase SHA-256 commit identifier. */
+                commitId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The workspace tree at the commit. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitTree"];
+                };
+            };
+            /** @description No commit has the identifier. */
             404: {
                 headers: {
                     [name: string]: unknown;

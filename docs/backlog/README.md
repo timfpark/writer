@@ -50,9 +50,8 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 | 58 | [Check technical nonfiction](./0058-nonfiction-agents.md)                                                         | `service`, `webapp`, `evals`     | Technical books get terminology, concept order, code, and cross-reference checks.            | 54             |
 | 43 | [Measure cloud models for pair writing](./0043-cloud-model-evals.md)                                              | `evals`                          | Cheap and frontier cloud models are measured beside local ones for quality and price.        | None           |
 | 40 | [Record the cloud model fallback ADR](./0040-cloud-model-fallback-adr.md)                                         | `service`, `webapp`              | An accepted ADR decides whether and where a cloud model backs up the local one.              | 43             |
-| 29 | [Record and restore commits in the service](./0029-service-history.md)                                            | `service`                        | The contract records commits, reads earlier versions, and restores them.                     | None           |
-| 30 | [Browse, compare, and restore history in the webapp](./0030-history-view.md)                                      | `webapp`                         | Writers commit, browse history, compare versions, and roll back.                             | 29             |
-| 31 | [Show writing progress over time](./0031-writing-progress.md)                                                     | `service`, `webapp`              | Writers see words added and removed per document and folder over time.                       | 29, 30         |
+| 30 | [Browse, compare, and restore history in the webapp](./0030-history-view.md)                                      | `webapp`                         | Writers commit, browse history, compare versions, and roll back.                             | None           |
+| 31 | [Show writing progress over time](./0031-writing-progress.md)                                                     | `service`, `webapp`              | Writers see words added and removed per document and folder over time.                       | 30             |
 | 42 | [Measure the pair writer in Spanish](./0042-spanish-pair-writing-evals.md)                                        | `evals`, `service`               | Spanish cases measure the local models, and the model ADR names Spanish models.              | None           |
 
 [ADR 0002](../adrs/0002-service-architecture.md),
@@ -272,8 +271,14 @@ backend (`SqliteStore`, SQLx 0.9 `sqlite-bundled`, WAL mode with
 committed `migrations/sqlite-schema.sql`), added `WorkspaceStore::import_workspace`
 and `copy_workspace`, wired `WRITER_STORAGE=filesystem|sqlite`, and delivered
 the `writer-server copy` command (`--workspace-only` for manuscript-only
-export). Item 29 then adds history and history migration across both backends,
-the webapp browses, compares, and restores commits (30), and progress views
+export). Item 29 then added content-addressed commit history, stripped-Markdown
+UAX #29 word counting and Myers word-diff sparse stats in `writer-domain`,
+`.writer/history/` (with stat-keyed hash cache and two-phase roll-forward
+restore) in `FilesystemStore`, forward-only `0002_history.sql` in `SqliteStore`,
+golden RFC 8785 hash conformance tests, history copy and verification across
+backends, `WRITER_SNAPSHOT_*` automatic snapshot timers and shutdown snapshots
+in `writer-server`, and the `/api/v1/commits` contract endpoints. Next, the
+webapp browses, compares, and restores commits (30), and progress views
 measure what changed over time (31).
 
 Writing in Spanish follows. Item 41 stored each document's language in the

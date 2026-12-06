@@ -87,6 +87,8 @@ The service reads settings from its process environment and does not load
 | `WRITER_PORT`                             | `8888`                           | Port from 1 to 65535 to listen on. The address is always `127.0.0.1`.                                                      |
 | `WRITER_DATA_DIR`                         | Per build, as [Data](#data) says | Folder holding Writer's data (`workspace/` for filesystem, `writer.db` for SQLite). Relative paths resolve at startup.     |
 | `WRITER_STORAGE`                          | `filesystem`                     | Storage backend: `filesystem` (default, plain Markdown files) or `sqlite` (single SQLite database in WAL mode).            |
+| `WRITER_SNAPSHOT_IDLE_SECONDS`            | `300`                            | Idle seconds after the last workspace mutation before an automatic snapshot (`0` disables the idle timer).                 |
+| `WRITER_SNAPSHOT_MAX_SECONDS`             | `1800`                           | Maximum seconds after the first uncommitted mutation before an automatic snapshot (`0` disables the interval cap).         |
 | `WRITER_PAIR_WRITER`                      | `ollama`                         | Pair-writer provider: `ollama`, `scripted` (deterministic replies), or `none` (disabled).                                  |
 | `OLLAMA_HOST`                             | `http://127.0.0.1:11434`         | Local Ollama server URL when using `ollama`. Use `http://host.docker.internal:11434` from the dev container.               |
 | `WRITER_HOST_MEMORY_GB`                   | Loopback OS RAM, else unset      | Optional Ollama host RAM in GiB for ADR 0010 memory warnings; auto-detected only when `OLLAMA_HOST` is loopback.           |
@@ -317,6 +319,12 @@ backup tool can read:
 <data>/workspace/
   .writer/                      Writer's own files; leave them in place
     workspace.json              identifiers, exact titles, order, and names on disk
+    history/                    content-addressed workspace commit history (ADR 0015)
+      blobs/<2-hex>/<62-hex>    raw UTF-8 Markdown blobs, keyed by SHA-256
+      trees/<2-hex>/<62-hex>    canonical RFC 8785 tree JSON, keyed by SHA-256
+      commits/<2-hex>/<62-hex>  canonical RFC 8785 commit JSON, keyed by SHA-256
+      stats/<2-hex>/<62-hex>.json sparse per-commit word/character deltas
+      head                      64-hex commit identifier of HEAD
     agent/                      persisted conversations, findings, snapshots, and audit records
       format.json               agent storage format version
       settings.json             persisted global Pause and model choices
@@ -363,7 +371,9 @@ service runs. Writer reads the change the next time a client loads the tree
 or the document, and a save never overwrites text it has not seen. Rename and
 move items inside Writer, though: a file renamed or moved outside it returns
 as a new item, losing its place in the order. Deleting `.writer/` loses
-identifiers, exact titles, and order, but no text.
+identifiers, exact titles, order, and commit history (`.writer/history/`),
+but no working text. Deleting only `.writer/workspace.json` rebuilds the
+index while preserving `.writer/history/`.
 
 ### Back up the data folder
 
@@ -431,13 +441,14 @@ cargo run -p writer-server -- copy \
 The command opens the source read-only while holding each backend's ownership
 lock, refuses to overwrite a non-empty destination, create a missing source,
 or copy a source with pending migrations or unfinished structural recovery,
-never modifies the source, and verifies the destination's tree, document
-revisions, content bytes, snapshot SHA-256 digests, and agent counts against
-the source before exiting `0` (`1` on I/O, lock, non-empty destination, or
-verification failure; `2` on usage errors). If a copy fails mid-way, the
-command removes a newly created destination workspace or database; if you
-supplied a pre-existing empty destination, delete its `workspace/` folder or
-`writer.db` before retrying.
+never modifies the source, copies commit history alongside the workspace (even
+with `--workspace-only`), and verifies the destination's tree, document
+revisions, content bytes, commit/tree/blob SHA-256 digests, `HEAD`, snapshot
+SHA-256 digests, and agent counts against the source before exiting `0` (`1`
+on I/O, lock, non-empty destination, or verification failure; `2` on usage
+errors). If a copy fails mid-way, the command removes a newly created
+destination workspace or database; if you supplied a pre-existing empty
+destination, delete its `workspace/` folder or `writer.db` before retrying.
 
 ## Walk through the workspace API
 
@@ -539,18 +550,47 @@ so your own workspace stays untouched. Every title and sentence is synthetic.
    beside `The lighthouse`, which is now empty, and the workspace lists the
    folder, then the document.
 
-9. Delete the document and the folder:
+9. Record an explicit commit of the workspace, edit the document, and then
+   restore its earlier text from the commit:
 
    ```bash
-   curl -sS -w ' %{http_code}\n' -X DELETE "$api/documents/c7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a"
-   curl -sS -w ' %{http_code}\n' -X DELETE "$api/folders/3f2c8a10-6b1e-4d4a-9c55-0e7b2d9a41f3"
-   ls -A "$data"
+   commit_id=$(curl -sS -X POST "$api/commits" \
+     -H 'Content-Type: application/json' \
+     -d '{"message":"Checkpoint Chapter 1"}' | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+   echo "commit_id=$commit_id"
+   curl -sS -w ' %{http_code}\n' -X PUT "$api/documents/c7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a/content" \
+     -H 'Content-Type: application/json' \
+     -d '{"markdown":"The keeper watched the harbor lights go dark.\n","baseRevision":"50a52a64cb33d03e10dc09540168aec7"}'
+   new_rev=$(curl -sS "$api/documents/c7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a" | python3 -c 'import json, sys; print(json.load(sys.stdin)["revision"])')
+   curl -sS -w ' %{http_code}\n' "$api/commits/$commit_id/documents/c7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a"
+   curl -sS -w ' %{http_code}\n' -X POST "$api/commits/$commit_id/restores" \
+     -H 'Content-Type: application/json' \
+     -d '{"itemId":"c7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a"}'
+   cat "$data/Chapter 1.md"
+   curl -sS -w ' %{http_code}\n' -X PUT "$api/documents/c7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a/content" \
+     -H 'Content-Type: application/json' \
+     -d "{\"markdown\":\"Stale edit after restore.\\n\",\"baseRevision\":\"$new_rev\"}"
    ```
 
-   Each deletion prints `204`, and `ls -A` lists only Writer's own
-   `.writer` directory. Deleting either again returns a `404` problem.
+   The commit returns `201`, the historical document read returns `200` with
+   the text from step 5 and no `revision` field, the restore returns `200`
+   with a `safetySnapshotId` capturing the edited version and restores
+   `Chapter 1.md` to step 5's sentence, and the final save based on the
+   pre-restore revision returns `409` (`conflict`) without overwriting the
+   restored text.
 
-10. Stop the service with Ctrl+C, then remove the scratch folder with
+10. Delete the document and the folder:
+
+    ```bash
+    curl -sS -w ' %{http_code}\n' -X DELETE "$api/documents/c7e5b3a1-9d2f-4e8c-a6b4-1f3e5d7c9b2a"
+    curl -sS -w ' %{http_code}\n' -X DELETE "$api/folders/3f2c8a10-6b1e-4d4a-9c55-0e7b2d9a41f3"
+    ls -A "$data"
+    ```
+
+    Each deletion prints `204`, and `ls -A` lists only Writer's own
+    `.writer` directory. Deleting either again returns a `404` problem.
+
+11. Stop the service with Ctrl+C, then remove the scratch folder with
     `rm -rf ../.local/walkthrough`.
 
 In the development container the same commands work in its terminal. From

@@ -12,6 +12,7 @@ pub mod conformance;
 pub mod copy;
 mod error;
 pub mod filesystem;
+pub mod history;
 mod revision;
 
 use std::future::Future;
@@ -20,17 +21,22 @@ use std::pin::Pin;
 use writer_domain::{
     AbStats, AgentSettings, AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
     ArtifactOverlays, ArtifactOverride, ArtifactSlice, ArtifactSuppression, AuditRecord,
-    BookScopeChange, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
+    BookScopeChange, CommitDocument, CommitId, CommitListQuery, CommitMessage, CommitRecord,
+    CommitStats, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
     DocumentContent, DocumentFindings, Finding, FindingFallbackPrompts, FindingId, FindingsUpdate,
-    Item, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread,
-    NewTurn, OpenThreadState, Page, PageQuery, Placement, ReviewedPassageHash, Revision,
-    SnapshotId, SuggestionOutcome, TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary,
-    Title, Turn, TurnAudit, TurnCompletion, TurnId, WorkspaceImportItem, WorkspaceItem,
+    HistoryDump, Item, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem,
+    NewThread, NewTurn, OpenThreadState, Page, PageQuery, Placement, RestoreOutcome,
+    ReviewedPassageHash, Revision, SnapshotId, SuggestionOutcome, TextSnapshot, Thread, ThreadId,
+    ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion, TurnId,
+    WorkspaceHistoryStatus, WorkspaceImportItem, WorkspaceItem,
 };
 
 pub use copy::{CopyError, CopyOptions, CopyReport, copy_workspace};
 pub use error::{Cause, InternalError, Operation, StoreError, Unreadable};
 pub use filesystem::{FilesystemStore, OpenError};
+pub use history::{
+    blob_hash_of, canonical_commit_json, canonical_tree_json, commit_id_of, tree_hash_of,
+};
 pub use revision::{artifact_entry_id_of, revision_of, snapshot_id_of};
 
 /// A boxed future, so [`WorkspaceStore`] and [`AgentStore`] are object-safe.
@@ -107,6 +113,58 @@ pub trait WorkspaceStore: Send + Sync {
     /// (ADR 0006). Fails with [`writer_domain::Conflict::NonEmptyDestination`]
     /// if the store already holds items.
     fn import_workspace(&self, items: Vec<WorkspaceImportItem>) -> StoreFuture<'_, ()>;
+
+    // --- Change control and version history (ADR 0015) ---
+
+    /// Reads the whole workspace tree together with its history status
+    /// (`headCommitId`, `latestManualCommitId`, `hasUncommittedChanges`) in one
+    /// consistent step.
+    fn workspace_with_history(
+        &self,
+    ) -> StoreFuture<'_, (Vec<WorkspaceItem>, WorkspaceHistoryStatus)>;
+
+    /// Records an explicit writer commit (`kind = commit`) over the current
+    /// working tree, computing and storing sparse per-commit stats.
+    fn create_commit(&self, message: Option<CommitMessage>) -> StoreFuture<'_, CommitRecord>;
+
+    /// Records an automatic snapshot (`kind = snapshot`) when the working tree
+    /// differs from `HEAD.tree` (or is non-empty with no prior history);
+    /// returns `None` when unchanged or empty with no history.
+    fn create_snapshot(&self) -> StoreFuture<'_, Option<CommitRecord>>;
+
+    /// Lists commits newest-first with filter-bound opaque cursor pagination.
+    fn list_commits(&self, query: CommitListQuery) -> StoreFuture<'_, Page<CommitRecord>>;
+
+    /// Reads one commit record by its 64-hex identifier.
+    fn commit(&self, id: CommitId) -> StoreFuture<'_, CommitRecord>;
+
+    /// Reads a commit's full workspace tree in pre-order.
+    fn commit_tree(&self, id: CommitId) -> StoreFuture<'_, Vec<WorkspaceItem>>;
+
+    /// Reads one document's metadata and Markdown content at a commit.
+    fn commit_document(
+        &self,
+        commit_id: CommitId,
+        doc_id: ItemId,
+    ) -> StoreFuture<'_, CommitDocument>;
+
+    /// Reads the stored sparse progress statistics for a commit.
+    fn commit_stats(&self, id: CommitId) -> StoreFuture<'_, CommitStats>;
+
+    /// Restores the whole workspace (`item_id = None`) or one item from
+    /// `commit_id`, taking a pre-restore safety snapshot first when dirty.
+    fn restore_commit(
+        &self,
+        commit_id: CommitId,
+        item_id: Option<ItemId>,
+    ) -> StoreFuture<'_, RestoreOutcome>;
+
+    /// Exports the entire reachable commit history in topological (root-to-HEAD)
+    /// order for cross-backend migration.
+    fn export_history(&self) -> StoreFuture<'_, HistoryDump>;
+
+    /// Bulk-imports exported commit history into a store with no prior history.
+    fn import_history(&self, dump: HistoryDump) -> StoreFuture<'_, ()>;
 }
 
 /// Object-safe async persistence interface for ADR 0014 agent conversations,

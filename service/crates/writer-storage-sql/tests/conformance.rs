@@ -141,14 +141,19 @@ async fn editing_an_applied_migration_refuses_to_open() {
     store.close().await;
     drop(store);
 
-    // Write an edited copy of the already-applied 0001_initial.sql into a temp
-    // migrations directory and open the database with it.
+    // Write an edited copy of the already-applied 0001_initial.sql alongside
+    // the remaining migrations into a temp directory and open the database with it.
     let edited_dir = TempDir::new().unwrap();
     let edited_sql = format!(
         "{}\n-- edited after applying\n",
         include_str!("../migrations/sqlite/0001_initial.sql")
     );
     fs::write(edited_dir.path().join("0001_initial.sql"), edited_sql).unwrap();
+    fs::write(
+        edited_dir.path().join("0002_history.sql"),
+        include_str!("../migrations/sqlite/0002_history.sql"),
+    )
+    .unwrap();
     let edited_migrator = Migrator::new(edited_dir.path()).await.unwrap();
 
     let err = SqliteStore::open_with_migrator(&db_path, &edited_migrator)
@@ -1107,7 +1112,7 @@ async fn open_read_only_never_modifies_database_and_refuses_pending_migrations()
         "read-only SQLite open must not modify writer.db or source directory"
     );
 
-    // Read-only open with a pending 0002 migration must refuse without mutating writer.db.
+    // Read-only open with a pending 0003 migration must refuse without mutating writer.db.
     let mig_dir = TempDir::new().unwrap();
     fs::write(
         mig_dir.path().join("0001_initial.sql"),
@@ -1115,7 +1120,12 @@ async fn open_read_only_never_modifies_database_and_refuses_pending_migrations()
     )
     .unwrap();
     fs::write(
-        mig_dir.path().join("0002_future.sql"),
+        mig_dir.path().join("0002_history.sql"),
+        include_str!("../migrations/sqlite/0002_history.sql"),
+    )
+    .unwrap();
+    fs::write(
+        mig_dir.path().join("0003_future.sql"),
         "CREATE TABLE future_table (id TEXT PRIMARY KEY NOT NULL);\n",
     )
     .unwrap();
@@ -1133,4 +1143,145 @@ async fn open_read_only_never_modifies_database_and_refuses_pending_migrations()
         before,
         "refused read-only open must not modify writer.db"
     );
+}
+
+#[tokio::test]
+async fn copy_round_trip_preserves_identical_commit_ids_and_history_across_backends() {
+    use writer_domain::{CommitListQuery, CommitMessage, Placement};
+    use writer_storage::{CopyOptions, copy_workspace};
+
+    let fs1_dir = TempDir::new().unwrap();
+    let sql_dir = TempDir::new().unwrap();
+    let fs2_dir = TempDir::new().unwrap();
+
+    let id = |n: u32| ItemId::parse(&format!("d0f0a000-0000-4000-8000-{n:012x}")).unwrap();
+    let title = |s: &str| Title::parse(s).unwrap();
+    let md = |s: &str| Markdown::parse(s).unwrap();
+    let msg = |s: &str| CommitMessage::parse(s).unwrap();
+
+    // Build a rich history on FilesystemStore: commits, snapshots, rename, move, delete, restore.
+    let fs1 = FilesystemStore::open(fs1_dir.path()).await.unwrap();
+    fs1.create(NewItem::folder(
+        id(1),
+        title("Book One"),
+        Placement::default(),
+    ))
+    .await
+    .unwrap();
+    fs1.create(NewItem::document(
+        id(2),
+        title("Chapter 1"),
+        Placement {
+            parent_id: Some(id(1)),
+            before_id: None,
+        },
+        md("The lantern flickered once.\n"),
+        Language::En,
+    ))
+    .await
+    .unwrap();
+    fs1.create(NewItem::document(
+        id(3),
+        title("Notas"),
+        Placement::default(),
+        md("El faro brillaba.\n"),
+        Language::Es,
+    ))
+    .await
+    .unwrap();
+    let c1 = fs1.create_commit(Some(msg("Initial draft"))).await.unwrap();
+
+    let r2 = fs1.content(id(2)).await.unwrap().revision;
+    fs1.replace_content(id(2), md("The brass lantern flickered twice.\n"), r2)
+        .await
+        .unwrap();
+    let s2 = fs1.create_snapshot().await.unwrap().unwrap();
+
+    fs1.rename(id(2), ItemKind::Document, title("Opening Scene"))
+        .await
+        .unwrap();
+    fs1.place(
+        id(3),
+        ItemKind::Document,
+        Placement {
+            parent_id: Some(id(1)),
+            before_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let c3 = fs1
+        .create_commit(Some(msg("Organize chapters")))
+        .await
+        .unwrap();
+
+    fs1.delete(id(3), ItemKind::Document).await.unwrap();
+    let c4 = fs1.create_commit(Some(msg("Cut notes"))).await.unwrap();
+
+    let restore = fs1
+        .restore_commit(c1.id.clone(), Some(id(3)))
+        .await
+        .unwrap();
+    assert_eq!(restore.restored_item_id, Some(id(3)));
+
+    let expected_history = fs1.export_history().await.unwrap();
+    drop(fs1);
+
+    // 1. Copy filesystem -> sqlite (read-only source).
+    let src_fs = FilesystemStore::open_read_only(fs1_dir.path())
+        .await
+        .unwrap();
+    let dst_sql = SqliteStore::open(sql_dir.path().join(DATABASE_FILE))
+        .await
+        .unwrap();
+    let report1 = copy_workspace(&src_fs, &src_fs, &dst_sql, &dst_sql, CopyOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(report1.commits, expected_history.commits.len());
+    assert_eq!(dst_sql.commit(c1.id.clone()).await.unwrap(), c1);
+    assert_eq!(dst_sql.commit(s2.id.clone()).await.unwrap(), s2);
+    assert_eq!(dst_sql.commit(c3.id.clone()).await.unwrap(), c3);
+    assert_eq!(dst_sql.commit(c4.id.clone()).await.unwrap(), c4);
+    assert_eq!(
+        dst_sql
+            .list_commits(CommitListQuery::default())
+            .await
+            .unwrap(),
+        src_fs
+            .list_commits(CommitListQuery::default())
+            .await
+            .unwrap()
+    );
+    drop(src_fs);
+    dst_sql.close().await;
+    drop(dst_sql);
+
+    // 2. Copy sqlite -> filesystem (workspace-only still preserves full commit history!).
+    let src_sql = SqliteStore::open_read_only(sql_dir.path().join(DATABASE_FILE))
+        .await
+        .unwrap();
+    let dst_fs = FilesystemStore::open(fs2_dir.path()).await.unwrap();
+    let report2 = copy_workspace(
+        &src_sql,
+        &src_sql,
+        &dst_fs,
+        &dst_fs,
+        CopyOptions {
+            workspace_only: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(report2.commits, expected_history.commits.len());
+    assert_eq!(dst_fs.export_history().await.unwrap(), expected_history);
+    assert_eq!(
+        dst_fs
+            .commit_document(c1.id.clone(), id(2))
+            .await
+            .unwrap()
+            .markdown
+            .as_str(),
+        "The lantern flickered once.\n"
+    );
+    src_sql.close().await;
 }

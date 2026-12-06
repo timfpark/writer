@@ -7,7 +7,9 @@ use std::io;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use writer_domain::{ItemId, ItemKind, Language, MAX_DEPTH, MAX_ITEMS, Node, Title, Tree};
+use writer_domain::{
+    CommitId, ItemId, ItemKind, Language, MAX_DEPTH, MAX_ITEMS, Node, Title, Tree,
+};
 
 use super::disk::{self, Disk, FileIdentity};
 use super::names;
@@ -46,11 +48,25 @@ enum Kind {
     Document,
 }
 
-/// A structural change recorded before its one rename on disk.
+/// A structural change recorded before its disk mutations.
+///
+/// Tagged by `"operation"` so existing `format: 1` indexes keep `"create"`,
+/// `"rename"`, `"move"`, and `"delete"` unchanged while adding two-phase
+/// `"restore"` recovery (ADR 0015).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "lowercase")]
+pub(crate) enum Pending {
+    Create(PendingMove),
+    Rename(PendingMove),
+    Move(PendingMove),
+    Delete(PendingMove),
+    Restore(PendingRestore),
+}
+
+/// A single-rename structural change (`create`, `rename`, `move`, or `delete`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Pending {
-    pub operation: Operation,
+pub(crate) struct PendingMove {
     pub id: String,
     /// The rename's source and target, as names relative to the workspace.
     pub source: Vec<String>,
@@ -60,13 +76,44 @@ pub(crate) struct Pending {
     pub previous: Option<Previous>,
 }
 
+/// Phase of a two-phase roll-forward restore recorded in `.writer/workspace.json`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Operation {
-    Create,
-    Rename,
-    Move,
-    Delete,
+pub(crate) enum RestorePhase {
+    Vacate,
+    Apply,
+}
+
+/// A pre-restore file or empty folder to clear during `"vacate"`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VacateEntry {
+    pub path: Vec<String>,
+    pub identity: FileIdentity,
+}
+
+/// A retained folder staged under `.writer/tmp/<stageId>/<itemId>` while its path changes.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RetainedFolder {
+    pub item_id: String,
+    pub path: Vec<String>,
+    pub identity: FileIdentity,
+}
+
+/// Two-phase roll-forward restore record (ADR 0015).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PendingRestore {
+    pub phase: RestorePhase,
+    pub commit_id: String,
+    pub item_id: Option<String>,
+    pub stage_id: String,
+    pub vacate: Vec<VacateEntry>,
+    pub retained_folders: Vec<RetainedFolder>,
+    #[serde(default)]
+    pub remove_folders: Vec<VacateEntry>,
+    pub target_items: Vec<Entry>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -146,6 +193,21 @@ pub(crate) fn entry(node: &Node<String>) -> Entry {
     }
 }
 
+pub(crate) fn entries_from_index(index: &Index) -> Vec<Entry> {
+    entries(index.roots())
+}
+
+pub(crate) fn index_from_entries(raw: Vec<Entry>) -> Result<Index, LoadError> {
+    let mut seen = HashSet::new();
+    let mut budget = MAX_ITEMS;
+    let mut trimmed = false;
+    let roots = nodes(raw, 1, &mut seen, &mut budget, &mut trimmed)?;
+    if trimmed {
+        return Err(LoadError::Invalid);
+    }
+    Ok(Tree::from_roots(roots))
+}
+
 fn entries(nodes: &[Node<String>]) -> Vec<Entry> {
     nodes.iter().map(entry).collect()
 }
@@ -219,19 +281,41 @@ fn valid_component(name: &str) -> bool {
 fn validate_pending(pending: &Pending) -> Result<(), LoadError> {
     let valid_path =
         |path: &[String]| !path.is_empty() && path.iter().all(|name| valid_component(name));
-    let valid = ItemId::parse(&pending.id).is_ok()
-        && valid_path(&pending.source)
-        && valid_path(&pending.target)
-        && pending.previous.as_ref().is_none_or(|previous| {
-            previous
-                .parent_id
-                .as_deref()
-                .is_none_or(|parent| ItemId::parse(parent).is_ok())
-                && node(previous.entry.clone()).is_ok()
-        });
-    if valid {
-        Ok(())
-    } else {
-        Err(LoadError::Invalid)
+    match pending {
+        Pending::Create(m) | Pending::Rename(m) | Pending::Move(m) | Pending::Delete(m) => {
+            let valid = ItemId::parse(&m.id).is_ok()
+                && valid_path(&m.source)
+                && valid_path(&m.target)
+                && m.previous.as_ref().is_none_or(|previous| {
+                    previous
+                        .parent_id
+                        .as_deref()
+                        .is_none_or(|parent| ItemId::parse(parent).is_ok())
+                        && node(previous.entry.clone()).is_ok()
+                });
+            if valid {
+                Ok(())
+            } else {
+                Err(LoadError::Invalid)
+            }
+        }
+        Pending::Restore(r) => {
+            let valid = CommitId::parse(&r.commit_id).is_ok()
+                && r.item_id
+                    .as_deref()
+                    .is_none_or(|id| ItemId::parse(id).is_ok())
+                && valid_component(&r.stage_id)
+                && r.vacate.iter().all(|v| valid_path(&v.path))
+                && r.retained_folders
+                    .iter()
+                    .all(|f| ItemId::parse(&f.item_id).is_ok() && valid_path(&f.path))
+                && r.remove_folders.iter().all(|f| valid_path(&f.path))
+                && index_from_entries(r.target_items.clone()).is_ok();
+            if valid {
+                Ok(())
+            } else {
+                Err(LoadError::Invalid)
+            }
+        }
     }
 }

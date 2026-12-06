@@ -257,6 +257,461 @@
         }
       }
     },
+    "/api/v1/commits": {
+      "get": {
+        "tags": [
+          "commits"
+        ],
+        "summary": "List commits newest-first with filter-bound opaque cursor pagination.",
+        "operationId": "listCommits",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Opaque filter-bound cursor from a previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size from 1 to 100 (default 50).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Filter to explicit commits (`commit`) or automatic snapshots (`snapshot`).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CommitKind"
+            }
+          },
+          {
+            "name": "itemId",
+            "in": "query",
+            "description": "Filter to commits where this folder or document changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Commits ordered newest-first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter, cursor, or page limit is invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "commits"
+        ],
+        "summary": "Record an explicit commit over the current workspace state.",
+        "operationId": "createCommit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCommitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Recorded the explicit commit.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The path of the new commit."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Commit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Nothing changed since the last explicit commit (`conflict`), or a workspace document cannot be read (`unreadableContent`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/commits/{commitId}": {
+      "get": {
+        "tags": [
+          "commits"
+        ],
+        "summary": "Read one commit record.",
+        "operationId": "getCommit",
+        "parameters": [
+          {
+            "name": "commitId",
+            "in": "path",
+            "description": "64-character lowercase SHA-256 commit identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The commit record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Commit"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No commit has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/commits/{commitId}/documents/{documentId}": {
+      "get": {
+        "tags": [
+          "commits"
+        ],
+        "summary": "Read one document's metadata and Markdown content at a commit.",
+        "operationId": "getCommitDocument",
+        "parameters": [
+          {
+            "name": "commitId",
+            "in": "path",
+            "description": "64-character lowercase SHA-256 commit identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "documentId",
+            "in": "path",
+            "description": "The document's UUID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document at the commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitDocument"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No commit or document at that commit has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/commits/{commitId}/restores": {
+      "post": {
+        "tags": [
+          "commits"
+        ],
+        "summary": "Restore the whole workspace or one item from a commit.",
+        "operationId": "createCommitRestore",
+        "parameters": [
+          {
+            "name": "commitId",
+            "in": "path",
+            "description": "64-character lowercase SHA-256 commit identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCommitRestoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Restored the workspace or item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitRestoreResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The commit or requested item in that commit does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Target is an existing folder or wrong kind, or a removed folder contains untracked entries.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/commits/{commitId}/tree": {
+      "get": {
+        "tags": [
+          "commits"
+        ],
+        "summary": "Read a commit's full workspace tree in pre-order.",
+        "operationId": "getCommitTree",
+        "parameters": [
+          {
+            "name": "commitId",
+            "in": "path",
+            "description": "64-character lowercase SHA-256 commit identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The workspace tree at the commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitTree"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No commit has the identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/documents": {
       "post": {
         "tags": [
@@ -4922,6 +5377,220 @@
           "diff"
         ]
       },
+      "Commit": {
+        "type": "object",
+        "description": "A recorded commit or automatic snapshot on the linear workspace history chain.",
+        "required": [
+          "id",
+          "parentId",
+          "kind",
+          "message",
+          "createdAt",
+          "stats"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "description": "UTC RFC 3339 timestamp with millisecond precision (`YYYY-MM-DDTHH:MM:SS.sssZ`)."
+          },
+          "id": {
+            "type": "string",
+            "description": "64-character lowercase hexadecimal SHA-256 commit identifier."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CommitKind"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional explicit commit message, or `null` for snapshots or untitled commits."
+          },
+          "parentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Previous commit identifier, or `null` for the first commit."
+          },
+          "stats": {
+            "$ref": "#/components/schemas/CommitDelta"
+          }
+        }
+      },
+      "CommitDelta": {
+        "type": "object",
+        "description": "Workspace-level word and character delta plus resulting totals for one commit.",
+        "required": [
+          "wordsAdded",
+          "wordsRemoved",
+          "charsAdded",
+          "charsRemoved",
+          "totalWords",
+          "totalChars"
+        ],
+        "properties": {
+          "charsAdded": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "charsRemoved": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalChars": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalWords": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "wordsAdded": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "wordsRemoved": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "CommitDocument": {
+        "type": "object",
+        "description": "A document's metadata and exact Markdown content at one commit (never carries `revision`).",
+        "required": [
+          "id",
+          "commitId",
+          "title",
+          "language",
+          "markdown"
+        ],
+        "properties": {
+          "commitId": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "markdown": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CommitKind": {
+        "type": "string",
+        "description": "Whether a history entry is an explicit writer commit or an automatic snapshot.",
+        "enum": [
+          "commit",
+          "snapshot"
+        ]
+      },
+      "CommitList": {
+        "type": "object",
+        "description": "A cursor-paginated page of commits ordered newest-first.",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Commit"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Opaque filter-bound cursor for the next page, or `null` on the final page."
+          }
+        }
+      },
+      "CommitRestoreResult": {
+        "type": "object",
+        "description": "Outcome of restoring a commit or single item.",
+        "required": [
+          "restoredCommitId",
+          "safetySnapshotId",
+          "restoredItemId"
+        ],
+        "properties": {
+          "restoredCommitId": {
+            "type": "string"
+          },
+          "restoredItemId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Restored item UUID when a single item was restored, or `null` for whole-workspace restore."
+          },
+          "safetySnapshotId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pre-restore safety snapshot identifier if the working state was dirty, else `null`."
+          }
+        }
+      },
+      "CommitTree": {
+        "type": "object",
+        "description": "The complete workspace tree captured by one commit.",
+        "required": [
+          "commitId",
+          "items"
+        ],
+        "properties": {
+          "commitId": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceItem"
+            }
+          }
+        }
+      },
+      "CreateCommitRequest": {
+        "type": "object",
+        "description": "Request body to record an explicit commit.",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Optional commit message (1 to 2,000 characters, no surrounding whitespace\nor disallowed control characters)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateCommitRestoreRequest": {
+        "type": "object",
+        "description": "Request body to restore the whole workspace or a single item from a commit.",
+        "properties": {
+          "itemId": {
+            "type": "string",
+            "description": "Optional item UUID to restore; omit to restore the whole workspace."
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateDocumentDismissalRequest": {
         "type": "object",
         "description": "Request body for `POST /api/v1/documents/{documentId}/dismissals`.",
@@ -6507,6 +7176,7 @@
           "notFound",
           "methodNotAllowed",
           "conflict",
+          "unreadableContent",
           "payloadTooLarge",
           "unsupportedMediaType",
           "validationFailed",
@@ -7020,6 +7690,31 @@
           },
           "finding": {
             "$ref": "#/components/schemas/Finding"
+          }
+        }
+      },
+      "SnapshotError": {
+        "type": "object",
+        "description": "Details of the most recent failed background automatic snapshot.",
+        "required": [
+          "code",
+          "at",
+          "itemIds"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "description": "UTC RFC 3339 timestamp when the failed snapshot ran."
+          },
+          "code": {
+            "$ref": "#/components/schemas/ProblemCode"
+          },
+          "itemIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Affected document UUIDs for `unreadableContent`, or empty for I/O errors."
           }
         }
       },
@@ -7678,17 +8373,50 @@
       },
       "Workspace": {
         "type": "object",
-        "description": "The whole workspace tree.",
+        "description": "The whole workspace tree and its current history status.",
         "required": [
-          "items"
+          "items",
+          "headCommitId",
+          "latestManualCommitId",
+          "hasUncommittedChanges",
+          "lastSnapshotError"
         ],
         "properties": {
+          "hasUncommittedChanges": {
+            "type": "boolean",
+            "description": "`true` when the working tree differs from `latestManualCommitId`, when\nthe workspace is non-empty with no explicit commit, or when any working\ndocument is unreadable."
+          },
+          "headCommitId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The latest commit or automatic snapshot identifier, or `null` before any commit exists."
+          },
           "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/WorkspaceItem"
             },
             "description": "Every item in pre-order: each folder is followed by its subtree before\nits next sibling, and siblings appear in their order."
+          },
+          "lastSnapshotError": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SnapshotError",
+                "description": "Details of the most recent failed background snapshot, or `null`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latestManualCommitId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The latest explicit `commit` identifier, or `null` before any explicit commit exists."
           }
         }
       },
@@ -7746,6 +8474,10 @@
     {
       "name": "documents",
       "description": "Documents and their Markdown content"
+    },
+    {
+      "name": "commits",
+      "description": "Workspace version history, explicit commits, snapshots, and restores"
     },
     {
       "name": "pair-writer",

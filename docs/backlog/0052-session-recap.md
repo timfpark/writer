@@ -29,8 +29,7 @@ compact, non-modal banner that clears the instant the writer types.
 [Backlog 63](./0063-remaining-background-agent-evals.md)
 measures it. Knowing
 what changed needs a record of the last session: the change control work
-from [backlog 29](./0029-service-history.md) provides history if it has
-landed, and otherwise the recap uses what the service already knows, such as
+from item 29 provides history, and otherwise the recap uses what the service already knows, such as
 which documents were saved, together with the reverse outline and open
 threads from [backlog 50](./0050-threads-and-outline.md) when present. The
 pair writer from backlog 61 provides the

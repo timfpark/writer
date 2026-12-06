@@ -9,15 +9,19 @@
 //! Each case becomes its own `#[tokio::test]`, so a failure names the case
 //! and the backend. Every title and document is synthetic.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
 use writer_domain::{
-    Conflict, Item, ItemId, ItemKind, Language, MAX_CONTENT_BYTES, MAX_DEPTH, Markdown, NewItem,
-    Placement, Revision, Title, Violation, WorkspaceImportItem, WorkspaceItem,
+    CommitId, CommitKind, CommitListQuery, CommitMessage, Conflict, HistoryTree, HistoryTreeEntry,
+    Item, ItemId, ItemKind, Language, MAX_CONTENT_BYTES, MAX_DEPTH, Markdown, NewItem, Placement,
+    Revision, Title, Violation, WorkspaceImportItem, WorkspaceItem,
 };
 
+use crate::history::{
+    blob_hash_of, canonical_commit_json, canonical_tree_json, commit_id_of, tree_hash_of,
+};
 use crate::{Created, StoreError, WorkspaceStore, revision_of};
 
 /// Opens a backend in an isolated location for one case.
@@ -63,6 +67,13 @@ macro_rules! conformance_tests {
             document_language_defaults_updates_and_survives_changes,
             imports_a_workspace_preserving_ids_titles_order_languages_and_revisions,
             import_rejects_non_empty_destination_and_invalid_trees,
+            history_golden_test_vectors_match_rfc8785_and_sha256,
+            commits_snapshots_no_op_rules_and_workspace_history_status,
+            commit_list_paginates_with_filter_bound_cursors_and_tracks_items_across_rename_and_move,
+            commit_reads_and_structural_sharing_store_unchanged_objects_once,
+            restore_whole_workspace_single_document_and_deleted_items_with_safety_snapshots,
+            sparse_commit_stats_record_exact_deltas_for_affected_items_and_ancestors,
+            history_export_and_import_round_trip,
         );
     };
     (@cases $harness:ty; $($case:ident),+ $(,)?) => {
@@ -1147,4 +1158,765 @@ pub async fn import_rejects_non_empty_destination_and_invalid_trees<H: Harness>(
     );
     assert_eq!(ids(&*store).await, vec![top(1)]);
     assert_eq!(text(&*store, 1).await, "Keep me.\n");
+}
+
+// --- ADR 0015 history conformance cases ---
+
+fn commit_msg(text: &str) -> CommitMessage {
+    CommitMessage::parse(text).expect("valid commit message")
+}
+
+pub async fn history_golden_test_vectors_match_rfc8785_and_sha256<H: Harness>() {
+    // 1. Golden blob hashes (and ADR 0006 128-bit revision prefix invariant).
+    let empty_blob = blob_hash_of(b"");
+    assert_eq!(
+        empty_blob.as_str(),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(empty_blob.revision(), revision_of(b""));
+
+    let prose = "The keeper climbed the stairs twice before lighting the lamp.\n";
+    let prose_blob = blob_hash_of(prose.as_bytes());
+    assert_eq!(
+        prose_blob.as_str(),
+        "50a52a64cb33d03e10dc09540168aec73a593f86b8d7d0f17f69380b43364885"
+    );
+    assert_eq!(prose_blob.revision(), revision_of(prose.as_bytes()));
+
+    // 2. Golden empty tree hash.
+    let empty_tree_json = canonical_tree_json(&HistoryTree::default());
+    assert_eq!(empty_tree_json, br#"{"entries":[]}"#);
+    assert_eq!(
+        tree_hash_of(&empty_tree_json).as_str(),
+        "eb6327fab14e858a477259b984c578f1269b0eeabd204455986e20fa822710ea"
+    );
+
+    // 3. Golden nested tree hash with quotes, backslashes, and non-ASCII Unicode.
+    let folder_id = ItemId::parse("3f2c8a10-6b1e-4d4a-9c55-0e7b2d9a41f3").unwrap();
+    let doc_id = ItemId::parse("5b9d1f3e-7a2c-4c6e-8b0a-2d4f6e8a0c1b").unwrap();
+    let special_title = "El corazón \"A\\B\"";
+
+    let child_tree = HistoryTree {
+        entries: vec![HistoryTreeEntry::Document {
+            id: doc_id.clone(),
+            title: title(special_title),
+            language: Language::Es,
+            blob: prose_blob.clone(),
+        }],
+    };
+    let child_json = canonical_tree_json(&child_tree);
+    assert_eq!(
+        std::str::from_utf8(&child_json).unwrap(),
+        r#"{"entries":[{"blob":"50a52a64cb33d03e10dc09540168aec73a593f86b8d7d0f17f69380b43364885","id":"5b9d1f3e-7a2c-4c6e-8b0a-2d4f6e8a0c1b","kind":"document","language":"es","title":"El corazón \"A\\B\""}]}"#
+    );
+    let child_hash = tree_hash_of(&child_json);
+    assert_eq!(
+        child_hash.as_str(),
+        "424bfe3d45a5a7fc3753bccce8e5fe1d703be1d41d39ba9f22baa6347bee6bf0"
+    );
+
+    let root_tree = HistoryTree {
+        entries: vec![HistoryTreeEntry::Folder {
+            id: folder_id.clone(),
+            title: title("The lighthouse"),
+            tree: child_hash.clone(),
+        }],
+    };
+    let root_json = canonical_tree_json(&root_tree);
+    assert_eq!(
+        std::str::from_utf8(&root_json).unwrap(),
+        r#"{"entries":[{"id":"3f2c8a10-6b1e-4d4a-9c55-0e7b2d9a41f3","kind":"folder","title":"The lighthouse","tree":"424bfe3d45a5a7fc3753bccce8e5fe1d703be1d41d39ba9f22baa6347bee6bf0"}]}"#
+    );
+    let root_hash = tree_hash_of(&root_json);
+    assert_eq!(
+        root_hash.as_str(),
+        "0dd574d9b5473b6544a910c1b9f9e42b885a6df78f41729da6ea42b4c4067ef3"
+    );
+
+    // 4. Golden commit hashes (snapshot + explicit commit with escaped message).
+    let snap_json = canonical_commit_json(
+        "2026-11-29T14:30:00.123Z",
+        CommitKind::Snapshot,
+        None,
+        None,
+        &root_hash,
+    );
+    assert_eq!(
+        std::str::from_utf8(&snap_json).unwrap(),
+        r#"{"createdAt":"2026-11-29T14:30:00.123Z","kind":"snapshot","message":null,"parent":null,"tree":"0dd574d9b5473b6544a910c1b9f9e42b885a6df78f41729da6ea42b4c4067ef3"}"#
+    );
+    let snap_id = commit_id_of(&snap_json);
+    assert_eq!(
+        snap_id.as_str(),
+        "3f5aae085d0fc0934f164c3ea9d78996d8643647cfe0eba3f8a4ae910ffcb2ed"
+    );
+
+    let msg = commit_msg("Draft \"chapter\" one\nLine 2");
+    let commit_json = canonical_commit_json(
+        "2026-11-29T14:35:00.456Z",
+        CommitKind::Commit,
+        Some(&msg),
+        Some(&snap_id),
+        &root_hash,
+    );
+    assert_eq!(
+        std::str::from_utf8(&commit_json).unwrap(),
+        r#"{"createdAt":"2026-11-29T14:35:00.456Z","kind":"commit","message":"Draft \"chapter\" one\nLine 2","parent":"3f5aae085d0fc0934f164c3ea9d78996d8643647cfe0eba3f8a4ae910ffcb2ed","tree":"0dd574d9b5473b6544a910c1b9f9e42b885a6df78f41729da6ea42b4c4067ef3"}"#
+    );
+    assert_eq!(
+        commit_id_of(&commit_json).as_str(),
+        "806d01d60bf3f488f64e463286914c41212291a69841d9e579d5c84617d3361c"
+    );
+
+    // 5. Verify the backend computes the exact same golden root treeHash and commitId derivation.
+    let harness = H::open().await;
+    let store = harness.store();
+    store
+        .create(NewItem::folder(
+            folder_id.clone(),
+            title("The lighthouse"),
+            at(None, None),
+        ))
+        .await
+        .unwrap();
+    store
+        .create(NewItem::document(
+            doc_id.clone(),
+            title(special_title),
+            at(Some(&folder_id), None),
+            markdown(prose),
+            Language::Es,
+        ))
+        .await
+        .unwrap();
+    let rec = store
+        .create_commit(Some(msg.clone()))
+        .await
+        .expect("creates commit");
+    assert_eq!(rec.tree_hash, root_hash);
+    let expected_id = commit_id_of(&canonical_commit_json(
+        &rec.created_at,
+        CommitKind::Commit,
+        Some(&msg),
+        None,
+        &root_hash,
+    ));
+    assert_eq!(rec.id, expected_id);
+}
+
+pub async fn commits_snapshots_no_op_rules_and_workspace_history_status<H: Harness>() {
+    let harness = H::open().await;
+    let store = harness.store();
+
+    // Fresh empty workspace has no history and is clean.
+    let (items, status) = store.workspace_with_history().await.unwrap();
+    assert!(items.is_empty());
+    assert_eq!(status.head_commit_id, None);
+    assert_eq!(status.latest_manual_commit_id, None);
+    assert!(!status.has_uncommitted_changes);
+
+    // Empty initial workspace: explicit commit conflicts, snapshot is a no-op.
+    assert_err!(
+        store.create_commit(Some(commit_msg("Empty"))).await,
+        StoreError::Conflict(Conflict::NothingToCommit)
+    );
+    assert_eq!(store.create_snapshot().await.unwrap(), None);
+
+    // Add a document: now dirty.
+    new_document(&*store, 1, "Chapter One", at(None, None), "First draft.\n").await;
+    let (_, status) = store.workspace_with_history().await.unwrap();
+    assert!(status.has_uncommitted_changes);
+
+    // Automatic snapshot captures the state; still uncommitted relative to manual commit.
+    let snap1 = store
+        .create_snapshot()
+        .await
+        .unwrap()
+        .expect("snapshot created");
+    assert_eq!(snap1.kind, CommitKind::Snapshot);
+    assert_eq!(snap1.message, None);
+    assert_eq!(snap1.parent_id, None);
+
+    let (_, status) = store.workspace_with_history().await.unwrap();
+    assert_eq!(status.head_commit_id, Some(snap1.id.clone()));
+    assert_eq!(status.latest_manual_commit_id, None);
+    assert!(status.has_uncommitted_changes);
+
+    // Second snapshot with no changes is a no-op.
+    assert_eq!(store.create_snapshot().await.unwrap(), None);
+
+    // Explicit commit on top of identical snapshot succeeds so writer can name/checkpoint it.
+    let c1 = store
+        .create_commit(Some(commit_msg("First checkpoint")))
+        .await
+        .unwrap();
+    assert_eq!(c1.kind, CommitKind::Commit);
+    assert_eq!(c1.parent_id, Some(snap1.id.clone()));
+    assert_eq!(c1.tree_hash, snap1.tree_hash);
+    assert!(c1.created_at > snap1.created_at);
+
+    let (_, status) = store.workspace_with_history().await.unwrap();
+    assert_eq!(status.head_commit_id, Some(c1.id.clone()));
+    assert_eq!(status.latest_manual_commit_id, Some(c1.id.clone()));
+    assert!(!status.has_uncommitted_changes);
+
+    // Explicit commit immediately after identical explicit commit conflicts.
+    assert_err!(
+        store.create_commit(Some(commit_msg("Duplicate"))).await,
+        StoreError::Conflict(Conflict::NothingToCommit)
+    );
+
+    // Reopen preserves history status and commits.
+    drop(store);
+    let harness = harness.reopen().await;
+    let store = harness.store();
+    let (_, status) = store.workspace_with_history().await.unwrap();
+    assert_eq!(status.head_commit_id, Some(c1.id.clone()));
+    assert_eq!(status.latest_manual_commit_id, Some(c1.id.clone()));
+    assert!(!status.has_uncommitted_changes);
+    assert_eq!(store.commit(c1.id.clone()).await.unwrap(), c1);
+}
+
+pub async fn commit_list_paginates_with_filter_bound_cursors_and_tracks_items_across_rename_and_move<
+    H: Harness,
+>() {
+    let harness = H::open().await;
+    let store = harness.store();
+
+    // Commit 1: Create Folder A, Folder B, Doc 1 (in A), Doc 2 (in B).
+    new_folder(&*store, 1, "Folder A", at(None, None)).await;
+    new_folder(&*store, 2, "Folder B", at(None, None)).await;
+    new_document(&*store, 3, "Scene 1", at(Some(&id(1)), None), "One two.\n").await;
+    new_document(
+        &*store,
+        4,
+        "Scene 2",
+        at(Some(&id(2)), None),
+        "Three four.\n",
+    )
+    .await;
+    let c1 = store
+        .create_commit(Some(commit_msg("Initial")))
+        .await
+        .unwrap();
+
+    // Snapshot 2: Edit Doc 1.
+    let r1 = revision(&*store, 3).await;
+    store
+        .replace_content(id(3), markdown("One two five.\n"), r1)
+        .await
+        .unwrap();
+    let s2 = store.create_snapshot().await.unwrap().unwrap();
+
+    // Commit 3: Rename Doc 1 (still in Folder A).
+    store
+        .rename(id(3), ItemKind::Document, title("Scene 1 Revised"))
+        .await
+        .unwrap();
+    let c3 = store
+        .create_commit(Some(commit_msg("Rename scene")))
+        .await
+        .unwrap();
+
+    // Commit 4: Edit Doc 2 only (Doc 1 and Folder A untouched).
+    let r2 = revision(&*store, 4).await;
+    store
+        .replace_content(id(4), markdown("Three four six.\n"), r2)
+        .await
+        .unwrap();
+    let c4 = store
+        .create_commit(Some(commit_msg("Edit scene 2")))
+        .await
+        .unwrap();
+
+    // Commit 5: Move Doc 1 from Folder A to Folder B.
+    store
+        .place(id(3), ItemKind::Document, at(Some(&id(2)), None))
+        .await
+        .unwrap();
+    let c5 = store
+        .create_commit(Some(commit_msg("Move scene 1")))
+        .await
+        .unwrap();
+
+    // Paginate all commits with limit = 2; verify cursor stability when a new commit arrives mid-walk.
+    let page1 = store
+        .list_commits(CommitListQuery {
+            limit: Some(2),
+            ..CommitListQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        page1.items.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+        vec![c5.id.clone(), c4.id.clone()]
+    );
+    let cursor1 = page1.next_cursor.clone().expect("has next page");
+
+    // Append Commit 6 (delete Doc 1) while paginating.
+    store.delete(id(3), ItemKind::Document).await.unwrap();
+    let c6 = store
+        .create_commit(Some(commit_msg("Delete scene 1")))
+        .await
+        .unwrap();
+
+    // Reusing cursor1 with a different filter must fail with InvalidCursor.
+    assert_err!(
+        store
+            .list_commits(CommitListQuery {
+                cursor: Some(cursor1.clone()),
+                kind: Some(CommitKind::Commit),
+                ..CommitListQuery::default()
+            })
+            .await,
+        StoreError::InvalidCursor(_)
+    );
+    assert_err!(
+        store
+            .list_commits(CommitListQuery {
+                cursor: Some(cursor1.clone()),
+                item_id: Some(id(3)),
+                ..CommitListQuery::default()
+            })
+            .await,
+        StoreError::InvalidCursor(_)
+    );
+
+    // Continuing with cursor1 returns [c3, s2] with no duplicates or drift from c6.
+    let page2 = store
+        .list_commits(CommitListQuery {
+            cursor: Some(cursor1),
+            limit: Some(2),
+            ..CommitListQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        page2.items.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+        vec![c3.id.clone(), s2.id.clone()]
+    );
+    let page3 = store
+        .list_commits(CommitListQuery {
+            cursor: page2.next_cursor,
+            limit: Some(2),
+            ..CommitListQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        page3.items.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+        vec![c1.id.clone()]
+    );
+    assert_eq!(page3.next_cursor, None);
+
+    // Filter by kind = Snapshot.
+    let snaps = store
+        .list_commits(CommitListQuery {
+            kind: Some(CommitKind::Snapshot),
+            ..CommitListQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        snaps.items.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+        vec![s2.id.clone()]
+    );
+
+    // Filter by itemId = Doc 1 follows it across create, edit, rename, move, and delete (omits c4!).
+    let doc1_history = store
+        .list_commits(CommitListQuery {
+            item_id: Some(id(3)),
+            ..CommitListQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        doc1_history
+            .items
+            .iter()
+            .map(|c| c.id.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            c6.id.clone(),
+            c5.id.clone(),
+            c3.id.clone(),
+            s2.id.clone(),
+            c1.id.clone()
+        ]
+    );
+
+    // Filter by itemId = Folder A includes c5 (moved out), c3 (renamed inside), s2 (edited inside), c1 (created), omits c4 and c6.
+    let folder_a_history = store
+        .list_commits(CommitListQuery {
+            item_id: Some(id(1)),
+            ..CommitListQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        folder_a_history
+            .items
+            .iter()
+            .map(|c| c.id.clone())
+            .collect::<Vec<_>>(),
+        vec![c5.id.clone(), c3.id.clone(), s2.id.clone(), c1.id.clone()]
+    );
+}
+
+pub async fn commit_reads_and_structural_sharing_store_unchanged_objects_once<H: Harness>() {
+    let harness = H::open().await;
+    let store = harness.store();
+
+    new_folder(&*store, 1, "Static Folder", at(None, None)).await;
+    new_document(
+        &*store,
+        2,
+        "Static Doc",
+        at(Some(&id(1)), None),
+        "Unchanged prose.\n",
+    )
+    .await;
+    new_folder(&*store, 3, "Active Folder", at(None, None)).await;
+    new_document(
+        &*store,
+        4,
+        "Active Doc",
+        at(Some(&id(3)), None),
+        "Draft v1.\n",
+    )
+    .await;
+    let c1 = store.create_commit(Some(commit_msg("v1"))).await.unwrap();
+
+    let r4 = revision(&*store, 4).await;
+    store
+        .replace_content(id(4), markdown("Draft v2.\n"), r4)
+        .await
+        .unwrap();
+    store.replace_language(id(4), Language::Es).await.unwrap();
+    let c2 = store.create_commit(Some(commit_msg("v2"))).await.unwrap();
+
+    // Historical reads return exact earlier tree, title, language, and Markdown.
+    let doc_at_c1 = store.commit_document(c1.id.clone(), id(4)).await.unwrap();
+    assert_eq!(doc_at_c1.title.as_str(), "Active Doc");
+    assert_eq!(doc_at_c1.language, Language::En);
+    assert_eq!(doc_at_c1.markdown.as_str(), "Draft v1.\n");
+
+    let doc_at_c2 = store.commit_document(c2.id.clone(), id(4)).await.unwrap();
+    assert_eq!(doc_at_c2.language, Language::Es);
+    assert_eq!(doc_at_c2.markdown.as_str(), "Draft v2.\n");
+
+    // Folder or missing ID returns NotFound for commit_document.
+    assert_err!(
+        store.commit_document(c1.id.clone(), id(1)).await,
+        StoreError::NotFound
+    );
+    let missing_commit = CommitId::parse(&"0".repeat(64)).unwrap();
+    assert_err!(
+        store.commit_tree(missing_commit.clone()).await,
+        StoreError::NotFound
+    );
+    assert_err!(store.commit(missing_commit).await, StoreError::NotFound);
+
+    // Structural sharing: 2 commits with 1 unchanged folder + 1 unchanged doc store:
+    // - 3 blobs total (Static Doc once, Draft v1, Draft v2)
+    // - 5 trees total (Static Folder once, Active Folder v1/v2, Root v1/v2)
+    let dump = store.export_history().await.unwrap();
+    assert_eq!(dump.commits.len(), 2);
+    assert_eq!(dump.blobs.len(), 3);
+    assert_eq!(dump.trees.len(), 5);
+}
+
+pub async fn restore_whole_workspace_single_document_and_deleted_items_with_safety_snapshots<
+    H: Harness,
+>() {
+    let harness = H::open().await;
+    let store = harness.store();
+
+    // Commit 1: Book { Chapter 1 (En), Chapter 2 (Es) }, Notes.
+    new_folder(&*store, 1, "Book", at(None, None)).await;
+    new_document(
+        &*store,
+        2,
+        "Chapter 1",
+        at(Some(&id(1)), None),
+        "Chapter one original.\n",
+    )
+    .await;
+    store
+        .create(NewItem::document(
+            id(3),
+            title("Chapter 2"),
+            at(Some(&id(1)), None),
+            markdown("Capítulo dos original.\n"),
+            Language::Es,
+        ))
+        .await
+        .unwrap();
+    new_document(&*store, 4, "Notes", at(None, None), "Original notes.\n").await;
+    let c1 = store
+        .create_commit(Some(commit_msg("Baseline")))
+        .await
+        .unwrap();
+
+    // Mutate Chapter 1's prose, language, title, and placement.
+    let r2 = revision(&*store, 2).await;
+    store
+        .replace_content(id(2), markdown("Chapter one rewritten.\n"), r2)
+        .await
+        .unwrap();
+    store.replace_language(id(2), Language::Es).await.unwrap();
+    store
+        .rename(id(2), ItemKind::Document, title("Chapter 1 Renamed"))
+        .await
+        .unwrap();
+    store
+        .place(id(2), ItemKind::Document, at(None, Some(&id(4))))
+        .await
+        .unwrap();
+
+    // 1. Existing single-document restore updates content & language, keeping current title & placement,
+    //    and takes a pre-restore safety snapshot of the dirty working state.
+    let outcome = store
+        .restore_commit(c1.id.clone(), Some(id(2)))
+        .await
+        .unwrap();
+    assert_eq!(outcome.restored_commit_id, c1.id);
+    assert_eq!(outcome.restored_item_id, Some(id(2)));
+    let safety1 = outcome
+        .safety_snapshot_id
+        .expect("dirty working tree gets safety snapshot");
+    assert_eq!(
+        store
+            .commit_document(safety1.clone(), id(2))
+            .await
+            .unwrap()
+            .markdown
+            .as_str(),
+        "Chapter one rewritten.\n"
+    );
+
+    let doc2 = store.item(id(2), ItemKind::Document).await.unwrap();
+    assert_eq!(doc2.title().as_str(), "Chapter 1 Renamed");
+    assert_eq!(doc2.parent_id(), None);
+    assert_eq!(doc2.language(), Some(Language::En));
+    assert_eq!(text(&*store, 2).await, "Chapter one original.\n");
+
+    // 2. Restoring an existing folder fails with RestoreTargetConflict without creating a snapshot.
+    let head_before = store
+        .workspace_with_history()
+        .await
+        .unwrap()
+        .1
+        .head_commit_id;
+    assert_err!(
+        store.restore_commit(c1.id.clone(), Some(id(1))).await,
+        StoreError::Conflict(Conflict::RestoreTargetConflict)
+    );
+    assert_eq!(
+        store
+            .workspace_with_history()
+            .await
+            .unwrap()
+            .1
+            .head_commit_id,
+        head_before
+    );
+
+    // 3. Delete Notes and Book (note: Chapter 1 was moved out of Book earlier!).
+    store.delete(id(4), ItemKind::Document).await.unwrap();
+    store.delete(id(1), ItemKind::Folder).await.unwrap();
+    assert_eq!(ids(&*store).await, vec![top(2)]);
+
+    // Recover deleted document Notes -> reappears with original ID, title, content.
+    let rec_doc = store
+        .restore_commit(c1.id.clone(), Some(id(4)))
+        .await
+        .unwrap();
+    assert_eq!(rec_doc.restored_item_id, Some(id(4)));
+    assert_eq!(text(&*store, 4).await, "Original notes.\n");
+
+    // Recover deleted folder Book -> restores Book + deleted Chapter 2,
+    // while leaving Chapter 1 (which still exists at top level!) where it is without duplicating it.
+    let rec_folder = store
+        .restore_commit(c1.id.clone(), Some(id(1)))
+        .await
+        .unwrap();
+    assert_eq!(rec_folder.restored_item_id, Some(id(1)));
+    let tree_after_folder_rec = store.workspace().await.unwrap();
+    let doc2_occurrences = tree_after_folder_rec
+        .iter()
+        .filter(|i| i.id == id(2))
+        .count();
+    assert_eq!(
+        doc2_occurrences, 1,
+        "existing descendant must not be duplicated"
+    );
+    assert_eq!(
+        store
+            .item(id(3), ItemKind::Document)
+            .await
+            .unwrap()
+            .parent_id(),
+        Some(&id(1))
+    );
+    assert_eq!(text(&*store, 3).await, "Capítulo dos original.\n");
+
+    // 4. Whole-workspace restore returns exact baseline tree and content,
+    //    and restoring straight back to the safety snapshot recovers the pre-restore state.
+    let extra = new_document(&*store, 9, "Extra", at(None, None), "Temporary.\n").await;
+    assert_eq!(extra.id(), &id(9));
+    let whole = store.restore_commit(c1.id.clone(), None).await.unwrap();
+    assert_eq!(whole.restored_item_id, None);
+    let safety_whole = whole.safety_snapshot_id.expect("takes safety snapshot");
+
+    assert_eq!(
+        store.workspace().await.unwrap(),
+        store.commit_tree(c1.id.clone()).await.unwrap()
+    );
+    assert_eq!(text(&*store, 2).await, "Chapter one original.\n");
+    assert_eq!(text(&*store, 3).await, "Capítulo dos original.\n");
+    assert_eq!(text(&*store, 4).await, "Original notes.\n");
+    assert_err!(
+        store.item(id(9), ItemKind::Document).await,
+        StoreError::NotFound
+    );
+
+    // Restore back to the safety snapshot -> Extra reappears.
+    let rollback = store.restore_commit(safety_whole, None).await.unwrap();
+    assert_eq!(rollback.restored_item_id, None);
+    assert_eq!(text(&*store, 9).await, "Temporary.\n");
+
+    // Clean restore (working tree already equals HEAD) creates no redundant safety snapshot.
+    let head_now = store
+        .workspace_with_history()
+        .await
+        .unwrap()
+        .1
+        .head_commit_id
+        .unwrap();
+    let snap = store.create_snapshot().await.unwrap();
+    let clean_target = snap.map_or(head_now, |s| s.id);
+    let clean_restore = store.restore_commit(clean_target, None).await.unwrap();
+    assert_eq!(clean_restore.safety_snapshot_id, None);
+}
+
+pub async fn sparse_commit_stats_record_exact_deltas_for_affected_items_and_ancestors<
+    H: Harness,
+>() {
+    let harness = H::open().await;
+    let store = harness.store();
+
+    new_folder(&*store, 1, "Part One", at(None, None)).await;
+    new_folder(&*store, 2, "Part Two", at(None, None)).await;
+    new_document(
+        &*store,
+        3,
+        "Chapter 1",
+        at(Some(&id(1)), None),
+        "One two three.\n",
+    )
+    .await; // 3 words, 11 chars
+    new_document(
+        &*store,
+        4,
+        "Chapter 2",
+        at(Some(&id(2)), None),
+        "Four five.\n",
+    )
+    .await; // 2 words, 8 chars
+
+    let c1 = store
+        .create_commit(Some(commit_msg("Start")))
+        .await
+        .unwrap();
+    assert_eq!(c1.stats.words_added, 5);
+    assert_eq!(c1.stats.words_removed, 0);
+    assert_eq!(c1.stats.total_words, 5);
+    assert_eq!(c1.stats.total_chars, 19);
+
+    // Edit Chapter 1 only -> Part Two and Chapter 2 must NOT appear in sparse stats.
+    let r3 = revision(&*store, 3).await;
+    store
+        .replace_content(id(3), markdown("One two four six.\n"), r3)
+        .await
+        .unwrap();
+    let c2 = store
+        .create_commit(Some(commit_msg("Revise")))
+        .await
+        .unwrap();
+    assert_eq!(c2.stats.words_added, 2);
+    assert_eq!(c2.stats.words_removed, 1);
+    assert_eq!(c2.stats.total_words, 6);
+
+    let s2 = store.commit_stats(c2.id.clone()).await.unwrap();
+    let s2_ids: BTreeSet<_> = s2.items.iter().map(|i| i.item_id.clone()).collect();
+    assert_eq!(s2_ids, BTreeSet::from([id(1), id(3)]));
+
+    // Move Chapter 1 from Part One to Part Two without editing -> zero words added/removed,
+    // Part One drops to 0 words and Part Two rises to 6 words.
+    store
+        .place(id(3), ItemKind::Document, at(Some(&id(2)), None))
+        .await
+        .unwrap();
+    let c3 = store.create_commit(Some(commit_msg("Move"))).await.unwrap();
+    assert_eq!(c3.stats.words_added, 0);
+    assert_eq!(c3.stats.words_removed, 0);
+    assert_eq!(c3.stats.total_words, 6);
+
+    let s3 = store.commit_stats(c3.id.clone()).await.unwrap();
+    let by_id: BTreeMap<_, _> = s3.items.iter().map(|i| (i.item_id.clone(), i)).collect();
+    assert_eq!(by_id[&id(1)].word_count, 0);
+    assert_eq!(by_id[&id(2)].word_count, 6);
+    assert_eq!(by_id[&id(3)].word_count, 4);
+    assert!(!by_id.contains_key(&id(4)));
+}
+
+pub async fn history_export_and_import_round_trip<H: Harness>() {
+    let source = H::open().await;
+    let src = source.store();
+
+    new_folder(&*src, 1, "Book", at(None, None)).await;
+    new_document(
+        &*src,
+        2,
+        "Prologue",
+        at(Some(&id(1)), None),
+        "Mist lay across the harbor.\n",
+    )
+    .await;
+    let c1 = src.create_commit(Some(commit_msg("First"))).await.unwrap();
+    let r2 = revision(&*src, 2).await;
+    src.replace_content(id(2), markdown("Mist lifted from the harbor.\n"), r2)
+        .await
+        .unwrap();
+    let s2 = src.create_snapshot().await.unwrap().unwrap();
+
+    let dump = src.export_history().await.unwrap();
+    assert_eq!(dump.head, Some(s2.id.clone()));
+    assert_eq!(dump.commits.len(), 2);
+
+    let dest = H::open().await;
+    let dst = dest.store();
+    dst.import_history(dump.clone()).await.unwrap();
+
+    // Importing again into non-empty history fails with NonEmptyDestination.
+    assert_err!(
+        dst.import_history(dump.clone()).await,
+        StoreError::Conflict(Conflict::NonEmptyDestination)
+    );
+
+    assert_eq!(dst.commit(c1.id.clone()).await.unwrap(), c1);
+    assert_eq!(dst.commit(s2.id.clone()).await.unwrap(), s2);
+    assert_eq!(
+        dst.commit_document(c1.id.clone(), id(2))
+            .await
+            .unwrap()
+            .markdown
+            .as_str(),
+        "Mist lay across the harbor.\n"
+    );
+    assert_eq!(
+        dst.commit_stats(s2.id.clone()).await.unwrap(),
+        src.commit_stats(s2.id.clone()).await.unwrap()
+    );
 }

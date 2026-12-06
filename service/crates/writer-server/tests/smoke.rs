@@ -728,7 +728,16 @@ fn copy_command_round_trips_filesystem_to_sqlite_and_back() {
     );
     assert!(r.contains("event: done"), "{r}");
 
+    let r = http_request(
+        port,
+        "POST",
+        "/api/v1/commits",
+        Some(r#"{"message":"Seeded checkpoint"}"#),
+    );
+    assert!(r.starts_with("HTTP/1.1 201 Created\r\n"), "{r}");
+
     let expected_workspace = http_request(port, "GET", "/api/v1/workspace", None);
+    let expected_commits = http_request(port, "GET", "/api/v1/commits", None);
     let expected_doc1 = http_request(
         port,
         "GET",
@@ -863,6 +872,10 @@ fn copy_command_round_trips_filesystem_to_sqlite_and_back() {
         body(&expected_workspace)
     );
     assert_eq!(
+        body(&http_request(port, "GET", "/api/v1/commits", None)),
+        body(&expected_commits)
+    );
+    assert_eq!(
         body(&http_request(
             port,
             "GET",
@@ -925,6 +938,10 @@ fn copy_command_round_trips_filesystem_to_sqlite_and_back() {
     assert_eq!(
         body(&http_request(port, "GET", "/api/v1/workspace", None)),
         body(&expected_workspace)
+    );
+    assert_eq!(
+        body(&http_request(port, "GET", "/api/v1/commits", None)),
+        body(&expected_commits)
     );
     let missing_thread = http_request(port, "GET", &format!("/api/v1/threads/{thread_id}"), None);
     assert!(
@@ -1019,4 +1036,63 @@ fn copy_command_round_trips_filesystem_to_sqlite_and_back() {
         !failed_dst.exists(),
         "failed copy must remove the newly created destination folder"
     );
+}
+
+#[test]
+fn graceful_shutdown_records_an_automatic_snapshot_of_uncommitted_work() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    let doc_id = "c0f0a000-0000-4000-8000-000000000099";
+
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_PAIR_WRITER", "none")
+        .env("WRITER_SNAPSHOT_IDLE_SECONDS", "0")
+        .env("WRITER_SNAPSHOT_MAX_SECONDS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("server starts");
+    let mut server = Server(child);
+    wait_for_health(&mut server, port);
+
+    let r = http_request(
+        port,
+        "POST",
+        "/api/v1/documents",
+        Some(&format!(
+            r#"{{"documentId":"{doc_id}","parentId":null,"beforeId":null,"title":"Draft","markdown":"Uncommitted prose before exit.\n"}}"#
+        )),
+    );
+    assert!(r.starts_with("HTTP/1.1 201 Created\r\n"), "{r}");
+
+    // Stop gracefully: unconditional shutdown snapshot captures the uncommitted draft.
+    let (exit, stderr) = terminate(&mut server);
+    assert_eq!(exit.code(), Some(0), "server stderr: {stderr}");
+
+    // Restart and verify the automatic snapshot exists in history.
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_PAIR_WRITER", "none")
+        .env("WRITER_SNAPSHOT_IDLE_SECONDS", "0")
+        .env("WRITER_SNAPSHOT_MAX_SECONDS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("server restarts");
+    let mut restarted = Server(child);
+    wait_for_health(&mut restarted, port);
+
+    let commits = http_request(port, "GET", "/api/v1/commits", None);
+    assert!(commits.starts_with("HTTP/1.1 200 OK\r\n"), "{commits}");
+    assert!(commits.contains(r#""kind":"snapshot""#), "{commits}");
+
+    let (exit, stderr) = terminate(&mut restarted);
+    assert_eq!(exit.code(), Some(0), "restarted stderr: {stderr}");
 }

@@ -8,3 +8,8 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+pulldown-cmark.workspace = true
+similar.workspace = true
+unicode-segmentation.workspace = true

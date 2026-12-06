@@ -19,6 +19,7 @@ pub(crate) const META_DIR: &str = ".writer";
 pub(crate) const TMP_DIR: &str = "tmp";
 pub(crate) const TRASH_DIR: &str = "trash";
 pub(crate) const AGENT_DIR: &str = "agent";
+pub(crate) const HISTORY_DIR: &str = "history";
 const INDEX_FILE: &str = "workspace.json";
 const LOCK_FILE: &str = "lock";
 /// How many times a read starts again when the file changes during it.
@@ -33,6 +34,7 @@ pub(crate) struct Disk {
     pub tmp: PathBuf,
     pub trash: PathBuf,
     pub agent: PathBuf,
+    pub history: PathBuf,
     pub index: PathBuf,
     pub lock: PathBuf,
     #[cfg(test)]
@@ -47,6 +49,7 @@ impl Disk {
             tmp: meta.join(TMP_DIR),
             trash: meta.join(TRASH_DIR),
             agent: meta.join(AGENT_DIR),
+            history: meta.join(HISTORY_DIR),
             index: meta.join(INDEX_FILE),
             lock: meta.join(LOCK_FILE),
             meta,
@@ -162,6 +165,28 @@ pub(crate) fn write_atomic(disk: &Disk, target: &Path, bytes: &[u8]) -> io::Resu
     file.persist(target).map_err(|error| error.error)?;
     disk.step("write.sync")?;
     sync_dir(parent(target))
+}
+
+/// Writes an immutable content-addressed object to `target` without overwriting
+/// an existing object, creating parent fan-out directories as needed.
+pub(crate) fn write_object_noclobber(disk: &Disk, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    if target.is_file() {
+        return Ok(());
+    }
+    let dir = parent(target);
+    if !dir.is_dir() {
+        fs::create_dir_all(dir)?;
+    }
+    let file = temp_file(disk, bytes, None)?;
+    disk.step("history.object.persist")?;
+    match file.persist_noclobber(target) {
+        Ok(_) => {
+            disk.step("history.object.sync")?;
+            sync_dir(dir)
+        }
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.error),
+    }
 }
 
 pub(crate) fn parent(path: &Path) -> &Path {

@@ -58,6 +58,12 @@ pub enum Conflict {
     NonEmptyDestination,
     /// Bulk import contained more than one item with the same identifier.
     DuplicateItem,
+    /// Nothing changed since the last explicit commit, or the workspace is empty.
+    NothingToCommit,
+    /// Restore targeted an existing folder or an item whose kind differs from the commit.
+    RestoreTargetConflict,
+    /// Whole-workspace restore cannot remove a folder containing untracked or unlisted entries.
+    UntrackedEntriesInRemovedFolder,
 }
 
 impl Conflict {
@@ -74,6 +80,13 @@ impl Conflict {
             Self::DuplicateTurn => "A turn with this identifier already exists.",
             Self::NonEmptyDestination => "The destination workspace is not empty.",
             Self::DuplicateItem => "The workspace import contains a duplicate item identifier.",
+            Self::NothingToCommit => "There are no uncommitted changes to commit.",
+            Self::RestoreTargetConflict => {
+                "The target item already exists as a folder or has a different kind in the workspace."
+            }
+            Self::UntrackedEntriesInRemovedFolder => {
+                "A folder that would be removed contains untracked or unlisted entries."
+            }
         }
     }
 }
@@ -93,6 +106,8 @@ pub enum Violation {
     Language,
     /// A new item's identifier is not a lowercase hyphenated UUID.
     Identifier(ItemKind),
+    /// A commit message breaks the commit message rules.
+    CommitMessage,
 }
 
 impl Violation {
@@ -106,6 +121,7 @@ impl Violation {
             Self::Language => "/language",
             Self::Identifier(ItemKind::Folder) => "/folderId",
             Self::Identifier(ItemKind::Document) => "/documentId",
+            Self::CommitMessage => "/message",
         }
     }
 
@@ -120,6 +136,9 @@ impl Violation {
             Self::Content => "Must be at most 1048576 bytes of UTF-8 with no U+0000 characters.",
             Self::Language => "Must be a supported BCP 47 language tag (en or es).",
             Self::Identifier(_) => "Must be a lowercase hyphenated UUID.",
+            Self::CommitMessage => {
+                "Must be 1 to 2000 characters with no surrounding whitespace or disallowed control characters."
+            }
         }
     }
 }

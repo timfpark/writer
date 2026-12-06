@@ -8,6 +8,7 @@ use utoipa::ToSchema;
 use writer_domain::{self as domain, Item, ItemId, NewItem, Title, Violation};
 use writer_storage::Created;
 
+use crate::commits::SnapshotTracker;
 use crate::extract::{Json, Path};
 use crate::pair_writer::Agent;
 use crate::problem::{BodyProblems, Problem};
@@ -103,6 +104,7 @@ pub(crate) struct CreateFolderRequest {
 )]
 pub(crate) async fn create_folder(
     State(store): State<Store>,
+    State(snapshots): State<SnapshotTracker>,
     Json(body): Json<CreateFolderRequest>,
 ) -> Result<Response, Problem> {
     let id =
@@ -120,6 +122,9 @@ pub(crate) async fn create_folder(
         Some(placement) => store.create(NewItem::folder(id, title, placement)).await?,
         None => Created::Existing(replayed(&store, id, ItemKind::Folder).await?),
     };
+    if created.is_new() {
+        snapshots.record_mutation();
+    }
     let folder = Folder::try_from(created.item().clone())?;
     Ok(created_response(&created, location, folder))
 }
@@ -184,10 +189,12 @@ pub(crate) async fn get_folder(
 )]
 pub(crate) async fn replace_folder_title(
     State(store): State<Store>,
+    State(snapshots): State<SnapshotTracker>,
     Path(folder_id): Path<String>,
     Json(body): Json<ReplaceTitleRequest>,
 ) -> Result<Json<Folder>, Problem> {
     let item = rename(&store, &folder_id, ItemKind::Folder, body).await?;
+    snapshots.record_mutation();
     Ok(Json(item.try_into()?))
 }
 
@@ -225,6 +232,7 @@ pub(crate) async fn replace_folder_title(
 pub(crate) async fn replace_folder_position(
     State(store): State<Store>,
     State(agent): State<Agent>,
+    State(snapshots): State<SnapshotTracker>,
     Path(folder_id): Path<String>,
     Json(body): Json<ReplacePositionRequest>,
 ) -> Result<Json<Folder>, Problem> {
@@ -234,6 +242,7 @@ pub(crate) async fn replace_folder_position(
         .ok()
         .map(|items| domain::book_root_map(&items));
     let item = place(&store, &folder_id, ItemKind::Folder, body).await?;
+    snapshots.record_mutation();
     if let (Some(old_roots), Ok(after_items)) = (before, store.workspace().await) {
         let new_roots = domain::book_root_map(&after_items);
         let mut affected = std::collections::BTreeSet::new();
@@ -281,7 +290,10 @@ pub(crate) async fn replace_folder_position(
 pub(crate) async fn delete_folder(
     State(store): State<Store>,
     State(agent): State<Agent>,
+    State(snapshots): State<SnapshotTracker>,
     Path(folder_id): Path<String>,
 ) -> Result<StatusCode, Problem> {
-    delete(&store, &agent, &folder_id, ItemKind::Folder).await
+    let status = delete(&store, &agent, &folder_id, ItemKind::Folder).await?;
+    snapshots.record_mutation();
+    Ok(status)
 }

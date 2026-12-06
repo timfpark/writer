@@ -6,6 +6,7 @@
 
 mod ab;
 mod artifacts;
+mod commits;
 mod documents;
 mod extract;
 mod folders;
@@ -43,6 +44,11 @@ pub use ab::{
 pub use artifacts::{
     ArtifactCitation, ArtifactEntry, ArtifactKind, ArtifactList, ArtifactProvenance,
     DocumentSettlement, OpenThreadStatus, ReplaceArtifactOverrideRequest,
+};
+pub use commits::{
+    Commit, CommitDelta, CommitDocument, CommitKind, CommitList, CommitRestoreResult, CommitTree,
+    CreateCommitRequest, CreateCommitRestoreRequest, SnapshotCoordinator, SnapshotError,
+    SnapshotTracker,
 };
 pub use documents::{Document, DocumentContent};
 pub use folders::Folder;
@@ -92,6 +98,7 @@ struct AppState {
     store: Store,
     agent_store: AgentStoreHandle,
     agent: Agent,
+    snapshots: SnapshotTracker,
 }
 
 impl FromRef<AppState> for Store {
@@ -112,6 +119,12 @@ impl FromRef<AppState> for Agent {
     }
 }
 
+impl FromRef<AppState> for SnapshotTracker {
+    fn from_ref(state: &AppState) -> Self {
+        Arc::clone(&state.snapshots)
+    }
+}
+
 #[derive(OpenApi)]
 #[openapi(
     info(
@@ -123,6 +136,7 @@ impl FromRef<AppState> for Agent {
         (name = "workspace", description = "The whole tree of folders and documents"),
         (name = "folders", description = "Folders, which hold folders and documents"),
         (name = "documents", description = "Documents and their Markdown content"),
+        (name = "commits", description = "Workspace version history, explicit commits, snapshots, and restores"),
         (name = "pair-writer", description = "Pair-writer readiness, pause control, and workspace events"),
         (name = "findings", description = "Background review finding audits and lifecycle"),
         (name = "artifacts", description = "Book-scoped living artifacts, writer overrides, and suppressions"),
@@ -188,6 +202,11 @@ fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(documents::replace_document_title))
         .routes(routes!(documents::replace_document_language))
         .routes(routes!(documents::replace_document_position))
+        .routes(routes!(commits::list_commits, commits::create_commit))
+        .routes(routes!(commits::get_commit))
+        .routes(routes!(commits::get_commit_tree))
+        .routes(routes!(commits::get_commit_document))
+        .routes(routes!(commits::create_commit_restore))
         .routes(
             routes!(reviews::create_document_review)
                 .layer(DefaultBodyLimit::max(CONTENT_BODY_LIMIT)),
@@ -283,6 +302,22 @@ pub fn router<S: WorkspaceStore + AgentStore + 'static>(store: Arc<S>) -> Router
 /// `store`, agent state in `agent_store`, and answering pair-writer turns with
 /// `agent`.
 pub fn router_with_agent(store: Store, agent_store: AgentStoreHandle, agent: Agent) -> Router {
+    router_with_agent_and_snapshots(
+        store,
+        agent_store,
+        agent,
+        Arc::new(SnapshotCoordinator::new()),
+    )
+}
+
+/// The router the service serves with an externally managed
+/// [`SnapshotCoordinator`] for timer-driven and shutdown automatic snapshots.
+pub fn router_with_agent_and_snapshots(
+    store: Store,
+    agent_store: AgentStoreHandle,
+    agent: Agent,
+    snapshots: SnapshotTracker,
+) -> Router {
     agent.attach_chapter_context(artifacts::StoreChapterArtifactsContext::new(
         Arc::clone(&store),
         Arc::clone(&agent_store),
@@ -291,6 +326,7 @@ pub fn router_with_agent(store: Store, agent_store: AgentStoreHandle, agent: Age
         store,
         agent_store,
         agent,
+        snapshots,
     }))
 }
 

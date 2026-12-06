@@ -12,6 +12,7 @@ use utoipa::ToSchema;
 use writer_domain::{self as domain, Conflict, Item, ItemId, Placement, Title};
 use writer_storage::{Created, StoreError, WorkspaceStore};
 
+use crate::commits::{SnapshotError, SnapshotTracker};
 use crate::extract::Json;
 use crate::pair_writer::Agent;
 use crate::problem::Problem;
@@ -19,13 +20,26 @@ use crate::problem::Problem;
 /// The storage every workspace handler reaches through router state.
 pub type Store = Arc<dyn WorkspaceStore>;
 
-/// The whole workspace tree.
+/// The whole workspace tree and its current history status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
     /// Every item in pre-order: each folder is followed by its subtree before
     /// its next sibling, and siblings appear in their order.
     pub items: Vec<WorkspaceItem>,
+    /// The latest commit or automatic snapshot identifier, or `null` before any commit exists.
+    #[schema(required = true)]
+    pub head_commit_id: Option<String>,
+    /// The latest explicit `commit` identifier, or `null` before any explicit commit exists.
+    #[schema(required = true)]
+    pub latest_manual_commit_id: Option<String>,
+    /// `true` when the working tree differs from `latestManualCommitId`, when
+    /// the workspace is non-empty with no explicit commit, or when any working
+    /// document is unreadable.
+    pub has_uncommitted_changes: bool,
+    /// Details of the most recent failed background snapshot, or `null`.
+    #[schema(required = true)]
+    pub last_snapshot_error: Option<SnapshotError>,
 }
 
 /// One folder or document in the tree, without content.
@@ -246,9 +260,18 @@ pub(crate) async fn delete(
         ),
     )
 )]
-pub(crate) async fn get_workspace(State(store): State<Store>) -> Result<Json<Workspace>, Problem> {
-    let items = store.workspace().await?;
+pub(crate) async fn get_workspace(
+    State(store): State<Store>,
+    State(snapshots): State<SnapshotTracker>,
+) -> Result<Json<Workspace>, Problem> {
+    let (items, status) = store.workspace_with_history().await?;
     Ok(Json(Workspace {
         items: items.into_iter().map(WorkspaceItem::from).collect(),
+        head_commit_id: status.head_commit_id.map(|id| id.as_str().to_owned()),
+        latest_manual_commit_id: status
+            .latest_manual_commit_id
+            .map(|id| id.as_str().to_owned()),
+        has_uncommitted_changes: status.has_uncommitted_changes,
+        last_snapshot_error: snapshots.last_error(),
     }))
 }

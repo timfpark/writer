@@ -7,6 +7,7 @@
 
 mod agent;
 mod error;
+mod history;
 mod item;
 mod tree;
 mod values;
@@ -34,6 +35,15 @@ pub use agent::{
     format_utc_rfc3339, resolve_book_root_id, resolve_page_limit, utc_rfc3339_now,
 };
 pub use error::{Conflict, DomainError, Violation};
+pub use history::{
+    BlobHash, CommitCursor, CommitDelta, CommitDocument, CommitId, CommitKind, CommitListQuery,
+    CommitMessage, CommitRecord, CommitStats, HistoryBlobDump, HistoryCommitDump, HistoryDump,
+    HistoryTree, HistoryTreeDump, HistoryTreeEntry, ItemCommitStats, MAX_COMMIT_MESSAGE_CHARS,
+    ProseCounts, ProseDiff, RestoreOutcome, STATS_VERSION, SnapshotError, SnapshotErrorCode,
+    TreeHash, WorkspaceHistoryStatus, compute_commit_stats, count_markdown_prose,
+    diff_markdown_prose, diff_prose_tokens, extract_markdown_prose_tokens,
+    format_utc_rfc3339_millis, next_commit_timestamp, parse_utc_rfc3339_millis, strip_frontmatter,
+};
 pub use item::{
     Document, DocumentContent, Folder, Item, ItemKind, NewItem, Placement, WorkspaceImportItem,
     WorkspaceItem,

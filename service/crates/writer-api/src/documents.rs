@@ -11,6 +11,7 @@ use writer_domain::{
 use writer_storage::Created;
 
 use crate::AgentStoreHandle;
+use crate::commits::SnapshotTracker;
 use crate::extract::{Json, Path};
 use crate::pair_writer::Agent;
 use crate::problem::{BodyProblems, Problem};
@@ -151,6 +152,7 @@ pub(crate) struct ReplaceContentRequest {
 )]
 pub(crate) async fn create_document(
     State(store): State<Store>,
+    State(snapshots): State<SnapshotTracker>,
     Json(body): Json<CreateDocumentRequest>,
 ) -> Result<Response, Problem> {
     let id = ItemId::parse(&body.document_id)
@@ -180,6 +182,9 @@ pub(crate) async fn create_document(
         }
         None => Created::Existing(replayed(&store, id, ItemKind::Document).await?),
     };
+    if created.is_new() {
+        snapshots.record_mutation();
+    }
     let document = Document::try_from(created.item().clone())?;
     Ok(created_response(&created, location, document))
 }
@@ -291,6 +296,7 @@ pub(crate) async fn replace_document_content(
     State(store): State<Store>,
     State(agent_store): State<AgentStoreHandle>,
     State(agent): State<Agent>,
+    State(snapshots): State<SnapshotTracker>,
     Path(document_id): Path<String>,
     Json(body): Json<ReplaceContentRequest>,
 ) -> Result<Json<Document>, Problem> {
@@ -301,6 +307,7 @@ pub(crate) async fn replace_document_content(
     let document = store
         .replace_content(id.clone(), markdown, Revision::new(body.base_revision))
         .await?;
+    snapshots.record_mutation();
     // Passively detect any active findings whose cited passage was edited or
     // removed in the saved content and record durable zero-prose `acted` counts
     // (idempotent per findingId so live editor reports never double-count).
@@ -365,10 +372,12 @@ pub(crate) async fn replace_document_content(
 )]
 pub(crate) async fn replace_document_title(
     State(store): State<Store>,
+    State(snapshots): State<SnapshotTracker>,
     Path(document_id): Path<String>,
     Json(body): Json<ReplaceTitleRequest>,
 ) -> Result<Json<Document>, Problem> {
     let item = rename(&store, &document_id, ItemKind::Document, body).await?;
+    snapshots.record_mutation();
     Ok(Json(item.try_into()?))
 }
 
@@ -399,6 +408,7 @@ pub(crate) async fn replace_document_title(
 )]
 pub(crate) async fn replace_document_language(
     State(store): State<Store>,
+    State(snapshots): State<SnapshotTracker>,
     Path(document_id): Path<String>,
     Json(body): Json<ReplaceLanguageRequest>,
 ) -> Result<Json<Document>, Problem> {
@@ -406,6 +416,7 @@ pub(crate) async fn replace_document_language(
     let language =
         Language::parse(&body.language).map_err(|violation| Problem::violations([violation]))?;
     let document = store.replace_language(id, language).await?;
+    snapshots.record_mutation();
     Ok(Json(document.into()))
 }
 
@@ -443,6 +454,7 @@ pub(crate) async fn replace_document_language(
 pub(crate) async fn replace_document_position(
     State(store): State<Store>,
     State(agent): State<Agent>,
+    State(snapshots): State<SnapshotTracker>,
     Path(document_id): Path<String>,
     Json(body): Json<ReplacePositionRequest>,
 ) -> Result<Json<Document>, Problem> {
@@ -452,6 +464,7 @@ pub(crate) async fn replace_document_position(
         .ok()
         .map(|items| domain::book_root_map(&items));
     let item = place(&store, &document_id, ItemKind::Document, body).await?;
+    snapshots.record_mutation();
     if let (Some(old_roots), Ok(after_items)) = (before, store.workspace().await) {
         let new_roots = domain::book_root_map(&after_items);
         let mut affected = std::collections::BTreeSet::new();
@@ -499,7 +512,10 @@ pub(crate) async fn replace_document_position(
 pub(crate) async fn delete_document(
     State(store): State<Store>,
     State(agent): State<Agent>,
+    State(snapshots): State<SnapshotTracker>,
     Path(document_id): Path<String>,
 ) -> Result<StatusCode, Problem> {
-    delete(&store, &agent, &document_id, ItemKind::Document).await
+    let status = delete(&store, &agent, &document_id, ItemKind::Document).await?;
+    snapshots.record_mutation();
+    Ok(status)
 }

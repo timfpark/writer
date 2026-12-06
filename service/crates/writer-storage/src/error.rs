@@ -19,6 +19,8 @@ pub enum StoreError {
     InvalidCursor(CursorError),
     /// Stored content cannot be served.
     Unreadable { id: ItemId, reason: Unreadable },
+    /// One or more working documents violate ADR 0005's content rules, blocking a commit or snapshot.
+    UnreadableContent { item_ids: Vec<ItemId> },
     /// An I/O or other failure of the backend.
     Internal(InternalError),
 }
@@ -65,6 +67,9 @@ impl fmt::Display for StoreError {
             Self::Invalid(violation) => write!(f, "invalid: {violation:?}"),
             Self::InvalidCursor(error) => write!(f, "invalid cursor or limit: {error:?}"),
             Self::Unreadable { id, reason } => write!(f, "document {id} is unreadable: {reason}"),
+            Self::UnreadableContent { item_ids } => {
+                write!(f, "unreadable content in {} document(s)", item_ids.len())
+            }
             Self::Internal(error) => error.fmt(f),
         }
     }
@@ -128,6 +133,17 @@ pub enum Operation {
     ReplaceLanguage,
     Delete,
     ImportWorkspace,
+    WorkspaceWithHistory,
+    CreateCommit,
+    CreateSnapshot,
+    ListCommits,
+    GetCommit,
+    GetCommitTree,
+    GetCommitDocument,
+    GetCommitStats,
+    RestoreCommit,
+    ExportHistory,
+    ImportHistory,
     PutSnapshot,
     GetSnapshot,
     ListThreads,

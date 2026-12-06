@@ -88,7 +88,7 @@ history, and ordering the SQLite backend before service history.
   `history_*` tables in `writer-storage-sql` (SQLite and PostgreSQL, with
   full `blob_hash` stored on working `contents`). Build the SQLite backend
   and copy command (backlog 28) before
-  service history ([backlog 29](../backlog/0029-service-history.md)) so the
+  service history (backlog 29) so the
   history conformance suite and history copy verify both backends together.
 * Reuse [ADR 0004](./0004-api-conventions.md) and
   [ADR 0014](./0014-agent-conversations.md#pagination-scheme-amending-adr-0004)'s
@@ -873,7 +873,7 @@ CREATE INDEX history_commit_item_stats_item_seq
 
 Because every backend shares this one history format and conformance suite,
 backlog 28 (SQLite backend and copy
-command) precedes [backlog 29](../backlog/0029-service-history.md) (service
+command) precedes backlog 29 (service
 history). Backlog 29 then implements history in both `FilesystemStore` and
 `SqliteStore`, runs the history conformance suite against both backends, and
 extends the copy command to history in the same milestone.
@@ -1075,7 +1075,7 @@ When recording commit `C` with parent `P` (or an empty tree when `P` is
 #### Storage, sparse format, and recomputation
 
 Progress stats are computed once when each commit or snapshot is recorded
-(starting in [backlog 29](../backlog/0029-service-history.md), so
+(starting in backlog 29, so
 `Commit.stats` is populated from the start and
 [backlog 31](../backlog/0031-writing-progress.md) adds `GET /api/v1/progress`
 and the webapp views) and stored beside the commit as versioned derived
@@ -1284,7 +1284,7 @@ Trade-offs and risks:
 * SQLite backend and copy command (backlog 28):
   delivers `writer-storage-sql` and the working-state copy command ahead of
   service history.
-* Service history ([backlog 29](../backlog/0029-service-history.md)): adds
+* Service history (backlog 29): adds
   history operations, sparse per-commit stats (`Commit.stats`), golden hash
   vectors and conformance tests, automatic snapshot timers, and history
   migration in the copy command across both `FilesystemStore` and
