@@ -110,6 +110,9 @@ Writer is a local-first writing workspace and AI pair writer (see
   optionally scoped to `service`, `webapp`, `evals`, `proxy`, `devcontainer`,
   or `tools`, with an imperative subject such as
   `feat(webapp): add webapp foundation with generated API client`.
+* After implementation is committed and `tools/check` passes, push the
+  branch and create a pull request to `main` using the title and body text
+  of the implementation commit.
 
 ## Validation
 
@@ -136,10 +139,8 @@ asked:
    such as `feat/0007-webapp-foundation`, and make one conventional commit
    whose subject summarizes the item.
 3. Push the branch and open a pull request to `main` with
-   `gh pr create --base main`, titled with the commit subject, which becomes
-   the squash commit. Fill every section of the
-   [pull request template](./.github/pull_request_template.md), including
-   the last lines of `tools/check` and where it ran.
+   `gh pr create --base main`, using the title (commit subject, which
+   becomes the squash commit) and body text of the implementation commit.
 4. Monitor it with `gh pr checks <number> --watch` until `CI result`
    finishes; if it reports no checks because CI has not registered yet, wait
    briefly and rerun it. On a failure, read the log with
