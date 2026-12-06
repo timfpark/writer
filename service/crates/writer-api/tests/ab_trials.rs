@@ -1595,3 +1595,404 @@ async fn implicit_outcomes_track_finding_act_dismiss_and_suggestion_adoption_wit
     }
     assert_no_canaries_in_logs();
 }
+
+#[tokio::test]
+async fn stale_pending_review_comparison_is_invalidated_by_edits_and_newer_reviews() {
+    let provider =
+        fast_scripted_with_models("gemma4:31b-mlx", vec!["gemma4:31b-mlx", "qwen3.8:27b-mlx"]);
+    let (_dir, _store, _coord, router) = setup_router(
+        provider,
+        PromptRegistry::embedded(),
+        Some(48),
+        RawPowerReading::default(),
+    )
+    .await;
+
+    let doc_id = "cccccccc-cccc-4ccc-8ccc-cccccccccc01";
+    let prose_v1 = long_scene_with_weak_prose(DOC_MARKER);
+    let (st, doc_body) = send_json(
+        &router,
+        "POST",
+        "/api/v1/documents",
+        Some(json!({
+            "documentId": doc_id,
+            "parentId": null,
+            "beforeId": null,
+            "title": "Harbor Scene",
+            "markdown": prose_v1
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let doc_v1: Document = serde_json::from_str(&doc_body).unwrap();
+
+    // Start a pause-review prompt-only A/B trial at 100% sampling.
+    let (st, _) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/pair-writer/ab-trial",
+        Some(json!({
+            "mode": "pauseReview",
+            "challengerPrompt": "pause-combined-strict",
+            "samplingPercent": 100,
+            "maxSamples": 5
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 1. Sampled pause review creates a pending comparison.
+    let (st, sse1) = send_json(
+        &router,
+        "POST",
+        &format!("/api/v1/documents/{doc_id}/reviews"),
+        Some(json!({ "title": "Harbor Scene", "content": prose_v1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let cmp1: PendingReviewAbComparison = serde_json::from_str(
+        &parse_sse(&sse1)
+            .into_iter()
+            .find(|(ev, _)| ev == "abReady")
+            .expect("expected abReady")
+            .1,
+    )
+    .unwrap();
+
+    // An autosave of the exact same text must NOT cancel the freshly created comparison.
+    let (st, same_save_body) = send_json(
+        &router,
+        "PUT",
+        &format!("/api/v1/documents/{doc_id}/content"),
+        Some(json!({
+            "markdown": prose_v1,
+            "baseRevision": doc_v1.revision
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let doc_same: Document = serde_json::from_str(&same_save_body).unwrap();
+    let (_, still_pending_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{doc_id}/review-ab"),
+        None,
+    )
+    .await;
+    let still_pending: PendingReviewAbComparisonResponse =
+        serde_json::from_str(&still_pending_body).unwrap();
+    assert_eq!(
+        still_pending
+            .comparison
+            .as_ref()
+            .map(|c| c.comparison_id.as_str()),
+        Some(cmp1.comparison_id.as_str())
+    );
+
+    // Saving edited content invalidates the stale comparison so choosing later returns 404.
+    let prose_v2 =
+        format!("{prose_v1}\nThe salt wind felt very cold across the wet timber deck.\n");
+    let (st, _) = send_json(
+        &router,
+        "PUT",
+        &format!("/api/v1/documents/{doc_id}/content"),
+        Some(json!({
+            "markdown": prose_v2,
+            "baseRevision": doc_same.revision
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, after_edit_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{doc_id}/review-ab"),
+        None,
+    )
+    .await;
+    let after_edit: PendingReviewAbComparisonResponse =
+        serde_json::from_str(&after_edit_body).unwrap();
+    assert!(after_edit.comparison.is_none());
+
+    let (st, _) = send_json(
+        &router,
+        "PUT",
+        &format!(
+            "/api/v1/documents/{doc_id}/review-ab/{}/choice",
+            cmp1.comparison_id
+        ),
+        Some(json!({ "choice": "a" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 2. Sampled pause review ignored -> trial stopped -> newer non-sampled review persists
+    //    findings on edited text -> choosing on the old comparison returns 404 and preserves
+    //    the newer findings.
+    let (st, sse2) = send_json(
+        &router,
+        "POST",
+        &format!("/api/v1/documents/{doc_id}/reviews"),
+        Some(json!({ "title": "Harbor Scene", "content": prose_v2 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let cmp2: PendingReviewAbComparison = serde_json::from_str(
+        &parse_sse(&sse2)
+            .into_iter()
+            .find(|(ev, _)| ev == "abReady")
+            .expect("expected second abReady")
+            .1,
+    )
+    .unwrap();
+
+    let (st, _) = send_json(&router, "DELETE", "/api/v1/pair-writer/ab-trial", None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    let prose_v3 = format!("{prose_v2}\nHer heart felt very heavy beside the iron bollard.\n");
+    let (st, _) = send_json(
+        &router,
+        "POST",
+        &format!("/api/v1/documents/{doc_id}/reviews"),
+        Some(json!({
+            "title": "Harbor Scene",
+            "content": prose_v3,
+            "agents": ["weakProse"]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, findings_before_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{doc_id}/findings"),
+        None,
+    )
+    .await;
+    let findings_before: DocumentFindings = serde_json::from_str(&findings_before_body).unwrap();
+    assert!(
+        findings_before.items.len() >= 2,
+        "expected newer non-sampled findings to be persisted"
+    );
+
+    let (st, _) = send_json(
+        &router,
+        "PUT",
+        &format!(
+            "/api/v1/documents/{doc_id}/review-ab/{}/choice",
+            cmp2.comparison_id
+        ),
+        Some(json!({ "choice": "a" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let (_, findings_after_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{doc_id}/findings"),
+        None,
+    )
+    .await;
+    let findings_after: DocumentFindings = serde_json::from_str(&findings_after_body).unwrap();
+    assert_eq!(findings_after.items.len(), findings_before.items.len());
+}
+
+#[tokio::test]
+async fn chapter_review_ab_choice_displaces_or_skips_sibling_owned_continuity_findings() {
+    let provider =
+        fast_scripted_with_models("gemma4:31b-mlx", vec!["gemma4:31b-mlx", "qwen3.8:27b-mlx"]);
+    let (_dir, _store, coord, router) = setup_router(
+        provider,
+        PromptRegistry::embedded(),
+        Some(64),
+        RawPowerReading::default(),
+    )
+    .await;
+
+    let book_id = "dddddddd-dddd-4ddd-8ddd-dddddddddd01";
+    let ch1_id = "dddddddd-dddd-4ddd-8ddd-dddddddddd02";
+    let ch2_id = "dddddddd-dddd-4ddd-8ddd-dddddddddd03";
+
+    let (st, _) = send_json(
+        &router,
+        "POST",
+        "/api/v1/folders",
+        Some(json!({
+            "folderId": book_id,
+            "parentId": null,
+            "beforeId": null,
+            "title": "Harbor Novel"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let filler = "The harbor wind carried salt across the granite seawall while fishing boats creaked beside the old customs pier and lanterns flickered through the grey mist along the narrow quay. ".repeat(30);
+    let ch1_text =
+        format!("Mara had bright green eyes and carried a weathered brass compass.\n\n{filler}\n");
+    let ch2_text = format!(
+        "Mara had dark brown eyes when she crossed the eastern footbridge at dawn.\n\n{filler}\n"
+    );
+    for (id, title, md) in [
+        (ch1_id, "Chapter 1", &ch1_text),
+        (ch2_id, "Chapter 2", &ch2_text),
+    ] {
+        let (st, _) = send_json(
+            &router,
+            "POST",
+            "/api/v1/documents",
+            Some(json!({
+                "documentId": id,
+                "parentId": book_id,
+                "beforeId": null,
+                "title": title,
+                "markdown": md
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+
+    // Settle Chapter 2 first, then Chapter 1 (no trial) -> Chapter 1 initially owns the continuity finding.
+    let ch1_item = writer_domain::ItemId::parse(ch1_id).unwrap();
+    let ch2_item = writer_domain::ItemId::parse(ch2_id).unwrap();
+    assert!(coord.settle_document_now(ch2_item.clone(), true).await);
+    assert!(coord.settle_document_now(ch1_item.clone(), true).await);
+
+    let (_, ch1_before_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{ch1_id}/findings"),
+        None,
+    )
+    .await;
+    let ch1_before: DocumentFindings = serde_json::from_str(&ch1_before_body).unwrap();
+    assert_eq!(ch1_before.items.len(), 1);
+    let shared_finding_id = ch1_before.items[0].id.clone();
+
+    // Start a chapter-review A/B trial and settle Chapter 2 -> pending comparison must NOT displace
+    // Chapter 1 yet before the writer chooses.
+    let (st, _) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/pair-writer/ab-trial",
+        Some(json!({
+            "mode": "review",
+            "challengerPrompt": "continuity-strict",
+            "samplingPercent": 100,
+            "maxSamples": 5
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    assert!(coord.settle_document_now(ch2_item.clone(), true).await);
+
+    let (_, ch1_while_pending_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{ch1_id}/findings"),
+        None,
+    )
+    .await;
+    let ch1_while_pending: DocumentFindings =
+        serde_json::from_str(&ch1_while_pending_body).unwrap();
+    assert_eq!(
+        ch1_while_pending.items.len(),
+        1,
+        "sibling chapter finding must remain untouched until A/B choice"
+    );
+
+    let (_, pending_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{ch2_id}/review-ab"),
+        None,
+    )
+    .await;
+    let pending: PendingReviewAbComparisonResponse = serde_json::from_str(&pending_body).unwrap();
+    let cmp = pending
+        .comparison
+        .expect("expected pending chapter comparison");
+    assert!(!cmp.findings_a.is_empty());
+
+    // Choosing A activates the finding on Chapter 2 and displaces Chapter 1's copy (zero duplicates).
+    let (st, choice_body) = send_json(
+        &router,
+        "PUT",
+        &format!(
+            "/api/v1/documents/{ch2_id}/review-ab/{}/choice",
+            cmp.comparison_id
+        ),
+        Some(json!({ "choice": "a" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{choice_body}");
+    let choice_resp: DocumentReviewAbChoiceResponse = serde_json::from_str(&choice_body).unwrap();
+    assert_eq!(choice_resp.findings.len(), 1);
+    assert_eq!(choice_resp.findings[0].id, shared_finding_id);
+
+    let (_, ch1_after_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{ch1_id}/findings"),
+        None,
+    )
+    .await;
+    let ch1_after: DocumentFindings = serde_json::from_str(&ch1_after_body).unwrap();
+    assert!(
+        ch1_after.items.is_empty(),
+        "Chapter 1's duplicate copy must be displaced once Chapter 2's A/B choice is persisted"
+    );
+
+    // Re-settling earlier Chapter 1 under the review A/B trial must skip the Chapter 2-owned finding
+    // rather than duplicating it back onto Chapter 1.
+    assert!(coord.settle_document_now(ch1_item, true).await);
+    let (_, ch1_cmp_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{ch1_id}/review-ab"),
+        None,
+    )
+    .await;
+    let ch1_cmp: PendingReviewAbComparisonResponse = serde_json::from_str(&ch1_cmp_body).unwrap();
+    if let Some(cmp1) = ch1_cmp.comparison {
+        assert!(cmp1.findings_a.is_empty());
+        assert!(cmp1.findings_b.is_empty());
+        let (st, _) = send_json(
+            &router,
+            "PUT",
+            &format!(
+                "/api/v1/documents/{ch1_id}/review-ab/{}/choice",
+                cmp1.comparison_id
+            ),
+            Some(json!({ "choice": "a" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    let (_, ch1_final_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{ch1_id}/findings"),
+        None,
+    )
+    .await;
+    let ch1_final: DocumentFindings = serde_json::from_str(&ch1_final_body).unwrap();
+    assert!(ch1_final.items.is_empty());
+
+    let (_, ch2_final_body) = send_json(
+        &router,
+        "GET",
+        &format!("/api/v1/documents/{ch2_id}/findings"),
+        None,
+    )
+    .await;
+    let ch2_final: DocumentFindings = serde_json::from_str(&ch2_final_body).unwrap();
+    assert_eq!(ch2_final.items.len(), 1);
+    assert_eq!(ch2_final.items[0].id, shared_finding_id);
+}

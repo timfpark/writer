@@ -1260,6 +1260,25 @@ impl AgentCoordinator {
             .remove(document_id)
     }
 
+    /// Removes any pending review comparison for `document_id` whose passage
+    /// snapshot no longer matches `current_hashes`.
+    fn invalidate_stale_pending_review_comparison(
+        &self,
+        document_id: &ItemId,
+        current_hashes: &[String],
+    ) {
+        let mut map = self
+            .pending_review_comparisons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let stale = map
+            .get(document_id)
+            .is_some_and(|record| record.document_passage_hashes != current_hashes);
+        if stale {
+            map.remove(document_id);
+        }
+    }
+
     /// Broadcasts a `findingsUpdated` workspace event (used after activating a
     /// chosen review A/B finding set).
     pub fn notify_findings_updated(&self, document_id: ItemId, count: usize) {
@@ -2011,6 +2030,11 @@ impl AgentCoordinator {
     /// schedules a 5-minute AC chapter-settled timer when the document passes
     /// the 400-word floor and document-shape quietness gate.
     pub fn notify_document_saved(&self, document_id: ItemId, revision: String, content: &str) {
+        let saved_hashes: Vec<String> = split_document_blocks(content)
+            .into_iter()
+            .map(|b| b.content_hash)
+            .collect();
+        self.invalidate_stale_pending_review_comparison(&document_id, &saved_hashes);
         self.notify_document_updated(&document_id, content);
         self.cancel_chapter_jobs_for_documents(
             std::slice::from_ref(&document_id),
@@ -3155,7 +3179,8 @@ async fn execute_chapter_job(
             snapshots_b,
             replaced_agents: vec![BackgroundAgent::Continuity],
             replaced_passage_hashes: None,
-            active_passage_hashes: Some(active_hashes),
+            active_passage_hashes: Some(active_hashes.clone()),
+            document_passage_hashes: active_hashes,
             reviewed_hashes_a: Vec::new(),
             reviewed_hashes_b: Vec::new(),
             total_ms_a,
@@ -3221,12 +3246,24 @@ async fn execute_chapter_job(
                 document_id: doc_id.clone(),
                 replaced_agents: vec![BackgroundAgent::Continuity],
                 replaced_passage_hashes: None,
-                active_passage_hashes: Some(active_hashes),
+                active_passage_hashes: Some(active_hashes.clone()),
                 findings: findings_with_audit,
                 snapshots: snapshots_to_persist,
             })
             .await
         {
+            {
+                let mut map = pending_review_comparisons
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let superseded = map.get(&doc_id).is_some_and(|record| {
+                    record.mode == AbTrialMode::Review
+                        || record.document_passage_hashes != active_hashes
+                });
+                if superseded {
+                    map.remove(&doc_id);
+                }
+            }
             let _ = events_tx.send(WorkspaceAgentEvent::FindingsUpdated {
                 document_id: doc_id.clone(),
                 count: updated.len(),
@@ -3517,25 +3554,25 @@ async fn build_continuity_findings_set(
                 break;
             }
 
-            if displace_siblings {
-                if !other_findings_cache.contains_key(pid) {
-                    let list = ctx
-                        .list_document_findings(pid.clone())
-                        .await
-                        .map(|df| df.items)
-                        .unwrap_or_default();
-                    other_findings_cache.insert(pid.clone(), list);
-                }
-                if other_findings_cache
-                    .get(pid)
-                    .is_some_and(|list| list.iter().any(|f| f.id == finding_id))
-                {
-                    if doc_rank(doc_id) > doc_rank(pid) {
+            if !other_findings_cache.contains_key(pid) {
+                let list = ctx
+                    .list_document_findings(pid.clone())
+                    .await
+                    .map(|df| df.items)
+                    .unwrap_or_default();
+                other_findings_cache.insert(pid.clone(), list);
+            }
+            if other_findings_cache
+                .get(pid)
+                .is_some_and(|list| list.iter().any(|f| f.id == finding_id))
+            {
+                if doc_rank(doc_id) > doc_rank(pid) {
+                    if displace_siblings {
                         displaced_owners.push(pid.clone());
-                    } else {
-                        skip_candidate = true;
-                        break;
                     }
+                } else {
+                    skip_candidate = true;
+                    break;
                 }
             }
         }
@@ -3596,7 +3633,11 @@ async fn build_continuity_findings_set(
             completed_at: Some(utc_rfc3339_now()),
             metrics: metrics.clone().map(to_domain_metrics),
         };
-        findings_with_audit.push(FindingWithAudit { finding, audit });
+        findings_with_audit.push(FindingWithAudit {
+            finding,
+            audit,
+            acted_recorded: false,
+        });
     }
 
     (findings_with_audit, snapshots_to_persist)
@@ -4917,6 +4958,20 @@ async fn run_document_review_task(
         return;
     }
 
+    let doc_passage_hashes: Vec<String> =
+        doc_blocks.iter().map(|b| b.content_hash.clone()).collect();
+    {
+        let mut map = pending_review_comparisons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let stale = map
+            .get(&request.document_id)
+            .is_some_and(|record| record.document_passage_hashes != doc_passage_hashes);
+        if stale {
+            map.remove(&request.document_id);
+        }
+    }
+
     let active_passage_hashes: Vec<String> = match request.active_passage_hashes.clone() {
         Some(hashes) if !hashes.is_empty() => hashes,
         _ => {
@@ -5334,6 +5389,7 @@ async fn run_document_review_task(
             .map(|(live, audit)| FindingWithAudit {
                 finding: live.finding,
                 audit,
+                acted_recorded: false,
             })
             .collect();
         let findings_b: Vec<FindingWithAudit> = pairs_b
@@ -5341,6 +5397,7 @@ async fn run_document_review_task(
             .map(|(live, audit)| FindingWithAudit {
                 finding: live.finding,
                 audit,
+                acted_recorded: false,
             })
             .collect();
         let snapshots_a = if findings_a.is_empty() {
@@ -5389,6 +5446,7 @@ async fn run_document_review_task(
             replaced_agents: unreviewed_agents,
             replaced_passage_hashes: Some(replaced_hashes),
             active_passage_hashes: Some(active_passage_hashes),
+            document_passage_hashes: doc_passage_hashes,
             reviewed_hashes_a,
             reviewed_hashes_b,
             total_ms_a,
@@ -5531,6 +5589,7 @@ async fn run_document_review_task(
         .map(|(live, audit)| FindingWithAudit {
             finding: live.finding.clone(),
             audit: audit.clone(),
+            acted_recorded: false,
         })
         .collect();
     let snapshots = if findings_with_audit.is_empty() {
@@ -5558,6 +5617,19 @@ async fn run_document_review_task(
             }))
             .await;
         return;
+    }
+
+    {
+        let mut map = pending_review_comparisons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let superseded = map.get(&request.document_id).is_some_and(|record| {
+            record.mode == AbTrialMode::PauseReview
+                || record.document_passage_hashes != doc_passage_hashes
+        });
+        if superseded {
+            map.remove(&request.document_id);
+        }
     }
 
     if *cancel_rx.borrow() == ReviewCancelReason::Running && !is_doc_deleted() {

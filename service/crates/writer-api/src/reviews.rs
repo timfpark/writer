@@ -33,6 +33,7 @@ use crate::extract::{Json, Path};
 use crate::pair_writer::Agent;
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 use crate::threads::{AuditRecord, WhatItRead};
+use crate::workspace::Store;
 
 const MAX_REVIEW_PASSAGES: usize = 500;
 const MAX_PASSAGE_ID_BYTES: usize = 256;
@@ -1118,6 +1119,7 @@ pub(crate) async fn get_document_pending_review_comparison(
     )
 )]
 pub(crate) async fn replace_document_review_ab_choice(
+    State(store): State<Store>,
     State(agent): State<Agent>,
     State(agent_store): State<AgentStoreHandle>,
     Path((document_id, comparison_id)): Path<(String, String)>,
@@ -1132,7 +1134,7 @@ pub(crate) async fn replace_document_review_ab_choice(
     let outcome = record.resolve_outcome(choice);
     let winning_slot = record.winning_slot(choice);
 
-    let (chosen_findings, chosen_snapshots, chosen_hashes) = match winning_slot {
+    let (mut chosen_findings, chosen_snapshots, chosen_hashes) = match winning_slot {
         writer_agent::AbSlot::A => (
             record.findings_a.clone(),
             record.snapshots_a.clone(),
@@ -1144,6 +1146,74 @@ pub(crate) async fn replace_document_review_ab_choice(
             record.reviewed_hashes_b.clone(),
         ),
     };
+
+    // Enforce single-owner continuity deduplication across sibling chapters
+    // before persisting the chosen chapter-review set so a sibling-owned
+    // finding is either displaced (when this chapter comes later in book order)
+    // or skipped (when a later chapter already owns it).
+    let mut displaced_siblings: Vec<(ItemId, usize)> = Vec::new();
+    if record.mode == domain::AbTrialMode::Review && !chosen_findings.is_empty() {
+        let doc_order: std::collections::HashMap<ItemId, usize> = store
+            .workspace()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .filter(|(_, item)| item.kind == domain::ItemKind::Document)
+            .map(|(idx, item)| (item.id, idx))
+            .collect();
+        let doc_rank = |id: &ItemId| -> (usize, ItemId) {
+            (doc_order.get(id).copied().unwrap_or(usize::MAX), id.clone())
+        };
+        let mut sibling_findings_cache: std::collections::HashMap<ItemId, Vec<domain::Finding>> =
+            std::collections::HashMap::new();
+        let mut kept_chosen = Vec::with_capacity(chosen_findings.len());
+        for entry in chosen_findings {
+            let mut skip = false;
+            let mut to_displace: Vec<ItemId> = Vec::new();
+            for passage in &entry.finding.passages {
+                let pid = &passage.document_id;
+                if pid == &doc_id {
+                    continue;
+                }
+                if !sibling_findings_cache.contains_key(pid) {
+                    let list = agent_store
+                        .list_document_findings(pid.clone())
+                        .await
+                        .map(|df| df.items)
+                        .unwrap_or_default();
+                    sibling_findings_cache.insert(pid.clone(), list);
+                }
+                if sibling_findings_cache
+                    .get(pid)
+                    .is_some_and(|list| list.iter().any(|f| f.id == entry.finding.id))
+                {
+                    if doc_rank(&doc_id) > doc_rank(pid) {
+                        to_displace.push(pid.clone());
+                    } else {
+                        skip = true;
+                        break;
+                    }
+                }
+            }
+            if skip {
+                continue;
+            }
+            for old_owner in to_displace {
+                if agent_store
+                    .delete_finding(entry.finding.id.clone())
+                    .await
+                    .is_ok()
+                    && let Some(cached) = sibling_findings_cache.get_mut(&old_owner)
+                {
+                    cached.retain(|f| f.id != entry.finding.id);
+                    displaced_siblings.push((old_owner, cached.len()));
+                }
+            }
+            kept_chosen.push(entry);
+        }
+        chosen_findings = kept_chosen;
+    }
 
     let persisted_findings = match agent_store
         .replace_document_findings(domain::FindingsUpdate {
@@ -1162,6 +1232,10 @@ pub(crate) async fn replace_document_review_ab_choice(
             return Err(err.into());
         }
     };
+
+    for (sibling_doc_id, count) in displaced_siblings {
+        agent.notify_findings_updated(sibling_doc_id, count);
+    }
 
     if !chosen_hashes.is_empty() {
         let _ = agent_store
@@ -1280,10 +1354,13 @@ pub(crate) async fn replace_finding_outcome(
         }]));
     }
     let prompts_snap = agent.prompts_snapshot().settings;
-    let fallback = Some((
-        prompts_snap.pause_review.prompt,
-        prompts_snap.pause_review.digest,
-    ));
+    let fallback = domain::FindingFallbackPrompts {
+        pause_review: Some((
+            prompts_snap.pause_review.prompt,
+            prompts_snap.pause_review.digest,
+        )),
+        review: Some((prompts_snap.review.prompt, prompts_snap.review.digest)),
+    };
     agent_store.record_finding_acted(id, fallback).await?;
     Ok(StatusCode::NO_CONTENT)
 }

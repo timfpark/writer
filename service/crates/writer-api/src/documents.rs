@@ -313,6 +313,13 @@ pub(crate) async fn replace_document_content(
                 .map(|b| b.content_hash)
                 .collect();
         let prompts_snap = agent.prompts_snapshot().settings;
+        let fallback = domain::FindingFallbackPrompts {
+            pause_review: Some((
+                prompts_snap.pause_review.prompt,
+                prompts_snap.pause_review.digest,
+            )),
+            review: Some((prompts_snap.review.prompt, prompts_snap.review.digest)),
+        };
         for finding in doc_findings.items {
             let primary_missing = finding
                 .passages
@@ -321,18 +328,9 @@ pub(crate) async fn replace_document_content(
                 .or_else(|| finding.passages.first())
                 .is_some_and(|p| !current_hashes.contains(&p.content_hash));
             if primary_missing {
-                let fb = match finding.agent.trial_mode() {
-                    domain::AbTrialMode::PauseReview => Some((
-                        prompts_snap.pause_review.prompt.clone(),
-                        prompts_snap.pause_review.digest.clone(),
-                    )),
-                    domain::AbTrialMode::Review => Some((
-                        prompts_snap.review.prompt.clone(),
-                        prompts_snap.review.digest.clone(),
-                    )),
-                    domain::AbTrialMode::Conversation => None,
-                };
-                let _ = agent_store.record_finding_acted(finding.id, fb).await;
+                let _ = agent_store
+                    .record_finding_acted(finding.id, fallback.clone())
+                    .await;
             }
         }
     }

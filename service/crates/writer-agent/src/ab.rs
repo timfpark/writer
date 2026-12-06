@@ -262,6 +262,9 @@ pub struct PendingReviewAbComparisonRecord {
     pub replaced_agents: Vec<BackgroundAgent>,
     pub replaced_passage_hashes: Option<Vec<String>>,
     pub active_passage_hashes: Option<Vec<String>>,
+    /// Exact block-hash sequence of the document snapshot when this review ran,
+    /// used to invalidate stale comparisons after edits or newer reviews.
+    pub document_passage_hashes: Vec<String>,
     pub reviewed_hashes_a: Vec<ReviewedPassageHash>,
     pub reviewed_hashes_b: Vec<ReviewedPassageHash>,
     pub total_ms_a: Option<u64>,

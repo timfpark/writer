@@ -20,11 +20,11 @@ use writer_domain::{
     AbStats, AgentSettings, AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
     ArtifactOverlays, ArtifactOverride, ArtifactSlice, ArtifactSuppression, AuditRecord,
     BookScopeChange, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
-    DocumentContent, DocumentFindings, Finding, FindingId, FindingsUpdate, Item, ItemId, ItemKind,
-    Language, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread, NewTurn, OpenThreadState,
-    Page, PageQuery, Placement, ReviewedPassageHash, Revision, SnapshotId, SuggestionOutcome,
-    TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit,
-    TurnCompletion, TurnId, WorkspaceItem,
+    DocumentContent, DocumentFindings, Finding, FindingFallbackPrompts, FindingId, FindingsUpdate,
+    Item, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread,
+    NewTurn, OpenThreadState, Page, PageQuery, Placement, ReviewedPassageHash, Revision,
+    SnapshotId, SuggestionOutcome, TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary,
+    Title, Turn, TurnAudit, TurnCompletion, TurnId, WorkspaceItem,
 };
 
 pub use error::{Cause, InternalError, Operation, StoreError, Unreadable};
@@ -142,7 +142,7 @@ pub trait AgentStore: Send + Sync {
     fn record_finding_acted(
         &self,
         finding_id: FindingId,
-        fallback_prompt: Option<(String, String)>,
+        fallback_prompts: FindingFallbackPrompts,
     ) -> StoreFuture<'_, AbStats>;
     fn record_turn_suggestion_outcome(
         &self,

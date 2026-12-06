@@ -15,7 +15,7 @@ import type {
   ReviewFindingEvent,
   WhatItRead,
 } from "../api/client";
-import { isDocumentId } from "../api/queries";
+import { isDocumentId, isNotFound } from "../api/queries";
 import type { Assistant } from "./conversation";
 import type {
   EditorBridge,
@@ -465,6 +465,9 @@ export class FindingsStore {
   handleFindingsUpdated(event: FindingsUpdatedEvent): void {
     if (this.disposed || event.documentId !== this.openDocumentId) return;
     if (this.inFlight?.documentId === event.documentId) return;
+    if (this.pendingComparison !== null) {
+      void this.loadPendingReviewComparison(event.documentId, false);
+    }
     if (this.typingActive || this.heldReviews.length > 0) {
       this.pendingServerSync = true;
       return;
@@ -543,11 +546,19 @@ export class FindingsStore {
           : `Recorded ${choiceLabel}. Activated chosen findings.`,
       );
       this.emit();
-    } catch {
+    } catch (err) {
       if (this.disposed) return;
       this.submittingComparisonChoice = null;
-      this.comparisonError =
-        "Could not save your choice. Check the service and try again.";
+      if (isNotFound(err)) {
+        this.pendingComparison = null;
+        this.comparisonError = null;
+        if (this.openDocumentId === cmp.documentId) {
+          void this.loadDocumentFindings(cmp.documentId, false);
+        }
+      } else {
+        this.comparisonError =
+          "Could not save your choice. Check the service and try again.";
+      }
       this.emit();
     }
   }
@@ -1001,6 +1012,13 @@ export class FindingsStore {
     if (report.editedPassageIds.length > 0) {
       for (const id of report.editedPassageIds) {
         this.dirtyPassageIds.add(id);
+      }
+
+      // Drop stale pending review comparison when the writer edits the draft.
+      if (this.pendingComparison !== null) {
+        this.pendingComparison = null;
+        this.comparisonError = null;
+        stateChanged = true;
       }
 
       // Drop stale held findings for passages edited before the next pause.

@@ -1062,4 +1062,61 @@ describe("FindingsStore", () => {
     expect(replaceFindingOutcome).toHaveBeenCalledWith("f-implicit-1", "acted");
     store.dispose();
   });
+
+  it("clears a pending blind review comparison when the writer edits the document", async () => {
+    const bridge = new EditorBridge();
+    const p1 = makePassage("p-1", 0, "The harbor felt very dark at dusk.");
+    const passages = new Map<string, PassageDescriptor>([["p-1", p1]]);
+    createFakeEditor(bridge, passages);
+
+    const comparison = {
+      comparisonId: "cmp-stale-1",
+      documentId: DOC_ID,
+      mode: "pauseReview" as const,
+      findingsA: [
+        {
+          agent: "weakProse" as const,
+          agentLabel: "Weak prose",
+          category: "prose" as const,
+          quote: "very dark",
+          note: "Option A note",
+          passages: [{ documentId: DOC_ID, quote: "very dark" }],
+        },
+      ],
+      findingsB: [
+        {
+          agent: "weakProse" as const,
+          agentLabel: "Weak prose",
+          category: "prose" as const,
+          quote: "very dark",
+          note: "Option B note",
+          passages: [{ documentId: DOC_ID, quote: "very dark" }],
+        },
+      ],
+    };
+
+    const assistant = makeFindingsAssistant({
+      getDocumentPendingReviewComparison: vi
+        .fn<
+          NonNullable<FindingsAssistant["getDocumentPendingReviewComparison"]>
+        >()
+        .mockResolvedValue({ comparison }),
+    });
+
+    const store = new FindingsStore(assistant, bridge, { pauseWindowMs: 2600 });
+    store.setOpenDocument(DOC_ID, "Chapter 1");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getSnapshot().pendingComparison?.comparisonId).toBe(
+      "cmp-stale-1",
+    );
+
+    bridge.reportTransaction({
+      documentId: DOC_ID,
+      editedPassageIds: ["p-1"],
+      findingUpdates: [],
+    });
+    expect(store.getSnapshot().pendingComparison).toBeNull();
+    store.dispose();
+  });
 });

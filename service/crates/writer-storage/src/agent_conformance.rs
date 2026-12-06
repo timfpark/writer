@@ -18,12 +18,13 @@ use writer_domain::{
     AbOutcome, AbTrialConfig, AbTrialEndedReason, AbTrialMode, AbVariant, AgentSettings,
     ArtifactCitation, ArtifactKind, ArtifactOverride, ArtifactSlice, ArtifactSliceEntry,
     ArtifactSuppression, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent, BlockKind,
-    BookScopeChange, Conflict, CursorError, DismissalId, Finding, FindingId, FindingPassage,
-    FindingWithAudit, FindingsUpdate, ItemId, Markdown, NewAbOutcome, NewDismissal, NewThread,
-    NewTurn, OpenThreadState, OpenThreadStatus, PageQuery, PinnedFinding, PinnedPassage,
-    ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics, ReviewedPassageHash, SuggestionOutcome,
-    SuppressedCitation, ThreadId, ThreadListQuery, Title, TriggerKind, TurnAddedDocument,
-    TurnCompletion, TurnId, TurnInitiator, TurnSelection, TurnStatus, WhatItRead,
+    BookScopeChange, Conflict, CursorError, DismissalId, Finding, FindingFallbackPrompts,
+    FindingId, FindingPassage, FindingWithAudit, FindingsUpdate, ItemId, Markdown, NewAbOutcome,
+    NewDismissal, NewThread, NewTurn, OpenThreadState, OpenThreadStatus, PageQuery, PinnedFinding,
+    PinnedPassage, ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics, ReviewedPassageHash,
+    SuggestionOutcome, SuppressedCitation, ThreadId, ThreadListQuery, Title, TriggerKind,
+    TurnAddedDocument, TurnCompletion, TurnId, TurnInitiator, TurnSelection, TurnStatus,
+    WhatItRead,
 };
 
 use crate::{AgentStore, StoreError, artifact_entry_id_of, revision_of, snapshot_id_of};
@@ -984,7 +985,11 @@ fn sample_finding(
             output_tokens: Some(45),
         }),
     };
-    FindingWithAudit { finding, audit }
+    FindingWithAudit {
+        finding,
+        audit,
+        acted_recorded: false,
+    }
 }
 
 pub async fn findings_replace_audit_delete_and_gc_superseded_snapshots<H: AgentHarness>() {
@@ -2058,11 +2063,37 @@ pub async fn implicit_outcomes_and_review_ab_stats_survive_cleanup_undo_and_migr
 
     // Acting on f1 records acted=1; repeat call is idempotent.
     store
-        .record_finding_acted(finding_id(10), None)
+        .record_finding_acted(finding_id(10), FindingFallbackPrompts::default())
         .await
         .unwrap();
     store
-        .record_finding_acted(finding_id(10), None)
+        .record_finding_acted(finding_id(10), FindingFallbackPrompts::default())
+        .await
+        .unwrap();
+
+    // Regenerating the same finding ID on an edited passage hash must preserve
+    // acted_recorded so subsequent saves or dismissal never double-count.
+    let f1_regenerated = sample_finding(
+        finding_id(10),
+        doc_id(10),
+        BackgroundAgent::WeakProse,
+        "hash-1-edited",
+        "Her blood ran cold.",
+        snap_id.clone(),
+    );
+    store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_id(10),
+            replaced_agents: vec![BackgroundAgent::WeakProse],
+            replaced_passage_hashes: Some(vec!["hash-1".to_owned(), "hash-1-edited".to_owned()]),
+            active_passage_hashes: Some(vec!["hash-1-edited".to_owned(), "hash-2".to_owned()]),
+            findings: vec![f1_regenerated],
+            snapshots: vec![draft.clone()],
+        })
+        .await
+        .unwrap();
+    store
+        .record_finding_acted(finding_id(10), FindingFallbackPrompts::default())
         .await
         .unwrap();
 
@@ -2210,15 +2241,149 @@ pub async fn implicit_outcomes_and_review_ab_stats_survive_cleanup_undo_and_migr
     assert_eq!(so.discarded, 1);
 
     // Survive reopen and AgentStateDump export/import migration.
+    // Keep an active acted finding and an active `kept` turn across export/import
+    // so post-import updates verify per-item idempotency guards survive migration.
+    let f_live = sample_finding(
+        finding_id(30),
+        doc_id(30),
+        BackgroundAgent::Continuity,
+        "hash-live-1",
+        "Mara had brown eyes.",
+        snap_id.clone(),
+    );
+    let mut f_live_no_digest = f_live;
+    f_live_no_digest.finding.what_it_read.prompt_version = None;
+    f_live_no_digest.audit.prompt_digest = None;
+    store
+        .replace_document_findings(FindingsUpdate {
+            document_id: doc_id(30),
+            replaced_agents: vec![BackgroundAgent::Continuity],
+            replaced_passage_hashes: None,
+            active_passage_hashes: Some(vec!["hash-live-1".to_owned()]),
+            findings: vec![f_live_no_digest],
+            snapshots: vec![draft.clone()],
+        })
+        .await
+        .unwrap();
+    let mode_fallbacks = FindingFallbackPrompts {
+        pause_review: Some((
+            "pause-combined-focused".to_owned(),
+            "111122223333".to_owned(),
+        )),
+        review: Some(("continuity-focused".to_owned(), "aaaa1111bbbb".to_owned())),
+    };
+    store
+        .record_finding_acted(finding_id(30), mode_fallbacks.clone())
+        .await
+        .unwrap();
+
+    store
+        .create_thread(NewThread {
+            id: thread_id(30),
+            document_id: doc_id(30),
+            document_title: title("Harbor Migration"),
+            finding_id: None,
+            pinned_finding: None,
+            title: title("Migration guard"),
+        })
+        .await
+        .unwrap();
+    store
+        .begin_turn(NewTurn {
+            id: turn_id(30),
+            thread_id: thread_id(30),
+            initiator: TurnInitiator::Writer,
+            user_message: "Check beat 30.".to_owned(),
+            document_title: None,
+            document_snapshot_id: snap_id.clone(),
+            draft_snapshot_id: snap_id.clone(),
+            continued_against_current_draft: false,
+            selection: None,
+            added_documents: vec![],
+            what_it_read: wir.clone(),
+            prompt_digest: Some("c".repeat(64)),
+            snapshots: vec![draft.clone()],
+        })
+        .await
+        .unwrap();
+    store
+        .finish_turn(TurnCompletion {
+            thread_id: thread_id(30),
+            turn_id: turn_id(30),
+            assistant_reply: "Try *cold harbor mist*.".to_owned(),
+            status: TurnStatus::Completed,
+            error_code: None,
+            what_it_read: wir,
+            prompt_digest: Some("c".repeat(64)),
+            metrics: None,
+            document_snapshot_id: snap_id.clone(),
+            draft_snapshot_id: snap_id.clone(),
+        })
+        .await
+        .unwrap();
+    store
+        .record_turn_suggestion_outcome(thread_id(30), turn_id(30), SuggestionOutcome::Kept, None)
+        .await
+        .unwrap();
+
+    let stats_with_live = store.get_ab_stats().await.unwrap();
+    let continuity_fo = stats_with_live
+        .finding_outcomes
+        .iter()
+        .find(|f| f.agent == BackgroundAgent::Continuity)
+        .expect("expected continuity finding outcome");
+    assert_eq!(continuity_fo.mode, AbTrialMode::Review);
+    assert_eq!(continuity_fo.variant.prompt_name, "continuity-focused");
+    assert_eq!(continuity_fo.variant.prompt_digest, "aaaa1111bbbb");
+    assert_eq!(continuity_fo.acted, 1);
+    assert_eq!(continuity_fo.dismissed, 0);
+
     drop(store);
     let harness = harness.reopen().await;
     let store = harness.agent_store();
-    assert_eq!(store.get_ab_stats().await.unwrap(), stats);
+    assert_eq!(store.get_ab_stats().await.unwrap(), stats_with_live);
 
     let dump = store.export_agent_state().await.unwrap();
-    assert_eq!(dump.ab_stats, stats);
+    assert_eq!(dump.ab_stats, stats_with_live);
 
     let target = H::open().await;
-    target.agent_store().import_agent_state(dump).await.unwrap();
-    assert_eq!(target.agent_store().get_ab_stats().await.unwrap(), stats);
+    let target_store = target.agent_store();
+    target_store.import_agent_state(dump).await.unwrap();
+    assert_eq!(target_store.get_ab_stats().await.unwrap(), stats_with_live);
+
+    // Post-import: acting on or dismissing the already-acted Continuity finding must NOT double-count.
+    target_store
+        .record_finding_acted(finding_id(30), mode_fallbacks)
+        .await
+        .unwrap();
+    target_store
+        .create_dismissal(NewDismissal {
+            id: dismissal_id(30),
+            document_id: doc_id(30),
+            agent: BackgroundAgent::Continuity,
+            quote: "Mara had brown eyes.".to_owned(),
+            quote_sha256: snapshot_id_of(b"Mara had brown eyes.").as_str().to_owned(),
+        })
+        .await
+        .unwrap();
+
+    // Post-import: transitioning the imported `kept` turn to `edited` must decrement `kept` and increment `edited`.
+    target_store
+        .record_turn_suggestion_outcome(thread_id(30), turn_id(30), SuggestionOutcome::Edited, None)
+        .await
+        .unwrap();
+
+    let after_import = target_store.get_ab_stats().await.unwrap();
+    let cont_after = after_import
+        .finding_outcomes
+        .iter()
+        .find(|f| f.agent == BackgroundAgent::Continuity)
+        .unwrap();
+    assert_eq!(cont_after.acted, 1);
+    assert_eq!(cont_after.dismissed, 0);
+
+    let sugg_after = &after_import.suggestion_outcomes[0];
+    assert_eq!(sugg_after.kept, 0);
+    assert_eq!(sugg_after.edited, 2);
+    assert_eq!(sugg_after.discarded, 1);
 }

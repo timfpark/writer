@@ -458,6 +458,7 @@ pub struct TurnCompletion {
 pub struct TurnWithAudit {
     pub turn: Turn,
     pub audit: AuditRecord,
+    pub suggestion_outcome: Option<SuggestionOutcome>,
 }
 
 /// One thread together with all of its turns and audits, used in state dumps.
@@ -655,6 +656,26 @@ pub struct Finding {
 pub struct FindingWithAudit {
     pub finding: Finding,
     pub audit: AuditRecord,
+    pub acted_recorded: bool,
+}
+
+/// Optional `(promptName, promptDigest)` fallbacks by review mode when a
+/// finding's `WhatItRead` omits a full `name@digest` version.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FindingFallbackPrompts {
+    pub pause_review: Option<(String, String)>,
+    pub review: Option<(String, String)>,
+}
+
+impl FindingFallbackPrompts {
+    pub fn for_mode(&self, mode: AbTrialMode) -> Option<(&str, &str)> {
+        let pair = match mode {
+            AbTrialMode::PauseReview => self.pause_review.as_ref(),
+            AbTrialMode::Review => self.review.as_ref(),
+            AbTrialMode::Conversation => None,
+        };
+        pair.map(|(name, digest)| (name.as_str(), digest.as_str()))
+    }
 }
 
 /// Per-chapter Reader reaction card returned alongside document findings (ADR 0014).

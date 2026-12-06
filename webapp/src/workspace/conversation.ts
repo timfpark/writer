@@ -3894,7 +3894,7 @@ export class ConversationStore {
       if (this.openDocumentId === updated.documentId) {
         const snap = this.bridge.readSnapshot(updated.documentId);
         if (snap) {
-          this.trackedSuggestion = extractSuggestionTracker(
+          const nextTracker = extractSuggestionTracker(
             threadId,
             turn.id,
             updated.documentId,
@@ -3902,6 +3902,13 @@ export class ConversationStore {
             snap.markdown,
             turn.selection?.text ?? null,
           );
+          if (
+            nextTracker !== null ||
+            this.trackedSuggestion?.threadId === threadId
+          ) {
+            void this.flushDiscardedSuggestion();
+            this.trackedSuggestion = nextTracker;
+          }
         }
       }
       this.announcement = {
