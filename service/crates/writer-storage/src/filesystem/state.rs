@@ -4,13 +4,13 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tempfile::NamedTempFile;
 use writer_domain::{
     BookScopeChange, Conflict, CreateCheck, Document, DocumentContent, Folder, Item, ItemId,
     ItemKind, Language, MAX_CONTENT_BYTES, Markdown, NewItem, Node, Placement, Position, Revision,
-    Title, Tree, WorkspaceItem, book_root_map,
+    Title, Tree, WorkspaceImportItem, WorkspaceItem, book_root_map,
 };
 
 use super::disk::{self, Disk, FileIdentity, ReadFailure, identity, new_id, sync_dir};
@@ -83,8 +83,8 @@ pub(crate) struct State {
     /// into `AgentState::on_items_moved` before releasing the workspace lock.
     pub moved: MovedItems,
     /// Held for the life of the store, including blocking tasks that outlive
-    /// a dropped request.
-    pub _lock: File,
+    /// a dropped request (`None` only when opened read-only without `.writer/lock`).
+    pub _lock: Option<File>,
 }
 
 /// The outcome of a read under the shared lock: an answer, or a missing
@@ -130,6 +130,12 @@ impl State {
         index::save(&self.disk, &self.index, self.pending.as_ref())
     }
 
+    pub fn reconcile_in_memory(&mut self, operation: Operation) -> Result<(), StoreError> {
+        let _ = reconcile::reconcile(&self.disk.root, &mut self.index)
+            .map_err(io_error(operation, None))?;
+        Ok(())
+    }
+
     pub fn reconcile(&mut self, operation: Operation) -> Result<(), StoreError> {
         let counts = reconcile::reconcile(&self.disk.root, &mut self.index)
             .map_err(io_error(operation, None))?;
@@ -152,6 +158,14 @@ impl State {
     /// Clears the record of a committed change before any further write, so
     /// no later change can make it look uncommitted.
     fn ensure_clear(&mut self, operation: Operation, id: &ItemId) -> Result<(), StoreError> {
+        self.ensure_clear_opt(operation, Some(id))
+    }
+
+    fn ensure_clear_opt(
+        &mut self,
+        operation: Operation,
+        id: Option<&ItemId>,
+    ) -> Result<(), StoreError> {
         let Some(pending) = self.pending.take() else {
             return Ok(());
         };
@@ -160,7 +174,7 @@ impl State {
             .and_then(|()| self.save_index());
         result.map_err(|error| {
             self.pending = Some(pending);
-            StoreError::io(operation, Some(id.as_str()), &error)
+            StoreError::io(operation, id.map(ItemId::as_str), &error)
         })
     }
 
@@ -737,6 +751,120 @@ impl State {
             Item::Document(document) => Ok(document),
             Item::Folder(_) => Err(StoreError::NotFound),
         }
+    }
+
+    pub fn import_workspace(&mut self, items: &[WorkspaceImportItem]) -> Result<(), StoreError> {
+        const OP: Operation = Operation::ImportWorkspace;
+        self.ensure_clear_opt(OP, None)?;
+        self.reconcile(OP)?;
+        if !self.index.is_empty() {
+            return Err(StoreError::Conflict(Conflict::NonEmptyDestination));
+        }
+        Tree::from_import(items)?;
+        if items.is_empty() {
+            return Ok(());
+        }
+
+        let mut next_index: Index = Tree::new();
+        let mut created_roots: Vec<PathBuf> = Vec::new();
+        let mut touched_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+
+        let outcome: io::Result<()> = (|| {
+            for item in items {
+                let parent_rel: Vec<String> = match item.parent_id() {
+                    None => Vec::new(),
+                    Some(parent_id) => next_index
+                        .lineage(parent_id)
+                        .ok_or(io::ErrorKind::NotFound)?
+                        .into_iter()
+                        .map(|node| node.data.clone())
+                        .collect(),
+                };
+                let parent_dir = self.disk.abs(&parent_rel);
+                let name = match item {
+                    WorkspaceImportItem::Folder { title, .. } => {
+                        let name =
+                            disk::choose_name(&parent_dir, title.as_str(), ItemKind::Folder, None)?;
+                        let target = parent_dir.join(&name);
+                        self.disk.step("import.mkdir")?;
+                        fs::create_dir(&target)?;
+                        if item.parent_id().is_none() {
+                            created_roots.push(target);
+                        }
+                        name
+                    }
+                    WorkspaceImportItem::Document {
+                        title, markdown, ..
+                    } => {
+                        let mut temp = Some(disk::temp_file(
+                            &self.disk,
+                            markdown.as_str().as_bytes(),
+                            None,
+                        )?);
+                        let mut attempt = 0;
+                        loop {
+                            attempt += 1;
+                            let name = disk::choose_name(
+                                &parent_dir,
+                                title.as_str(),
+                                ItemKind::Document,
+                                None,
+                            )?;
+                            let target = parent_dir.join(&name);
+                            self.disk.step("import.persist")?;
+                            let file = temp
+                                .take()
+                                .ok_or_else(|| io::Error::other("temporary file consumed"))?;
+                            match file.persist_noclobber(&target) {
+                                Ok(_) => {
+                                    if item.parent_id().is_none() {
+                                        created_roots.push(target);
+                                    }
+                                    break name;
+                                }
+                                Err(err)
+                                    if err.error.kind() == io::ErrorKind::AlreadyExists
+                                        && attempt < CREATE_ATTEMPTS =>
+                                {
+                                    temp = Some(err.file);
+                                }
+                                Err(err) => return Err(err.error),
+                            }
+                        }
+                    }
+                };
+                touched_dirs.insert(parent_dir);
+                let siblings_len = next_index
+                    .children(item.parent_id())
+                    .ok_or(io::ErrorKind::NotFound)?
+                    .len();
+                let mut node =
+                    Node::new(item.id().clone(), item.kind(), item.title().clone(), name);
+                if let Some(language) = item.language() {
+                    node = node.with_language(language);
+                }
+                let position = Position {
+                    parent_id: item.parent_id().cloned(),
+                    index: siblings_len,
+                };
+                if next_index.insert(&position, node).is_err() {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
+            }
+            for dir in &touched_dirs {
+                sync_dir(dir)?;
+            }
+            index::save(&self.disk, &next_index, None)
+        })();
+
+        if let Err(error) = outcome {
+            for root in created_roots {
+                let _ = disk::remove_entry(&root);
+            }
+            return Err(StoreError::io(OP, None, &error));
+        }
+        self.index = next_index;
+        Ok(())
     }
 }
 

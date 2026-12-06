@@ -26,13 +26,14 @@ workspace API, behind a verified OpenAPI contract. Coding agents start with
 
 The folder is a Cargo workspace whose members live under [crates/](./crates/):
 
-| Crate                                      | Kind       | Responsibility                                                                                                                                                     |
-|--------------------------------------------|------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| [writer-server](./crates/writer-server/)   | Executable | Reads configuration, binds the loopback listener, serves the router, and stops gracefully                                                                          |
-| [writer-api](./crates/writer-api/)         | Library    | Routes, handlers, transport types, problem details errors, SSE streams, and OpenAPI document                                                                       |
-| [writer-agent](./crates/writer-agent/)     | Library    | `ModelProvider`, `AgentCoordinator`, 19,000-word reading assembly with 2,000-word reserve, 500-word revival diff, `PromptRegistry`, and Ollama/scripted providers  |
-| [writer-storage](./crates/writer-storage/) | Library    | `WorkspaceStore`, `AgentStore`, their conformance suites, and the filesystem backend (`workspace/` and `.writer/agent/`)                                           |
-| [writer-domain](./crates/writer-domain/)   | Library    | Workspace and conversation domain types, opaque cursors, limits, and tree checks                                                                                   |
+| Crate                                              | Kind       | Responsibility                                                                                                                                                     |
+|----------------------------------------------------|------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| [writer-server](./crates/writer-server/)           | Executable | Reads configuration (`WRITER_STORAGE`), binds the loopback listener, serves the router, runs `copy`, and stops gracefully                                          |
+| [writer-api](./crates/writer-api/)                 | Library    | Routes, handlers, transport types, problem details errors, SSE streams, and OpenAPI document                                                                       |
+| [writer-agent](./crates/writer-agent/)             | Library    | `ModelProvider`, `AgentCoordinator`, 19,000-word reading assembly with 2,000-word reserve, 500-word revival diff, `PromptRegistry`, and Ollama/scripted providers  |
+| [writer-storage-sql](./crates/writer-storage-sql/) | Library    | SQLite backend (`SqliteStore`), forward-only `migrations/sqlite/`, and committed schema snapshot (`migrations/sqlite-schema.sql`)                                  |
+| [writer-storage](./crates/writer-storage/)         | Library    | `WorkspaceStore`, `AgentStore`, `copy_workspace`, their conformance suites, and the filesystem backend (`workspace/` and `.writer/agent/`)                         |
+| [writer-domain](./crates/writer-domain/)           | Library    | Workspace and conversation domain types, opaque cursors, limits, and tree checks                                                                                   |
 
 [openapi.json](./openapi.json) is the API contract of record. It is generated
 from `writer-api`, so never edit it by hand.
@@ -84,7 +85,8 @@ The service reads settings from its process environment and does not load
 | Variable                                  | Default                          | Effect                                                                                                                     |
 |-------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------------------------------------|
 | `WRITER_PORT`                             | `8888`                           | Port from 1 to 65535 to listen on. The address is always `127.0.0.1`.                                                      |
-| `WRITER_DATA_DIR`                         | Per build, as [Data](#data) says | Folder holding Writer's data. A relative path resolves against the working directory.                                      |
+| `WRITER_DATA_DIR`                         | Per build, as [Data](#data) says | Folder holding Writer's data (`workspace/` for filesystem, `writer.db` for SQLite). Relative paths resolve at startup.     |
+| `WRITER_STORAGE`                          | `filesystem`                     | Storage backend: `filesystem` (default, plain Markdown files) or `sqlite` (single SQLite database in WAL mode).            |
 | `WRITER_PAIR_WRITER`                      | `ollama`                         | Pair-writer provider: `ollama`, `scripted` (deterministic replies), or `none` (disabled).                                  |
 | `OLLAMA_HOST`                             | `http://127.0.0.1:11434`         | Local Ollama server URL when using `ollama`. Use `http://host.docker.internal:11434` from the dev container.               |
 | `WRITER_HOST_MEMORY_GB`                   | Loopback OS RAM, else unset      | Optional Ollama host RAM in GiB for ADR 0010 memory warnings; auto-detected only when `OLLAMA_HOST` is loopback.           |
@@ -372,6 +374,71 @@ identifiers, exact titles, and order, but no text.
 3. To restore, stop the service, replace the data folder with the copy, and
    start the service again.
 
+### SQLite backend
+
+Set `WRITER_STORAGE=sqlite` to keep the entire workspace and persisted agent
+state in a single SQLite database (`writer.db` inside `WRITER_DATA_DIR`):
+
+```bash
+WRITER_STORAGE=sqlite cargo run -p writer-server
+```
+
+The backend runs SQLite in WAL mode with `synchronous = FULL`, foreign keys
+enabled, `BEGIN IMMEDIATE` write transactions, and an exclusive advisory lock
+file (`writer.db.lock`) so only one process owns a database at a time.
+Forward-only migrations are embedded in `writer-server` and run automatically
+on startup before the HTTP listener binds.
+
+### Back up and upgrade a SQLite database
+
+1. Stop the service with Ctrl+C or `SIGTERM` so the SQLite connection pool
+   closes cleanly and no writer holds the database lock.
+2. Copy `writer.db` (and any `writer.db-wal` or `writer.db-shm` files if
+   present beside it) to your backup location before upgrading Writer, for
+   example `cp .local/data/writer.db ~/writer-backup-2026-12-05.db`.
+3. Start the new version of `writer-server`. Pending forward-only migrations
+   apply automatically before the service listens.
+4. Migrations are forward-only with no down scripts, and SQLx verifies each
+   applied migration's checksum on startup. If an applied migration was
+   edited or the database was migrated by a newer Writer release,
+   `writer-server` refuses to start with exit status 1 rather than guessing.
+   To roll back an upgrade, stop the service, restore the pre-upgrade backup
+   file, and start the earlier Writer version.
+
+### Copy between backends
+
+Use the one-shot `copy` subcommand while the service is stopped to move a
+workspace between `filesystem` and `sqlite` (or into another filesystem folder
+as an export):
+
+```bash
+cargo run -p writer-server -- copy \
+  --from filesystem --from-dir ../.local/data \
+  --to sqlite --to-dir ../.local/data-sqlite
+```
+
+Pass `--workspace-only` to copy only folders and Markdown documents without
+agent conversations, snapshots, findings, living artifacts, settings, or
+statistics:
+
+```bash
+cargo run -p writer-server -- copy \
+  --from sqlite --from-dir ../.local/data-sqlite \
+  --to filesystem --to-dir ../.local/manuscript-export \
+  --workspace-only
+```
+
+The command opens the source read-only while holding each backend's ownership
+lock, refuses to overwrite a non-empty destination, create a missing source,
+or copy a source with pending migrations or unfinished structural recovery,
+never modifies the source, and verifies the destination's tree, document
+revisions, content bytes, snapshot SHA-256 digests, and agent counts against
+the source before exiting `0` (`1` on I/O, lock, non-empty destination, or
+verification failure; `2` on usage errors). If a copy fails mid-way, the
+command removes a newly created destination workspace or database; if you
+supplied a pre-existing empty destination, delete its `workspace/` folder or
+`writer.db` before retrying.
+
 ## Walk through the workspace API
 
 The workspace API lists, creates, reads, saves, renames, moves, and deletes
@@ -506,15 +573,22 @@ test in the workspace with `--locked`. The tests include:
   cancellation on disconnect), and the scripted provider's pacing, fault
   modes, and cancellation
 * `writer-domain` tests of every workspace rule and limit, without storage
-* The storage conformance suite, run against the filesystem backend in
-  temporary directories, and tests of the backend's own rules: names on disk,
-  edits made outside Writer, recovery after a failure or crash at every step
-  of every write, and a child process killed while it writes
+* The storage conformance suites (`conformance_tests!` and
+  `agent_conformance_tests!`), run against both `FilesystemStore` and
+  `SqliteStore` in temporary directories, plus backend-specific tests:
+  filesystem names, outside edits, interruption recovery, and child-process
+  kills; SQLite WAL/synchronous/foreign-key pragmas, edited-migration and
+  newer-schema open refusals, ownership locks, orphaned streaming-turn
+  recovery, transactional move/delete hooks, and cross-backend copy round
+  trips
+* A committed SQLite schema snapshot test comparing
+  [migrations/sqlite-schema.sql](./crates/writer-storage-sql/migrations/sqlite-schema.sql)
+  against `migrations/sqlite/`
 * Shared error mapping tests that send a synthetic marker and assert no
   response echoes it
-* A smoke test that starts `writer-server` on an unused port with a temporary
-  data folder, requests the health endpoint, sends `SIGTERM`, and requires
-  exit status 0
+* Smoke tests that start `writer-server` on an unused port with temporary data
+  folders on both `filesystem` and `sqlite`, verify lock contention, exercise
+  the `copy` subcommand end to end, send `SIGTERM`, and require exit status 0
 * An [ADR 0004](../docs/adrs/0004-api-conventions.md#enforcement) conventions
   test of the generated document
 * A contract freshness test that fails when [openapi.json](./openapi.json)
@@ -525,4 +599,11 @@ folder and commit it with the change:
 
 ```bash
 UPDATE_OPENAPI=1 cargo test -p writer-api --test openapi
+```
+
+After adding a SQLite migration in `writer-storage-sql`, regenerate the
+committed schema snapshot from this folder and commit it with the migration:
+
+```bash
+UPDATE_SQL_SCHEMA=1 cargo test -p writer-storage-sql --test schema
 ```

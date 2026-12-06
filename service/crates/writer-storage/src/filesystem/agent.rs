@@ -50,8 +50,9 @@ pub(crate) struct AgentState {
     disk: Disk,
     /// In-memory mirror of `threads/index.json`, keyed by thread id.
     threads: BTreeMap<ThreadId, ThreadSummary>,
-    /// In-memory index from finding id to owning document id.
-    finding_docs: BTreeMap<FindingId, ItemId>,
+    /// In-memory index from finding id to owning document ids (a continuity or
+    /// deterministic finding id can exist under multiple documents).
+    finding_docs: BTreeMap<FindingId, BTreeSet<ItemId>>,
     /// In-memory index from opaque SHA-256 `entry_id` to `(book_root_id, artifact_kind, entry_key)`.
     entry_refs: BTreeMap<ArtifactEntryId, ArtifactEntryRef>,
     /// In-memory mirror of `settings.json`.
@@ -615,8 +616,8 @@ fn thread_owner(id: &ThreadId) -> String {
     format!("thread:{id}")
 }
 
-fn finding_owner(id: &FindingId) -> String {
-    format!("finding:{id}")
+fn finding_owner(doc_id: &ItemId, id: &FindingId) -> String {
+    format!("finding:{doc_id}:{id}")
 }
 
 fn quote_sha256_hex(quote: &str) -> String {
@@ -741,6 +742,16 @@ fn write_json_atomic<T: Serialize>(disk: &Disk, path: &Path, value: &T) -> io::R
 
 /// Opens and recovers `.writer/agent/` under the already-acquired `.writer/lock`.
 pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
+    open_agent_with_mode(disk, false)
+}
+
+/// Opens `.writer/agent/` strictly read-only without creating directories,
+/// rewriting indexes, recovering streaming turns, or deleting orphan snapshots.
+pub(crate) fn open_agent_read_only(disk: Disk) -> Result<AgentState, OpenError> {
+    open_agent_with_mode(disk, true)
+}
+
+fn open_agent_with_mode(disk: Disk, read_only: bool) -> Result<AgentState, OpenError> {
     let io_err = |path: &Path| {
         let path = path.to_owned();
         move |error: io::Error| OpenError::Io {
@@ -749,14 +760,29 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
         }
     };
 
-    for dir in [
-        &disk.agent,
-        &snapshots_dir(&disk),
-        &threads_dir(&disk),
-        &findings_dir(&disk),
-        &artifacts_dir(&disk),
-    ] {
-        fs::create_dir_all(dir).map_err(io_err(&disk.data))?;
+    if read_only {
+        if !disk.agent.is_dir() {
+            return Ok(AgentState {
+                disk,
+                threads: BTreeMap::new(),
+                finding_docs: BTreeMap::new(),
+                entry_refs: BTreeMap::new(),
+                settings: AgentSettings::default(),
+                ab_stats: AbStats::default(),
+                refs: BTreeMap::new(),
+                last_ts: String::new(),
+            });
+        }
+    } else {
+        for dir in [
+            &disk.agent,
+            &snapshots_dir(&disk),
+            &threads_dir(&disk),
+            &findings_dir(&disk),
+            &artifacts_dir(&disk),
+        ] {
+            fs::create_dir_all(dir).map_err(io_err(&disk.data))?;
+        }
     }
 
     let format_path = disk.agent.join(FORMAT_FILE);
@@ -774,81 +800,88 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
             }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            write_json_atomic(
-                &disk,
-                &format_path,
-                &FormatFile {
-                    format: AGENT_FORMAT,
-                },
-            )
-            .map_err(io_err(&format_path))?;
+            if !read_only {
+                write_json_atomic(
+                    &disk,
+                    &format_path,
+                    &FormatFile {
+                        format: AGENT_FORMAT,
+                    },
+                )
+                .map_err(io_err(&format_path))?;
+            }
         }
         Err(error) => return Err(io_err(&format_path)(error)),
     }
 
-    // Scan every thread file, recover any orphaned `streaming` turns, and
-    // gather authoritative thread summaries and snapshot ownership.
+    // Scan every thread file, recover any orphaned `streaming` turns (unless
+    // read-only), and gather authoritative thread summaries and snapshot ownership.
     let mut threads = BTreeMap::new();
     let mut expected_owners: BTreeMap<SnapshotId, BTreeSet<String>> = BTreeMap::new();
     let mut last_ts = String::new();
     let mut recovered_turns = 0usize;
 
-    for entry in fs::read_dir(threads_dir(&disk)).map_err(io_err(&disk.agent))? {
-        let entry = entry.map_err(io_err(&disk.agent))?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if name == THREADS_INDEX_FILE || !name.ends_with(".json") {
-            continue;
-        }
-        let stem = name.trim_end_matches(".json");
-        let Ok(thread_id) = ThreadId::parse(stem) else {
-            continue;
-        };
-        let path = entry.path();
-        let bytes = fs::read(&path).map_err(io_err(&path))?;
-        let mut stored: StoredThreadFile = serde_json::from_slice(&bytes)
-            .map_err(|_| OpenError::InvalidIndex { path: path.clone() })?;
-
-        let mut modified = false;
-        let now = utc_rfc3339_now();
-        for turn in &mut stored.turns {
-            if turn.status == StoredTurnStatus::Streaming {
-                turn.status = StoredTurnStatus::Failed;
-                turn.error_code = Some(StoredErrorCode::InternalError);
-                turn.completed_at = Some(now.clone());
-                turn.audit.outcome = StoredAuditOutcome::Failed;
-                turn.audit.error_code = Some(StoredErrorCode::InternalError);
-                turn.audit.completed_at = Some(now.clone());
-                modified = true;
-                recovered_turns += 1;
+    let threads_path = threads_dir(&disk);
+    if threads_path.is_dir() {
+        for entry in fs::read_dir(&threads_path).map_err(io_err(&disk.agent))? {
+            let entry = entry.map_err(io_err(&disk.agent))?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name == THREADS_INDEX_FILE || !name.ends_with(".json") {
+                continue;
             }
-        }
-        if stored.thread.streaming {
-            stored.thread.streaming = false;
-            modified = true;
-        }
-        if modified {
-            write_json_atomic(&disk, &path, &stored).map_err(io_err(&path))?;
-        }
+            let stem = name.trim_end_matches(".json");
+            let Ok(thread_id) = ThreadId::parse(stem) else {
+                continue;
+            };
+            let path = entry.path();
+            let bytes = fs::read(&path).map_err(io_err(&path))?;
+            let mut stored: StoredThreadFile = serde_json::from_slice(&bytes)
+                .map_err(|_| OpenError::InvalidIndex { path: path.clone() })?;
 
-        let owner = thread_owner(&thread_id);
-        for snap_id in collect_thread_snapshot_ids(&stored) {
-            expected_owners
-                .entry(snap_id)
-                .or_default()
-                .insert(owner.clone());
-        }
+            if !read_only {
+                let mut modified = false;
+                let now = utc_rfc3339_now();
+                for turn in &mut stored.turns {
+                    if turn.status == StoredTurnStatus::Streaming {
+                        turn.status = StoredTurnStatus::Failed;
+                        turn.error_code = Some(StoredErrorCode::InternalError);
+                        turn.completed_at = Some(now.clone());
+                        turn.audit.outcome = StoredAuditOutcome::Failed;
+                        turn.audit.error_code = Some(StoredErrorCode::InternalError);
+                        turn.audit.completed_at = Some(now.clone());
+                        modified = true;
+                        recovered_turns += 1;
+                    }
+                }
+                if stored.thread.streaming {
+                    stored.thread.streaming = false;
+                    modified = true;
+                }
+                if modified {
+                    write_json_atomic(&disk, &path, &stored).map_err(io_err(&path))?;
+                }
+            }
 
-        let domain_thread = stored
-            .thread
-            .to_domain()
-            .ok_or_else(|| OpenError::InvalidIndex { path: path.clone() })?;
-        if domain_thread.last_activity_at > last_ts {
-            last_ts = domain_thread.last_activity_at.clone();
+            let owner = thread_owner(&thread_id);
+            for snap_id in collect_thread_snapshot_ids(&stored) {
+                expected_owners
+                    .entry(snap_id)
+                    .or_default()
+                    .insert(owner.clone());
+            }
+
+            let domain_thread = stored
+                .thread
+                .to_domain()
+                .ok_or_else(|| OpenError::InvalidIndex { path: path.clone() })?;
+            if domain_thread.last_activity_at > last_ts {
+                last_ts = domain_thread.last_activity_at.clone();
+            }
+            threads.insert(thread_id, domain_thread);
         }
-        threads.insert(thread_id, domain_thread);
     }
 
     if recovered_turns > 0 {
@@ -858,62 +891,68 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
         );
     }
 
-    // Verify threads/index.json matches scanned threads; rebuild if missing or inconsistent.
-    let index_path = threads_index_path(&disk);
-    let index_matches = fs::read(&index_path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<ThreadsIndexFile>(&bytes).ok())
-        .is_some_and(|loaded| {
-            loaded.threads.len() == threads.len()
-                && loaded.threads.iter().all(|s| {
-                    s.to_domain()
-                        .is_some_and(|t| threads.get(&t.id) == Some(&t))
-                })
-        });
-    if !index_matches {
-        let rebuilt = ThreadsIndexFile {
-            threads: threads
-                .values()
-                .map(StoredThreadSummary::from_domain)
-                .collect(),
-        };
-        write_json_atomic(&disk, &index_path, &rebuilt).map_err(io_err(&index_path))?;
+    // Verify threads/index.json matches scanned threads; rebuild if missing or
+    // inconsistent (unless read-only).
+    if !read_only {
+        let index_path = threads_index_path(&disk);
+        let index_matches = fs::read(&index_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ThreadsIndexFile>(&bytes).ok())
+            .is_some_and(|loaded| {
+                loaded.threads.len() == threads.len()
+                    && loaded.threads.iter().all(|s| {
+                        s.to_domain()
+                            .is_some_and(|t| threads.get(&t.id) == Some(&t))
+                    })
+            });
+        if !index_matches {
+            let rebuilt = ThreadsIndexFile {
+                threads: threads
+                    .values()
+                    .map(StoredThreadSummary::from_domain)
+                    .collect(),
+            };
+            write_json_atomic(&disk, &index_path, &rebuilt).map_err(io_err(&index_path))?;
+        }
     }
 
     // Scan findings/*.json to rebuild finding_docs index and collect finding
     // snapshot owners.
-    let mut finding_docs = BTreeMap::new();
-    for entry in fs::read_dir(findings_dir(&disk)).map_err(io_err(&disk.agent))? {
-        let entry = entry.map_err(io_err(&disk.agent))?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if !name.ends_with(".json") {
-            continue;
-        }
-        let stem = name.trim_end_matches(".json");
-        let Ok(doc_id) = ItemId::parse(stem) else {
-            continue;
-        };
-        let path = entry.path();
-        let bytes = fs::read(&path).map_err(io_err(&path))?;
-        let stored: StoredDocumentFindingsFile = serde_json::from_slice(&bytes)
-            .map_err(|_| OpenError::InvalidIndex { path: path.clone() })?;
-        for finding in &stored.findings {
-            let fid = FindingId::parse(&finding.id)
+    let mut finding_docs: BTreeMap<FindingId, BTreeSet<ItemId>> = BTreeMap::new();
+    let findings_path = findings_dir(&disk);
+    if findings_path.is_dir() {
+        for entry in fs::read_dir(&findings_path).map_err(io_err(&disk.agent))? {
+            let entry = entry.map_err(io_err(&disk.agent))?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !name.ends_with(".json") {
+                continue;
+            }
+            let stem = name.trim_end_matches(".json");
+            let Ok(doc_id) = ItemId::parse(stem) else {
+                continue;
+            };
+            let path = entry.path();
+            let bytes = fs::read(&path).map_err(io_err(&path))?;
+            let stored: StoredDocumentFindingsFile = serde_json::from_slice(&bytes)
                 .map_err(|_| OpenError::InvalidIndex { path: path.clone() })?;
-            let owner = finding_owner(&fid);
-            for snap_id in collect_finding_snapshot_ids(finding) {
-                expected_owners
-                    .entry(snap_id)
-                    .or_default()
-                    .insert(owner.clone());
+            for finding in &stored.findings {
+                let fid = FindingId::parse(&finding.id)
+                    .map_err(|_| OpenError::InvalidIndex { path: path.clone() })?;
+                let owner = finding_owner(&doc_id, &fid);
+                for snap_id in collect_finding_snapshot_ids(finding) {
+                    expected_owners
+                        .entry(snap_id)
+                        .or_default()
+                        .insert(owner.clone());
+                }
+                if finding.created_at > last_ts {
+                    last_ts = finding.created_at.clone();
+                }
+                finding_docs.entry(fid).or_default().insert(doc_id.clone());
             }
-            if finding.created_at > last_ts {
-                last_ts = finding.created_at.clone();
-            }
-            finding_docs.insert(fid, doc_id.clone());
         }
     }
 
@@ -1057,7 +1096,7 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
                         },
                     );
                 }
-            } else {
+            } else if !read_only {
                 let _ = fs::remove_file(&path);
                 removed_orphans += 1;
             }
@@ -1069,145 +1108,150 @@ pub(crate) fn open_agent(disk: Disk) -> Result<AgentState, OpenError> {
             );
         }
 
-        let serialized = SnapshotRefsFile {
-            snapshots: rebuilt
-                .iter()
-                .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
-                .collect(),
-        };
-        write_json_atomic(&disk, &refs_file, &serialized).map_err(io_err(&refs_file))?;
+        if !read_only {
+            let serialized = SnapshotRefsFile {
+                snapshots: rebuilt
+                    .iter()
+                    .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
+                    .collect(),
+            };
+            write_json_atomic(&disk, &refs_file, &serialized).map_err(io_err(&refs_file))?;
+        }
         rebuilt
     };
 
     // Scan artifacts/<bookRootId>/slices/*.json and overrides.json to build entry_refs.
     let mut entry_refs = BTreeMap::new();
-    for book_entry in fs::read_dir(artifacts_dir(&disk)).map_err(io_err(&disk.agent))? {
-        let book_entry = book_entry.map_err(io_err(&disk.agent))?;
-        let Ok(ft) = book_entry.file_type() else {
-            continue;
-        };
-        if !ft.is_dir() {
-            continue;
-        }
-        let name = book_entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        let Ok(book_root_id) = ItemId::parse(name) else {
-            continue;
-        };
-        let slices_path = artifact_slices_dir(&disk, &book_root_id);
-        if slices_path.is_dir() {
-            for file in fs::read_dir(&slices_path).map_err(io_err(&slices_path))? {
-                let file = file.map_err(io_err(&slices_path))?;
-                let fname = file.file_name();
-                let Some(fname) = fname.to_str() else {
-                    continue;
-                };
-                if !fname.ends_with(".json") {
-                    continue;
-                }
-                let path = file.path();
-                let bytes = fs::read(&path).map_err(io_err(&path))?;
-                let stored: StoredDocumentSlicesFile = serde_json::from_slice(&bytes)
-                    .map_err(|_| OpenError::InvalidIndex { path: path.clone() })?;
-                for slice in &stored.slices {
-                    let Some(kind) = ArtifactKind::parse(&slice.artifact_kind) else {
-                        return Err(OpenError::InvalidIndex { path: path.clone() });
+    let artifacts_root = artifacts_dir(&disk);
+    if artifacts_root.is_dir() {
+        for book_entry in fs::read_dir(&artifacts_root).map_err(io_err(&disk.agent))? {
+            let book_entry = book_entry.map_err(io_err(&disk.agent))?;
+            let Ok(ft) = book_entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let name = book_entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Ok(book_root_id) = ItemId::parse(name) else {
+                continue;
+            };
+            let slices_path = artifact_slices_dir(&disk, &book_root_id);
+            if slices_path.is_dir() {
+                for file in fs::read_dir(&slices_path).map_err(io_err(&slices_path))? {
+                    let file = file.map_err(io_err(&slices_path))?;
+                    let fname = file.file_name();
+                    let Some(fname) = fname.to_str() else {
+                        continue;
                     };
-                    if slice.extracted_at > last_ts {
-                        last_ts = slice.extracted_at.clone();
+                    if !fname.ends_with(".json") {
+                        continue;
                     }
-                    for entry in &slice.entries {
-                        let Ok(entry_id) = ArtifactEntryId::parse(&entry.entry_id) else {
+                    let path = file.path();
+                    let bytes = fs::read(&path).map_err(io_err(&path))?;
+                    let stored: StoredDocumentSlicesFile = serde_json::from_slice(&bytes)
+                        .map_err(|_| OpenError::InvalidIndex { path: path.clone() })?;
+                    for slice in &stored.slices {
+                        let Some(kind) = ArtifactKind::parse(&slice.artifact_kind) else {
                             return Err(OpenError::InvalidIndex { path: path.clone() });
                         };
-                        entry_refs.insert(
-                            entry_id.clone(),
-                            ArtifactEntryRef {
-                                entry_id,
-                                book_root_id: book_root_id.clone(),
-                                artifact_kind: kind,
-                                entry_key: entry.entry_key.clone(),
-                            },
-                        );
+                        if slice.extracted_at > last_ts {
+                            last_ts = slice.extracted_at.clone();
+                        }
+                        for entry in &slice.entries {
+                            let Ok(entry_id) = ArtifactEntryId::parse(&entry.entry_id) else {
+                                return Err(OpenError::InvalidIndex { path: path.clone() });
+                            };
+                            entry_refs.insert(
+                                entry_id.clone(),
+                                ArtifactEntryRef {
+                                    entry_id,
+                                    book_root_id: book_root_id.clone(),
+                                    artifact_kind: kind,
+                                    entry_key: entry.entry_key.clone(),
+                                },
+                            );
+                        }
                     }
                 }
             }
-        }
-        let overlays_path = artifact_overlays_path(&disk, &book_root_id);
-        if overlays_path.is_file() {
-            let bytes = fs::read(&overlays_path).map_err(io_err(&overlays_path))?;
-            let stored: StoredArtifactOverlaysFile =
-                serde_json::from_slice(&bytes).map_err(|_| OpenError::InvalidIndex {
-                    path: overlays_path.clone(),
-                })?;
-            for ov in &stored.overrides {
-                let Some(kind) = ArtifactKind::parse(&ov.artifact_kind) else {
-                    return Err(OpenError::InvalidIndex {
+            let overlays_path = artifact_overlays_path(&disk, &book_root_id);
+            if overlays_path.is_file() {
+                let bytes = fs::read(&overlays_path).map_err(io_err(&overlays_path))?;
+                let stored: StoredArtifactOverlaysFile =
+                    serde_json::from_slice(&bytes).map_err(|_| OpenError::InvalidIndex {
                         path: overlays_path.clone(),
-                    });
-                };
-                let Ok(entry_id) = ArtifactEntryId::parse(&ov.entry_id) else {
-                    return Err(OpenError::InvalidIndex {
-                        path: overlays_path.clone(),
-                    });
-                };
-                if ov.edited_at > last_ts {
-                    last_ts = ov.edited_at.clone();
+                    })?;
+                for ov in &stored.overrides {
+                    let Some(kind) = ArtifactKind::parse(&ov.artifact_kind) else {
+                        return Err(OpenError::InvalidIndex {
+                            path: overlays_path.clone(),
+                        });
+                    };
+                    let Ok(entry_id) = ArtifactEntryId::parse(&ov.entry_id) else {
+                        return Err(OpenError::InvalidIndex {
+                            path: overlays_path.clone(),
+                        });
+                    };
+                    if ov.edited_at > last_ts {
+                        last_ts = ov.edited_at.clone();
+                    }
+                    entry_refs.insert(
+                        entry_id.clone(),
+                        ArtifactEntryRef {
+                            entry_id,
+                            book_root_id: book_root_id.clone(),
+                            artifact_kind: kind,
+                            entry_key: ov.entry_key.clone(),
+                        },
+                    );
                 }
-                entry_refs.insert(
-                    entry_id.clone(),
-                    ArtifactEntryRef {
-                        entry_id,
-                        book_root_id: book_root_id.clone(),
-                        artifact_kind: kind,
-                        entry_key: ov.entry_key.clone(),
-                    },
-                );
-            }
-            for sup in &stored.suppressions {
-                let Some(kind) = ArtifactKind::parse(&sup.artifact_kind) else {
-                    return Err(OpenError::InvalidIndex {
-                        path: overlays_path.clone(),
-                    });
-                };
-                let Ok(entry_id) = ArtifactEntryId::parse(&sup.entry_id) else {
-                    return Err(OpenError::InvalidIndex {
-                        path: overlays_path.clone(),
-                    });
-                };
-                if sup.deleted_at > last_ts {
-                    last_ts = sup.deleted_at.clone();
+                for sup in &stored.suppressions {
+                    let Some(kind) = ArtifactKind::parse(&sup.artifact_kind) else {
+                        return Err(OpenError::InvalidIndex {
+                            path: overlays_path.clone(),
+                        });
+                    };
+                    let Ok(entry_id) = ArtifactEntryId::parse(&sup.entry_id) else {
+                        return Err(OpenError::InvalidIndex {
+                            path: overlays_path.clone(),
+                        });
+                    };
+                    if sup.deleted_at > last_ts {
+                        last_ts = sup.deleted_at.clone();
+                    }
+                    entry_refs.insert(
+                        entry_id.clone(),
+                        ArtifactEntryRef {
+                            entry_id,
+                            book_root_id: book_root_id.clone(),
+                            artifact_kind: kind,
+                            entry_key: sup.entry_key.clone(),
+                        },
+                    );
                 }
-                entry_refs.insert(
-                    entry_id.clone(),
-                    ArtifactEntryRef {
-                        entry_id,
-                        book_root_id: book_root_id.clone(),
-                        artifact_kind: kind,
-                        entry_key: sup.entry_key.clone(),
-                    },
-                );
-            }
-            for st in &stored.open_thread_states {
-                let Ok(entry_id) = ArtifactEntryId::parse(&st.entry_id) else {
-                    return Err(OpenError::InvalidIndex {
-                        path: overlays_path.clone(),
-                    });
-                };
-                if st.updated_at > last_ts {
-                    last_ts = st.updated_at.clone();
+                for st in &stored.open_thread_states {
+                    let Ok(entry_id) = ArtifactEntryId::parse(&st.entry_id) else {
+                        return Err(OpenError::InvalidIndex {
+                            path: overlays_path.clone(),
+                        });
+                    };
+                    if st.updated_at > last_ts {
+                        last_ts = st.updated_at.clone();
+                    }
+                    entry_refs.insert(
+                        entry_id.clone(),
+                        ArtifactEntryRef {
+                            entry_id,
+                            book_root_id: book_root_id.clone(),
+                            artifact_kind: ArtifactKind::OpenThreads,
+                            entry_key: st.entry_key.clone(),
+                        },
+                    );
                 }
-                entry_refs.insert(
-                    entry_id.clone(),
-                    ArtifactEntryRef {
-                        entry_id,
-                        book_root_id: book_root_id.clone(),
-                        artifact_kind: ArtifactKind::OpenThreads,
-                        entry_key: st.entry_key.clone(),
-                    },
-                );
             }
         }
     }
@@ -2054,7 +2098,7 @@ impl AgentState {
         for (fid, snap_ids) in &added_owners {
             if !snap_ids.is_empty() {
                 self.add_snapshot_owners(
-                    &finding_owner(fid),
+                    &finding_owner(&doc_id, fid),
                     snap_ids,
                     snap_ids,
                     OP,
@@ -2067,7 +2111,7 @@ impl AgentState {
         for f in &kept {
             if let Ok(fid) = FindingId::parse(&f.id) {
                 retained_owners
-                    .entry(finding_owner(&fid))
+                    .entry(finding_owner(&doc_id, &fid))
                     .or_default()
                     .extend(collect_finding_snapshot_ids(f));
             }
@@ -2077,22 +2121,23 @@ impl AgentState {
         self.save_findings_file(&doc_id, &stored, OP)?;
 
         for fid in &removed_finding_ids {
-            if self.finding_docs.get(fid) == Some(&doc_id) {
-                self.finding_docs.remove(fid);
+            if let Some(docs) = self.finding_docs.get_mut(fid) {
+                docs.remove(&doc_id);
+                if docs.is_empty() {
+                    self.finding_docs.remove(fid);
+                }
             }
         }
         for (fid, _) in &added_owners {
-            self.finding_docs.insert(fid.clone(), doc_id.clone());
+            self.finding_docs
+                .entry(fid.clone())
+                .or_default()
+                .insert(doc_id.clone());
         }
 
         let removed_owners: Vec<String> = removed_finding_ids
             .iter()
-            .filter(|fid| {
-                self.finding_docs
-                    .get(*fid)
-                    .is_none_or(|owner| owner == &doc_id)
-            })
-            .map(finding_owner)
+            .map(|fid| finding_owner(&doc_id, fid))
             .collect();
         self.release_snapshot_owners_except(
             &removed_owners,
@@ -2113,7 +2158,11 @@ impl AgentState {
 
     pub fn finding_audit(&self, id: &FindingId) -> Result<AuditRecord, StoreError> {
         const OP: Operation = Operation::FindingAudit;
-        let doc_id = self.finding_docs.get(id).ok_or(StoreError::NotFound)?;
+        let doc_id = self
+            .finding_docs
+            .get(id)
+            .and_then(|docs| docs.iter().next())
+            .ok_or(StoreError::NotFound)?;
         let stored = self.load_findings_file(doc_id, OP)?;
         let raw = stored
             .findings
@@ -2127,20 +2176,28 @@ impl AgentState {
 
     pub fn delete_finding(&mut self, id: &FindingId) -> Result<(), StoreError> {
         const OP: Operation = Operation::DeleteFinding;
-        let doc_id = self
+        let doc_ids: Vec<ItemId> = self
             .finding_docs
             .get(id)
-            .cloned()
+            .filter(|docs| !docs.is_empty())
+            .map(|docs| docs.iter().cloned().collect())
             .ok_or(StoreError::NotFound)?;
-        let mut stored = self.load_findings_file(&doc_id, OP)?;
-        let before = stored.findings.len();
-        stored.findings.retain(|f| f.id != id.as_str());
-        if stored.findings.len() == before {
+
+        let mut removed_owners = Vec::with_capacity(doc_ids.len());
+        for doc_id in &doc_ids {
+            let mut stored = self.load_findings_file(doc_id, OP)?;
+            let before = stored.findings.len();
+            stored.findings.retain(|f| f.id != id.as_str());
+            if stored.findings.len() < before {
+                self.save_findings_file(doc_id, &stored, OP)?;
+                removed_owners.push(finding_owner(doc_id, id));
+            }
+        }
+        if removed_owners.is_empty() {
             return Err(StoreError::NotFound);
         }
-        self.save_findings_file(&doc_id, &stored, OP)?;
         self.finding_docs.remove(id);
-        self.release_snapshot_owners(&[finding_owner(id)], OP, Some(id.as_str()))?;
+        self.release_snapshot_owners(&removed_owners, OP, Some(id.as_str()))?;
         Ok(())
     }
 
@@ -2217,9 +2274,17 @@ impl AgentState {
 
         self.save_findings_file(&doc_id, &stored, OP)?;
         for fid in &removed_ids {
-            self.finding_docs.remove(fid);
+            if let Some(docs) = self.finding_docs.get_mut(fid) {
+                docs.remove(&doc_id);
+                if docs.is_empty() {
+                    self.finding_docs.remove(fid);
+                }
+            }
         }
-        let owners: Vec<String> = removed_ids.iter().map(finding_owner).collect();
+        let owners: Vec<String> = removed_ids
+            .iter()
+            .map(|fid| finding_owner(&doc_id, fid))
+            .collect();
         self.release_snapshot_owners(&owners, OP, Some(doc_id.as_str()))?;
 
         if !dismissed_records.is_empty() {
@@ -2432,27 +2497,60 @@ impl AgentState {
         fallback_prompts: &FindingFallbackPrompts,
     ) -> Result<AbStats, StoreError> {
         const OP: Operation = Operation::RecordFindingActed;
-        let Some(doc_id) = self.finding_docs.get(id).cloned() else {
+        let doc_ids: Vec<ItemId> = self
+            .finding_docs
+            .get(id)
+            .filter(|docs| !docs.is_empty())
+            .map(|docs| docs.iter().cloned().collect())
+            .ok_or(StoreError::NotFound)?;
+
+        let mut loaded_files = Vec::with_capacity(doc_ids.len());
+        let mut any_found = false;
+        let mut any_acted = false;
+        for doc_id in &doc_ids {
+            let stored = self.load_findings_file(doc_id, OP)?;
+            if let Some(target) = stored.findings.iter().find(|f| f.id == id.as_str()) {
+                any_found = true;
+                if target.acted_recorded {
+                    any_acted = true;
+                }
+            }
+            loaded_files.push((doc_id.clone(), stored));
+        }
+        if !any_found {
             return Err(StoreError::NotFound);
-        };
-        let mut stored = self.load_findings_file(&doc_id, OP)?;
-        let Some(target) = stored.findings.iter_mut().find(|f| f.id == id.as_str()) else {
-            return Err(StoreError::NotFound);
-        };
-        if target.acted_recorded {
+        }
+        if any_acted {
+            for (doc_id, mut stored) in loaded_files {
+                let mut changed = false;
+                for f in &mut stored.findings {
+                    if f.id == id.as_str() && !f.acted_recorded {
+                        f.acted_recorded = true;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.save_findings_file(&doc_id, &stored, OP)?;
+                }
+            }
             return Ok(self.ab_stats.clone());
         }
 
-        let agent_kind = BackgroundAgent::parse(&target.agent)
+        let first_target = loaded_files
+            .iter()
+            .find_map(|(_, stored)| stored.findings.iter().find(|f| f.id == id.as_str()))
+            .ok_or(StoreError::NotFound)?;
+
+        let agent_kind = BackgroundAgent::parse(&first_target.agent)
             .ok_or_else(|| StoreError::internal(OP, Some(id.as_str()), Cause::Corrupt))?;
-        let wir = target
+        let wir = first_target
             .what_it_read
             .to_domain()
             .ok_or_else(|| StoreError::internal(OP, Some(id.as_str()), Cause::Corrupt))?;
         let mode = agent_kind.trial_mode();
         let variant = AbVariant::from_what_it_read(
             &wir,
-            target.audit.prompt_digest.as_deref(),
+            first_target.audit.prompt_digest.as_deref(),
             fallback_prompts.for_mode(mode),
         );
         let now = self.next_timestamp();
@@ -2467,8 +2565,18 @@ impl AgentState {
             &now,
         );
 
-        target.acted_recorded = true;
-        self.save_findings_file(&doc_id, &stored, OP)?;
+        for (doc_id, mut stored) in loaded_files {
+            let mut changed = false;
+            for f in &mut stored.findings {
+                if f.id == id.as_str() && !f.acted_recorded {
+                    f.acted_recorded = true;
+                    changed = true;
+                }
+            }
+            if changed {
+                self.save_findings_file(&doc_id, &stored, OP)?;
+            }
+        }
 
         let stored_stats = StoredAbStatsFile::from_domain(&next_stats);
         self.disk
@@ -2600,8 +2708,13 @@ impl AgentState {
                 let stored = self.load_findings_file(doc_id, OP)?;
                 for f in &stored.findings {
                     if let Ok(fid) = FindingId::parse(&f.id) {
-                        self.finding_docs.remove(&fid);
-                        removed_owners.push(finding_owner(&fid));
+                        if let Some(docs) = self.finding_docs.get_mut(&fid) {
+                            docs.remove(doc_id);
+                            if docs.is_empty() {
+                                self.finding_docs.remove(&fid);
+                            }
+                        }
+                        removed_owners.push(finding_owner(doc_id, &fid));
                     }
                 }
                 self.disk
@@ -3575,18 +3688,21 @@ impl AgentState {
 
         let mut findings = Vec::new();
         let mut doc_ids = Vec::new();
-        for entry in fs::read_dir(findings_dir(&self.disk))
-            .map_err(|error| StoreError::io(OP, None, &error))?
-        {
-            let entry = entry.map_err(|error| StoreError::io(OP, None, &error))?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            if let Some(stem) = name.strip_suffix(".json")
-                && let Ok(doc_id) = ItemId::parse(stem)
+        let findings_path = findings_dir(&self.disk);
+        if findings_path.is_dir() {
+            for entry in
+                fs::read_dir(&findings_path).map_err(|error| StoreError::io(OP, None, &error))?
             {
-                doc_ids.push(doc_id);
+                let entry = entry.map_err(|error| StoreError::io(OP, None, &error))?;
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                if let Some(stem) = name.strip_suffix(".json")
+                    && let Ok(doc_id) = ItemId::parse(stem)
+                {
+                    doc_ids.push(doc_id);
+                }
             }
         }
         doc_ids.sort();
@@ -3745,13 +3861,16 @@ impl AgentState {
             };
             for f in &stored.findings {
                 if let Ok(fid) = FindingId::parse(&f.id) {
-                    let owner = finding_owner(&fid);
+                    let owner = finding_owner(&doc_id, &fid);
                     for snap_id in collect_finding_snapshot_ids(f) {
                         if let Some(entry) = self.refs.get_mut(&snap_id) {
                             entry.owners.insert(owner.clone());
                         }
                     }
-                    self.finding_docs.insert(fid, doc_id.clone());
+                    self.finding_docs
+                        .entry(fid)
+                        .or_default()
+                        .insert(doc_id.clone());
                 }
                 if f.created_at > self.last_ts {
                     self.last_ts = f.created_at.clone();

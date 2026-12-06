@@ -13,6 +13,7 @@ writer-agent = { path = "crates/writer-agent" }
 writer-api = { path = "crates/writer-api" }
 writer-domain = { path = "crates/writer-domain" }
 writer-storage = { path = "crates/writer-storage" }
+writer-storage-sql = { path = "crates/writer-storage-sql" }
 
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 futures-core = { version = "0.3.34", default-features = false }
@@ -20,6 +21,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = { version = "0.11.1", default-features = false }
+sqlx = { version = "0.9.1", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
 tokio = { version = "1.54.1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }

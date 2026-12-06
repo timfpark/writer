@@ -14,8 +14,8 @@ use std::future::Future;
 use std::sync::Arc;
 
 use writer_domain::{
-    Conflict, Item, ItemId, ItemKind, Language, MAX_CONTENT_BYTES, Markdown, NewItem, Placement,
-    Revision, Title, Violation, WorkspaceItem,
+    Conflict, Item, ItemId, ItemKind, Language, MAX_CONTENT_BYTES, MAX_DEPTH, Markdown, NewItem,
+    Placement, Revision, Title, Violation, WorkspaceImportItem, WorkspaceItem,
 };
 
 use crate::{Created, StoreError, WorkspaceStore, revision_of};
@@ -61,6 +61,8 @@ macro_rules! conformance_tests {
             deletes_documents_and_folders_with_their_subtrees,
             reopening_finds_the_same_workspace,
             document_language_defaults_updates_and_survives_changes,
+            imports_a_workspace_preserving_ids_titles_order_languages_and_revisions,
+            import_rejects_non_empty_destination_and_invalid_trees,
         );
     };
     (@cases $harness:ty; $($case:ident),+ $(,)?) => {
@@ -987,4 +989,162 @@ pub async fn document_language_defaults_updates_and_survives_changes<H: Harness>
             .language(),
         Some(Language::Es)
     );
+}
+
+pub async fn imports_a_workspace_preserving_ids_titles_order_languages_and_revisions<H: Harness>() {
+    let harness = H::open().await;
+    let store = harness.store();
+
+    let chapter_text = "The keeper climbed the stairs twice before lighting the lamp.\n";
+    let spanish_text = "¿Quién dejó la lámpara encendida?\r\n";
+    let items = vec![
+        WorkspaceImportItem::Folder {
+            id: id(1),
+            parent_id: None,
+            title: title("Act 1: The Lighthouse?"),
+        },
+        WorkspaceImportItem::Document {
+            id: id(2),
+            parent_id: Some(id(1)),
+            title: title("Notes"),
+            language: Language::En,
+            markdown: markdown(chapter_text),
+        },
+        WorkspaceImportItem::Folder {
+            id: id(3),
+            parent_id: Some(id(1)),
+            title: title("Drafts"),
+        },
+        WorkspaceImportItem::Document {
+            id: id(4),
+            parent_id: Some(id(3)),
+            title: title("notes"),
+            language: Language::Es,
+            markdown: markdown(spanish_text),
+        },
+        WorkspaceImportItem::Document {
+            id: id(5),
+            parent_id: None,
+            title: title("Empty"),
+            language: Language::En,
+            markdown: markdown(""),
+        },
+    ];
+
+    store.import_workspace(items).await.unwrap();
+
+    let tree = store.workspace().await.unwrap();
+    assert_eq!(
+        shape(&tree),
+        vec![
+            (None, id(1), "Act 1: The Lighthouse?".into()),
+            (Some(id(1)), id(2), "Notes".into()),
+            (Some(id(1)), id(3), "Drafts".into()),
+            (Some(id(3)), id(4), "notes".into()),
+            (None, id(5), "Empty".into()),
+        ]
+    );
+    assert_eq!(tree[1].language, Some(Language::En));
+    assert_eq!(tree[3].language, Some(Language::Es));
+    assert_eq!(
+        revision(&*store, 2).await,
+        revision_of(chapter_text.as_bytes())
+    );
+    assert_eq!(text(&*store, 2).await, chapter_text);
+    assert_eq!(
+        revision(&*store, 4).await,
+        revision_of(spanish_text.as_bytes())
+    );
+    assert_eq!(text(&*store, 4).await, spanish_text);
+    assert_eq!(revision(&*store, 5).await, revision_of(b""));
+
+    // Subsequent mutations work normally on imported items, and reopening keeps everything.
+    store
+        .rename(id(5), ItemKind::Document, title("Still empty"))
+        .await
+        .unwrap();
+    let expected = store.workspace().await.unwrap();
+
+    drop(store);
+    let harness = harness.reopen().await;
+    let store = harness.store();
+    assert_eq!(store.workspace().await.unwrap(), expected);
+    assert_eq!(text(&*store, 2).await, chapter_text);
+    assert_eq!(text(&*store, 4).await, spanish_text);
+}
+
+pub async fn import_rejects_non_empty_destination_and_invalid_trees<H: Harness>() {
+    let harness = H::open().await;
+    let store = harness.store();
+
+    // Missing parent fails without populating the store.
+    assert_err!(
+        store
+            .import_workspace(vec![WorkspaceImportItem::Document {
+                id: id(2),
+                parent_id: Some(id(99)),
+                title: title("Orphan"),
+                language: Language::En,
+                markdown: markdown(""),
+            }])
+            .await,
+        StoreError::Conflict(Conflict::MissingParent)
+    );
+    assert!(store.workspace().await.unwrap().is_empty());
+
+    // Duplicate identifier fails without populating the store.
+    assert_err!(
+        store
+            .import_workspace(vec![
+                WorkspaceImportItem::Folder {
+                    id: id(1),
+                    parent_id: None,
+                    title: title("First"),
+                },
+                WorkspaceImportItem::Document {
+                    id: id(1),
+                    parent_id: None,
+                    title: title("Duplicate"),
+                    language: Language::En,
+                    markdown: markdown(""),
+                },
+            ])
+            .await,
+        StoreError::Conflict(Conflict::DuplicateItem)
+    );
+    assert!(store.workspace().await.unwrap().is_empty());
+
+    // Depth limit fails without populating the store.
+    let mut deep = Vec::new();
+    let mut parent = None;
+    for n in 1..=(MAX_DEPTH as u32 + 1) {
+        deep.push(WorkspaceImportItem::Folder {
+            id: id(n),
+            parent_id: parent.clone(),
+            title: title(&format!("Level {n}")),
+        });
+        parent = Some(id(n));
+    }
+    assert_err!(
+        store.import_workspace(deep).await,
+        StoreError::Invalid(Violation::DepthLimit)
+    );
+    assert!(store.workspace().await.unwrap().is_empty());
+
+    // Once populated, a second import fails with NonEmptyDestination and changes nothing.
+    new_document(&*store, 1, "Existing", at(None, None), "Keep me.\n").await;
+    assert_err!(
+        store
+            .import_workspace(vec![WorkspaceImportItem::Document {
+                id: id(2),
+                parent_id: None,
+                title: title("Incoming"),
+                language: Language::En,
+                markdown: markdown("Overwrite?\n"),
+            }])
+            .await,
+        StoreError::Conflict(Conflict::NonEmptyDestination)
+    );
+    assert_eq!(ids(&*store).await, vec![top(1)]);
+    assert_eq!(text(&*store, 1).await, "Keep me.\n");
 }

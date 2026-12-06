@@ -29,10 +29,11 @@ use writer_domain::{
     Item, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread,
     NewTurn, OpenThreadState, Page, PageQuery, Placement, ReviewedPassageHash, Revision,
     SnapshotId, SuggestionOutcome, TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary,
-    Title, Turn, TurnAudit, TurnCompletion, TurnId, WorkspaceItem, book_root_map,
+    Title, Turn, TurnAudit, TurnCompletion, TurnId, WorkspaceImportItem, WorkspaceItem,
+    book_root_map,
 };
 
-use self::agent::{AgentState, open_agent};
+use self::agent::{AgentState, open_agent, open_agent_read_only};
 use self::disk::Disk;
 use self::index::LoadError;
 use self::state::{DeletedItems, Lookup, MovedItems, State};
@@ -49,6 +50,7 @@ pub struct FilesystemStore {
     agent: Arc<RwLock<AgentState>>,
     permits: Arc<Semaphore>,
     data: Arc<PathBuf>,
+    read_only: bool,
 }
 
 /// Why a data folder cannot be opened. Each names the folder or file
@@ -63,6 +65,9 @@ pub enum OpenError {
     NewerIndex { path: PathBuf, format: u64 },
     /// The index is not valid; it is left as it is.
     InvalidIndex { path: PathBuf },
+    /// The index records an unfinished structural change and cannot be opened
+    /// read-only without first recovering it.
+    PendingRecovery { path: PathBuf },
     /// The blocking task that opens the store stopped unexpectedly.
     Task,
 }
@@ -92,6 +97,11 @@ impl fmt::Display for OpenError {
                 "{} is not a valid workspace index; move it aside to rebuild it",
                 path.display()
             ),
+            Self::PendingRecovery { path } => write!(
+                f,
+                "{} has an unfinished structural change; start Writer once to finish recovery before copying",
+                path.display()
+            ),
             Self::Task => f.write_str("the task opening the data folder stopped unexpectedly"),
         }
     }
@@ -107,6 +117,24 @@ impl FilesystemStore {
         Self::open_disk(Disk::new(data_dir.into())).await
     }
 
+    /// Opens an existing workspace strictly read-only without creating files,
+    /// running startup recovery, or rewriting indexes. Used by `copy` so the
+    /// source folder is never modified.
+    pub async fn open_read_only(data_dir: impl Into<PathBuf>) -> Result<Self, OpenError> {
+        let disk = Disk::new(data_dir.into());
+        let data = disk.data.clone();
+        let (state, agent) = tokio::task::spawn_blocking(move || open_read_only_blocking(disk))
+            .await
+            .map_err(|_| OpenError::Task)??;
+        Ok(Self {
+            state: Arc::new(RwLock::new(state)),
+            agent: Arc::new(RwLock::new(agent)),
+            permits: Arc::new(Semaphore::new(PERMITS)),
+            data: Arc::new(data),
+            read_only: true,
+        })
+    }
+
     async fn open_disk(disk: Disk) -> Result<Self, OpenError> {
         let data = disk.data.clone();
         let (state, agent) = tokio::task::spawn_blocking(move || open_blocking(disk))
@@ -117,6 +145,7 @@ impl FilesystemStore {
             agent: Arc::new(RwLock::new(agent)),
             permits: Arc::new(Semaphore::new(PERMITS)),
             data: Arc::new(data),
+            read_only: false,
         })
     }
 
@@ -148,6 +177,13 @@ impl FilesystemStore {
         id: Option<&ItemId>,
         f: impl FnOnce(&mut State) -> Result<R, StoreError> + Send + 'static,
     ) -> Result<R, StoreError> {
+        if self.read_only {
+            return Err(StoreError::io(
+                operation,
+                id.map(ItemId::as_str),
+                &io::Error::from(io::ErrorKind::PermissionDenied),
+            ));
+        }
         let mut guard = self.state.clone().write_owned().await;
         let permit = self.permits.clone().acquire_owned().await;
         let agent = self.agent.clone();
@@ -202,6 +238,13 @@ impl FilesystemStore {
         id: Option<&str>,
         f: impl FnOnce(&mut AgentState) -> Result<R, StoreError> + Send + 'static,
     ) -> Result<R, StoreError> {
+        if self.read_only {
+            return Err(StoreError::io(
+                operation,
+                id,
+                &io::Error::from(io::ErrorKind::PermissionDenied),
+            ));
+        }
         let permit = self.permits.clone().acquire_owned().await;
         let mut guard = self.agent.clone().write_owned().await;
         tokio::task::spawn_blocking(move || {
@@ -246,6 +289,20 @@ impl FilesystemStore {
             return result;
         }
         let owned = id.clone();
+        if self.read_only {
+            let mut guard = self.state.clone().write_owned().await;
+            let permit = self.permits.clone().acquire_owned().await;
+            return tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                guard.reconcile_in_memory(operation)?;
+                match f(&guard, &owned) {
+                    Lookup::Found(result) => result,
+                    Lookup::Stale => Err(StoreError::NotFound),
+                }
+            })
+            .await
+            .map_err(|_| StoreError::internal(operation, Some(id.as_str()), Cause::Task))?;
+        }
         self.exclusive(operation, Some(id), move |state| {
             state.reconcile(operation)?;
             match f(state, &owned) {
@@ -255,6 +312,72 @@ impl FilesystemStore {
         })
         .await
     }
+}
+
+fn open_read_only_blocking(disk: Disk) -> Result<(State, AgentState), OpenError> {
+    let failed = |path: &Path| {
+        let path = path.to_owned();
+        move |error: io::Error| OpenError::Io {
+            path,
+            kind: error.kind(),
+        }
+    };
+    if !disk.root.is_dir() {
+        return Err(OpenError::Io {
+            path: disk.root,
+            kind: io::ErrorKind::NotFound,
+        });
+    }
+    let lock = if disk.lock.is_file() {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&disk.lock)
+            .map_err(failed(&disk.lock))?;
+        match file.try_lock() {
+            Ok(()) => Some(file),
+            Err(TryLockError::WouldBlock) => return Err(OpenError::Locked { path: disk.data }),
+            Err(TryLockError::Error(error)) => return Err(failed(&disk.lock)(error)),
+        }
+    } else {
+        None
+    };
+
+    let mut index = match index::load(&disk.index) {
+        Ok(Some(loaded)) => {
+            if loaded.pending.is_some() {
+                return Err(OpenError::PendingRecovery { path: disk.index });
+            }
+            loaded.index
+        }
+        Ok(None) => state::empty(),
+        Err(LoadError::Io(error)) => return Err(failed(&disk.index)(error)),
+        Err(LoadError::Newer(format)) => {
+            return Err(OpenError::NewerIndex {
+                path: disk.index,
+                format,
+            });
+        }
+        Err(LoadError::Invalid) => return Err(OpenError::InvalidIndex { path: disk.index }),
+    };
+
+    let data = disk.data.clone();
+    reconcile::reconcile(&disk.root, &mut index).map_err(|_| OpenError::Io {
+        path: data.clone(),
+        kind: io::ErrorKind::Other,
+    })?;
+
+    let agent_disk = disk.clone();
+    let state = State {
+        disk,
+        index,
+        pending: None,
+        deleted: DeletedItems::default(),
+        moved: MovedItems::default(),
+        _lock: lock,
+    };
+    let agent = open_agent_read_only(agent_disk)?;
+    Ok((state, agent))
 }
 
 fn open_blocking(disk: Disk) -> Result<(State, AgentState), OpenError> {
@@ -309,7 +432,7 @@ fn open_blocking(disk: Disk) -> Result<(State, AgentState), OpenError> {
         pending: None,
         deleted: recovered_deleted,
         moved: MovedItems::default(),
-        _lock: lock,
+        _lock: Some(lock),
     };
     let data = state.disk.data.clone();
     state
@@ -340,6 +463,19 @@ fn open_blocking(disk: Disk) -> Result<(State, AgentState), OpenError> {
 
 impl WorkspaceStore for FilesystemStore {
     fn workspace(&self) -> StoreFuture<'_, Vec<WorkspaceItem>> {
+        if self.read_only {
+            return Box::pin(async move {
+                let mut guard = self.state.clone().write_owned().await;
+                let permit = self.permits.clone().acquire_owned().await;
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    guard.reconcile_in_memory(Operation::Workspace)?;
+                    Ok(guard.index.items())
+                })
+                .await
+                .map_err(|_| StoreError::internal(Operation::Workspace, None, Cause::Task))?
+            });
+        }
         Box::pin(self.exclusive(Operation::Workspace, None, State::workspace))
     }
 
@@ -416,6 +552,15 @@ impl WorkspaceStore for FilesystemStore {
             let owned = id.clone();
             self.exclusive(Operation::Delete, Some(&id), move |state| {
                 state.delete(&owned, kind)
+            })
+            .await
+        })
+    }
+
+    fn import_workspace(&self, items: Vec<WorkspaceImportItem>) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            self.exclusive(Operation::ImportWorkspace, None, move |state| {
+                state.import_workspace(&items)
             })
             .await
         })

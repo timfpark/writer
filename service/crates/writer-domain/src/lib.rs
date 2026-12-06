@@ -35,7 +35,8 @@ pub use agent::{
 };
 pub use error::{Conflict, DomainError, Violation};
 pub use item::{
-    Document, DocumentContent, Folder, Item, ItemKind, NewItem, Placement, WorkspaceItem,
+    Document, DocumentContent, Folder, Item, ItemKind, NewItem, Placement, WorkspaceImportItem,
+    WorkspaceItem,
 };
 pub use tree::{CreateCheck, Node, PlaceCheck, Position, Tree};
 pub use values::{InvalidId, ItemId, Language, Markdown, Revision, Title};

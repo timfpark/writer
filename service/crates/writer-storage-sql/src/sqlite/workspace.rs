@@ -1,0 +1,680 @@
+//! `WorkspaceStore` implementation on SQLite (ADR 0006).
+//!
+//! Structural writes validate against `writer-domain`'s `Tree` inside the
+//! same `BEGIN IMMEDIATE` transaction as the mutation, and propagate book-root
+//! moves and deletions to the `agent_*` tables atomically inside that
+//! transaction (ADR 0014).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
+use writer_domain::{
+    BookScopeChange, Conflict, CreateCheck, Document, DocumentContent, Folder, Item, ItemId,
+    ItemKind, Language, MAX_CONTENT_BYTES, Markdown, NewItem, Node, Placement, Revision, Title,
+    Tree, WorkspaceImportItem, WorkspaceItem, book_root_map,
+};
+use writer_storage::{
+    Cause, Created, Operation, StoreError, StoreFuture, Unreadable, WorkspaceStore, revision_of,
+};
+
+use super::agent::{on_documents_deleted_tx, on_items_moved_tx};
+use super::{SqliteStore, db_err};
+
+fn kind_to_str(kind: ItemKind) -> &'static str {
+    match kind {
+        ItemKind::Folder => "folder",
+        ItemKind::Document => "document",
+    }
+}
+
+fn kind_from_str(raw: &str) -> Option<ItemKind> {
+    match raw {
+        "folder" => Some(ItemKind::Folder),
+        "document" => Some(ItemKind::Document),
+        _ => None,
+    }
+}
+
+fn decode_markdown(id: &ItemId, raw: String) -> Result<Markdown, StoreError> {
+    if raw.len() > MAX_CONTENT_BYTES {
+        tracing::warn!(%id, reason = %Unreadable::TooLarge, "stored content cannot be served");
+        return Err(StoreError::Unreadable {
+            id: id.clone(),
+            reason: Unreadable::TooLarge,
+        });
+    }
+    if raw.contains('\0') {
+        tracing::warn!(%id, reason = %Unreadable::ContainsNul, "stored content cannot be served");
+        return Err(StoreError::Unreadable {
+            id: id.clone(),
+            reason: Unreadable::ContainsNul,
+        });
+    }
+    Markdown::parse(raw).map_err(|_| StoreError::Unreadable {
+        id: id.clone(),
+        reason: Unreadable::TooLarge,
+    })
+}
+
+struct ItemRow {
+    id: ItemId,
+    kind: ItemKind,
+    title: Title,
+    language: Option<Language>,
+}
+
+async fn load_tree(conn: &mut SqliteConnection, op: Operation) -> Result<Tree<()>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT id, kind, parent_id, title, language
+         FROM items
+         ORDER BY parent_id ASC, position ASC",
+    )
+    .fetch_all(conn)
+    .await
+    .map_err(|error| db_err(op, None, &error))?;
+
+    let mut by_parent: BTreeMap<Option<ItemId>, Vec<ItemRow>> = BTreeMap::new();
+    for row in rows {
+        let id_str: String = row.try_get("id").map_err(|e| db_err(op, None, &e))?;
+        let kind_str: String = row
+            .try_get("kind")
+            .map_err(|e| db_err(op, Some(&id_str), &e))?;
+        let parent_str: Option<String> = row
+            .try_get("parent_id")
+            .map_err(|e| db_err(op, Some(&id_str), &e))?;
+        let title_str: String = row
+            .try_get("title")
+            .map_err(|e| db_err(op, Some(&id_str), &e))?;
+        let lang_str: Option<String> = row
+            .try_get("language")
+            .map_err(|e| db_err(op, Some(&id_str), &e))?;
+
+        let id = ItemId::parse(&id_str)
+            .map_err(|_| StoreError::internal(op, Some(&id_str), Cause::Corrupt))?;
+        let kind = kind_from_str(&kind_str)
+            .ok_or_else(|| StoreError::internal(op, Some(&id_str), Cause::Corrupt))?;
+        let parent_id = parent_str
+            .as_deref()
+            .map(ItemId::parse)
+            .transpose()
+            .map_err(|_| StoreError::internal(op, Some(&id_str), Cause::Corrupt))?;
+        let title = Title::parse(title_str)
+            .map_err(|_| StoreError::internal(op, Some(&id_str), Cause::Corrupt))?;
+        let language = match (kind, lang_str.as_deref()) {
+            (ItemKind::Folder, None) => None,
+            (ItemKind::Document, Some(raw)) => Some(
+                Language::parse(raw)
+                    .map_err(|_| StoreError::internal(op, Some(&id_str), Cause::Corrupt))?,
+            ),
+            _ => return Err(StoreError::internal(op, Some(&id_str), Cause::Corrupt)),
+        };
+
+        by_parent.entry(parent_id).or_default().push(ItemRow {
+            id,
+            kind,
+            title,
+            language,
+        });
+    }
+
+    fn build(
+        parent: &Option<ItemId>,
+        by_parent: &mut BTreeMap<Option<ItemId>, Vec<ItemRow>>,
+    ) -> Vec<Node<()>> {
+        let Some(rows) = by_parent.remove(parent) else {
+            return Vec::new();
+        };
+        rows.into_iter()
+            .map(|row| {
+                let mut node = Node::new(row.id.clone(), row.kind, row.title, ());
+                if let Some(language) = row.language {
+                    node = node.with_language(language);
+                }
+                node.children = build(&Some(row.id), by_parent);
+                node
+            })
+            .collect()
+    }
+
+    let roots = build(&None, &mut by_parent);
+    Ok(Tree::from_roots(roots))
+}
+
+async fn fetch_item(
+    conn: &mut SqliteConnection,
+    id: &ItemId,
+    kind: ItemKind,
+    op: Operation,
+) -> Result<Item, StoreError> {
+    let row = sqlx::query(
+        "SELECT i.kind, i.parent_id, i.title, i.language, c.revision
+         FROM items i
+         LEFT JOIN contents c ON c.item_id = i.id
+         WHERE i.id = ?",
+    )
+    .bind(id.as_str())
+    .fetch_optional(conn)
+    .await
+    .map_err(|error| db_err(op, Some(id.as_str()), &error))?
+    .ok_or(StoreError::NotFound)?;
+
+    let stored_kind_str: String = row
+        .try_get("kind")
+        .map_err(|e| db_err(op, Some(id.as_str()), &e))?;
+    let stored_kind = kind_from_str(&stored_kind_str)
+        .ok_or_else(|| StoreError::internal(op, Some(id.as_str()), Cause::Corrupt))?;
+    if stored_kind != kind {
+        return Err(StoreError::NotFound);
+    }
+    let parent_str: Option<String> = row
+        .try_get("parent_id")
+        .map_err(|e| db_err(op, Some(id.as_str()), &e))?;
+    let parent_id = parent_str
+        .as_deref()
+        .map(ItemId::parse)
+        .transpose()
+        .map_err(|_| StoreError::internal(op, Some(id.as_str()), Cause::Corrupt))?;
+    let title_str: String = row
+        .try_get("title")
+        .map_err(|e| db_err(op, Some(id.as_str()), &e))?;
+    let title = Title::parse(title_str)
+        .map_err(|_| StoreError::internal(op, Some(id.as_str()), Cause::Corrupt))?;
+
+    match kind {
+        ItemKind::Folder => Ok(Item::Folder(Folder {
+            id: id.clone(),
+            parent_id,
+            title,
+        })),
+        ItemKind::Document => {
+            let lang_str: Option<String> = row
+                .try_get("language")
+                .map_err(|e| db_err(op, Some(id.as_str()), &e))?;
+            let language = lang_str
+                .as_deref()
+                .ok_or_else(|| StoreError::internal(op, Some(id.as_str()), Cause::Corrupt))
+                .and_then(|raw| {
+                    Language::parse(raw)
+                        .map_err(|_| StoreError::internal(op, Some(id.as_str()), Cause::Corrupt))
+                })?;
+            let rev_str: Option<String> = row
+                .try_get("revision")
+                .map_err(|e| db_err(op, Some(id.as_str()), &e))?;
+            let revision = Revision::new(
+                rev_str
+                    .ok_or_else(|| StoreError::internal(op, Some(id.as_str()), Cause::Corrupt))?,
+            );
+            Ok(Item::Document(Document {
+                id: id.clone(),
+                parent_id,
+                title,
+                language,
+                revision,
+            }))
+        }
+    }
+}
+
+async fn renumber_siblings(
+    tx: &mut Transaction<'_, Sqlite>,
+    children: &[Node<()>],
+    parent_id: Option<&ItemId>,
+    op: Operation,
+    op_id: Option<&str>,
+) -> Result<(), StoreError> {
+    let parent_str = parent_id.map(ItemId::as_str);
+    for (idx, child) in children.iter().enumerate() {
+        let pos = i64::try_from(idx).unwrap_or(i64::MAX);
+        sqlx::query("UPDATE items SET parent_id = ?, position = ? WHERE id = ?")
+            .bind(parent_str)
+            .bind(pos)
+            .bind(child.id.as_str())
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| db_err(op, op_id, &error))?;
+    }
+    Ok(())
+}
+
+fn collect_subtree_documents(node: &Node<()>, out: &mut Vec<ItemId>) {
+    if node.kind == ItemKind::Document {
+        out.push(node.id.clone());
+    }
+    for child in &node.children {
+        collect_subtree_documents(child, out);
+    }
+}
+
+impl WorkspaceStore for SqliteStore {
+    fn workspace(&self) -> StoreFuture<'_, Vec<WorkspaceItem>> {
+        Box::pin(async move {
+            let mut conn = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| db_err(Operation::Workspace, None, &error))?;
+            let tree = load_tree(&mut conn, Operation::Workspace).await?;
+            Ok(tree.items())
+        })
+    }
+
+    fn item(&self, id: ItemId, kind: ItemKind) -> StoreFuture<'_, Item> {
+        Box::pin(async move {
+            let mut conn = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| db_err(Operation::Item, Some(id.as_str()), &error))?;
+            fetch_item(&mut conn, &id, kind, Operation::Item).await
+        })
+    }
+
+    fn content(&self, id: ItemId) -> StoreFuture<'_, DocumentContent> {
+        Box::pin(async move {
+            const OP: Operation = Operation::Content;
+            let row = sqlx::query(
+                "SELECT c.markdown, c.revision
+                 FROM items i
+                 JOIN contents c ON c.item_id = i.id
+                 WHERE i.id = ? AND i.kind = 'document'",
+            )
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| db_err(OP, Some(id.as_str()), &error))?
+            .ok_or(StoreError::NotFound)?;
+
+            let raw_markdown: String = row
+                .try_get("markdown")
+                .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
+            let rev_str: String = row
+                .try_get("revision")
+                .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
+            let markdown = decode_markdown(&id, raw_markdown)?;
+            Ok(DocumentContent {
+                markdown,
+                revision: Revision::new(rev_str),
+            })
+        })
+    }
+
+    fn create(&self, item: NewItem) -> StoreFuture<'_, Created> {
+        Box::pin(async move {
+            const OP: Operation = Operation::Create;
+            let id = item.id().clone();
+            let mut tx = self.begin_write(OP, Some(id.as_str())).await?;
+
+            let mut tree = load_tree(&mut tx, OP).await?;
+            let position = match tree.check_create(&item)? {
+                CreateCheck::Exists => {
+                    let existing = fetch_item(&mut tx, &id, item.kind(), OP).await?;
+                    tx.commit(OP, Some(id.as_str())).await?;
+                    return Ok(Created::Existing(existing));
+                }
+                CreateCheck::Insert(position) => position,
+            };
+
+            let mut node = Node::new(id.clone(), item.kind(), item.title().clone(), ());
+            if item.kind() == ItemKind::Document {
+                node = node.with_language(item.language());
+            }
+            if tree.insert(&position, node).is_err() {
+                return Err(StoreError::Conflict(Conflict::MissingParent));
+            }
+
+            let language_str =
+                (item.kind() == ItemKind::Document).then(|| item.language().as_str());
+            let pos = i64::try_from(position.index).unwrap_or(i64::MAX);
+            sqlx::query(
+                "INSERT INTO items (id, kind, parent_id, position, title, language)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(id.as_str())
+            .bind(kind_to_str(item.kind()))
+            .bind(position.parent_id.as_ref().map(ItemId::as_str))
+            .bind(pos)
+            .bind(item.title().as_str())
+            .bind(language_str)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| db_err(OP, Some(id.as_str()), &error))?;
+
+            if let Some(siblings) = tree.children(position.parent_id.as_ref()) {
+                renumber_siblings(
+                    &mut tx,
+                    siblings,
+                    position.parent_id.as_ref(),
+                    OP,
+                    Some(id.as_str()),
+                )
+                .await?;
+            }
+
+            if item.kind() == ItemKind::Document {
+                let rev = revision_of(item.markdown().as_str().as_bytes());
+                sqlx::query("INSERT INTO contents (item_id, markdown, revision) VALUES (?, ?, ?)")
+                    .bind(id.as_str())
+                    .bind(item.markdown().as_str())
+                    .bind(rev.as_str())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|error| db_err(OP, Some(id.as_str()), &error))?;
+            }
+
+            let created = fetch_item(&mut tx, &id, item.kind(), OP).await?;
+            tx.commit(OP, Some(id.as_str())).await?;
+            Ok(Created::New(created))
+        })
+    }
+
+    fn rename(&self, id: ItemId, kind: ItemKind, title: Title) -> StoreFuture<'_, Item> {
+        Box::pin(async move {
+            const OP: Operation = Operation::Rename;
+            let mut tx = self.begin_write(OP, Some(id.as_str())).await?;
+
+            // Verify existence and kind before updating.
+            let _ = fetch_item(&mut tx, &id, kind, OP).await?;
+
+            sqlx::query("UPDATE items SET title = ? WHERE id = ?")
+                .bind(title.as_str())
+                .bind(id.as_str())
+                .execute(&mut **tx)
+                .await
+                .map_err(|error| db_err(OP, Some(id.as_str()), &error))?;
+
+            let updated = fetch_item(&mut tx, &id, kind, OP).await?;
+            tx.commit(OP, Some(id.as_str())).await?;
+            Ok(updated)
+        })
+    }
+
+    fn place(&self, id: ItemId, kind: ItemKind, to: Placement) -> StoreFuture<'_, Item> {
+        Box::pin(async move {
+            const OP: Operation = Operation::Place;
+            let mut tx = self.begin_write(OP, Some(id.as_str())).await?;
+
+            let mut tree = load_tree(&mut tx, OP).await?;
+            let check = tree.check_place(&id, kind, &to)?;
+            if check.is_unchanged() {
+                let current = fetch_item(&mut tx, &id, kind, OP).await?;
+                tx.commit(OP, Some(id.as_str())).await?;
+                return Ok(current);
+            }
+
+            let old_roots = book_root_map(&tree.items());
+            let old_top_level: BTreeSet<ItemId> =
+                tree.roots().iter().map(|node| node.id.clone()).collect();
+
+            tree.relocate(&id, &check.to);
+
+            if let Some(siblings) = tree.children(check.from.parent_id.as_ref()) {
+                renumber_siblings(
+                    &mut tx,
+                    siblings,
+                    check.from.parent_id.as_ref(),
+                    OP,
+                    Some(id.as_str()),
+                )
+                .await?;
+            }
+            if check.to.parent_id != check.from.parent_id
+                && let Some(siblings) = tree.children(check.to.parent_id.as_ref())
+            {
+                renumber_siblings(
+                    &mut tx,
+                    siblings,
+                    check.to.parent_id.as_ref(),
+                    OP,
+                    Some(id.as_str()),
+                )
+                .await?;
+            }
+
+            // Propagate book-scope changes atomically in the same SQL transaction (ADR 0014).
+            if check.to.parent_id != check.from.parent_id {
+                let new_roots = book_root_map(&tree.items());
+                let new_top_level: BTreeSet<ItemId> =
+                    tree.roots().iter().map(|node| node.id.clone()).collect();
+                let mut changes = Vec::new();
+                for (doc_id, old_root) in &old_roots {
+                    if let Some(new_root) = new_roots.get(doc_id)
+                        && new_root != old_root
+                    {
+                        changes.push(BookScopeChange {
+                            document_id: doc_id.clone(),
+                            old_book_root_id: old_root.clone(),
+                            new_book_root_id: new_root.clone(),
+                        });
+                    }
+                }
+                let retired: Vec<ItemId> = old_top_level
+                    .into_iter()
+                    .filter(|root_id| !new_top_level.contains(root_id))
+                    .collect();
+                if !changes.is_empty() || !retired.is_empty() {
+                    on_items_moved_tx(&mut tx, &changes, &retired).await?;
+                }
+            }
+
+            let moved = fetch_item(&mut tx, &id, kind, OP).await?;
+            tx.commit(OP, Some(id.as_str())).await?;
+            Ok(moved)
+        })
+    }
+
+    fn replace_content(
+        &self,
+        id: ItemId,
+        markdown: Markdown,
+        base: Revision,
+    ) -> StoreFuture<'_, Document> {
+        Box::pin(async move {
+            const OP: Operation = Operation::ReplaceContent;
+            let mut tx = self.begin_write(OP, Some(id.as_str())).await?;
+
+            let row = sqlx::query(
+                "SELECT i.parent_id, i.title, i.language, c.markdown, c.revision
+                 FROM items i
+                 JOIN contents c ON c.item_id = i.id
+                 WHERE i.id = ? AND i.kind = 'document'",
+            )
+            .bind(id.as_str())
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|error| db_err(OP, Some(id.as_str()), &error))?
+            .ok_or(StoreError::NotFound)?;
+
+            let parent_str: Option<String> = row
+                .try_get("parent_id")
+                .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
+            let parent_id = parent_str
+                .as_deref()
+                .map(ItemId::parse)
+                .transpose()
+                .map_err(|_| StoreError::internal(OP, Some(id.as_str()), Cause::Corrupt))?;
+            let title_str: String = row
+                .try_get("title")
+                .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
+            let title = Title::parse(title_str)
+                .map_err(|_| StoreError::internal(OP, Some(id.as_str()), Cause::Corrupt))?;
+            let lang_str: String = row
+                .try_get("language")
+                .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
+            let language = Language::parse(&lang_str)
+                .map_err(|_| StoreError::internal(OP, Some(id.as_str()), Cause::Corrupt))?;
+            let stored_markdown: String = row
+                .try_get("markdown")
+                .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
+            let stored_revision: String = row
+                .try_get("revision")
+                .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
+
+            if stored_markdown == markdown.as_str() {
+                tx.commit(OP, Some(id.as_str())).await?;
+                return Ok(Document {
+                    id,
+                    parent_id,
+                    title,
+                    language,
+                    revision: Revision::new(stored_revision),
+                });
+            }
+
+            if stored_revision != base.as_str() {
+                return Err(StoreError::Conflict(Conflict::StaleRevision));
+            }
+
+            let next_revision = revision_of(markdown.as_str().as_bytes());
+            let result = sqlx::query(
+                "UPDATE contents
+                 SET markdown = ?, revision = ?
+                 WHERE item_id = ? AND revision = ?",
+            )
+            .bind(markdown.as_str())
+            .bind(next_revision.as_str())
+            .bind(id.as_str())
+            .bind(base.as_str())
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| db_err(OP, Some(id.as_str()), &error))?;
+
+            if result.rows_affected() != 1 {
+                return Err(StoreError::Conflict(Conflict::StaleRevision));
+            }
+
+            tx.commit(OP, Some(id.as_str())).await?;
+            Ok(Document {
+                id,
+                parent_id,
+                title,
+                language,
+                revision: next_revision,
+            })
+        })
+    }
+
+    fn replace_language(&self, id: ItemId, language: Language) -> StoreFuture<'_, Document> {
+        Box::pin(async move {
+            const OP: Operation = Operation::ReplaceLanguage;
+            let mut tx = self.begin_write(OP, Some(id.as_str())).await?;
+
+            let _ = fetch_item(&mut tx, &id, ItemKind::Document, OP).await?;
+
+            sqlx::query("UPDATE items SET language = ? WHERE id = ?")
+                .bind(language.as_str())
+                .bind(id.as_str())
+                .execute(&mut **tx)
+                .await
+                .map_err(|error| db_err(OP, Some(id.as_str()), &error))?;
+
+            let updated = match fetch_item(&mut tx, &id, ItemKind::Document, OP).await? {
+                Item::Document(doc) => doc,
+                Item::Folder(_) => return Err(StoreError::NotFound),
+            };
+            tx.commit(OP, Some(id.as_str())).await?;
+            Ok(updated)
+        })
+    }
+
+    fn delete(&self, id: ItemId, kind: ItemKind) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            const OP: Operation = Operation::Delete;
+            let mut tx = self.begin_write(OP, Some(id.as_str())).await?;
+
+            let mut tree = load_tree(&mut tx, OP).await?;
+            tree.find(&id, kind)?;
+            let Some((position, removed)) = tree.remove(&id) else {
+                return Err(StoreError::NotFound);
+            };
+
+            let mut deleted_docs = Vec::new();
+            collect_subtree_documents(&removed, &mut deleted_docs);
+            let deleted_book_roots = if position.parent_id.is_none() {
+                vec![removed.id.clone()]
+            } else {
+                Vec::new()
+            };
+
+            // ON DELETE CASCADE removes descendants in `items` and document rows in `contents`.
+            sqlx::query("DELETE FROM items WHERE id = ?")
+                .bind(id.as_str())
+                .execute(&mut **tx)
+                .await
+                .map_err(|error| db_err(OP, Some(id.as_str()), &error))?;
+
+            if let Some(siblings) = tree.children(position.parent_id.as_ref()) {
+                renumber_siblings(
+                    &mut tx,
+                    siblings,
+                    position.parent_id.as_ref(),
+                    OP,
+                    Some(id.as_str()),
+                )
+                .await?;
+            }
+
+            if !deleted_docs.is_empty() || !deleted_book_roots.is_empty() {
+                on_documents_deleted_tx(&mut tx, &deleted_docs, &deleted_book_roots).await?;
+            }
+
+            tx.commit(OP, Some(id.as_str())).await?;
+            Ok(())
+        })
+    }
+
+    fn import_workspace(&self, items: Vec<WorkspaceImportItem>) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            const OP: Operation = Operation::ImportWorkspace;
+            let mut tx = self.begin_write(OP, None).await?;
+
+            let existing_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items")
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(|error| db_err(OP, None, &error))?;
+            if existing_count > 0 {
+                return Err(StoreError::Conflict(Conflict::NonEmptyDestination));
+            }
+
+            Tree::from_import(&items)?;
+
+            let mut next_position: BTreeMap<Option<ItemId>, i64> = BTreeMap::new();
+            for item in &items {
+                let parent_key = item.parent_id().cloned();
+                let pos = next_position.entry(parent_key).or_insert(0);
+                let current_pos = *pos;
+                *pos += 1;
+
+                let language_str = item.language().map(Language::as_str);
+                sqlx::query(
+                    "INSERT INTO items (id, kind, parent_id, position, title, language)
+                     VALUES (?, ?, ?, ?, ?, ?)",
+                )
+                .bind(item.id().as_str())
+                .bind(kind_to_str(item.kind()))
+                .bind(item.parent_id().map(ItemId::as_str))
+                .bind(current_pos)
+                .bind(item.title().as_str())
+                .bind(language_str)
+                .execute(&mut **tx)
+                .await
+                .map_err(|error| db_err(OP, Some(item.id().as_str()), &error))?;
+
+                if let WorkspaceImportItem::Document { id, markdown, .. } = item {
+                    let rev = revision_of(markdown.as_str().as_bytes());
+                    sqlx::query(
+                        "INSERT INTO contents (item_id, markdown, revision) VALUES (?, ?, ?)",
+                    )
+                    .bind(id.as_str())
+                    .bind(markdown.as_str())
+                    .bind(rev.as_str())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|error| db_err(OP, Some(id.as_str()), &error))?;
+                }
+            }
+
+            tx.commit(OP, None).await?;
+            Ok(())
+        })
+    }
+}

@@ -107,12 +107,13 @@ run_docs_phase() {
   return "$rc"
 }
 
-# Runs every step so one report lists all failures. UPDATE_OPENAPI is removed
-# so the contract test always compares service/openapi.json, never rewrites it.
+# Runs every step so one report lists all failures. UPDATE_OPENAPI and
+# UPDATE_SQL_SCHEMA are removed so the contract and schema snapshot tests
+# always compare committed files, never rewrite them.
 run_service_phase() {
   (
     cd "$root/service" || exit 1
-    unset UPDATE_OPENAPI
+    unset UPDATE_OPENAPI UPDATE_SQL_SCHEMA
     rc=0
     cargo fmt --all --check || rc=1
     cargo clippy --workspace --all-targets --locked -- -D warnings || rc=1

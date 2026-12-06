@@ -77,4 +77,4 @@ request.
 
 ## Prerequisites
 
-* [Build the SQLite backend and copy command](./0028-sqlite-backend.md)
+None.

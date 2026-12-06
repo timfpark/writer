@@ -1,6 +1,6 @@
 use crate::{
     Conflict, DomainError, ItemId, ItemKind, Language, MAX_DEPTH, MAX_ITEMS, NewItem, Placement,
-    Title, Violation, WorkspaceItem,
+    Title, Violation, WorkspaceImportItem, WorkspaceItem,
 };
 
 /// An item in a [`Tree`], carrying backend data `T` such as its name on disk.
@@ -345,5 +345,39 @@ impl<T> Tree<T> {
         let mut items = Vec::with_capacity(self.len());
         walk(&self.roots, None, &mut items);
         items
+    }
+}
+
+impl Tree<()> {
+    /// Validates and builds a tree from pre-order [`WorkspaceImportItem`]s,
+    /// enforcing item count, duplicate identifiers, parent folder existence,
+    /// and depth limits.
+    pub fn from_import(items: &[WorkspaceImportItem]) -> Result<Self, DomainError> {
+        if items.len() > MAX_ITEMS {
+            return Err(Violation::ItemLimit.into());
+        }
+        let mut tree = Tree::new();
+        for item in items {
+            if tree.get(item.id()).is_some() {
+                return Err(Conflict::DuplicateItem.into());
+            }
+            let parent_id = item.parent_id().cloned();
+            let siblings = tree
+                .children(parent_id.as_ref())
+                .ok_or(Conflict::MissingParent)?;
+            let index = siblings.len();
+            if tree.depth_in(parent_id.as_ref()) > MAX_DEPTH {
+                return Err(Violation::DepthLimit.into());
+            }
+            let mut node = Node::new(item.id().clone(), item.kind(), item.title().clone(), ());
+            if let Some(language) = item.language() {
+                node = node.with_language(language);
+            }
+            let position = Position { parent_id, index };
+            if tree.insert(&position, node).is_err() {
+                return Err(Conflict::MissingParent.into());
+            }
+        }
+        Ok(tree)
     }
 }

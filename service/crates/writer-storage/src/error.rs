@@ -24,12 +24,16 @@ pub enum StoreError {
 }
 
 impl StoreError {
-    pub(crate) fn internal(operation: Operation, id: Option<&str>, cause: Cause) -> Self {
+    pub fn internal(operation: Operation, id: Option<&str>, cause: Cause) -> Self {
         Self::Internal(InternalError {
             operation,
             id: id.map(str::to_owned),
             cause,
         })
+    }
+
+    pub fn database(operation: Operation, id: Option<&str>, code: Option<String>) -> Self {
+        Self::internal(operation, id, Cause::Database(code))
     }
 
     pub(crate) fn io(operation: Operation, id: Option<&str>, error: &io::Error) -> Self {
@@ -103,6 +107,8 @@ impl fmt::Display for InternalError {
         }
         match &self.cause {
             Cause::Io(kind) => write!(f, ": I/O error: {kind}"),
+            Cause::Database(Some(code)) => write!(f, ": database error (code {code})"),
+            Cause::Database(None) => f.write_str(": database error"),
             Cause::Task => f.write_str(": the storage task stopped unexpectedly"),
             Cause::Unstable => f.write_str(": the file kept changing while it was read"),
             Cause::Corrupt => f.write_str(": stored metadata could not be decoded"),
@@ -121,6 +127,7 @@ pub enum Operation {
     ReplaceContent,
     ReplaceLanguage,
     Delete,
+    ImportWorkspace,
     PutSnapshot,
     GetSnapshot,
     ListThreads,
@@ -162,10 +169,12 @@ pub enum Operation {
     OnItemsMoved,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cause {
     /// A failed file system call, by error kind only.
     Io(io::ErrorKind),
+    /// A failed database call, by database error code only (never the message).
+    Database(Option<String>),
     /// The blocking task panicked or was cancelled.
     Task,
     /// Another program kept writing a file while it was being read.
