@@ -54,6 +54,10 @@ pub enum Conflict {
     StreamActive,
     /// A turn with the requested identifier already exists in the thread.
     DuplicateTurn,
+    /// Bulk import targeted a workspace that already contains items.
+    NonEmptyDestination,
+    /// Bulk import contained more than one item with the same identifier.
+    DuplicateItem,
 }
 
 impl Conflict {
@@ -68,6 +72,8 @@ impl Conflict {
             Self::StaleRevision => "The document changed after the base revision.",
             Self::StreamActive => "Another conversation turn is already streaming.",
             Self::DuplicateTurn => "A turn with this identifier already exists.",
+            Self::NonEmptyDestination => "The destination workspace is not empty.",
+            Self::DuplicateItem => "The workspace import contains a duplicate item identifier.",
         }
     }
 }

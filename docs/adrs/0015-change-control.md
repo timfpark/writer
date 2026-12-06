@@ -87,7 +87,7 @@ history, and ordering the SQLite backend before service history.
   by an in-memory stat-keyed hash cache for fast dirty checks) and in
   `history_*` tables in `writer-storage-sql` (SQLite and PostgreSQL, with
   full `blob_hash` stored on working `contents`). Build the SQLite backend
-  and copy command ([backlog 28](../backlog/0028-sqlite-backend.md)) before
+  and copy command (backlog 28) before
   service history ([backlog 29](../backlog/0029-service-history.md)) so the
   history conformance suite and history copy verify both backends together.
 * Reuse [ADR 0004](./0004-api-conventions.md) and
@@ -872,7 +872,7 @@ CREATE INDEX history_commit_item_stats_item_seq
 #### Delivery order with the SQLite backend
 
 Because every backend shares this one history format and conformance suite,
-[backlog 28](../backlog/0028-sqlite-backend.md) (SQLite backend and copy
+backlog 28 (SQLite backend and copy
 command) precedes [backlog 29](../backlog/0029-service-history.md) (service
 history). Backlog 29 then implements history in both `FilesystemStore` and
 `SqliteStore`, runs the history conformance suite against both backends, and
@@ -1281,7 +1281,7 @@ Trade-offs and risks:
 
 ## Follow-up decisions
 
-* SQLite backend and copy command ([backlog 28](../backlog/0028-sqlite-backend.md)):
+* SQLite backend and copy command (backlog 28):
   delivers `writer-storage-sql` and the working-state copy command ahead of
   service history.
 * Service history ([backlog 29](../backlog/0029-service-history.md)): adds

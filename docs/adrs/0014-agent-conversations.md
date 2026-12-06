@@ -258,7 +258,7 @@ own so one table holds all agent activity:
    `<data>/workspace/.writer/agent/` (chosen): reuses ADR 0006's
    `.writer/tmp/` + `sync_all` + `rename` + directory-sync mechanism, keeps
    `writer-storage` free of SQLx/SQLite dependencies until
-   [backlog 28](../backlog/0028-sqlite-backend.md) introduces
+   backlog 28 introduced
    `writer-storage-sql`, keeps every stored record human-inspectable with
    ordinary tools, and sits inside `.writer/`, which reconciliation already
    skips.
@@ -909,9 +909,9 @@ directory-sync atomic write helper:
 * No new dependencies: `writer-storage` already depends on `serde`,
   `serde_json`, `sha2`, `tempfile`, `tokio`, `uuid`, and `tracing`.
 
-#### SQLite and PostgreSQL backends (`writer-storage-sql`, planned)
+#### SQLite and PostgreSQL backends (`writer-storage-sql`)
 
-When [backlog 28](../backlog/0028-sqlite-backend.md) builds
+Backlog 28 built
 `writer-storage-sql` (SQLx 0.9, WAL + `synchronous = FULL` on SQLite, row
 serialization lock on PostgreSQL, forward-only migrations in
 `migrations/sqlite/` and `migrations/postgres/`), `AgentStore` lives in the
@@ -944,7 +944,7 @@ same database alongside `items` and `contents`:
 
 #### Copy command
 
-ADR 0006's planned backend copy command ([backlog 28](../backlog/0028-sqlite-backend.md))
+ADR 0006's backend copy command (`writer-server copy`, delivered in backlog 28)
 copies both the workspace tree and the complete agent state (snapshots,
 threads, turns, audit records, findings, dismissals, reviewed hashes, living
 artifacts, overrides, suppressions, reactions, rules, recaps, and settings) by
@@ -1151,7 +1151,7 @@ model and resources above:
 * `FilesystemStore`'s `threads/index.json` is rewritten on thread creation,
   new turn activity, unread transitions, and deletion; workspaces with
   thousands of threads will eventually benefit from switching to the SQLite
-  backend in [backlog 28](../backlog/0028-sqlite-backend.md).
+  backend delivered in backlog 28.
 * The bounded 500-word revived-thread diff adds a small prompt-token cost on
   the first turn after a draft edit, though later follow-ups pay zero diff
   cost and keep the warm KV-cache prefix.
@@ -1161,7 +1161,7 @@ model and resources above:
 * A workspace accumulates enough retained threads or snapshots that
   `threads/index.json` writes or disk usage become noticeable: add optional
   storage-usage visibility or thread-archival controls, or recommend the
-  SQLite backend once [backlog 28](../backlog/0028-sqlite-backend.md) lands.
+  SQLite backend (delivered in backlog 28).
 * [ADR 0015](./0015-change-control.md) introduces a shared
   content-addressed object store: evaluate unifying `snapshots/` with commit
   blobs behind shared reference tracking without weakening permanent thread

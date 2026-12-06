@@ -553,3 +553,82 @@ fn tree_items_report_language_for_documents_and_none_for_folders() {
         ]
     );
 }
+
+#[test]
+fn tree_from_import_validates_order_duplicates_parents_and_limits() {
+    let valid = vec![
+        WorkspaceImportItem::Folder {
+            id: id(1),
+            parent_id: None,
+            title: title("Book"),
+        },
+        WorkspaceImportItem::Document {
+            id: id(2),
+            parent_id: Some(id(1)),
+            title: title("Chapter"),
+            language: Language::Es,
+            markdown: Markdown::parse("Hola.\n").unwrap(),
+        },
+        WorkspaceImportItem::Document {
+            id: id(3),
+            parent_id: None,
+            title: title("Notes"),
+            language: Language::En,
+            markdown: Markdown::default(),
+        },
+    ];
+    let tree = Tree::from_import(&valid).unwrap();
+    assert_eq!(
+        order(&tree),
+        vec![(None, id(1)), (Some(id(1)), id(2)), (None, id(3))]
+    );
+    assert_eq!(tree.get(&id(2)).unwrap().language, Some(Language::Es));
+
+    // Duplicate identifier fails.
+    let dup = vec![valid[0].clone(), valid[0].clone()];
+    assert_eq!(
+        Tree::from_import(&dup),
+        Err(DomainError::Conflict(Conflict::DuplicateItem))
+    );
+
+    // Missing or document parent fails.
+    let missing_parent = vec![WorkspaceImportItem::Document {
+        id: id(2),
+        parent_id: Some(id(99)),
+        title: title("Orphan"),
+        language: Language::En,
+        markdown: Markdown::default(),
+    }];
+    assert_eq!(
+        Tree::from_import(&missing_parent),
+        Err(DomainError::Conflict(Conflict::MissingParent))
+    );
+    let doc_parent = vec![
+        valid[2].clone(),
+        WorkspaceImportItem::Folder {
+            id: id(4),
+            parent_id: Some(id(3)),
+            title: title("Under doc"),
+        },
+    ];
+    assert_eq!(
+        Tree::from_import(&doc_parent),
+        Err(DomainError::Conflict(Conflict::MissingParent))
+    );
+
+    // Depth limit fails at depth 17.
+    let mut deep = Vec::new();
+    let mut parent = None;
+    for n in 1..=(MAX_DEPTH as u32 + 1) {
+        deep.push(WorkspaceImportItem::Folder {
+            id: id(n),
+            parent_id: parent.clone(),
+            title: title(&format!("Level {n}")),
+        });
+        parent = Some(id(n));
+    }
+    assert_eq!(
+        Tree::from_import(&deep),
+        Err(DomainError::Invalid(Violation::DepthLimit))
+    );
+}

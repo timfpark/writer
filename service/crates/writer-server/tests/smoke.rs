@@ -515,3 +515,412 @@ fn model_settings_survive_a_service_restart() {
         "startup log should report effective persisted model: {stderr}"
     );
 }
+
+#[test]
+fn rejects_invalid_writer_storage_with_exit_2() {
+    let dir = TempDir::new().unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", unused_port().to_string())
+        .env("WRITER_DATA_DIR", dir.path())
+        .env("WRITER_STORAGE", "unknown-backend")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("writer-server starts");
+    let mut server = Server(child);
+    let (status, stderr) = server.wait();
+    assert_eq!(status.code(), Some(2));
+    assert!(stderr.contains("WRITER_STORAGE"), "{stderr}");
+}
+
+#[test]
+fn serves_persists_and_locks_workspace_and_threads_on_sqlite_backend() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("sqlite-data");
+    let doc_id = "c0f0a000-0000-4000-8000-000000000071";
+    let thread_id = "b0f0a000-0000-4000-8000-000000000071";
+
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_STORAGE", "sqlite")
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .env("WRITER_SCRIPTED_FIRST_TOKEN_MS", "1")
+        .env("WRITER_SCRIPTED_TOKENS_PER_SEC", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("writer-server starts on sqlite");
+    let mut server = Server(child);
+    wait_for_health(&mut server, port);
+
+    assert!(data.join("writer.db").is_file());
+    assert!(!data.join("workspace").exists());
+
+    // A second writer-server on the same SQLite database fails with exit 1.
+    let second_child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", unused_port().to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_STORAGE", "sqlite")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("second writer-server starts");
+    let mut second = Server(second_child);
+    let (status, stderr) = second.wait();
+    assert_eq!(status.code(), Some(1));
+    assert!(stderr.contains("writer.db"), "{stderr}");
+
+    let created = http_request(
+        port,
+        "POST",
+        "/api/v1/documents",
+        Some(&format!(
+            r#"{{"documentId":"{doc_id}","parentId":null,"beforeId":null,"title":"Harbor","markdown":"The keeper lit the lamp.\n"}}"#
+        )),
+    );
+    assert!(created.starts_with("HTTP/1.1 201 Created\r\n"), "{created}");
+
+    let thread = http_request(
+        port,
+        "POST",
+        "/api/v1/threads",
+        Some(&format!(
+            r#"{{"threadId":"{thread_id}","documentId":"{doc_id}","documentTitle":"Harbor","title":"SQLite check"}}"#
+        )),
+    );
+    assert!(thread.starts_with("HTTP/1.1 201 Created\r\n"), "{thread}");
+
+    let streamed = http_request(
+        port,
+        "POST",
+        &format!("/api/v1/threads/{thread_id}/turns"),
+        Some(
+            r#"{"turnId":"d0f0a000-0000-4000-8000-000000000071","message":"Give me some ideas about how I can improve this text","document":{"title":"Harbor","content":"The keeper lit the lamp.\n"}}"#,
+        ),
+    );
+    assert!(streamed.contains("event: done"), "{streamed}");
+
+    let (exit, stderr) = terminate(&mut server);
+    assert_eq!(exit.code(), Some(0), "writer-server stderr: {stderr}");
+
+    // Restart on SQLite and confirm document and thread survived.
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_STORAGE", "sqlite")
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("writer-server restarts on sqlite");
+    let mut restarted = Server(child);
+    wait_for_health(&mut restarted, port);
+
+    let doc = http_request(
+        port,
+        "GET",
+        &format!("/api/v1/documents/{doc_id}/content"),
+        None,
+    );
+    assert!(doc.starts_with("HTTP/1.1 200 OK\r\n"), "{doc}");
+    assert!(doc.contains("The keeper lit the lamp."), "{doc}");
+
+    let th = http_request(port, "GET", &format!("/api/v1/threads/{thread_id}"), None);
+    assert!(th.starts_with("HTTP/1.1 200 OK\r\n"), "{th}");
+    assert!(th.contains(r#""turnCount":1"#), "{th}");
+
+    let (exit, stderr) = terminate(&mut restarted);
+    assert_eq!(exit.code(), Some(0), "writer-server stderr: {stderr}");
+}
+
+#[test]
+fn copy_command_round_trips_filesystem_to_sqlite_and_back() {
+    let dir = TempDir::new().unwrap();
+    let fs_src = dir.path().join("fs-src");
+    let sqlite_dst = dir.path().join("sqlite-dst");
+    let fs_back = dir.path().join("fs-back");
+    let ws_only_dst = dir.path().join("ws-only");
+
+    let folder_id = "f0f0a000-0000-4000-8000-000000000081";
+    let doc1_id = "c0f0a000-0000-4000-8000-000000000081";
+    let doc2_id = "c0f0a000-0000-4000-8000-000000000082";
+    let thread_id = "b0f0a000-0000-4000-8000-000000000081";
+
+    // 1. Seed a synthetic workspace + persisted thread on filesystem.
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &fs_src)
+        .env("WRITER_STORAGE", "filesystem")
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .env("WRITER_SCRIPTED_FIRST_TOKEN_MS", "1")
+        .env("WRITER_SCRIPTED_TOKENS_PER_SEC", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("seed filesystem server starts");
+    let mut seed = Server(child);
+    wait_for_health(&mut seed, port);
+
+    let r = http_request(
+        port,
+        "POST",
+        "/api/v1/folders",
+        Some(&format!(
+            r#"{{"folderId":"{folder_id}","parentId":null,"beforeId":null,"title":"Act 1: Arrival?"}}"#
+        )),
+    );
+    assert!(r.starts_with("HTTP/1.1 201 Created\r\n"), "{r}");
+
+    let r = http_request(
+        port,
+        "POST",
+        "/api/v1/documents",
+        Some(&format!(
+            r#"{{"documentId":"{doc1_id}","parentId":"{folder_id}","beforeId":null,"title":"Chapter one","markdown":"The keeper climbed the stairs twice before lighting the lamp.\n"}}"#
+        )),
+    );
+    assert!(r.starts_with("HTTP/1.1 201 Created\r\n"), "{r}");
+
+    let r = http_request(
+        port,
+        "POST",
+        "/api/v1/documents",
+        Some(&format!(
+            r#"{{"documentId":"{doc2_id}","parentId":null,"beforeId":"{folder_id}","title":"Relato","markdown":"¿Dónde está el faro?\n"}}"#
+        )),
+    );
+    assert!(r.starts_with("HTTP/1.1 201 Created\r\n"), "{r}");
+
+    let r = http_request(
+        port,
+        "PUT",
+        &format!("/api/v1/documents/{doc2_id}/language"),
+        Some(r#"{"language":"es"}"#),
+    );
+    assert!(r.starts_with("HTTP/1.1 200 OK\r\n"), "{r}");
+
+    let r = http_request(
+        port,
+        "POST",
+        "/api/v1/threads",
+        Some(&format!(
+            r#"{{"threadId":"{thread_id}","documentId":"{doc1_id}","documentTitle":"Chapter one","title":"Pacing check"}}"#
+        )),
+    );
+    assert!(r.starts_with("HTTP/1.1 201 Created\r\n"), "{r}");
+
+    let r = http_request(
+        port,
+        "POST",
+        &format!("/api/v1/threads/{thread_id}/turns"),
+        Some(
+            r#"{"turnId":"d0f0a000-0000-4000-8000-000000000081","message":"Give me some ideas about how I can improve this text","document":{"title":"Chapter one","content":"The keeper climbed the stairs twice before lighting the lamp.\n"}}"#,
+        ),
+    );
+    assert!(r.contains("event: done"), "{r}");
+
+    let expected_workspace = http_request(port, "GET", "/api/v1/workspace", None);
+    let expected_doc1 = http_request(
+        port,
+        "GET",
+        &format!("/api/v1/documents/{doc1_id}/content"),
+        None,
+    );
+    let expected_doc2 = http_request(
+        port,
+        "GET",
+        &format!("/api/v1/documents/{doc2_id}/content"),
+        None,
+    );
+
+    // Running copy while the source server is still running fails with exit 1 (lock held).
+    let locked_copy = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .args([
+            "copy",
+            "--from",
+            "filesystem",
+            "--from-dir",
+            fs_src.to_str().unwrap(),
+            "--to",
+            "sqlite",
+            "--to-dir",
+            sqlite_dst.to_str().unwrap(),
+        ])
+        .output()
+        .expect("locked copy executes");
+    assert_eq!(locked_copy.status.code(), Some(1));
+
+    let (exit, stderr) = terminate(&mut seed);
+    assert_eq!(exit.code(), Some(0), "seed server stderr: {stderr}");
+
+    // 2. Copy filesystem -> sqlite.
+    let copy_to_sql = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .args([
+            "copy",
+            "--from",
+            "filesystem",
+            "--from-dir",
+            fs_src.to_str().unwrap(),
+            "--to",
+            "sqlite",
+            "--to-dir",
+            sqlite_dst.to_str().unwrap(),
+        ])
+        .output()
+        .expect("copy to sqlite executes");
+    assert_eq!(
+        copy_to_sql.status.code(),
+        Some(0),
+        "copy stderr: {}",
+        String::from_utf8_lossy(&copy_to_sql.stderr)
+    );
+    assert!(sqlite_dst.join("writer.db").is_file());
+
+    // 3. Copy sqlite -> filesystem (round-trip back).
+    let copy_back = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .args([
+            "copy",
+            "--from",
+            "sqlite",
+            "--from-dir",
+            sqlite_dst.to_str().unwrap(),
+            "--to",
+            "filesystem",
+            "--to-dir",
+            fs_back.to_str().unwrap(),
+        ])
+        .output()
+        .expect("copy back to filesystem executes");
+    assert_eq!(
+        copy_back.status.code(),
+        Some(0),
+        "copy back stderr: {}",
+        String::from_utf8_lossy(&copy_back.stderr)
+    );
+
+    // 4. Start server on the round-tripped filesystem copy and assert exact equality.
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &fs_back)
+        .env("WRITER_STORAGE", "filesystem")
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("round-trip server starts");
+    let mut back_server = Server(child);
+    wait_for_health(&mut back_server, port);
+
+    let body = |resp: &str| resp.split_once("\r\n\r\n").unwrap().1.to_owned();
+    assert_eq!(
+        body(&http_request(port, "GET", "/api/v1/workspace", None)),
+        body(&expected_workspace)
+    );
+    assert_eq!(
+        body(&http_request(
+            port,
+            "GET",
+            &format!("/api/v1/documents/{doc1_id}/content"),
+            None
+        )),
+        body(&expected_doc1)
+    );
+    assert_eq!(
+        body(&http_request(
+            port,
+            "GET",
+            &format!("/api/v1/documents/{doc2_id}/content"),
+            None
+        )),
+        body(&expected_doc2)
+    );
+    let back_thread = http_request(port, "GET", &format!("/api/v1/threads/{thread_id}"), None);
+    assert!(
+        back_thread.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{back_thread}"
+    );
+    assert!(back_thread.contains(r#""turnCount":1"#), "{back_thread}");
+
+    let (exit, stderr) = terminate(&mut back_server);
+    assert_eq!(exit.code(), Some(0), "back server stderr: {stderr}");
+
+    // 5. Copy with --workspace-only omits threads while keeping the workspace intact.
+    let copy_ws_only = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .args([
+            "copy",
+            "--from",
+            "sqlite",
+            "--from-dir",
+            sqlite_dst.to_str().unwrap(),
+            "--to",
+            "filesystem",
+            "--to-dir",
+            ws_only_dst.to_str().unwrap(),
+            "--workspace-only",
+        ])
+        .output()
+        .expect("workspace-only copy executes");
+    assert_eq!(copy_ws_only.status.code(), Some(0));
+
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &ws_only_dst)
+        .env("WRITER_STORAGE", "filesystem")
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("ws-only server starts");
+    let mut ws_server = Server(child);
+    wait_for_health(&mut ws_server, port);
+
+    assert_eq!(
+        body(&http_request(port, "GET", "/api/v1/workspace", None)),
+        body(&expected_workspace)
+    );
+    let missing_thread = http_request(port, "GET", &format!("/api/v1/threads/{thread_id}"), None);
+    assert!(
+        missing_thread.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "{missing_thread}"
+    );
+    let (exit, stderr) = terminate(&mut ws_server);
+    assert_eq!(exit.code(), Some(0), "ws-only server stderr: {stderr}");
+
+    // 6. Missing source fails with exit 1 without creating the source directory; bad args exit 2.
+    let missing_src = dir.path().join("does-not-exist");
+    let missing_res = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .args([
+            "copy",
+            "--from",
+            "sqlite",
+            "--from-dir",
+            missing_src.to_str().unwrap(),
+            "--to",
+            "filesystem",
+            "--to-dir",
+            dir.path().join("unused-dst").to_str().unwrap(),
+        ])
+        .output()
+        .expect("missing source copy executes");
+    assert_eq!(missing_res.status.code(), Some(1));
+    assert!(!missing_src.exists());
+
+    let bad_args = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .args(["copy", "--from", "invalid"])
+        .output()
+        .expect("bad args executes");
+    assert_eq!(bad_args.status.code(), Some(2));
+}

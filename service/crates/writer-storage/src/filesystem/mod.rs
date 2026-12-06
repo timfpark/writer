@@ -29,7 +29,8 @@ use writer_domain::{
     Item, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread,
     NewTurn, OpenThreadState, Page, PageQuery, Placement, ReviewedPassageHash, Revision,
     SnapshotId, SuggestionOutcome, TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary,
-    Title, Turn, TurnAudit, TurnCompletion, TurnId, WorkspaceItem, book_root_map,
+    Title, Turn, TurnAudit, TurnCompletion, TurnId, WorkspaceImportItem, WorkspaceItem,
+    book_root_map,
 };
 
 use self::agent::{AgentState, open_agent};
@@ -416,6 +417,15 @@ impl WorkspaceStore for FilesystemStore {
             let owned = id.clone();
             self.exclusive(Operation::Delete, Some(&id), move |state| {
                 state.delete(&owned, kind)
+            })
+            .await
+        })
+    }
+
+    fn import_workspace(&self, items: Vec<WorkspaceImportItem>) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            self.exclusive(Operation::ImportWorkspace, None, move |state| {
+                state.import_workspace(&items)
             })
             .await
         })

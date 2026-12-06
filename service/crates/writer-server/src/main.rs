@@ -18,13 +18,16 @@ use writer_agent::{
     RawPowerReading, ScriptedConfig, ScriptedMode, ScriptedProvider, UnconfiguredProvider,
     normalize_ollama_host, ollama_host_is_loopback,
 };
-use writer_storage::{AgentStore, FilesystemStore};
+use writer_storage::{AgentStore, CopyOptions, FilesystemStore, WorkspaceStore, copy_workspace};
+use writer_storage_sql::{DATABASE_FILE as SQLITE_DATABASE_FILE, SqliteStore};
 
 /// Overrides the loopback port the service listens on.
 const PORT_VAR: &str = "WRITER_PORT";
 const DEFAULT_PORT: u16 = 8888;
 /// Overrides the folder holding Writer's data.
 const DATA_DIR_VAR: &str = "WRITER_DATA_DIR";
+/// Selects the storage backend (`filesystem` by default, or `sqlite`).
+const STORAGE_VAR: &str = "WRITER_STORAGE";
 /// Selects the pair-writer provider (`ollama` by default, `scripted`, or `none`).
 const PAIR_WRITER_VAR: &str = "WRITER_PAIR_WRITER";
 /// Ollama server address, matching Ollama's own convention and ADR 0010.
@@ -365,6 +368,318 @@ fn agent_from_env() -> Result<(Arc<AgentCoordinator>, AgentLogKind), String> {
     ))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StorageBackend {
+    Filesystem,
+    Sqlite,
+}
+
+impl StorageBackend {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "filesystem" => Some(Self::Filesystem),
+            "sqlite" => Some(Self::Sqlite),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Filesystem => "filesystem",
+            Self::Sqlite => "sqlite",
+        }
+    }
+}
+
+fn storage_from_env() -> Result<StorageBackend, String> {
+    let invalid = || format!("{STORAGE_VAR} must be 'filesystem', 'sqlite', or unset");
+    match std::env::var(STORAGE_VAR) {
+        Err(std::env::VarError::NotPresent) => Ok(StorageBackend::Filesystem),
+        Ok(value) if value.is_empty() => Ok(StorageBackend::Filesystem),
+        Ok(value) => StorageBackend::parse(&value).ok_or_else(invalid),
+        Err(std::env::VarError::NotUnicode(_)) => Err(invalid()),
+    }
+}
+
+enum OpenStore {
+    Filesystem(Arc<FilesystemStore>),
+    Sqlite(Arc<SqliteStore>),
+}
+
+impl OpenStore {
+    fn workspace(&self) -> Arc<dyn WorkspaceStore> {
+        match self {
+            Self::Filesystem(store) => store.clone(),
+            Self::Sqlite(store) => store.clone(),
+        }
+    }
+
+    fn agent(&self) -> Arc<dyn AgentStore> {
+        match self {
+            Self::Filesystem(store) => store.clone(),
+            Self::Sqlite(store) => store.clone(),
+        }
+    }
+
+    async fn close(self) {
+        if let Self::Sqlite(store) = self {
+            store.close().await;
+        }
+    }
+}
+
+async fn open_store(backend: StorageBackend, data_dir: &Path) -> Result<OpenStore, String> {
+    match backend {
+        StorageBackend::Filesystem => FilesystemStore::open(data_dir)
+            .await
+            .map(|store| OpenStore::Filesystem(Arc::new(store)))
+            .map_err(|error| error.to_string()),
+        StorageBackend::Sqlite => SqliteStore::open(data_dir.join(SQLITE_DATABASE_FILE))
+            .await
+            .map(|store| OpenStore::Sqlite(Arc::new(store)))
+            .map_err(|error| error.to_string()),
+    }
+}
+
+fn print_usage() {
+    println!(
+        "Usage:
+  writer-server
+      Start the Writer HTTP service on 127.0.0.1:$WRITER_PORT (default 8888).
+      Select the storage backend with WRITER_STORAGE=filesystem|sqlite.
+
+  writer-server copy --from <filesystem|sqlite> --from-dir <dir> \\
+                     --to <filesystem|sqlite> --to-dir <dir> [--workspace-only]
+      Copy a stopped workspace (and agent state unless --workspace-only is set)
+      from one backend to an empty destination and verify the copy."
+    );
+}
+
+fn print_copy_usage() {
+    println!(
+        "Usage: writer-server copy --from <filesystem|sqlite> --from-dir <dir> \\
+                          --to <filesystem|sqlite> --to-dir <dir> [--workspace-only]
+
+Copies a workspace from one storage backend into an empty destination while
+holding both backends' ownership locks, verifies the destination's tree,
+document revisions, content, snapshot SHA-256 digests, and agent counts
+against the source, and never modifies the source.
+
+Options:
+  --from <filesystem|sqlite>  Source storage backend
+  --from-dir <dir>            Source data folder
+  --to <filesystem|sqlite>    Destination storage backend
+  --to-dir <dir>              Destination data folder (must be empty)
+  --workspace-only            Copy only folders and Markdown documents, omitting agent state
+  -h, --help                  Show this help message"
+    );
+}
+
+struct CopyArgs {
+    from_backend: StorageBackend,
+    from_dir: PathBuf,
+    to_backend: StorageBackend,
+    to_dir: PathBuf,
+    workspace_only: bool,
+}
+
+enum ParsedCopyCli {
+    Help,
+    Run(CopyArgs),
+}
+
+fn parse_copy_args(args: &[OsString]) -> Result<ParsedCopyCli, String> {
+    let mut from_backend: Option<StorageBackend> = None;
+    let mut from_dir: Option<PathBuf> = None;
+    let mut to_backend: Option<StorageBackend> = None;
+    let mut to_dir: Option<PathBuf> = None;
+    let mut workspace_only = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let Some(flag) = args[i].to_str() else {
+            return Err("command arguments must be valid Unicode".to_owned());
+        };
+        match flag {
+            "-h" | "--help" => return Ok(ParsedCopyCli::Help),
+            "--workspace-only" => {
+                workspace_only = true;
+                i += 1;
+            }
+            "--from" | "--to" => {
+                let value = args
+                    .get(i + 1)
+                    .and_then(|v| v.to_str())
+                    .ok_or_else(|| format!("{flag} requires 'filesystem' or 'sqlite'"))?;
+                let parsed = StorageBackend::parse(value)
+                    .ok_or_else(|| format!("{flag} must be 'filesystem' or 'sqlite'"))?;
+                let slot = if flag == "--from" {
+                    &mut from_backend
+                } else {
+                    &mut to_backend
+                };
+                if slot.replace(parsed).is_some() {
+                    return Err(format!("{flag} may only be specified once"));
+                }
+                i += 2;
+            }
+            "--from-dir" | "--to-dir" => {
+                let value = args
+                    .get(i + 1)
+                    .and_then(|v| v.to_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("{flag} requires a non-empty path in valid Unicode"))?;
+                let abs = std::path::absolute(Path::new(value))
+                    .map_err(|_| format!("{flag} must be a valid path"))?;
+                let slot = if flag == "--from-dir" {
+                    &mut from_dir
+                } else {
+                    &mut to_dir
+                };
+                if slot.replace(abs).is_some() {
+                    return Err(format!("{flag} may only be specified once"));
+                }
+                i += 2;
+            }
+            other => {
+                return Err(format!("unknown option '{other}' for copy command"));
+            }
+        }
+    }
+
+    let from_backend = from_backend.ok_or_else(|| "missing required option --from".to_owned())?;
+    let from_dir = from_dir.ok_or_else(|| "missing required option --from-dir".to_owned())?;
+    let to_backend = to_backend.ok_or_else(|| "missing required option --to".to_owned())?;
+    let to_dir = to_dir.ok_or_else(|| "missing required option --to-dir".to_owned())?;
+
+    if from_backend == to_backend && from_dir == to_dir {
+        return Err("source and destination must not be the same backend and directory".to_owned());
+    }
+
+    Ok(ParsedCopyCli::Run(CopyArgs {
+        from_backend,
+        from_dir,
+        to_backend,
+        to_dir,
+        workspace_only,
+    }))
+}
+
+async fn run_copy_command(args: &[OsString]) -> ExitCode {
+    let parsed = match parse_copy_args(args) {
+        Ok(ParsedCopyCli::Help) => {
+            print_copy_usage();
+            return ExitCode::SUCCESS;
+        }
+        Ok(ParsedCopyCli::Run(parsed)) => parsed,
+        Err(message) => {
+            tracing::error!("{message}");
+            return ExitCode::from(2);
+        }
+    };
+
+    // Verify the source exists before opening it so a mistyped --from-dir
+    // never creates an empty workspace or database at the source path.
+    match parsed.from_backend {
+        StorageBackend::Filesystem => {
+            let workspace_dir = parsed.from_dir.join("workspace");
+            if !workspace_dir.is_dir() {
+                tracing::error!(
+                    "source filesystem workspace does not exist: {}",
+                    workspace_dir.display()
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+        StorageBackend::Sqlite => {
+            let db_path = parsed.from_dir.join(SQLITE_DATABASE_FILE);
+            if !db_path.is_file() {
+                tracing::error!(
+                    "source SQLite database does not exist: {}",
+                    db_path.display()
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let source = match open_store(parsed.from_backend, &parsed.from_dir).await {
+        Ok(store) => store,
+        Err(error) => {
+            tracing::error!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let dest = match open_store(parsed.to_backend, &parsed.to_dir).await {
+        Ok(store) => store,
+        Err(error) => {
+            tracing::error!("{error}");
+            source.close().await;
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let src_ws = source.workspace();
+    let src_agent = source.agent();
+    let dst_ws = dest.workspace();
+    let dst_agent = dest.agent();
+
+    let result = copy_workspace(
+        &*src_ws,
+        &*src_agent,
+        &*dst_ws,
+        &*dst_agent,
+        CopyOptions {
+            workspace_only: parsed.workspace_only,
+        },
+    )
+    .await;
+
+    drop(src_ws);
+    drop(src_agent);
+    drop(dst_ws);
+    drop(dst_agent);
+    dest.close().await;
+    source.close().await;
+
+    match result {
+        Ok(report) => {
+            if parsed.workspace_only {
+                tracing::info!(
+                    from = parsed.from_backend.as_str(),
+                    to = parsed.to_backend.as_str(),
+                    items = report.items,
+                    folders = report.folders,
+                    documents = report.documents,
+                    "copied and verified workspace (workspace-only)"
+                );
+            } else {
+                tracing::info!(
+                    from = parsed.from_backend.as_str(),
+                    to = parsed.to_backend.as_str(),
+                    items = report.items,
+                    folders = report.folders,
+                    documents = report.documents,
+                    snapshots = report.snapshots,
+                    threads = report.threads,
+                    turns = report.turns,
+                    findings = report.findings,
+                    dismissals = report.dismissals,
+                    reviewed_hashes = report.reviewed_hashes,
+                    artifact_books = report.artifact_books,
+                    artifact_slices = report.artifact_slices,
+                    "copied and verified workspace and agent state"
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            tracing::error!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -372,9 +687,25 @@ async fn main() -> ExitCode {
         .with_target(false)
         .init();
 
-    let (port, data_dir, (agent, agent_log_kind)) = match port_from_env()
+    let cli_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let Some(first) = cli_args.first() {
+        match first.to_str() {
+            Some("-h" | "--help") if cli_args.len() == 1 => {
+                print_usage();
+                return ExitCode::SUCCESS;
+            }
+            Some("copy") => return run_copy_command(&cli_args[1..]).await,
+            _ => {
+                tracing::error!("unknown command or arguments; run with --help for usage");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let (port, data_dir, storage_backend, (agent, agent_log_kind)) = match port_from_env()
         .and_then(|port| Ok((port, data_dir_from_env()?)))
-        .and_then(|(port, data_dir)| Ok((port, data_dir, agent_from_env()?)))
+        .and_then(|(port, data_dir)| Ok((port, data_dir, storage_from_env()?)))
+        .and_then(|(port, data_dir, storage)| Ok((port, data_dir, storage, agent_from_env()?)))
     {
         Ok(settings) => settings,
         Err(message) => {
@@ -394,21 +725,30 @@ async fn main() -> ExitCode {
     };
 
     // Open storage before listening, so the service never answers without
-    // its data folder. The store stays open, and the folder locked, until
-    // the service stops.
-    let store = match FilesystemStore::open(&data_dir).await {
+    // its data folder or database. The store stays open, and the lock held,
+    // until the service stops.
+    let store = match open_store(storage_backend, &data_dir).await {
         Ok(store) => store,
         Err(error) => {
             tracing::error!("{error}");
             return ExitCode::FAILURE;
         }
     };
-    match store.get_settings().await {
+    let workspace_store = store.workspace();
+    let agent_store = store.agent();
+    match agent_store.get_settings().await {
         Ok(settings) => agent.initialize_settings(&settings),
         Err(error) => tracing::warn!(%error, "could not load persisted agent settings"),
     }
     let agent_label = agent_log_kind.format_effective(&agent);
-    tracing::info!("data folder: {}", data_dir.display());
+    tracing::info!("storage: {}", storage_backend.as_str());
+    match storage_backend {
+        StorageBackend::Filesystem => tracing::info!("data folder: {}", data_dir.display()),
+        StorageBackend::Sqlite => tracing::info!(
+            "database: {}",
+            data_dir.join(SQLITE_DATABASE_FILE).display()
+        ),
+    }
     tracing::info!("pair writer: {agent_label}");
 
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -416,15 +756,17 @@ async fn main() -> ExitCode {
         Ok(listener) => listener,
         Err(error) => {
             tracing::error!("cannot listen on {address}: {error}");
+            drop(workspace_store);
+            drop(agent_store);
+            store.close().await;
             return ExitCode::FAILURE;
         }
     };
     tracing::info!("listening on http://{address}");
 
     let (signalled_tx, signalled_rx) = oneshot::channel();
-    let shared_store = Arc::new(store.clone());
     let agent_shutdown = Arc::clone(&agent);
-    let router = writer_api::router_with_agent(shared_store.clone(), shared_store, agent);
+    let router = writer_api::router_with_agent(workspace_store, agent_store, agent);
     let server = axum::serve(listener, router).with_graceful_shutdown(async move {
         shutdown.await;
         tracing::info!("shutting down");
@@ -455,7 +797,7 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     };
-    drop(store);
+    store.close().await;
     status
 }
 

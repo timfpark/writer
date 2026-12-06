@@ -9,6 +9,7 @@
 pub mod agent_conformance;
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
+pub mod copy;
 mod error;
 pub mod filesystem;
 mod revision;
@@ -24,9 +25,10 @@ use writer_domain::{
     Item, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread,
     NewTurn, OpenThreadState, Page, PageQuery, Placement, ReviewedPassageHash, Revision,
     SnapshotId, SuggestionOutcome, TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary,
-    Title, Turn, TurnAudit, TurnCompletion, TurnId, WorkspaceItem,
+    Title, Turn, TurnAudit, TurnCompletion, TurnId, WorkspaceImportItem, WorkspaceItem,
 };
 
+pub use copy::{CopyError, CopyOptions, CopyReport, copy_workspace};
 pub use error::{Cause, InternalError, Operation, StoreError, Unreadable};
 pub use filesystem::{FilesystemStore, OpenError};
 pub use revision::{artifact_entry_id_of, revision_of, snapshot_id_of};
@@ -99,6 +101,12 @@ pub trait WorkspaceStore: Send + Sync {
 
     /// Permanently deletes an item with its subtree.
     fn delete(&self, id: ItemId, kind: ItemKind) -> StoreFuture<'_, ()>;
+
+    /// Bulk-imports a whole workspace state in pre-order into an empty store,
+    /// preserving identifiers, titles, languages, sibling order, and content
+    /// (ADR 0006). Fails with [`writer_domain::Conflict::NonEmptyDestination`]
+    /// if the store already holds items.
+    fn import_workspace(&self, items: Vec<WorkspaceImportItem>) -> StoreFuture<'_, ()>;
 }
 
 /// Object-safe async persistence interface for ADR 0014 agent conversations,

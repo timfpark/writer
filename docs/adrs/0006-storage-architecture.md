@@ -70,6 +70,17 @@ stat-keyed content hash cache and two-phase roll-forward
 deleting `.writer/` now also deletes history, and orders the SQLite backend
 before service history.
 
+Amended on 2026-12-05, when the SQLite backend story (backlog 28) built
+[writer-storage-sql](../../service/crates/writer-storage-sql/) with
+`SqliteStore` (SQLx 0.9 `sqlite-bundled`, WAL mode with `synchronous = FULL`,
+foreign keys enabled, `BEGIN IMMEDIATE` write transactions, advisory
+`writer.db.lock`, forward-only `migrations/sqlite/0001_initial.sql`, and
+committed `migrations/sqlite-schema.sql`), added
+`WorkspaceStore::import_workspace` and `copy_workspace` to `writer-storage`,
+added `WRITER_STORAGE=filesystem|sqlite` to `writer-server`, and named the
+copy command `writer-server copy --from <backend> --from-dir <dir> --to
+<backend> --to-dir <dir> [--workspace-only]`.
+
 ## Decision summary
 
 * Define the storage interface as `WorkspaceStore`, an object-safe async

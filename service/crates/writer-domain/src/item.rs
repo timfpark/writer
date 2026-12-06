@@ -168,3 +168,63 @@ impl NewItem {
         self.language
     }
 }
+
+/// One folder or document entry for bulk-importing a whole workspace into an
+/// empty store (ADR 0006). Items appear in pre-order: each folder before its
+/// children, and siblings in their manual order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspaceImportItem {
+    Folder {
+        id: ItemId,
+        parent_id: Option<ItemId>,
+        title: Title,
+    },
+    Document {
+        id: ItemId,
+        parent_id: Option<ItemId>,
+        title: Title,
+        language: Language,
+        markdown: Markdown,
+    },
+}
+
+impl WorkspaceImportItem {
+    pub fn id(&self) -> &ItemId {
+        match self {
+            Self::Folder { id, .. } | Self::Document { id, .. } => id,
+        }
+    }
+
+    pub fn kind(&self) -> ItemKind {
+        match self {
+            Self::Folder { .. } => ItemKind::Folder,
+            Self::Document { .. } => ItemKind::Document,
+        }
+    }
+
+    pub fn parent_id(&self) -> Option<&ItemId> {
+        match self {
+            Self::Folder { parent_id, .. } | Self::Document { parent_id, .. } => parent_id.as_ref(),
+        }
+    }
+
+    pub fn title(&self) -> &Title {
+        match self {
+            Self::Folder { title, .. } | Self::Document { title, .. } => title,
+        }
+    }
+
+    pub fn language(&self) -> Option<Language> {
+        match self {
+            Self::Folder { .. } => None,
+            Self::Document { language, .. } => Some(*language),
+        }
+    }
+
+    pub fn markdown(&self) -> Option<&Markdown> {
+        match self {
+            Self::Folder { .. } => None,
+            Self::Document { markdown, .. } => Some(markdown),
+        }
+    }
+}
