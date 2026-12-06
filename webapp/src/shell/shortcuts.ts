@@ -94,6 +94,18 @@ export function isApplePlatform(): boolean {
   return /Mac|iPhone|iPad|iPod/.test(globalThis.navigator.userAgent);
 }
 
+// WebKit (Safari on iPadOS, iOS, and macOS, plus iOS third-party browsers)
+// can stop painting edited or traversed blocks inside contenteditable when
+// content-visibility: auto is applied to them.
+export function isWebKit(
+  userAgent = globalThis.navigator?.userAgent ?? "",
+): boolean {
+  return (
+    /AppleWebKit\//.test(userAgent) &&
+    !/(Chrome|Chromium|Android)/.test(userAgent)
+  );
+}
+
 // The keys each navigator shortcut shows in menus and the reference.
 export function navigatorKeys(
   apple = isApplePlatform(),
