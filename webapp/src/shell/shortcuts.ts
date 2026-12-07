@@ -11,6 +11,8 @@ export const paneKeys: Record<PaneName, Keys> = {
 
 export const referenceKeys: Keys = ["Mod", "/"];
 
+export const historyKeys: Keys = ["Mod", "Shift", "H"];
+
 export const pauseKeys: Keys = ["Mod", "Shift", "P"];
 
 function hasMod(event: KeyboardEvent): boolean {
@@ -46,6 +48,17 @@ export function isReferenceShortcut(event: KeyboardEvent): boolean {
     !event.shiftKey &&
     hasMod(event) &&
     event.code === "Slash"
+  );
+}
+
+// Mod+Shift+H shows or hides workspace history.
+export function isHistoryShortcut(event: KeyboardEvent): boolean {
+  return (
+    !event.repeat &&
+    !event.altKey &&
+    event.shiftKey &&
+    hasMod(event) &&
+    event.code === "KeyH"
   );
 }
 

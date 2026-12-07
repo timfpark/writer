@@ -1,6 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import { Keyboard, PanelLeft, PanelRight, type LucideIcon } from "lucide-react";
+import {
+  History,
+  Keyboard,
+  PanelLeft,
+  PanelRight,
+  type LucideIcon,
+} from "lucide-react";
 import {
   useEffect,
   useRef,
@@ -15,9 +21,9 @@ import {
   TooltipTrigger,
 } from "react-aria-components";
 import { defaultLanguage } from "../api/languages";
-import { documentQueryOptions } from "../api/queries";
+import { documentQueryOptions, workspaceQueryOptions } from "../api/queries";
 import { useWorkspaceChange, useWorkspaceTree } from "../api/workspaceChanges";
-import { useSaveStatus } from "../saving/saveManager";
+import { useHasUnsettledSaves, useSaveStatus } from "../saving/saveManager";
 import type {
   AssistantSignal,
   ConversationStore,
@@ -29,7 +35,13 @@ import { LanguagePicker } from "./LanguagePicker";
 import { paneId } from "./Pane";
 import { ProfileMenu } from "./ProfileMenu";
 import { SaveIndicator } from "./SaveIndicator";
-import { ariaKeys, keyLabel, paneKeys, referenceKeys } from "./shortcuts";
+import {
+  ariaKeys,
+  historyKeys,
+  keyLabel,
+  paneKeys,
+  referenceKeys,
+} from "./shortcuts";
 import type { PaneState } from "./usePane";
 
 interface HeaderProps {
@@ -37,6 +49,8 @@ interface HeaderProps {
   assistant: PaneState;
   conversation: ConversationStore | null;
   findings: FindingsStore | null;
+  showingHistory: boolean;
+  onToggleHistory: () => void;
   onShowShortcuts: () => void;
   onShowModelSettings: () => void;
 }
@@ -48,6 +62,8 @@ export function Header({
   assistant,
   conversation,
   findings,
+  showingHistory,
+  onToggleHistory,
   onShowShortcuts,
   onShowModelSettings,
 }: HeaderProps) {
@@ -66,6 +82,7 @@ export function Header({
         <div className={styles.endPane} />
       </div>
       <div className={styles.end}>
+        <HistoryToggle showing={showingHistory} onToggle={onToggleHistory} />
         <TooltipTrigger delay={600}>
           <Button
             className={controls.iconButton}
@@ -87,6 +104,52 @@ export function Header({
         <ProfileMenu onOpenModelSettings={onShowModelSettings} />
       </div>
     </header>
+  );
+}
+
+function HistoryToggle({
+  showing,
+  onToggle,
+}: {
+  showing: boolean;
+  onToggle: () => void;
+}) {
+  const workspace = useQuery(workspaceQueryOptions);
+  const hasUnsettled = useHasUnsettledSaves();
+  const hasSnapshotError = workspace.data?.lastSnapshotError != null;
+  const hasUncommitted =
+    (workspace.data?.hasUncommittedChanges ?? false) || hasUnsettled;
+  const detail = hasSnapshotError
+    ? "snapshot issue"
+    : hasUncommitted
+      ? "uncommitted changes"
+      : null;
+  const accessibleName = detail ? `History (${detail})` : "History";
+  const tooltipText = detail
+    ? `${showing ? "Hide" : "Show"} history — ${detail} (${keyLabel(historyKeys)})`
+    : `${showing ? "Hide" : "Show"} history (${keyLabel(historyKeys)})`;
+  return (
+    <TooltipTrigger delay={600}>
+      <ToggleButton
+        className={`${controls.iconButton} ${styles.toggle}`}
+        aria-label={accessibleName}
+        aria-keyshortcuts={ariaKeys(historyKeys)}
+        isSelected={showing}
+        onChange={onToggle}
+      >
+        <History aria-hidden size={18} />
+        {hasSnapshotError || hasUncommitted ? (
+          <span
+            className={styles.signalDot}
+            data-signal={hasSnapshotError ? "error" : "uncommitted"}
+            aria-hidden="true"
+          />
+        ) : null}
+      </ToggleButton>
+      <Tooltip className={controls.tooltip} offset={6}>
+        {tooltipText}
+      </Tooltip>
+    </TooltipTrigger>
   );
 }
 

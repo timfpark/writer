@@ -37,6 +37,7 @@ import {
 } from "./regions";
 import {
   findingStep,
+  isHistoryShortcut,
   isPauseShortcut,
   isReferenceShortcut,
   paneForShortcut,
@@ -61,6 +62,12 @@ const ReadOnlySourceView = lazy(() =>
 const ExpandedReferenceView = lazy(() =>
   import("../workspace/ExpandedReferenceView").then((module) => ({
     default: module.ExpandedReferenceView,
+  })),
+);
+
+const HistoryView = lazy(() =>
+  import("../workspace/HistoryView").then((module) => ({
+    default: module.HistoryView,
   })),
 );
 
@@ -126,12 +133,16 @@ function WritingRegionBody({
   store,
   artifactsStore,
   editorBridge,
+  showingHistory,
+  onCloseHistory,
   failure,
   onRetry,
 }: {
   store: ConversationStore | null;
   artifactsStore: ArtifactsStore | null;
   editorBridge: EditorBridge;
+  showingHistory: boolean;
+  onCloseHistory: () => void;
   failure: unknown;
   onRetry: () => void;
 }) {
@@ -174,11 +185,23 @@ function WritingRegionBody({
     return <ServiceUnavailable error={failure} onRetry={onRetry} />;
   }
 
-  const showOverlay = viewingSource !== null || referenceExpanded;
+  const showOverlay =
+    showingHistory || viewingSource !== null || referenceExpanded;
 
   return (
     <>
-      {viewingSource && store ? (
+      {showingHistory ? (
+        <Suspense fallback={null}>
+          <HistoryView
+            openDocumentId={documentId ?? null}
+            editorBridge={editorBridge}
+            onClose={() => {
+              onCloseHistory();
+              requestAnimationFrame(() => focusRegion("writing"));
+            }}
+          />
+        </Suspense>
+      ) : viewingSource && store ? (
         <Suspense fallback={null}>
           <ReadOnlySourceView
             key={`${viewingSource.documentId}:${viewingSource.subtitle}`}
@@ -330,6 +353,7 @@ export function WorkspaceShell() {
 
   const [showingShortcuts, setShowingShortcuts] = useState(false);
   const [showingModelSettings, setShowingModelSettings] = useState(false);
+  const [showingHistory, setShowingHistory] = useState(false);
 
   const toggleNavigator = navigator.toggle;
   const toggleAssistant = assistant.toggle;
@@ -346,6 +370,11 @@ export function WorkspaceShell() {
       if (isReferenceShortcut(event)) {
         event.preventDefault();
         setShowingShortcuts((showing) => !showing);
+        return;
+      }
+      if (isHistoryShortcut(event)) {
+        event.preventDefault();
+        setShowingHistory((showing) => !showing);
         return;
       }
       if (isPauseShortcut(event) && conversation && findings) {
@@ -416,6 +445,8 @@ export function WorkspaceShell() {
           assistant={assistant}
           conversation={conversation}
           findings={findings}
+          showingHistory={showingHistory}
+          onToggleHistory={() => setShowingHistory((showing) => !showing)}
           onShowShortcuts={() => setShowingShortcuts(true)}
           onShowModelSettings={() => setShowingModelSettings(true)}
         />
@@ -429,6 +460,8 @@ export function WorkspaceShell() {
               store={conversation}
               artifactsStore={artifacts}
               editorBridge={editorBridge}
+              showingHistory={showingHistory}
+              onCloseHistory={() => setShowingHistory(false)}
               failure={failure}
               onRetry={() => void health.refetch()}
             />

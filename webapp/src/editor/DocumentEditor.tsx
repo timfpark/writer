@@ -49,6 +49,7 @@ interface DocumentEditorProps {
   language: string;
   content: DocumentContent;
   manager: SaveManager;
+  reloadVersion?: number;
 }
 
 // Mod+S saves at once rather than opening the browser's save dialog,
@@ -129,15 +130,19 @@ export default function DocumentEditor({
   language,
   content,
   manager,
+  reloadVersion = 0,
 }: DocumentEditorProps) {
   const bridge = useEditorBridge();
   const saverRef = useRef<DocumentSaver | null>(null);
   // The Markdown each editor instance was loaded from. Tiptap recreates the
   // editor when the surface is hidden and shown again, as Suspense may do,
-  // and the new one loads the saver's current text.
-  const loadedRef = useRef<{ editor: Editor; loaded: LoadedMarkdown } | null>(
-    null,
-  );
+  // and the new one loads the saver's current text. A bumped reloadVersion
+  // replaces the document non-undoably after a restore.
+  const loadedRef = useRef<{
+    editor: Editor;
+    reloadVersion: number;
+    loaded: LoadedMarkdown;
+  } | null>(null);
   const versionRef = useRef(0);
   const hadSelectionRef = useRef(false);
   const summaryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -237,16 +242,22 @@ export default function DocumentEditor({
   useLayoutEffect(() => {
     if (editor.isDestroyed) return undefined;
     const { saver, markdown } = manager.open(documentId, content);
-    if (loadedRef.current?.editor !== editor) {
+    let current = loadedRef.current;
+    if (
+      !current ||
+      current.editor !== editor ||
+      (!saver.unsettled && current.reloadVersion !== reloadVersion)
+    ) {
       const loaded = parseMarkdown(markdown, editor.schema);
-      loadedRef.current = { editor, loaded };
+      current = { editor, reloadVersion, loaded };
+      loadedRef.current = current;
       editor.view.updateState(
         EditorState.create({ doc: loaded.doc, plugins: editor.state.plugins }),
       );
       // Browser tests measure ADR 0008's responsiveness targets with these.
       requestAnimationFrame(() => performance.mark("writer:editable"));
     }
-    const { loaded } = loadedRef.current;
+    const { loaded } = current;
     saver.attach(() => {
       const start = performance.now();
       const text = serializeMarkdown(editor.state.doc, loaded);
@@ -261,13 +272,14 @@ export default function DocumentEditor({
       saverRef.current = null;
       saver.detach();
     };
-  }, [editor, manager, documentId, content]);
+  }, [editor, manager, documentId, content, reloadVersion]);
 
   // Connects the editor to the assistant bridge after layout/paint so opening
   // a 1 MiB document never blocks its first editable frame.
   useEffect(() => {
     if (editor.isDestroyed) return undefined;
-    const versionStamp = () => `${content.revision}:${versionRef.current}`;
+    const versionStamp = () =>
+      `${content.revision}:${reloadVersion}:${versionRef.current}`;
 
     const pushSummary = () => {
       if (editor.isDestroyed) return;
@@ -408,7 +420,14 @@ export default function DocumentEditor({
       setFindingCallbacks(editor, null);
       unregister();
     };
-  }, [editor, documentId, content.markdown, content.revision, bridge]);
+  }, [
+    editor,
+    documentId,
+    content.markdown,
+    content.revision,
+    reloadVersion,
+    bridge,
+  ]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {

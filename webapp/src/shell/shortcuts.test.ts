@@ -3,6 +3,8 @@ import { nextRegion } from "./regions";
 import {
   ariaKeys,
   findingStep,
+  historyKeys,
+  isHistoryShortcut,
   isPauseShortcut,
   isWebKit,
   keyLabel,
@@ -50,7 +52,23 @@ describe("shortcuts", () => {
       "Control+Shift+\\ Meta+Shift+\\",
     );
     expect(ariaKeys(pauseKeys)).toBe("Control+Shift+P Meta+Shift+P");
+    expect(ariaKeys(historyKeys)).toBe("Control+Shift+H Meta+Shift+H");
     expect(ariaKeys(["Shift", "F10"])).toBe("Shift+F10");
+  });
+
+  it("matches Mod+Shift+H for history", () => {
+    expect(
+      isHistoryShortcut(key({ code: "KeyH", metaKey: true, shiftKey: true })),
+    ).toBe(true);
+    expect(
+      isHistoryShortcut(key({ code: "KeyH", ctrlKey: true, shiftKey: true })),
+    ).toBe(true);
+    expect(isHistoryShortcut(key({ code: "KeyH", metaKey: true }))).toBe(false);
+    expect(
+      isHistoryShortcut(
+        key({ code: "KeyH", metaKey: true, shiftKey: true, repeat: true }),
+      ),
+    ).toBe(false);
   });
 
   it("matches Mod+Shift+P for pause and F8 / Shift+F8 for finding stepping", () => {

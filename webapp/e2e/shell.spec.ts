@@ -146,7 +146,7 @@ test("gives header controls touch-sized targets on touch screens", async ({
   await openWorkspace(page);
 
   const buttons = await page.getByRole("banner").getByRole("button").all();
-  expect(buttons).toHaveLength(4);
+  expect(buttons).toHaveLength(5);
   for (const button of buttons) {
     const box = await button.boundingBox();
     expect(box?.height).toBeGreaterThanOrEqual(44);

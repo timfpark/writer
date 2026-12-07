@@ -10,3 +10,7 @@ export const documentLanguages: readonly DocumentLanguage[] = [
   { tag: "en", label: "English" },
   { tag: "es", label: "Español" },
 ];
+
+export function languageName(tag: string): string {
+  return documentLanguages.find((lang) => lang.tag === tag)?.label ?? tag;
+}

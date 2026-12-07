@@ -24,7 +24,7 @@ sparse versioned per-commit derived stats. Because history follows items by
 identifier, measures stay attached to a document across rename and move.
 Item 29 computes and stores those sparse
 per-commit stats when commits are recorded, and
-[backlog 30](./0030-history-view.md) adds the history view that links to
+item 30 adds the history view that links to
 progress. [ADR 0004](../adrs/0004-api-conventions.md) keeps manuscript text
 out of logs and error details, which applies to progress queries and
 recomputation.
@@ -52,4 +52,4 @@ recomputation.
 
 ## Prerequisites
 
-* [Browse, compare, and restore history in the webapp](./0030-history-view.md)
+None.

@@ -15,8 +15,11 @@ const findingsTests = /findings\.spec\.ts$/;
 const referenceTests = /reference\.spec\.ts$/;
 // Tests that drag and delete live tree rows; they run together after the
 // per-test-cleanup specs finish so no sibling worker removes a row mid-drag
-// or mid-focus, followed by a single workspace cleanup before persistence.
+// or mid-focus, followed by serialized history tests and workspace cleanup.
 const navigatorTests = /navigator\.spec\.ts$/;
+// Tests that commit and restore the workspace; run serially so no sibling
+// worker mutates or gets overwritten by a workspace restore.
+const historyTests = /history\.spec\.ts$/;
 const workspaceCleanup = /cleanup\.setup\.ts$/;
 // Tests that restart the shared writer-server process in place, so they run
 // alone after the browser projects finish.
@@ -149,6 +152,7 @@ export default defineConfig({
         findingsTests,
         referenceTests,
         navigatorTests,
+        historyTests,
         workspaceCleanup,
         restart,
       ],
@@ -166,11 +170,39 @@ export default defineConfig({
       ],
     })),
     {
-      name: "cleanup",
-      testMatch: workspaceCleanup,
+      name: "history-chromium",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: historyTests,
+      fullyParallel: false,
       dependencies: browserDevices.map(
         (project) => `navigator-${project.name}`,
       ),
+    },
+    {
+      name: "history-webkit",
+      use: { ...devices["Desktop Safari"] },
+      testMatch: historyTests,
+      fullyParallel: false,
+      dependencies: ["history-chromium"],
+    },
+    {
+      name: "history-ipad-portrait",
+      use: iPadPortrait,
+      testMatch: historyTests,
+      fullyParallel: false,
+      dependencies: ["history-webkit"],
+    },
+    {
+      name: "history-ipad-landscape",
+      use: { ...devices["iPad Pro 11 landscape"] },
+      testMatch: historyTests,
+      fullyParallel: false,
+      dependencies: ["history-ipad-portrait"],
+    },
+    {
+      name: "cleanup",
+      testMatch: workspaceCleanup,
+      dependencies: ["history-ipad-landscape"],
     },
     // Restarts the shared service process to verify durable disk persistence.
     {

@@ -8,14 +8,16 @@ description: Purpose, boundaries, operational rules, governing decisions, and ex
 `webapp/` is a client-rendered React 19 single-page application built with
 Vite 8: Writer's editing workspace. Today it shows the workspace shell, a
 header with the open document's editable title, save status, language picker,
-and a keyboard shortcut reference above a collapsible navigator holding the
-workspace tree, the writing region editing the open document with autosave,
-and a collapsible assistant holding ADR 0011, ADR 0012, ADR 0013, and
-ADR 0014's `Findings`, `Reference` (book-scoped `Story notes` and `Timeline`
-with inline editing and full-width `Expand`), and `Chat` tabs, passage underlines, persisted global
-`Pause` and OS power-state battery policy, persisted findings and dismissals
-restored on open, workspace SSE events, and persisted chat threads answered
-through the service's conversation, review, and snapshot endpoints. Browser tests in `e2e/`
+history toggle, and a keyboard shortcut reference above a collapsible
+navigator holding the workspace tree, the writing region editing the open
+document with autosave (plus lazy-loaded full-width History, Reference, and
+read-only source overlays), and a collapsible assistant holding ADR 0011,
+ADR 0012, ADR 0013, and ADR 0014's `Findings`, `Reference` (book-scoped
+`Story notes` and `Timeline` with inline editing and full-width `Expand`),
+and `Chat` tabs, passage underlines, persisted global `Pause` and OS
+power-state battery policy, persisted findings and dismissals restored on
+open, workspace SSE events, and persisted chat threads answered through the
+service's conversation, review, and snapshot endpoints. Browser tests in `e2e/`
 drive it against a running service with the scripted provider enabled.
 People start with [README.md](./README.md), which maps the source folders.
 

@@ -7,6 +7,7 @@ import {
   ModalOverlay,
 } from "react-aria-components";
 import {
+  historyKeys,
   isApplePlatform,
   keyLabel,
   navigatorKeys,
@@ -37,6 +38,7 @@ function groups(apple: boolean): Group[] {
       shortcuts: [
         { keys: [paneKeys.navigator], effect: "Show or hide the navigator" },
         { keys: [paneKeys.assistant], effect: "Show or hide the assistant" },
+        { keys: [historyKeys], effect: "Show or hide history" },
         {
           keys: [["F6"], ["Shift", "F6"]],
           effect: "Move focus to the next or previous pane",

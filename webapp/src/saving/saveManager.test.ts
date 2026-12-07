@@ -74,4 +74,54 @@ describe("SaveManager recovery", () => {
     expect(markdown).toBe(recovered);
     expect(saver.tabId).toBe("closed-tab");
   });
+
+  it("does not bump reloadVersion while a document still has unsettled edits", async () => {
+    const { manager } = await start(() =>
+      Promise.reject(new TypeError("Failed to fetch")),
+    );
+
+    await manager.whenRecovered(documentId);
+    expect(manager.hasUnsettled(documentId)).toBe(true);
+    expect(manager.reloadVersion(documentId)).toBe(0);
+
+    manager.markRestored(documentId);
+    expect(manager.reloadVersion(documentId)).toBe(0);
+  });
+
+  it("flushes pending saves before commit or restore and bumps reloadVersion once settled", async () => {
+    const fetch = vi.fn<(request: Request) => Promise<Response>>(() =>
+      Promise.resolve(
+        Response.json({
+          id: documentId,
+          parentId: null,
+          title: "Quay",
+          language: "en",
+          revision: "r2",
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const manager = new SaveManager(new QueryClient(), memoryStore(), () =>
+      Promise.resolve("tab-1"),
+    );
+    managers.push(manager);
+    await manager.ready;
+
+    let current = "Initial draft.\n";
+    const { saver } = manager.open(documentId, {
+      markdown: current,
+      revision: "r1",
+    });
+    saver.attach(() => current);
+    current = "Unsaved edit.\n";
+    saver.change();
+    expect(manager.hasUnsettled(documentId)).toBe(true);
+
+    const settled = await manager.flushAllAndWait();
+    expect(settled).toBe(true);
+    expect(manager.hasUnsettled(documentId)).toBe(false);
+
+    manager.markRestored(documentId);
+    expect(manager.reloadVersion(documentId)).toBe(1);
+  });
 });

@@ -3,11 +3,24 @@ import type { components, paths } from "./generated/schema";
 
 export type Health = components["schemas"]["Health"];
 export type Problem = components["schemas"]["Problem"];
+export type ProblemCode = components["schemas"]["ProblemCode"];
+export type Workspace = components["schemas"]["Workspace"];
 export type WorkspaceItem = components["schemas"]["WorkspaceItem"];
 export type ItemKind = components["schemas"]["ItemKind"];
 export type Folder = components["schemas"]["Folder"];
 export type Document = components["schemas"]["Document"];
 export type DocumentContent = components["schemas"]["DocumentContent"];
+export type SnapshotError = components["schemas"]["SnapshotError"];
+export type CommitKind = components["schemas"]["CommitKind"];
+export type CommitDelta = components["schemas"]["CommitDelta"];
+export type Commit = components["schemas"]["Commit"];
+export type CommitList = components["schemas"]["CommitList"];
+export type CommitTree = components["schemas"]["CommitTree"];
+export type CommitDocument = components["schemas"]["CommitDocument"];
+export type CreateCommitRequest = components["schemas"]["CreateCommitRequest"];
+export type CreateCommitRestoreRequest =
+  components["schemas"]["CreateCommitRestoreRequest"];
+export type CommitRestoreResult = components["schemas"]["CommitRestoreResult"];
 export type PairWriterStatus = components["schemas"]["PairWriterStatus"];
 export type PairWriterIssue = components["schemas"]["PairWriterIssue"];
 export type ChatSelectionInput = components["schemas"]["ChatSelectionInput"];

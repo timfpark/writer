@@ -10,7 +10,11 @@ import {
 } from "../api/queries";
 import { useQueryFailure } from "../api/useQueryFailure";
 import { useWorkspaceTree } from "../api/workspaceChanges";
-import { useSaveManager, type SaveManager } from "../saving/saveManager";
+import {
+  useReloadVersion,
+  useSaveManager,
+  type SaveManager,
+} from "../saving/saveManager";
 import { ServiceUnavailable } from "./ServiceUnavailable";
 import { PageMessage, WritingPage } from "./WritingPage";
 
@@ -60,6 +64,7 @@ function Loading() {
 // been saved, and the editor owns the text from then on.
 export function DocumentView({ documentId }: { documentId: string }) {
   const manager = useSaveManager();
+  const reloadVersion = useReloadVersion(documentId);
   const recovered = useRecovered(manager, documentId);
   const { items } = useWorkspaceTree();
   const document = useQuery(documentQueryOptions(documentId));
@@ -124,6 +129,7 @@ export function DocumentView({ documentId }: { documentId: string }) {
             language={language}
             content={content.data}
             manager={manager}
+            reloadVersion={reloadVersion}
           />
         </Suspense>
       ) : (
