@@ -101,9 +101,9 @@ deliver the workspace, followed by the pair-writing agent.
   merged into `origin/HEAD` (including squash and rebase merges).
 * [tools/implement-story](./tools/implement-story) drives a backlog story in a
   new sibling worktree through implementation, review, feedback assessment,
-  merging `origin/main`, and pushing the branch with GitHub Copilot CLI; pass
-  `--skip-implement` to reuse an existing branch or worktree and start at code
-  review.
+  merging `origin/main`, pushing the branch, and opening a pull request with
+  GitHub Copilot CLI and the GitHub CLI; pass `--skip-implement` to reuse an
+  existing branch or worktree and start at code review.
 * [tools/start-server](./tools/start-server) runs the Rust `writer-server`
   backend in release mode (default `WRITER_PORT=8889`, overridable via
   `WRITER_PORT` or `--port`).

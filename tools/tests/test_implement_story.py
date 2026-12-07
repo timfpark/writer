@@ -62,6 +62,7 @@ class ImplementStoryTest(unittest.TestCase):
         self.git(["remote", "set-head", "origin", "main"], cwd=self.repo)
 
         self.cargo_log = self.add_cargo_stub()
+        self.gh_log = self.add_gh_stub()
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -93,7 +94,58 @@ with open({str(log)!r}, "a", encoding="utf-8") as fh:
         )
         return log
 
-    def add_copilot_stub(self, advance_main=False, skip_delete=False, empty_review=False):
+    def add_gh_stub(
+        self,
+        existing_pr_url="",
+        created_pr_url="https://github.com/example/writer/pull/123",
+        create_exit_code=0,
+    ):
+        log = self.base / "gh-calls.jsonl"
+        self.write_exec(
+            self.bin / "gh",
+            f"""#!/usr/bin/env python3
+import json, os, sys
+
+args = sys.argv[1:]
+with open({str(log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(
+        json.dumps(
+            {{
+                "args": args,
+                "cwd": os.getcwd(),
+                "env": {{
+                    k: os.environ.get(k)
+                    for k in ("GH_TOKEN", "GITHUB_TOKEN")
+                }},
+            }}
+        )
+        + "\\n"
+    )
+
+if args[:2] == ["pr", "list"]:
+    existing = {existing_pr_url!r}
+    if existing:
+        print(existing)
+    sys.exit(0)
+if args[:2] == ["pr", "create"]:
+    if {create_exit_code!r} != 0:
+        sys.stderr.write("gh: simulated failure\\n")
+        sys.exit({create_exit_code!r})
+    print({created_pr_url!r})
+    sys.exit(0)
+sys.stderr.write(f"unexpected gh invocation: {{args}}\\n")
+sys.exit(1)
+""",
+        )
+        return log
+
+    def add_copilot_stub(
+        self,
+        advance_main=False,
+        skip_delete=False,
+        empty_review=False,
+        implement_message="feat: implement demo story\n\n- Implement the synthetic demo feature.\n- Retire the backlog story.",
+    ):
         log = self.base / "copilot-calls.jsonl"
         self.write_exec(
             self.bin / "copilot",
@@ -132,16 +184,17 @@ if prompt.startswith("Implement the backlog story"):
     if not {skip_delete!r}:
         pathlib.Path("docs/backlog/0099-demo-story.md").unlink()
     run_git(["add", "-A"])
-    run_git(["commit", "-m", "feat: implement demo story"])
+    run_git(["commit", "-m", {implement_message!r}])
 elif prompt.startswith("Review the changes"):
     match = re.search(r"plain text in (\\S+),", prompt)
     assert match, f"could not find feedback file in prompt: {{prompt}}"
     if not {empty_review!r}:
         pathlib.Path(match.group(1)).write_text("Looks good with one minor suggestion.\\n", encoding="utf-8")
 elif prompt.startswith("Assess the code review feedback"):
-    pathlib.Path("feature.txt").write_text("implemented and polished\\n", encoding="utf-8")
+    feature = pathlib.Path("feature.txt")
+    feature.write_text(feature.read_text(encoding="utf-8") + "polished\\n", encoding="utf-8")
     run_git(["add", "feature.txt"])
-    run_git(["commit", "-m", "refactor: address review feedback"])
+    run_git(["commit", "-m", "refactor: address review feedback\\n\\nTighten implementation after review."])
     if {advance_main!r}:
         main_repo = {str(self.repo)!r}
         (pathlib.Path(main_repo) / "upstream.txt").write_text("main moved\\n", encoding="utf-8")
@@ -169,7 +222,12 @@ else:
             text=True,
         )
 
-    def create_implemented_branch(self, create_worktree=True, delete_story=True):
+    def create_implemented_branch(
+        self,
+        create_worktree=True,
+        delete_story=True,
+        commit_message="feat: implement demo story\n\nManual implementation details.",
+    ):
         wt_path = self.base / "writer-0099-demo-story"
         if create_worktree:
             self.git(
@@ -185,7 +243,7 @@ else:
         if delete_story:
             (work_dir / "docs/backlog/0099-demo-story.md").unlink()
         self.git(["add", "-A"], cwd=work_dir)
-        self.git(["commit", "-m", "feat: implement demo story"], cwd=work_dir)
+        self.git(["commit", "-m", commit_message], cwd=work_dir)
 
         if not create_worktree:
             self.git(["checkout", "main"], cwd=self.repo)
@@ -213,6 +271,12 @@ else:
         self.assertEqual(bad_branch.returncode, 2)
         self.assertIn("not a valid branch name", bad_branch.stderr)
 
+        (self.bin / "gh").unlink()
+        missing_gh = self.run_script("docs/backlog/0099-demo-story.md")
+        self.assertEqual(missing_gh.returncode, 2)
+        self.assertIn("gh", missing_gh.stderr)
+
+        self.gh_log = self.add_gh_stub()
         (self.bin / "copilot").unlink()
         missing_copilot = self.run_script("docs/backlog/0099-demo-story.md")
         self.assertEqual(missing_copilot.returncode, 2)
@@ -250,7 +314,10 @@ else:
 
         wt_path = self.base / "writer-0099-demo-story"
         self.assertTrue(wt_path.is_dir())
-        self.assertIn(f"Pushed 0099-demo-story from {wt_path}", res.stdout)
+        self.assertIn(
+            f"Pushed 0099-demo-story from {wt_path}. Pull request: https://github.com/example/writer/pull/123",
+            res.stdout,
+        )
 
         calls = [
             json.loads(line)
@@ -270,6 +337,47 @@ else:
         self.assertIn("--no-ask-user", calls[3]["args"])
         self.assertIn("--trust-folder", calls[3]["args"])
         self.assertIn("-p", calls[3]["args"])
+
+        gh_calls = [
+            json.loads(line)
+            for line in self.gh_log.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(len(gh_calls), 2)
+        self.assertEqual(gh_calls[0]["cwd"], str(wt_path))
+        self.assertEqual(
+            gh_calls[0]["args"],
+            [
+                "pr",
+                "list",
+                "--head",
+                "0099-demo-story",
+                "--base",
+                "main",
+                "--state",
+                "open",
+                "--json",
+                "url",
+                "--jq",
+                ".[0].url // empty",
+            ],
+        )
+        self.assertEqual(gh_calls[1]["cwd"], str(wt_path))
+        self.assertEqual(
+            gh_calls[1]["args"],
+            [
+                "pr",
+                "create",
+                "--base",
+                "main",
+                "--head",
+                "0099-demo-story",
+                "--title=feat: implement demo story",
+                "--body=- Implement the synthetic demo feature.\n- Retire the backlog story.",
+            ],
+        )
+        for gh_call in gh_calls:
+            self.assertEqual(gh_call["env"]["GH_TOKEN"], "synthetic-repo-token")
+            self.assertEqual(gh_call["env"]["GITHUB_TOKEN"], "synthetic-github-token")
 
         cargo_calls = self.cargo_log.read_text(encoding="utf-8").splitlines()
         expected_manifest = f"{wt_path}/service/Cargo.toml"
@@ -338,6 +446,25 @@ else:
         ).stdout.strip()
         self.assertNotEqual(remote_ref, "")
 
+        gh_calls = [
+            json.loads(line)
+            for line in self.gh_log.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(len(gh_calls), 2)
+        self.assertEqual(
+            gh_calls[1]["args"],
+            [
+                "pr",
+                "create",
+                "--base",
+                "main",
+                "--head",
+                "0099-demo-story",
+                "--title=feat: implement demo story",
+                "--body=Manual implementation details.",
+            ],
+        )
+
     def test_skip_implement_creates_worktree_for_existing_branch_not_checked_out(self):
         wt_path = self.create_implemented_branch(create_worktree=False)
         copilot_log = self.add_copilot_stub(advance_main=False)
@@ -388,6 +515,52 @@ else:
         self.assertIn("uncommitted changes", dirty.stderr)
         self.assertFalse(copilot_log.exists())
         self.assertFalse(self.cargo_log.exists())
+
+    def test_pr_creation_handles_empty_body_existing_pr_and_gh_error(self):
+        # Empty commit body passes --body= without prompting.
+        self.add_copilot_stub(implement_message="feat: subject only")
+        res = self.run_script("docs/backlog/0099-demo-story.md")
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        gh_calls = [
+            json.loads(line)
+            for line in self.gh_log.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(
+            gh_calls[1]["args"],
+            [
+                "pr",
+                "create",
+                "--base",
+                "main",
+                "--head",
+                "0099-demo-story",
+                "--title=feat: subject only",
+                "--body=",
+            ],
+        )
+
+        # Re-running with --skip-implement when an open PR already exists skips gh pr create.
+        self.gh_log.unlink()
+        self.gh_log = self.add_gh_stub(
+            existing_pr_url="https://github.com/example/writer/pull/77"
+        )
+        res_existing = self.run_script("--skip-implement", "docs/backlog/0099-demo-story.md")
+        self.assertEqual(res_existing.returncode, 0, res_existing.stderr + res_existing.stdout)
+        self.assertIn("Pull request already exists for 0099-demo-story", res_existing.stdout)
+        self.assertIn("Pull request: https://github.com/example/writer/pull/77", res_existing.stdout)
+        gh_calls_existing = [
+            json.loads(line)
+            for line in self.gh_log.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(len(gh_calls_existing), 1)
+        self.assertEqual(gh_calls_existing[0]["args"][:2], ["pr", "list"])
+
+        # A gh pr create failure (even with gh exit code 4) fails the script with exit code 1.
+        self.gh_log.unlink()
+        self.gh_log = self.add_gh_stub(create_exit_code=4)
+        res_fail = self.run_script("--skip-implement", "docs/backlog/0099-demo-story.md")
+        self.assertEqual(res_fail.returncode, 1)
+        self.assertIn("could not create pull request for 0099-demo-story", res_fail.stderr)
 
 
 if __name__ == "__main__":
