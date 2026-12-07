@@ -387,6 +387,106 @@ if sys.argv[1:2] == [{fail_subcommand!r}]:
         self.assertIn("FAILED phases: service", res.stderr)
         self.assertIn("prerequisite missing in phases: browser", res.stderr)
 
+    def test_skip_browser_runs_all_core_phases_in_order_and_skips_browser(self):
+        self.add_node_stub()
+        log = self.add_npm_stub()
+        res = self.run_check("--skip", "browser")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        for phase in ("tools", "docs", "service", "proxy", "evals", "webapp"):
+            self.assertIn(f"<== {phase}: passed", res.stdout)
+        self.assertNotIn("==> browser", res.stdout)
+        self.assertIn("check: selected phases passed (tools docs service proxy evals webapp)", res.stdout)
+        self.assertEqual(
+            self.npm_calls(log, "webapp"),
+            [
+                "ci --include=dev --no-audit --no-fund",
+                "run api:check",
+                "run format:check",
+                "run lint",
+                "run typecheck",
+                "run test",
+                "run build",
+                "run budget",
+            ],
+        )
+
+    def test_phase_browser_standalone_installs_webapp_and_runs_only_browser(self):
+        self.add_node_stub()
+        log = self.add_npm_stub()
+        res = self.run_check("--phase", "browser")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("==> browser", res.stdout)
+        self.assertIn("<== browser: passed", res.stdout)
+        self.assertNotIn("==> webapp", res.stdout)
+        self.assertNotIn("==> service", res.stdout)
+        self.assertEqual(
+            self.npm_calls(log, "webapp"),
+            [
+                "ci --include=dev --no-audit --no-fund",
+                "run e2e:browsers",
+                "run e2e",
+            ],
+        )
+
+    def test_phase_browser_with_prebuilt_server_bin_does_not_require_cargo(self):
+        self.add_node_stub()
+        self.add_npm_stub()
+        (self.bin / "cargo").unlink()
+        res = self.run_check("--phase=browser", WRITER_E2E_SERVER_BIN="/tmp/writer-server")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("<== browser: passed", res.stdout)
+
+    def test_phase_selection_preserves_canonical_order_and_deduplicates(self):
+        self.add_node_stub()
+        self.add_npm_stub()
+        res = self.run_check("--phase", "evals,tools", "--phase=proxy,tools", "--skip=proxy")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertLess(res.stdout.index("==> tools"), res.stdout.index("==> evals"))
+        self.assertEqual(res.stdout.count("==> tools"), 1)
+        self.assertNotIn("==> proxy", res.stdout)
+        self.assertNotIn("==> docs", res.stdout)
+
+    def test_python_only_phases_do_not_require_node_or_cargo(self):
+        (self.bin / "cargo").unlink()
+        res = self.run_check("--phase", "tools,proxy,evals")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        for phase in ("tools", "proxy", "evals"):
+            self.assertIn(f"<== {phase}: passed", res.stdout)
+
+    def test_help_exits_0_and_lists_phase_options(self):
+        res = self.run_check("--help")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("--phase", res.stdout)
+        self.assertIn("--skip", res.stdout)
+        self.assertIn("WRITER_E2E_TARGETS", res.stdout)
+        self.assertIn("WRITER_E2E_SERVER_BIN", res.stdout)
+
+    def test_phase_and_skip_usage_errors_exit_2(self):
+        self.add_node_stub()
+        self.add_npm_stub()
+        cases = [
+            ("--unknown", "unknown argument: --unknown"),
+            ("tools", "unknown argument: tools"),
+            ("--phase", "--phase requires an argument"),
+            ("--skip", "--skip requires an argument"),
+            ("--phase=", "--phase requires a non-empty phase name"),
+            ("--skip=", "--skip requires a non-empty phase name"),
+            ("--phase", "tools,,docs", "empty phase name"),
+            ("--phase", ",tools", "empty phase name"),
+            ("--phase", "tools,", "empty phase name"),
+            ("--skip", "browser,", "empty phase name"),
+            ("--phase", "bogus", "unknown phase 'bogus'"),
+            ("--skip", "bogus", "unknown phase 'bogus'"),
+            ("--phase", "browser", "--skip", "browser", "no phases selected"),
+        ]
+        for case in cases:
+            *args, expected = case
+            with self.subTest(args=args):
+                res = self.run_check(*args)
+                self.assertEqual(res.returncode, 2)
+                self.assertIn(expected, res.stderr)
+                self.assertIn("Usage: tools/check", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

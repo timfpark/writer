@@ -1,5 +1,14 @@
-import { defineConfig, devices } from "@playwright/test";
-import { inCI, workers } from "./e2e/environment.js";
+import {
+  defineConfig,
+  devices,
+  type PlaywrightTestConfig,
+} from "@playwright/test";
+import {
+  e2eTargets,
+  inCI,
+  workers,
+  type E2eTarget,
+} from "./e2e/environment.js";
 import { servicePort, webappPort } from "./e2e/ports";
 
 const baseURL = `http://127.0.0.1:${webappPort}`;
@@ -42,6 +51,151 @@ const browserDevices = [
   { name: "ipad-landscape", use: { ...devices["iPad Pro 11 landscape"] } },
 ] as const;
 
+type ProjectConfig = NonNullable<PlaywrightTestConfig["projects"]>[number];
+
+function buildProjects(targets: readonly E2eTarget[]): ProjectConfig[] {
+  const selected = new Set<E2eTarget>(targets);
+  const activeDevices = browserDevices.filter((device) =>
+    selected.has(device.name),
+  );
+  const includePersistence = selected.has("persistence");
+  const includeResponsiveness = selected.has("responsiveness");
+  const projects: ProjectConfig[] = [];
+
+  // Listed first so one worker immediately drives the serial assistant and
+  // findings chain while the remaining workers run the parallel workspace
+  // specs alongside it.
+  let lastAssistantChain: string | undefined;
+  for (const device of activeDevices) {
+    const assistantName = `assistant-${device.name}`;
+    projects.push({
+      name: assistantName,
+      use: device.use,
+      testMatch: assistantTests,
+      fullyParallel: false,
+      ...(lastAssistantChain ? { dependencies: [lastAssistantChain] } : {}),
+    });
+    const findingsName = `findings-${device.name}`;
+    projects.push({
+      name: findingsName,
+      use: device.use,
+      testMatch: findingsTests,
+      fullyParallel: false,
+      dependencies: [assistantName],
+    });
+    lastAssistantChain = findingsName;
+  }
+
+  let lastReference: string | undefined;
+  for (const device of activeDevices) {
+    const referenceName = `reference-${device.name}`;
+    const dependency = lastReference ?? lastAssistantChain;
+    projects.push({
+      name: referenceName,
+      use: device.use,
+      testMatch: referenceTests,
+      fullyParallel: false,
+      ...(dependency ? { dependencies: [dependency] } : {}),
+    });
+    lastReference = referenceName;
+  }
+
+  for (const device of activeDevices) {
+    projects.push({
+      ...device,
+      testIgnore: [
+        timed,
+        assistantTests,
+        findingsTests,
+        referenceTests,
+        navigatorTests,
+        historyTests,
+        progressTests,
+        workspaceCleanup,
+        restart,
+      ],
+    });
+  }
+
+  const navigatorDeps = [
+    ...activeDevices.map((device) => device.name),
+    ...(lastReference ? [lastReference] : []),
+  ];
+  for (const device of activeDevices) {
+    projects.push({
+      name: `navigator-${device.name}`,
+      use: device.use,
+      testMatch: navigatorTests,
+      dependencies: navigatorDeps,
+    });
+  }
+
+  let lastHistory: string | undefined;
+  for (const device of activeDevices) {
+    const historyName = `history-${device.name}`;
+    projects.push({
+      name: historyName,
+      use: device.use,
+      testMatch: historyTests,
+      fullyParallel: false,
+      dependencies: lastHistory
+        ? [lastHistory]
+        : activeDevices.map((entry) => `navigator-${entry.name}`),
+    });
+    lastHistory = historyName;
+  }
+
+  let lastProgress: string | undefined;
+  for (const device of activeDevices) {
+    const progressName = `progress-${device.name}`;
+    const dependency = lastProgress ?? lastHistory;
+    projects.push({
+      name: progressName,
+      use: device.use,
+      testMatch: progressTests,
+      fullyParallel: false,
+      ...(dependency ? { dependencies: [dependency] } : {}),
+    });
+    lastProgress = progressName;
+  }
+
+  let lastBeforeTail: string | undefined;
+  if (lastProgress && (includePersistence || includeResponsiveness)) {
+    projects.push({
+      name: "cleanup",
+      testMatch: workspaceCleanup,
+      dependencies: [lastProgress],
+    });
+    lastBeforeTail = "cleanup";
+  }
+
+  // Restarts the shared service process to verify durable disk persistence.
+  if (includePersistence) {
+    projects.push({
+      name: "persistence",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: restart,
+      fullyParallel: false,
+      ...(lastBeforeTail ? { dependencies: [lastBeforeTail] } : {}),
+    });
+    lastBeforeTail = "persistence";
+  }
+
+  // Timing targets hold only on an otherwise idle machine, so these tests
+  // run alone, after every other project has finished.
+  if (includeResponsiveness) {
+    projects.push({
+      name: "responsiveness",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: timed,
+      fullyParallel: false,
+      ...(lastBeforeTail ? { dependencies: [lastBeforeTail] } : {}),
+    });
+  }
+
+  return projects;
+}
+
 export default defineConfig({
   testDir: "e2e",
   outputDir: "test-results",
@@ -60,200 +214,7 @@ export default defineConfig({
     reducedMotion: "reduce",
     trace: "retain-on-failure",
   },
-  projects: [
-    // Listed first so one worker immediately drives the serial assistant and
-    // findings chain while the remaining workers run the parallel workspace
-    // specs alongside it.
-    {
-      name: "assistant-chromium",
-      use: { ...devices["Desktop Chrome"] },
-      testMatch: assistantTests,
-      fullyParallel: false,
-    },
-    {
-      name: "findings-chromium",
-      use: { ...devices["Desktop Chrome"] },
-      testMatch: findingsTests,
-      fullyParallel: false,
-      dependencies: ["assistant-chromium"],
-    },
-    {
-      name: "assistant-webkit",
-      use: { ...devices["Desktop Safari"] },
-      testMatch: assistantTests,
-      fullyParallel: false,
-      dependencies: ["findings-chromium"],
-    },
-    {
-      name: "findings-webkit",
-      use: { ...devices["Desktop Safari"] },
-      testMatch: findingsTests,
-      fullyParallel: false,
-      dependencies: ["assistant-webkit"],
-    },
-    {
-      name: "assistant-ipad-portrait",
-      use: iPadPortrait,
-      testMatch: assistantTests,
-      fullyParallel: false,
-      dependencies: ["findings-webkit"],
-    },
-    {
-      name: "findings-ipad-portrait",
-      use: iPadPortrait,
-      testMatch: findingsTests,
-      fullyParallel: false,
-      dependencies: ["assistant-ipad-portrait"],
-    },
-    {
-      name: "assistant-ipad-landscape",
-      use: { ...devices["iPad Pro 11 landscape"] },
-      testMatch: assistantTests,
-      fullyParallel: false,
-      dependencies: ["findings-ipad-portrait"],
-    },
-    {
-      name: "findings-ipad-landscape",
-      use: { ...devices["iPad Pro 11 landscape"] },
-      testMatch: findingsTests,
-      fullyParallel: false,
-      dependencies: ["assistant-ipad-landscape"],
-    },
-    {
-      name: "reference-chromium",
-      use: { ...devices["Desktop Chrome"] },
-      testMatch: referenceTests,
-      fullyParallel: false,
-      dependencies: ["findings-ipad-landscape"],
-    },
-    {
-      name: "reference-webkit",
-      use: { ...devices["Desktop Safari"] },
-      testMatch: referenceTests,
-      fullyParallel: false,
-      dependencies: ["reference-chromium"],
-    },
-    {
-      name: "reference-ipad-portrait",
-      use: iPadPortrait,
-      testMatch: referenceTests,
-      fullyParallel: false,
-      dependencies: ["reference-webkit"],
-    },
-    {
-      name: "reference-ipad-landscape",
-      use: { ...devices["iPad Pro 11 landscape"] },
-      testMatch: referenceTests,
-      fullyParallel: false,
-      dependencies: ["reference-ipad-portrait"],
-    },
-    ...browserDevices.map((project) => ({
-      ...project,
-      testIgnore: [
-        timed,
-        assistantTests,
-        findingsTests,
-        referenceTests,
-        navigatorTests,
-        historyTests,
-        progressTests,
-        workspaceCleanup,
-        restart,
-      ],
-    })),
-    ...browserDevices.map((project) => ({
-      name: `navigator-${project.name}`,
-      use: project.use,
-      testMatch: navigatorTests,
-      dependencies: [
-        "chromium",
-        "webkit",
-        "ipad-portrait",
-        "ipad-landscape",
-        "reference-ipad-landscape",
-      ],
-    })),
-    {
-      name: "history-chromium",
-      use: { ...devices["Desktop Chrome"] },
-      testMatch: historyTests,
-      fullyParallel: false,
-      dependencies: browserDevices.map(
-        (project) => `navigator-${project.name}`,
-      ),
-    },
-    {
-      name: "history-webkit",
-      use: { ...devices["Desktop Safari"] },
-      testMatch: historyTests,
-      fullyParallel: false,
-      dependencies: ["history-chromium"],
-    },
-    {
-      name: "history-ipad-portrait",
-      use: iPadPortrait,
-      testMatch: historyTests,
-      fullyParallel: false,
-      dependencies: ["history-webkit"],
-    },
-    {
-      name: "history-ipad-landscape",
-      use: { ...devices["iPad Pro 11 landscape"] },
-      testMatch: historyTests,
-      fullyParallel: false,
-      dependencies: ["history-ipad-portrait"],
-    },
-    {
-      name: "progress-chromium",
-      use: { ...devices["Desktop Chrome"] },
-      testMatch: progressTests,
-      fullyParallel: false,
-      dependencies: ["history-ipad-landscape"],
-    },
-    {
-      name: "progress-webkit",
-      use: { ...devices["Desktop Safari"] },
-      testMatch: progressTests,
-      fullyParallel: false,
-      dependencies: ["progress-chromium"],
-    },
-    {
-      name: "progress-ipad-portrait",
-      use: iPadPortrait,
-      testMatch: progressTests,
-      fullyParallel: false,
-      dependencies: ["progress-webkit"],
-    },
-    {
-      name: "progress-ipad-landscape",
-      use: { ...devices["iPad Pro 11 landscape"] },
-      testMatch: progressTests,
-      fullyParallel: false,
-      dependencies: ["progress-ipad-portrait"],
-    },
-    {
-      name: "cleanup",
-      testMatch: workspaceCleanup,
-      dependencies: ["progress-ipad-landscape"],
-    },
-    // Restarts the shared service process to verify durable disk persistence.
-    {
-      name: "persistence",
-      use: { ...devices["Desktop Chrome"] },
-      testMatch: restart,
-      fullyParallel: false,
-      dependencies: ["cleanup"],
-    },
-    // Timing targets hold only on an otherwise idle machine, so these tests
-    // run alone, after every other project has finished.
-    {
-      name: "responsiveness",
-      use: { ...devices["Desktop Chrome"] },
-      testMatch: timed,
-      fullyParallel: false,
-      dependencies: ["persistence"],
-    },
-  ],
+  projects: buildProjects(e2eTargets),
   webServer: [
     {
       // The first run compiles the service, which can take minutes.

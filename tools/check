@@ -5,37 +5,164 @@
 set -euo pipefail
 
 usage() {
-  cat <<'USAGE'
-Usage: tools/check
-
-Runs every validation phase from the repository root:
-  tools    unit tests for the repository tooling (Python 3.9+)
-  docs     Markdown frontmatter, relative links, index coverage, and style lint
-  service  formatting, lint, build, and tests of every service/ workspace member,
-           including the service/openapi.json freshness test (cargo via rustup)
-  proxy    offline standard-library unit tests of proxy/writer_proxy/core.py,
-           proxy/config.yaml, and proxy/infra/deployments.json; needs no
-           proxy/.venv/, Azure credentials, or network access
-  evals    unit tests of the evaluation harness in evals/ against fake
-           runtimes; needs no model runtime, proxy, model, or network access
-  webapp   install, generated client freshness, formatting, lint, types, tests,
-           build, and bundle budget of webapp/
-  browser  Playwright browser and accessibility tests of webapp/e2e/, driving
-           the development server against a real service
-
-Node.js must be exactly the version webapp/package.json pins in engines.node.
-The browser phase needs the Playwright browsers that webapp/package.json pins;
-the development container carries them.
-
-Exit codes: 0 all phases passed, 1 a phase failed, 2 usage or prerequisite error.
-USAGE
+  printf '%s\n' \
+    'Usage: tools/check [--phase <name[,name...]>]... [--skip <name[,name...]>]...' \
+    '' \
+    'Runs repository validation phases from the repository root in canonical order' \
+    '(all seven phases when called with no arguments):' \
+    '  tools    unit tests for the repository tooling (Python 3.9+)' \
+    '  docs     Markdown frontmatter, relative links, index coverage, and style lint' \
+    '  service  formatting, lint, build, and tests of every service/ workspace member,' \
+    '           including the service/openapi.json freshness test (cargo via rustup)' \
+    '  proxy    offline standard-library unit tests of proxy/writer_proxy/core.py,' \
+    '           proxy/config.yaml, and proxy/infra/deployments.json; needs no' \
+    '           proxy/.venv/, Azure credentials, or network access' \
+    '  evals    unit tests of the evaluation harness in evals/ against fake' \
+    '           runtimes; needs no model runtime, proxy, model, or network access' \
+    '  webapp   install, generated client freshness, formatting, lint, types, tests,' \
+    '           build, and bundle budget of webapp/' \
+    '  browser  Playwright browser and accessibility tests of webapp/e2e/, driving' \
+    '           the development server against a real service' \
+    '' \
+    'Options:' \
+    '  --phase <names>  run only the named phase(s); repeatable or comma-separated' \
+    '  --skip <names>   skip the named phase(s); repeatable or comma-separated' \
+    '  -h, --help       print this help and exit 0' \
+    '' \
+    'Environment variables for the browser phase:' \
+    '  WRITER_E2E_TARGETS     comma-separated Playwright target filter (chromium,' \
+    '                         webkit, ipad-portrait, ipad-landscape, persistence,' \
+    '                         responsiveness, or all; default: all)' \
+    '  WRITER_E2E_SERVER_BIN  path to a pre-built writer-server binary to reuse' \
+    '                         instead of running cargo build' \
+    '' \
+    'Node.js must be exactly the version webapp/package.json pins in engines.node' \
+    'when running docs, webapp, or browser. The browser phase needs the Playwright' \
+    'browsers that webapp/package.json pins; the development container carries them.' \
+    '' \
+    'Exit codes: 0 all selected phases passed, 1 a phase failed, 2 usage or prerequisite error.'
 }
 
-case "${1:-}" in
-  -h | --help) usage; exit 0 ;;
-  "") ;;
-  *) usage >&2; exit 2 ;;
-esac
+ALL_PHASES=(tools docs service proxy evals webapp browser)
+
+is_valid_phase() {
+  local candidate="$1"
+  local phase
+  for phase in "${ALL_PHASES[@]}"; do
+    if [[ "$phase" == "$candidate" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+in_list() {
+  local needle="$1"
+  shift
+  local item
+  for item in "$@"; do
+    if [[ "$item" == "$needle" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+parse_phase_list() {
+  local flag="$1"
+  local raw="$2"
+  local target_var="$3"
+  if [[ -z "$raw" ]]; then
+    echo "check: $flag requires a non-empty phase name" >&2
+    usage >&2
+    exit 2
+  fi
+  if [[ "$raw" == *, ]]; then
+    echo "check: $flag contains an empty phase name in '$raw'" >&2
+    usage >&2
+    exit 2
+  fi
+  local items=()
+  IFS=',' read -r -a items <<<"$raw"
+  local item
+  for item in "${items[@]}"; do
+    if [[ -z "$item" ]]; then
+      echo "check: $flag contains an empty phase name in '$raw'" >&2
+      usage >&2
+      exit 2
+    fi
+    if ! is_valid_phase "$item"; then
+      echo "check: unknown phase '$item' for $flag (valid phases: ${ALL_PHASES[*]})" >&2
+      usage >&2
+      exit 2
+    fi
+    if [[ "$target_var" == "include" ]]; then
+      include_phases+=("$item")
+    else
+      skip_phases+=("$item")
+    fi
+  done
+}
+
+include_phases=()
+skip_phases=()
+
+while (($# > 0)); do
+  case "$1" in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --phase)
+      if (($# < 2)); then
+        echo "check: --phase requires an argument" >&2
+        usage >&2
+        exit 2
+      fi
+      parse_phase_list "--phase" "$2" include
+      shift 2
+      ;;
+    --phase=*)
+      parse_phase_list "--phase" "${1#--phase=}" include
+      shift
+      ;;
+    --skip)
+      if (($# < 2)); then
+        echo "check: --skip requires an argument" >&2
+        usage >&2
+        exit 2
+      fi
+      parse_phase_list "--skip" "$2" skip
+      shift 2
+      ;;
+    --skip=*)
+      parse_phase_list "--skip" "${1#--skip=}" skip
+      shift
+      ;;
+    *)
+      echo "check: unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+selected_phases=()
+for phase in "${ALL_PHASES[@]}"; do
+  if ((${#include_phases[@]} > 0)) && ! in_list "$phase" "${include_phases[@]}"; then
+    continue
+  fi
+  if ((${#skip_phases[@]} > 0)) && in_list "$phase" "${skip_phases[@]}"; then
+    continue
+  fi
+  selected_phases+=("$phase")
+done
+
+if ((${#selected_phases[@]} == 0)); then
+  echo "check: no phases selected after applying --phase and --skip" >&2
+  usage >&2
+  exit 2
+fi
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
@@ -46,26 +173,43 @@ if ! command -v python3 >/dev/null 2>&1 ||
   exit 2
 fi
 
-if ! node_pin="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["engines"]["node"])' webapp/package.json 2>/dev/null)"; then
-  echo "check: prerequisite missing: webapp/package.json must pin the Node.js version in engines.node" >&2
-  exit 2
+needs_node=0
+for phase in docs webapp browser; do
+  if in_list "$phase" "${selected_phases[@]}"; then
+    needs_node=1
+    break
+  fi
+done
+
+if ((needs_node)); then
+  if ! node_pin="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["engines"]["node"])' webapp/package.json 2>/dev/null)"; then
+    echo "check: prerequisite missing: webapp/package.json must pin the Node.js version in engines.node" >&2
+    exit 2
+  fi
+
+  node_found=""
+  if command -v node >/dev/null 2>&1; then
+    node_found="$(node -p 'process.versions.node' 2>/dev/null)" || node_found=""
+  fi
+  if [[ "$node_found" != "$node_pin" ]]; then
+    echo "check: prerequisite missing: Node.js $node_pin (node), the version webapp/package.json engines.node pins, must be on PATH; found ${node_found:-none}" >&2
+    exit 2
+  fi
+
+  if ! command -v npm >/dev/null 2>&1; then
+    echo "check: prerequisite missing: npm must be on PATH" >&2
+    exit 2
+  fi
 fi
 
-node_found=""
-if command -v node >/dev/null 2>&1; then
-  node_found="$(node -p 'process.versions.node' 2>/dev/null)" || node_found=""
-fi
-if [[ "$node_found" != "$node_pin" ]]; then
-  echo "check: prerequisite missing: Node.js $node_pin (node), the version webapp/package.json engines.node pins, must be on PATH; found ${node_found:-none}" >&2
-  exit 2
+needs_cargo=0
+if in_list service "${selected_phases[@]}"; then
+  needs_cargo=1
+elif in_list browser "${selected_phases[@]}" && [[ -z "${WRITER_E2E_SERVER_BIN:-}" ]]; then
+  needs_cargo=1
 fi
 
-if ! command -v npm >/dev/null 2>&1; then
-  echo "check: prerequisite missing: npm must be on PATH" >&2
-  exit 2
-fi
-
-if ! command -v cargo >/dev/null 2>&1; then
+if ((needs_cargo)) && ! command -v cargo >/dev/null 2>&1; then
   echo "check: prerequisite missing: cargo (installed with rustup) must be on PATH" >&2
   exit 2
 fi
@@ -155,10 +299,14 @@ run_evals_phase() {
   )
 }
 
-# Uses the webapp phase's install. The browsers step exits 2 when a browser
-# cannot launch, which the gate reports as a missing prerequisite, and the
-# tests do not run.
+# Uses the webapp phase's install when webapp also ran in this invocation, and
+# installs webapp dependencies itself when browser runs standalone. The
+# browsers step exits 2 when a browser cannot launch, which the gate reports as
+# a missing prerequisite, and the tests do not run.
 run_browser_phase() {
+  if ! in_list webapp "${selected_phases[@]}"; then
+    ensure_npm_install webapp node_modules/.bin/vite || return 1
+  fi
   (
     cd "$root/webapp" || exit 1
     npm run e2e:browsers || exit
@@ -186,13 +334,31 @@ run_phase() {
   fi
 }
 
-run_phase tools env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover --start-directory tools/tests --quiet
-run_phase docs run_docs_phase
-run_phase service run_service_phase
-run_phase proxy run_proxy_phase
-run_phase evals run_evals_phase
-run_phase webapp run_webapp_phase
-run_phase browser run_browser_phase
+for phase in "${selected_phases[@]}"; do
+  case "$phase" in
+    tools)
+      run_phase tools env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover --start-directory tools/tests --quiet
+      ;;
+    docs)
+      run_phase docs run_docs_phase
+      ;;
+    service)
+      run_phase service run_service_phase
+      ;;
+    proxy)
+      run_phase proxy run_proxy_phase
+      ;;
+    evals)
+      run_phase evals run_evals_phase
+      ;;
+    webapp)
+      run_phase webapp run_webapp_phase
+      ;;
+    browser)
+      run_phase browser run_browser_phase
+      ;;
+  esac
+done
 
 if ((${#missing[@]})); then
   echo "check: prerequisite missing in phases: ${missing[*]}" >&2
@@ -204,4 +370,8 @@ fi
 if ((${#missing[@]})); then
   exit 2
 fi
-echo "check: all phases passed"
+if ((${#selected_phases[@]} == ${#ALL_PHASES[@]})); then
+  echo "check: all phases passed"
+else
+  echo "check: selected phases passed (${selected_phases[*]})"
+fi

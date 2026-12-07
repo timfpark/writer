@@ -49,6 +49,24 @@ the test measures what ships rather than development builds with assertions.
 The data folder is named after the service's port, so a test can edit a
 document's file outside Writer.
 
+Amended on 2026-12-07 when the ten-minute CI revisit trigger fired: a full
+single-job `tools/check` run on `main` reached 29.5 minutes, with 23.9 minutes
+spent in the `browser` phase because all four device families shared one runner
+and one `writer-server` process. `tools/check` now accepts repeatable or
+comma-separated `--phase` and `--skip` options while keeping zero-argument
+`tools/check` as the complete seven-phase local gate. `playwright.config.ts`
+supports `WRITER_E2E_TARGETS` to filter to one browser family or target group
+without pulling in sibling families through `dependencies`, and
+`scripts/e2e-service.js` reuses a pre-built binary when `WRITER_E2E_SERVER_BIN`
+is set. In CI, a `Core checks` job runs `tools/check --skip browser` with
+BuildKit GitHub Actions container caching (`ignore-error=true` on export) and
+Actions caches for the Cargo registry and npm, uploads the built
+`writer-server` binary, and triggers five parallel `Browser` matrix jobs
+(`chromium`, `webkit`, `ipad-portrait`, `ipad-landscape`, and
+`persistence,responsiveness`) that each run `tools/check --phase browser`
+against the downloaded binary and cached container layers. Both `check` and
+`browser` feed into `CI result`.
+
 ## Decision summary
 
 * Write browser tests with Playwright Test, `@playwright/test` 1.65.1, in
@@ -56,19 +74,24 @@ document's file outside Writer.
   `webapp/playwright.config.ts`, and run them with `npm run e2e`.
 * Check accessibility with axe-core through `@axe-core/playwright` 4.14.0,
   against WCAG 2.2 AA in the light and dark themes, on the page as rendered.
-* Run every test on four projects: Chromium and WebKit at a 1280 by 720
+* Run every test on four device families: Chromium and WebKit at a 1280 by 720
   desktop size, and WebKit with touch at iPad sizes in portrait
-  (744 px wide) and landscape (1194 px wide). Run the responsiveness test
-  alone in a fifth, after them.
+  (744 px wide) and landscape (1194 px wide). Run `persistence` and
+  `responsiveness` in desktop Chromium after them locally, or in their own
+  parallel matrix job in CI via `WRITER_E2E_TARGETS`.
 * Start a real service on a new, empty data folder in the system's temporary
   directory, and the webapp's development server proxying to it, for each
   run, on loopback ports 8898 and 5198. Remove the folder when the service
-  stops.
+  stops. Allow `WRITER_E2E_SERVER_BIN` to reuse a pre-built `writer-server`
+  binary without invoking Cargo.
 * Fail any test whose page requests another origin, so runs need no network
   beyond loopback.
 * Run the tests in a `browser` phase of `tools/check`, after `webapp`, which
-  exits 2 when a browser cannot launch. CI runs it through the existing
-  `tools/check` job.
+  exits 2 when a browser cannot launch. Locally, zero-argument `tools/check`
+  runs all seven phases; in CI, `Core checks` runs `tools/check --skip browser`
+  and five parallel `Browser` matrix jobs run `tools/check --phase browser`
+  with `WRITER_E2E_TARGETS` and `WRITER_E2E_SERVER_BIN`, all wired into
+  `CI result`.
 * Pin the browsers in the development container with a local feature,
   `.devcontainer/playwright/`, whose version equals `@playwright/test`. On a
   host, `npx playwright install` provides them.
@@ -279,7 +302,8 @@ not.
 ### Gate
 
 The `browser` phase of `tools/check` runs in `webapp/` after the `webapp`
-phase, using its install:
+phase, reusing its install when `webapp` ran in the same invocation and
+installing `webapp/` dependencies itself when `browser` runs standalone:
 
 ```bash
 npm run e2e:browsers
@@ -291,8 +315,27 @@ because its build is missing, belongs to another Playwright release, or lacks
 system libraries, it exits 2, naming the fix, and the tests do not run.
 `tools/check` reports that phase as a missing prerequisite. It exits 1 when
 any phase fails, otherwise 2 when any phase lacks a prerequisite, and 0 when
-every phase passes. CI's `tools/check` job therefore covers the browser tests,
-and a failing test fails `CI result`.
+every selected phase passes.
+
+Locally, contributors and coding agents run zero-argument `tools/check` to
+execute all seven phases in order. In CI, where a single-runner run exceeded
+the ten-minute revisit trigger, `.github/workflows/ci.yml` splits the gate
+without duplicating its commands:
+
+* The `Core checks` job runs `tools/check --skip browser` inside the
+  development container with BuildKit GitHub Actions layer caching
+  (`type=gha,scope=devcontainer`, with `ignore-error=true` on export) and
+  Actions caches for the Cargo registry and npm, then uploads the built
+  `writer-server` binary as a workflow artifact.
+* Five parallel `Browser` matrix jobs depend on `Core checks`, download the
+  `writer-server` artifact, restore the npm download cache, reuse the cached
+  devcontainer layers (`cacheFrom: type=gha,scope=devcontainer`), and run
+  `tools/check --phase browser` with `WRITER_E2E_SERVER_BIN` and
+  `WRITER_E2E_TARGETS` set to `chromium`, `webkit`, `ipad-portrait`,
+  `ipad-landscape`, and `persistence,responsiveness`.
+* `CI result` lists `check`, `browser`, and `dependency-review` in `needs`, so
+  branch protection still gates on one check covering every phase and every
+  browser family with zero coverage reduction.
 
 ### Development container and hosts
 
@@ -338,8 +381,9 @@ Trade-offs and risks:
 
 ## Revisit triggers
 
-* A full `tools/check` run in CI regularly exceeds ten minutes: run the
-  browser phase in its own CI job wired into `CI result`, or shard it.
+* A full CI run regularly exceeds ten minutes again despite parallel browser
+  matrix jobs: further shard individual browser families or isolate workers
+  with per-worker services.
 * A component needs a real browser but not the service, such as the editor's
   input handling: add Vitest browser mode for those component tests.
 * Writer is served to an iPad or another device: add tests on real devices or

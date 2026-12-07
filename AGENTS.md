@@ -116,7 +116,10 @@ Writer is a local-first writing workspace and AI pair writer (see
 
 ## Validation
 
-* Use fast targeted commands while iterating: `python3 tools/check_docs.py`,
+* Use fast targeted commands while iterating: `tools/check --phase <names>` or
+  `tools/check --skip <names>` (for example `tools/check --skip browser` or
+  `WRITER_E2E_TARGETS=chromium tools/check --phase browser`),
+  `python3 tools/check_docs.py`,
   `python3 -m unittest discover --start-directory tools/tests`, or the affected
   subsystem's test runner, such as `cargo test --workspace` in `service/`,
   `npm run test` and `npm run e2e` in `webapp/`, or

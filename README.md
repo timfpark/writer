@@ -122,6 +122,12 @@ the repository root:
 tools/check
 ```
 
+While iterating, you can select or skip specific phases with `--phase` and
+`--skip` (repeatable or comma-separated, for example
+`tools/check --skip browser` or
+`WRITER_E2E_TARGETS=chromium tools/check --phase browser`); zero-argument
+`tools/check` remains the complete gate to run before committing.
+
 ### Development container
 
 The [development container](./.devcontainer/devcontainer.json) provides Bash,
@@ -279,16 +285,33 @@ host for `proxy/`; `tools/check` never needs any of them.
 
 ### Continuous integration
 
-The [CI workflow](./.github/workflows/ci.yml) builds the development container
-and runs `tools/check` inside it on every pull request and every push to
-`main`, including the browser tests on every engine. On pull requests, a dependency review job also fails when a change to
-a lockfile or other manifest adds a dependency with a known vulnerability, in
-any scope and at any severity. A newer push to a pull request cancels that
-pull request's running checks. The final `CI result` check passes only when
-every CI job succeeds, so a failed, skipped, or cancelled job never reports
-success. The one exception is dependency review on a push to `main`, where
-the job does not run. The workflow uses a read-only token, no repository
-secrets, and actions pinned to full commit SHAs.
+The [CI workflow](./.github/workflows/ci.yml) runs `tools/check` inside the
+development container on every pull request and every push to `main`, split
+into a `Core checks` job followed by parallel `Browser` matrix jobs as
+[ADR 0009](./docs/adrs/0009-browser-tests.md) decides:
+
+* `Core checks` runs `tools/check --skip browser` (`tools`, `docs`, `service`,
+  `proxy`, `evals`, and `webapp`), exports the development container's
+  BuildKit layer cache (`type=gha,scope=devcontainer`), caches Cargo and npm
+  downloads across runs, and uploads the built `writer-server` binary as a
+  workflow artifact.
+* Five parallel `Browser` matrix jobs (`chromium`, `webkit`, `ipad-portrait`,
+  `ipad-landscape`, and `persistence,responsiveness`) reuse the cached
+  development container layers, restore the npm cache, download the
+  `writer-server` binary, and run `tools/check --phase browser` with
+  `WRITER_E2E_SERVER_BIN` and `WRITER_E2E_TARGETS` so every browser test and
+  accessibility check runs against its own isolated service without rebuilding
+  the Rust workspace.
+* On pull requests, a dependency review job also fails when a change to a
+  lockfile or other manifest adds a dependency with a known vulnerability, in
+  any scope and at any severity.
+
+A newer push to a pull request cancels that pull request's running checks. The
+final `CI result` check passes only when `Core checks`, every `Browser` matrix
+job, and (on pull requests) `Dependency review` succeed, so a failed, skipped,
+or cancelled job never reports success. The workflow uses a read-only token,
+no repository secrets, no credentials in image layers or caches, and actions
+pinned to full commit SHAs.
 
 Dependency review depends on GitHub's dependency graph, which the repository
 gets for free while it stays public. Making it private would disable the

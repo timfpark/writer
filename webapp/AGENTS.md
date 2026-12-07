@@ -248,6 +248,8 @@ npm run build                            # production build in dist/
 npm run budget                           # fail if dist/ exceeds ADR 0008's bundle budget
 npm run e2e:browsers                     # exit 2 unless every Playwright browser launches
 npm run e2e                              # browser tests against a service on 8898, served on 5198
+WRITER_E2E_TARGETS=webkit npm run e2e    # one target family (chromium, webkit, ipad-portrait, ipad-landscape, persistence, responsiveness)
+WRITER_E2E_SERVER_BIN=/path/to/writer-server npm run e2e  # reuse a pre-built writer-server binary without cargo build
 npm run e2e -- --project=webkit          # one project: chromium, webkit, ipad-portrait, ipad-landscape
 npm run e2e -- --project=responsiveness --no-deps  # ADR 0008's timing test alone
 npx playwright install chromium webkit  # on a host, install the locked release's browsers
@@ -261,4 +263,6 @@ architecture, `.npmrc`, `package.json`, and `package-lock.json`, then runs
 `npm run api:check`, `format:check`, `lint`, `typecheck`, `test`, `build`,
 and `budget`. Inside the development container, `webapp/node_modules/` is a
 container-scoped volume isolated from host binaries.
-Its `browser` phase then runs `npm run e2e:browsers` and `npm run e2e`.
+Its `browser` phase then runs `npm run e2e:browsers` and `npm run e2e`
+(installing `webapp/` dependencies first if run standalone via
+`tools/check --phase browser`).
