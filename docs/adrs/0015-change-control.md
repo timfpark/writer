@@ -138,7 +138,7 @@ convention to commits.
 place 1 second after the last change and at most 5 seconds during continuous
 typing, plus on flush events. Because autosave overwrites working content,
 history only captures what a commit records. Both rollback granularity and
-writing progress over time ([backlog 31](../backlog/0031-writing-progress.md))
+writing progress over time (backlog 31)
 therefore depend on when commits happen, not only on how they are stored.
 
 Meanwhile, [ADR 0012](./0012-pair-writing-experience.md) requires every
@@ -1077,7 +1077,7 @@ When recording commit `C` with parent `P` (or an empty tree when `P` is
 Progress stats are computed once when each commit or snapshot is recorded
 (starting in backlog 29, so
 `Commit.stats` is populated from the start and
-[backlog 31](../backlog/0031-writing-progress.md) adds `GET /api/v1/progress`
+backlog 31 adds `GET /api/v1/progress`
 and the webapp views) and stored beside the commit as versioned derived
 metadata outside the commit hash, tagged with `statsVersion: 1`.
 
@@ -1292,7 +1292,7 @@ Trade-offs and risks:
 * Webapp history view (backlog 30):
   delivers explicit commit UI, collapsed automatic snapshots, read-only
   historical browsing, document diffs, and restore confirmations.
-* Writing progress ([backlog 31](../backlog/0031-writing-progress.md)):
+* Writing progress (backlog 31):
   exposes `GET /api/v1/progress` over backlog 29's stored sparse stats and
   renders progress charts over days and commits in the webapp.
 * Git export command: one-shot `git fast-import` export of linear history,

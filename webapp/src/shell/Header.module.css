@@ -11,7 +11,7 @@
   --end-pane: 0px;
   --start-reach: calc(var(--space-4) + var(--control-size));
   --end-reach: calc(
-    var(--space-4) + 3 * var(--space-2) + 4 * var(--control-size)
+    var(--space-4) + 4 * var(--space-2) + 5 * var(--control-size)
   );
 
   display: grid;

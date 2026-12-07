@@ -3205,6 +3205,107 @@
         }
       }
     },
+    "/api/v1/progress": {
+      "get": {
+        "tags": [
+          "progress"
+        ],
+        "summary": "Read writing progress over time for the workspace, a folder, or a document.",
+        "operationId": "getProgress",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive start bound: bare `YYYY-MM-DD` local calendar date in `tzOffsetMin` or UTC RFC 3339 timestamp.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Inclusive end bound: bare `YYYY-MM-DD` local calendar date in `tzOffsetMin` or UTC RFC 3339 timestamp.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "itemId",
+            "in": "query",
+            "description": "Optional folder or document UUID scoping totals, buckets, and per-item stats.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "groupBy",
+            "in": "query",
+            "description": "Bucket granularity: `day` (default, max 366 days) or `commit` (max 500 commits).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ProgressGroupBy"
+            }
+          },
+          {
+            "name": "tzOffsetMin",
+            "in": "query",
+            "description": "Fixed UTC offset in minutes (-840 to 840, default 0) for local calendar day bounds and bucketing.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 840,
+              "minimum": -840
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Aggregated writing progress for the requested scope and range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProgressReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter, date bound, timezone offset, or range size is invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested itemId does not exist in the working tree or history.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/snapshots/{snapshotId}": {
       "get": {
         "tags": [
@@ -6233,6 +6334,91 @@
           "document"
         ]
       },
+      "ItemStats": {
+        "type": "object",
+        "description": "Per-document or per-folder writing progress aggregated over the queried range.",
+        "required": [
+          "itemId",
+          "kind",
+          "title",
+          "parentId",
+          "deleted",
+          "wordsAdded",
+          "wordsRemoved",
+          "netWords",
+          "charsAdded",
+          "charsRemoved",
+          "netChars",
+          "wordCount",
+          "charCount",
+          "commitCount"
+        ],
+        "properties": {
+          "charCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "charsAdded": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "charsRemoved": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "commitCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "`true` when the item no longer exists in the working tree."
+          },
+          "itemId": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ItemKind"
+          },
+          "netChars": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "netWords": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "parentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Current parent folder UUID in the working tree, or `null` if top-level or deleted."
+          },
+          "title": {
+            "type": "string"
+          },
+          "wordCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "wordsAdded": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "wordsRemoved": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "LiveFindingAnchor": {
         "type": "object",
         "description": "Live-session UTF-16 passage anchor carried on SSE `finding` events (ADR 0013).",
@@ -7200,6 +7386,220 @@
           "pointer": {
             "type": "string",
             "description": "A JSON Pointer to the field, or `\"\"` for the whole body."
+          }
+        }
+      },
+      "ProgressBucket": {
+        "type": "object",
+        "description": "One time bucket (local calendar day or single commit) in a progress report.",
+        "required": [
+          "key",
+          "date",
+          "commitId",
+          "commitKind",
+          "commitMessage",
+          "createdAt",
+          "commitCount",
+          "wordsAdded",
+          "wordsRemoved",
+          "netWords",
+          "charsAdded",
+          "charsRemoved",
+          "netChars",
+          "totalWords",
+          "totalChars"
+        ],
+        "properties": {
+          "charsAdded": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "charsRemoved": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "commitCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "commitId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Commit identifier when `groupBy` is `commit`, or `null` for `day`."
+          },
+          "commitKind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommitKind",
+                "description": "Commit kind when `groupBy` is `commit`, or `null` for `day`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "commitMessage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Commit message when `groupBy` is `commit` and present, otherwise `null`."
+          },
+          "createdAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Commit UTC RFC 3339 timestamp when `groupBy` is `commit`, or `null` for `day`."
+          },
+          "date": {
+            "type": "string",
+            "description": "Local calendar date (`YYYY-MM-DD`) in the requested `tzOffsetMin` offset."
+          },
+          "key": {
+            "type": "string",
+            "description": "Stable bucket key: `YYYY-MM-DD` for `day`, or 64-hex commit identifier for `commit`."
+          },
+          "netChars": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "netWords": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalChars": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalWords": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "wordsAdded": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "wordsRemoved": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ProgressGroupBy": {
+        "type": "string",
+        "description": "Grouping granularity for `GET /api/v1/progress` (ADR 0015).",
+        "enum": [
+          "day",
+          "commit"
+        ]
+      },
+      "ProgressReport": {
+        "type": "object",
+        "description": "Writing progress report for the workspace, a folder subtree, or a document (ADR 0015).",
+        "required": [
+          "from",
+          "to",
+          "groupBy",
+          "totals",
+          "buckets",
+          "byItem"
+        ],
+        "properties": {
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProgressBucket"
+            }
+          },
+          "byItem": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemStats"
+            }
+          },
+          "from": {
+            "type": "string",
+            "description": "Resolved inclusive lower bound as a UTC RFC 3339 timestamp."
+          },
+          "groupBy": {
+            "$ref": "#/components/schemas/ProgressGroupBy"
+          },
+          "to": {
+            "type": "string",
+            "description": "Resolved inclusive upper bound as a UTC RFC 3339 timestamp."
+          },
+          "totals": {
+            "$ref": "#/components/schemas/ProgressTotals"
+          }
+        }
+      },
+      "ProgressTotals": {
+        "type": "object",
+        "description": "Aggregate word and character totals over the queried scope and range.",
+        "required": [
+          "wordsAdded",
+          "wordsRemoved",
+          "netWords",
+          "charsAdded",
+          "charsRemoved",
+          "netChars",
+          "commitCount",
+          "totalWords",
+          "totalChars"
+        ],
+        "properties": {
+          "charsAdded": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "charsRemoved": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "commitCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "netChars": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "netWords": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalChars": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalWords": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "wordsAdded": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "wordsRemoved": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -8478,6 +8878,10 @@
     {
       "name": "commits",
       "description": "Workspace version history, explicit commits, snapshots, and restores"
+    },
+    {
+      "name": "progress",
+      "description": "Writing progress over time for the workspace, folders, and documents"
     },
     {
       "name": "pair-writer",

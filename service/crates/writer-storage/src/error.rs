@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io;
 
-use writer_domain::{Conflict, CursorError, DomainError, ItemId, Violation};
+use writer_domain::{Conflict, CursorError, DomainError, ItemId, ProgressQueryError, Violation};
 
 /// One variant per outcome; `writer-api` maps each to an ADR 0004 problem
 /// code. Nothing here holds a path, a title, or content, so every variant is
@@ -17,6 +17,8 @@ pub enum StoreError {
     Invalid(Violation),
     /// A cursor or page limit parameter could not be parsed or did not match.
     InvalidCursor(CursorError),
+    /// A progress query parameter or range bound is invalid.
+    InvalidProgressQuery(ProgressQueryError),
     /// Stored content cannot be served.
     Unreadable { id: ItemId, reason: Unreadable },
     /// One or more working documents violate ADR 0005's content rules, blocking a commit or snapshot.
@@ -59,6 +61,12 @@ impl From<CursorError> for StoreError {
     }
 }
 
+impl From<ProgressQueryError> for StoreError {
+    fn from(error: ProgressQueryError) -> Self {
+        Self::InvalidProgressQuery(error)
+    }
+}
+
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -66,6 +74,7 @@ impl fmt::Display for StoreError {
             Self::Conflict(conflict) => write!(f, "conflict: {conflict:?}"),
             Self::Invalid(violation) => write!(f, "invalid: {violation:?}"),
             Self::InvalidCursor(error) => write!(f, "invalid cursor or limit: {error:?}"),
+            Self::InvalidProgressQuery(error) => write!(f, "invalid progress query: {error}"),
             Self::Unreadable { id, reason } => write!(f, "document {id} is unreadable: {reason}"),
             Self::UnreadableContent { item_ids } => {
                 write!(f, "unreadable content in {} document(s)", item_ids.len())
@@ -141,6 +150,7 @@ pub enum Operation {
     GetCommitTree,
     GetCommitDocument,
     GetCommitStats,
+    GetProgress,
     RestoreCommit,
     ExportHistory,
     ImportHistory,

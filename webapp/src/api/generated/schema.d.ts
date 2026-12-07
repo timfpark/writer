@@ -729,6 +729,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read writing progress over time for the workspace, a folder, or a document. */
+        get: operations["getProgress"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/snapshots/{snapshotId}": {
         parameters: {
             query?: never;
@@ -1584,6 +1601,34 @@ export interface components {
         HealthStatus: "ok";
         /** @enum {string} */
         ItemKind: "folder" | "document";
+        /** @description Per-document or per-folder writing progress aggregated over the queried range. */
+        ItemStats: {
+            /** Format: int64 */
+            charCount: number;
+            /** Format: int64 */
+            charsAdded: number;
+            /** Format: int64 */
+            charsRemoved: number;
+            /** Format: int64 */
+            commitCount: number;
+            /** @description `true` when the item no longer exists in the working tree. */
+            deleted: boolean;
+            itemId: string;
+            kind: components["schemas"]["ItemKind"];
+            /** Format: int64 */
+            netChars: number;
+            /** Format: int64 */
+            netWords: number;
+            /** @description Current parent folder UUID in the working tree, or `null` if top-level or deleted. */
+            parentId: string | null;
+            title: string;
+            /** Format: int64 */
+            wordCount: number;
+            /** Format: int64 */
+            wordsAdded: number;
+            /** Format: int64 */
+            wordsRemoved: number;
+        };
         /** @description Live-session UTF-16 passage anchor carried on SSE `finding` events (ADR 0013). */
         LiveFindingAnchor: {
             blockKind: components["schemas"]["BlockKind"];
@@ -1882,6 +1927,75 @@ export interface components {
             detail: string;
             /** @description A JSON Pointer to the field, or `""` for the whole body. */
             pointer: string;
+        };
+        /** @description One time bucket (local calendar day or single commit) in a progress report. */
+        ProgressBucket: {
+            /** Format: int64 */
+            charsAdded: number;
+            /** Format: int64 */
+            charsRemoved: number;
+            /** Format: int64 */
+            commitCount: number;
+            /** @description Commit identifier when `groupBy` is `commit`, or `null` for `day`. */
+            commitId: string | null;
+            commitKind: components["schemas"]["CommitKind"] | null;
+            /** @description Commit message when `groupBy` is `commit` and present, otherwise `null`. */
+            commitMessage: string | null;
+            /** @description Commit UTC RFC 3339 timestamp when `groupBy` is `commit`, or `null` for `day`. */
+            createdAt: string | null;
+            /** @description Local calendar date (`YYYY-MM-DD`) in the requested `tzOffsetMin` offset. */
+            date: string;
+            /** @description Stable bucket key: `YYYY-MM-DD` for `day`, or 64-hex commit identifier for `commit`. */
+            key: string;
+            /** Format: int64 */
+            netChars: number;
+            /** Format: int64 */
+            netWords: number;
+            /** Format: int64 */
+            totalChars: number;
+            /** Format: int64 */
+            totalWords: number;
+            /** Format: int64 */
+            wordsAdded: number;
+            /** Format: int64 */
+            wordsRemoved: number;
+        };
+        /**
+         * @description Grouping granularity for `GET /api/v1/progress` (ADR 0015).
+         * @enum {string}
+         */
+        ProgressGroupBy: "day" | "commit";
+        /** @description Writing progress report for the workspace, a folder subtree, or a document (ADR 0015). */
+        ProgressReport: {
+            buckets: components["schemas"]["ProgressBucket"][];
+            byItem: components["schemas"]["ItemStats"][];
+            /** @description Resolved inclusive lower bound as a UTC RFC 3339 timestamp. */
+            from: string;
+            groupBy: components["schemas"]["ProgressGroupBy"];
+            /** @description Resolved inclusive upper bound as a UTC RFC 3339 timestamp. */
+            to: string;
+            totals: components["schemas"]["ProgressTotals"];
+        };
+        /** @description Aggregate word and character totals over the queried scope and range. */
+        ProgressTotals: {
+            /** Format: int64 */
+            charsAdded: number;
+            /** Format: int64 */
+            charsRemoved: number;
+            /** Format: int64 */
+            commitCount: number;
+            /** Format: int64 */
+            netChars: number;
+            /** Format: int64 */
+            netWords: number;
+            /** Format: int64 */
+            totalChars: number;
+            /** Format: int64 */
+            totalWords: number;
+            /** Format: int64 */
+            wordsAdded: number;
+            /** Format: int64 */
+            wordsRemoved: number;
         };
         /**
          * @description Execution mode served by a prompt template.
@@ -4904,6 +5018,64 @@ export interface operations {
             };
             /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getProgress: {
+        parameters: {
+            query?: {
+                /** @description Inclusive start bound: bare `YYYY-MM-DD` local calendar date in `tzOffsetMin` or UTC RFC 3339 timestamp. */
+                from?: string;
+                /** @description Inclusive end bound: bare `YYYY-MM-DD` local calendar date in `tzOffsetMin` or UTC RFC 3339 timestamp. */
+                to?: string;
+                /** @description Optional folder or document UUID scoping totals, buckets, and per-item stats. */
+                itemId?: string;
+                /** @description Bucket granularity: `day` (default, max 366 days) or `commit` (max 500 commits). */
+                groupBy?: components["schemas"]["ProgressGroupBy"];
+                /** @description Fixed UTC offset in minutes (-840 to 840, default 0) for local calendar day bounds and bucketing. */
+                tzOffsetMin?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Aggregated writing progress for the requested scope and range. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProgressReport"];
+                };
+            };
+            /** @description A query parameter, date bound, timezone offset, or range size is invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The requested itemId does not exist in the working tree or history. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

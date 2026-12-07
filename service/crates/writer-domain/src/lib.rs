@@ -37,12 +37,18 @@ pub use agent::{
 pub use error::{Conflict, DomainError, Violation};
 pub use history::{
     BlobHash, CommitCursor, CommitDelta, CommitDocument, CommitId, CommitKind, CommitListQuery,
-    CommitMessage, CommitRecord, CommitStats, HistoryBlobDump, HistoryCommitDump, HistoryDump,
-    HistoryTree, HistoryTreeDump, HistoryTreeEntry, ItemCommitStats, MAX_COMMIT_MESSAGE_CHARS,
-    ProseCounts, ProseDiff, RestoreOutcome, STATS_VERSION, SnapshotError, SnapshotErrorCode,
-    TreeHash, WorkspaceHistoryStatus, compute_commit_stats, count_markdown_prose,
-    diff_markdown_prose, diff_prose_tokens, extract_markdown_prose_tokens,
-    format_utc_rfc3339_millis, next_commit_timestamp, parse_utc_rfc3339_millis, strip_frontmatter,
+    CommitMessage, CommitRecord, CommitStats, DEFAULT_PROGRESS_DAYS, HistoryBlobDump,
+    HistoryCommitDump, HistoryDump, HistoryTree, HistoryTreeDump, HistoryTreeEntry,
+    ItemCommitStats, ItemProgressStats, MAX_COMMIT_MESSAGE_CHARS, MAX_PROGRESS_COMMITS,
+    MAX_PROGRESS_DAYS, MAX_TZ_OFFSET_MIN, MIN_TZ_OFFSET_MIN, ProgressBucket, ProgressCommitInput,
+    ProgressGroupBy, ProgressItemMeta, ProgressQuery, ProgressQueryError, ProgressReport,
+    ProgressTotals, ProseCounts, ProseDiff, RestoreOutcome, STATS_VERSION, SnapshotError,
+    SnapshotErrorCode, TreeHash, WorkspaceHistoryStatus, build_progress_report,
+    compute_commit_stats, count_markdown_prose, diff_markdown_prose, diff_prose_tokens,
+    extract_markdown_prose_tokens, format_calendar_date, format_utc_rfc3339_millis,
+    local_day_end_utc_ms, local_day_from_utc_ms, local_day_start_utc_ms, next_commit_timestamp,
+    parse_calendar_date, parse_utc_rfc3339_millis, parse_utc_rfc3339_timestamp,
+    resolve_progress_query, strip_frontmatter, utc_now_millis,
 };
 pub use item::{
     Document, DocumentContent, Folder, Item, ItemKind, NewItem, Placement, WorkspaceImportItem,

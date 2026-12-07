@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use writer_domain::{
-    BlobHash, CommitCursor, CommitDocument, CommitId, CommitKind, CommitListQuery, CommitMessage,
-    CommitRecord, CommitStats, Conflict, CursorError, HistoryBlobDump, HistoryCommitDump,
-    HistoryDump, HistoryTree, HistoryTreeDump, ItemId, ItemKind, MAX_DEPTH, MAX_ITEMS, Markdown,
-    NewItem, Node, Page, Placement, Position, ProseCounts, RestoreOutcome, STATS_VERSION, Tree,
-    TreeHash, Violation, WorkspaceHistoryStatus, WorkspaceItem, compute_commit_stats,
-    next_commit_timestamp, resolve_page_limit,
+    BlobHash, CommitCursor, CommitDelta, CommitDocument, CommitId, CommitKind, CommitListQuery,
+    CommitMessage, CommitRecord, CommitStats, Conflict, CursorError, HistoryBlobDump,
+    HistoryCommitDump, HistoryDump, HistoryTree, HistoryTreeDump, ItemId, ItemKind, MAX_DEPTH,
+    MAX_ITEMS, MAX_PROGRESS_COMMITS, Markdown, NewItem, Node, Page, Placement, Position,
+    ProgressCommitInput, ProgressGroupBy, ProgressItemMeta, ProgressQuery, ProgressQueryError,
+    ProgressReport, ProseCounts, RestoreOutcome, STATS_VERSION, Tree, TreeHash, Violation,
+    WorkspaceHistoryStatus, WorkspaceItem, build_progress_report, compute_commit_stats,
+    next_commit_timestamp, parse_utc_rfc3339_millis, resolve_page_limit,
 };
 
 use super::disk::{self, Disk, FileIdentity, ReadFailure, identity, new_id, sync_dir};
@@ -25,9 +27,9 @@ use super::names;
 use super::state::{State, check_bytes, decode};
 use crate::history::{
     FlattenedCommitItem, ParsedCommitObject, blob_hash_of, build_tree_objects,
-    canonical_commit_json, canonical_tree_json, collect_reachable_objects, commit_id_of,
-    decode_commit_stats_json, encode_commit_stats_json, flatten_commit_tree,
-    parse_canonical_commit_json, parse_canonical_tree_json, tree_hash_of,
+    canonical_commit_json, canonical_tree_json, collect_reachable_objects, collect_tree_membership,
+    commit_id_of, decode_commit_stats_json, encode_commit_stats_json, find_item_title_in_tree,
+    flatten_commit_tree, parse_canonical_commit_json, parse_canonical_tree_json, tree_hash_of,
 };
 use crate::{Cause, Operation, StoreError, Unreadable};
 
@@ -770,6 +772,311 @@ pub(crate) fn get_commit_stats(disk: &Disk, id: &CommitId) -> Result<CommitStats
     const OP: Operation = Operation::GetCommitStats;
     let obj = read_commit_obj(disk, id, OP)?;
     load_or_compute_stats(disk, id, &obj, OP)
+}
+
+/// Returns `true` if any commit in the history chain is missing its stats file
+/// or has an outdated `statsVersion`.
+pub(crate) fn needs_stats_recompute(disk: &Disk, op: Operation) -> Result<bool, StoreError> {
+    let mut cur = read_head(disk, op)?;
+    while let Some(cid) = cur {
+        match read_stats_optional(disk, &cid, op)? {
+            Some(stats) if stats.stats_version == STATS_VERSION => {}
+            _ => return Ok(true),
+        }
+        let obj = read_commit_obj(disk, &cid, op)?;
+        cur = obj.parent_id;
+    }
+    Ok(false)
+}
+
+/// Recomputes and atomically persists any missing or outdated commit stats
+/// files in topological (root-to-HEAD) order (ADR 0015).
+pub(crate) fn recompute_missing_stats(disk: &Disk, op: Operation) -> Result<(), StoreError> {
+    let Some(head) = read_head(disk, op)? else {
+        return Ok(());
+    };
+    let mut chain: Vec<(CommitId, ParsedCommitObject)> = Vec::new();
+    let mut cur = Some(head);
+    while let Some(cid) = cur {
+        let obj = read_commit_obj(disk, &cid, op)?;
+        let parent = obj.parent_id.clone();
+        chain.push((cid, obj));
+        cur = parent;
+    }
+    chain.reverse();
+
+    let mut latest_counts: BTreeMap<ItemId, ProseCounts> = BTreeMap::new();
+    let mut prior_total = ProseCounts::default();
+    let mut prior_tree: Option<TreeHash> = None;
+    let mut recomputing = false;
+
+    for (cid, obj) in &chain {
+        let existing = read_stats_optional(disk, cid, op)?;
+        if !recomputing
+            && let Some(stats) = existing
+            && stats.stats_version == STATS_VERSION
+        {
+            for item in &stats.items {
+                latest_counts.insert(
+                    item.item_id.clone(),
+                    ProseCounts {
+                        words: item.word_count,
+                        chars: item.char_count,
+                    },
+                );
+            }
+            prior_total = ProseCounts {
+                words: stats.delta.total_words,
+                chars: stats.delta.total_chars,
+            };
+            prior_tree = Some(obj.tree_hash.clone());
+            continue;
+        }
+        recomputing = true;
+
+        let stats = compute_commit_stats(
+            prior_tree.as_ref(),
+            &obj.tree_hash,
+            prior_total,
+            |tree_hash| read_tree_obj(disk, tree_hash, op),
+            |blob_hash| read_blob_string(disk, blob_hash, op),
+            |item_id| Ok(latest_counts.get(item_id).copied()),
+        )?;
+
+        let spath = stats_path(disk, cid);
+        if let Some(parent_dir) = spath.parent()
+            && !parent_dir.is_dir()
+        {
+            fs::create_dir_all(parent_dir)
+                .map_err(|e| StoreError::io(op, Some(cid.as_str()), &e))?;
+        }
+        let stats_bytes = encode_commit_stats_json(&stats);
+        disk::write_atomic(disk, &spath, &stats_bytes)
+            .map_err(|e| StoreError::io(op, Some(cid.as_str()), &e))?;
+
+        for item in &stats.items {
+            latest_counts.insert(
+                item.item_id.clone(),
+                ProseCounts {
+                    words: item.word_count,
+                    chars: item.char_count,
+                },
+            );
+        }
+        prior_total = ProseCounts {
+            words: stats.delta.total_words,
+            chars: stats.delta.total_chars,
+        };
+        prior_tree = Some(obj.tree_hash.clone());
+    }
+    Ok(())
+}
+
+/// Computes writing progress over stored sparse per-commit stats (ADR 0015).
+pub(crate) fn get_progress(
+    state: &State,
+    query: ProgressQuery,
+) -> Result<ProgressReport, StoreError> {
+    const OP: Operation = Operation::GetProgress;
+    let working_items = state.index.items();
+    let working_map: BTreeMap<ItemId, &WorkspaceItem> = working_items
+        .iter()
+        .map(|item| (item.id.clone(), item))
+        .collect();
+
+    // Load commit chain chronologically (oldest to newest).
+    let mut chain: Vec<(CommitId, ParsedCommitObject, u64)> = Vec::new();
+    let mut cur = read_head(&state.disk, OP)?;
+    while let Some(cid) = cur {
+        let obj = read_commit_obj(&state.disk, &cid, OP)?;
+        let ts_ms = parse_utc_rfc3339_millis(&obj.created_at)
+            .ok_or_else(|| StoreError::internal(OP, Some(cid.as_str()), Cause::Corrupt))?;
+        let parent = obj.parent_id.clone();
+        chain.push((cid, obj, ts_ms));
+        cur = parent;
+    }
+    chain.reverse();
+
+    // Cache loaded tree objects across commits in this query.
+    let mut tree_cache: BTreeMap<TreeHash, HistoryTree> = BTreeMap::new();
+    let mut load_tree_cached = |hash: &TreeHash| -> Result<HistoryTree, StoreError> {
+        if let Some(tree) = tree_cache.get(hash) {
+            return Ok(tree.clone());
+        }
+        let tree = read_tree_obj(&state.disk, hash, OP)?;
+        tree_cache.insert(hash.clone(), tree.clone());
+        Ok(tree)
+    };
+
+    // Load stats for each commit up through `to_ms` (and check item existence across full history).
+    let mut item_seen_in_history = false;
+    let mut baseline = ProseCounts::default();
+    let mut commits_in_range: Vec<ProgressCommitInput> = Vec::new();
+    let mut last_commit_for_item: BTreeMap<ItemId, (TreeHash, Option<TreeHash>)> = BTreeMap::new();
+
+    for idx in 0..chain.len() {
+        let (ref cid, ref obj, ts_ms) = chain[idx];
+        let parent_tree_hash = if idx > 0 {
+            Some(chain[idx - 1].1.tree_hash.clone())
+        } else {
+            None
+        };
+
+        // If we are past `to_ms`, we only continue if we still need to verify
+        // whether `query.item_id` existed anywhere in history.
+        if ts_ms > query.to_ms {
+            if let Some(ref target_id) = query.item_id
+                && !working_map.contains_key(target_id)
+                && !item_seen_in_history
+            {
+                let stats = load_or_compute_stats(&state.disk, cid, obj, OP)?;
+                if stats.items.iter().any(|entry| &entry.item_id == target_id) {
+                    item_seen_in_history = true;
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
+
+        let stats = load_or_compute_stats(&state.disk, cid, obj, OP)?;
+        if let Some(ref target_id) = query.item_id {
+            if let Some(target_entry) = stats.items.iter().find(|e| &e.item_id == target_id) {
+                item_seen_in_history = true;
+                if ts_ms < query.from_ms {
+                    baseline = ProseCounts {
+                        words: target_entry.word_count,
+                        chars: target_entry.char_count,
+                    };
+                } else {
+                    if query.group_by == ProgressGroupBy::Commit
+                        && commits_in_range.len() >= MAX_PROGRESS_COMMITS
+                    {
+                        return Err(StoreError::InvalidProgressQuery(
+                            ProgressQueryError::RangeTooLarge,
+                        ));
+                    }
+                    let scoped_items = match target_entry.kind {
+                        ItemKind::Document => vec![target_entry.clone()],
+                        ItemKind::Folder => {
+                            let (all_c, desc_c) = collect_tree_membership(
+                                &obj.tree_hash,
+                                target_id,
+                                &mut load_tree_cached,
+                            )?;
+                            let desc_p = match parent_tree_hash.as_ref() {
+                                Some(ph) => {
+                                    collect_tree_membership(ph, target_id, &mut load_tree_cached)?.1
+                                }
+                                None => BTreeSet::new(),
+                            };
+                            stats
+                                .items
+                                .iter()
+                                .filter(|entry| {
+                                    &entry.item_id != target_id
+                                        && (desc_c.contains(&entry.item_id)
+                                            || (!all_c.contains(&entry.item_id)
+                                                && desc_p.contains(&entry.item_id)))
+                                })
+                                .cloned()
+                                .collect()
+                        }
+                    };
+                    for entry in &scoped_items {
+                        last_commit_for_item.insert(
+                            entry.item_id.clone(),
+                            (obj.tree_hash.clone(), parent_tree_hash.clone()),
+                        );
+                    }
+                    commits_in_range.push(ProgressCommitInput {
+                        commit_id: cid.clone(),
+                        kind: obj.kind,
+                        message: obj.message.clone(),
+                        created_at: obj.created_at.clone(),
+                        created_at_ms: ts_ms,
+                        delta: CommitDelta {
+                            words_added: target_entry.words_added,
+                            words_removed: target_entry.words_removed,
+                            chars_added: target_entry.chars_added,
+                            chars_removed: target_entry.chars_removed,
+                            total_words: target_entry.word_count,
+                            total_chars: target_entry.char_count,
+                        },
+                        scoped_items,
+                    });
+                }
+            }
+        } else if ts_ms < query.from_ms {
+            baseline = ProseCounts {
+                words: stats.delta.total_words,
+                chars: stats.delta.total_chars,
+            };
+        } else {
+            if query.group_by == ProgressGroupBy::Commit
+                && commits_in_range.len() >= MAX_PROGRESS_COMMITS
+            {
+                return Err(StoreError::InvalidProgressQuery(
+                    ProgressQueryError::RangeTooLarge,
+                ));
+            }
+            for entry in &stats.items {
+                last_commit_for_item.insert(
+                    entry.item_id.clone(),
+                    (obj.tree_hash.clone(), parent_tree_hash.clone()),
+                );
+            }
+            commits_in_range.push(ProgressCommitInput {
+                commit_id: cid.clone(),
+                kind: obj.kind,
+                message: obj.message.clone(),
+                created_at: obj.created_at.clone(),
+                created_at_ms: ts_ms,
+                delta: stats.delta,
+                scoped_items: stats.items,
+            });
+        }
+    }
+
+    if let Some(ref target_id) = query.item_id
+        && !working_map.contains_key(target_id)
+        && !item_seen_in_history
+    {
+        return Err(StoreError::NotFound);
+    }
+
+    let mut item_meta: BTreeMap<ItemId, ProgressItemMeta> = BTreeMap::new();
+    for (item_id, (tree_hash, parent_tree_hash)) in last_commit_for_item {
+        if let Some(working) = working_map.get(&item_id) {
+            item_meta.insert(
+                item_id,
+                ProgressItemMeta {
+                    title: working.title.clone(),
+                    parent_id: working.parent_id.clone(),
+                    deleted: false,
+                },
+            );
+        } else {
+            let mut found = find_item_title_in_tree(&tree_hash, &item_id, &mut load_tree_cached)?;
+            if found.is_none()
+                && let Some(ref ph) = parent_tree_hash
+            {
+                found = find_item_title_in_tree(ph, &item_id, &mut load_tree_cached)?;
+            }
+            if let Some(title) = found {
+                item_meta.insert(
+                    item_id,
+                    ProgressItemMeta {
+                        title,
+                        parent_id: None,
+                        deleted: true,
+                    },
+                );
+            }
+        }
+    }
+
+    build_progress_report(&query, baseline, commits_in_range, &item_meta).map_err(StoreError::from)
 }
 
 // --- Restore and Two-Phase Roll-Forward Recovery (ADR 0015) ---

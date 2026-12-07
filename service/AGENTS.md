@@ -65,14 +65,16 @@ start with [README.md](./README.md).
   operations that carry document content do.
 * Version history routes follow ADR 0015 under `/api/v1/commits`
   (`listCommits`, `createCommit`, `getCommit`, `getCommitTree`,
-  `getCommitDocument`, `createCommitRestore`), with additive `Workspace`
+  `getCommitDocument`, `createCommitRestore`) and `/api/v1/progress`
+  (`getProgress`), with additive `Workspace`
   fields (`headCommitId`, `latestManualCommitId`, `hasUncommittedChanges`,
   `lastSnapshotError`) and `ProblemCode::UnreadableContent` (`409`).
   `writer-server` runs `SnapshotCoordinator` background timers configured by
   `WRITER_SNAPSHOT_IDLE_SECONDS` (default `300`) and
   `WRITER_SNAPSHOT_MAX_SECONDS` (default `1800`, both `0` to disable timers)
   plus an unconditional shutdown snapshot; never log commit messages, titles,
-  or content (verified in [writer-api/tests/commits.rs](./crates/writer-api/tests/commits.rs)).
+  or content (verified in [writer-api/tests/commits.rs](./crates/writer-api/tests/commits.rs)
+  and [writer-api/tests/progress.rs](./crates/writer-api/tests/progress.rs)).
 * Persisted conversation, background review, living-artifact, and snapshot routes follow ADR
   0013 and ADR 0014 under `/api/v1/threads` (`listThreads`, `createThread`,
   `getThread`, `listThreadTurns`, `createThreadTurn`,

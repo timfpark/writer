@@ -489,3 +489,90 @@ where
     }
     Ok(())
 }
+
+/// Collects every `ItemId` in `root_hash` and, if `folder_id` exists in the
+/// tree, every descendant `ItemId` strictly inside `folder_id`'s subtree.
+pub fn collect_tree_membership<E, FT>(
+    root_hash: &TreeHash,
+    folder_id: &ItemId,
+    load_tree: &mut FT,
+) -> Result<(BTreeSet<ItemId>, BTreeSet<ItemId>), E>
+where
+    FT: FnMut(&TreeHash) -> Result<HistoryTree, E>,
+{
+    fn walk<E, FT>(
+        tree_hash: &TreeHash,
+        folder_id: &ItemId,
+        inside_folder: bool,
+        load_tree: &mut FT,
+        all_ids: &mut BTreeSet<ItemId>,
+        descendants: &mut BTreeSet<ItemId>,
+    ) -> Result<(), E>
+    where
+        FT: FnMut(&TreeHash) -> Result<HistoryTree, E>,
+    {
+        let tree = load_tree(tree_hash)?;
+        for entry in tree.entries {
+            let id = entry.id().clone();
+            all_ids.insert(id.clone());
+            if inside_folder {
+                descendants.insert(id.clone());
+            }
+            if let HistoryTreeEntry::Folder { id, tree, .. } = entry {
+                let child_inside = inside_folder || &id == folder_id;
+                walk(
+                    &tree,
+                    folder_id,
+                    child_inside,
+                    load_tree,
+                    all_ids,
+                    descendants,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    let mut all_ids = BTreeSet::new();
+    let mut descendants = BTreeSet::new();
+    walk(
+        root_hash,
+        folder_id,
+        false,
+        load_tree,
+        &mut all_ids,
+        &mut descendants,
+    )?;
+    Ok((all_ids, descendants))
+}
+
+/// Looks up an item's [`Title`] inside a historical commit tree, returning
+/// `None` if the item is not present in that tree.
+pub fn find_item_title_in_tree<E, FT>(
+    root_hash: &TreeHash,
+    target_id: &ItemId,
+    load_tree: &mut FT,
+) -> Result<Option<Title>, E>
+where
+    FT: FnMut(&TreeHash) -> Result<HistoryTree, E>,
+{
+    let tree = load_tree(root_hash)?;
+    for entry in tree.entries {
+        match entry {
+            HistoryTreeEntry::Folder { id, title, tree } => {
+                if &id == target_id {
+                    return Ok(Some(title));
+                }
+                if let Some(found) = find_item_title_in_tree(&tree, target_id, load_tree)? {
+                    return Ok(Some(found));
+                }
+            }
+            HistoryTreeEntry::Document { id, title, .. } => {
+                if &id == target_id {
+                    return Ok(Some(title));
+                }
+            }
+        }
+    }
+    Ok(None)
+}

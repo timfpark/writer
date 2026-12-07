@@ -164,6 +164,26 @@ impl From<StoreError> for Problem {
                 ProblemCode::MalformedRequest,
                 "A pagination query parameter is invalid.",
             ),
+            StoreError::InvalidProgressQuery(err) => {
+                let detail = match err {
+                    writer_domain::ProgressQueryError::InvalidFrom => {
+                        "The from query parameter must be a YYYY-MM-DD date or UTC RFC 3339 timestamp."
+                    }
+                    writer_domain::ProgressQueryError::InvalidTo => {
+                        "The to query parameter must be a YYYY-MM-DD date or UTC RFC 3339 timestamp."
+                    }
+                    writer_domain::ProgressQueryError::InvalidRange => {
+                        "The from bound must not be after to."
+                    }
+                    writer_domain::ProgressQueryError::RangeTooLarge => {
+                        "The requested range exceeds the maximum allowed days or commits."
+                    }
+                    writer_domain::ProgressQueryError::InvalidTzOffset => {
+                        "The tzOffsetMin query parameter must be an integer between -840 and 840."
+                    }
+                };
+                Self::new(ProblemCode::MalformedRequest, detail)
+            }
             // The store has already logged the identifier and reason.
             StoreError::Unreadable { .. } => Self::internal_error(),
             StoreError::UnreadableContent { .. } => Self::new(

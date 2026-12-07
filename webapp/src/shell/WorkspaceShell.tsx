@@ -65,9 +65,17 @@ const ExpandedReferenceView = lazy(() =>
   })),
 );
 
+const loadHistoryRuntime = () => import("../workspace/historyRuntime");
+
 const HistoryView = lazy(() =>
-  import("../workspace/HistoryView").then((module) => ({
+  loadHistoryRuntime().then((module) => ({
     default: module.HistoryView,
+  })),
+);
+
+const ProgressView = lazy(() =>
+  loadHistoryRuntime().then((module) => ({
+    default: module.ProgressView,
   })),
 );
 
@@ -135,6 +143,10 @@ function WritingRegionBody({
   editorBridge,
   showingHistory,
   onCloseHistory,
+  onOpenProgress,
+  showingProgress,
+  onCloseProgress,
+  onOpenHistory,
   failure,
   onRetry,
 }: {
@@ -143,6 +155,10 @@ function WritingRegionBody({
   editorBridge: EditorBridge;
   showingHistory: boolean;
   onCloseHistory: () => void;
+  onOpenProgress: () => void;
+  showingProgress: boolean;
+  onCloseProgress: () => void;
+  onOpenHistory: () => void;
   failure: unknown;
   onRetry: () => void;
 }) {
@@ -186,7 +202,10 @@ function WritingRegionBody({
   }
 
   const showOverlay =
-    showingHistory || viewingSource !== null || referenceExpanded;
+    showingHistory ||
+    showingProgress ||
+    viewingSource !== null ||
+    referenceExpanded;
 
   return (
     <>
@@ -199,6 +218,18 @@ function WritingRegionBody({
               onCloseHistory();
               requestAnimationFrame(() => focusRegion("writing"));
             }}
+            onOpenProgress={onOpenProgress}
+          />
+        </Suspense>
+      ) : showingProgress ? (
+        <Suspense fallback={null}>
+          <ProgressView
+            openDocumentId={documentId ?? null}
+            onClose={() => {
+              onCloseProgress();
+              requestAnimationFrame(() => focusRegion("writing"));
+            }}
+            onOpenHistory={onOpenHistory}
           />
         </Suspense>
       ) : viewingSource && store ? (
@@ -354,6 +385,7 @@ export function WorkspaceShell() {
   const [showingShortcuts, setShowingShortcuts] = useState(false);
   const [showingModelSettings, setShowingModelSettings] = useState(false);
   const [showingHistory, setShowingHistory] = useState(false);
+  const [showingProgress, setShowingProgress] = useState(false);
 
   const toggleNavigator = navigator.toggle;
   const toggleAssistant = assistant.toggle;
@@ -374,6 +406,7 @@ export function WorkspaceShell() {
       }
       if (isHistoryShortcut(event)) {
         event.preventDefault();
+        setShowingProgress(false);
         setShowingHistory((showing) => !showing);
         return;
       }
@@ -446,7 +479,15 @@ export function WorkspaceShell() {
           conversation={conversation}
           findings={findings}
           showingHistory={showingHistory}
-          onToggleHistory={() => setShowingHistory((showing) => !showing)}
+          onToggleHistory={() => {
+            setShowingProgress(false);
+            setShowingHistory((showing) => !showing);
+          }}
+          showingProgress={showingProgress}
+          onToggleProgress={() => {
+            setShowingHistory(false);
+            setShowingProgress((showing) => !showing);
+          }}
           onShowShortcuts={() => setShowingShortcuts(true)}
           onShowModelSettings={() => setShowingModelSettings(true)}
         />
@@ -462,6 +503,16 @@ export function WorkspaceShell() {
               editorBridge={editorBridge}
               showingHistory={showingHistory}
               onCloseHistory={() => setShowingHistory(false)}
+              onOpenProgress={() => {
+                setShowingHistory(false);
+                setShowingProgress(true);
+              }}
+              showingProgress={showingProgress}
+              onCloseProgress={() => setShowingProgress(false)}
+              onOpenHistory={() => {
+                setShowingProgress(false);
+                setShowingHistory(true);
+              }}
               failure={failure}
               onRetry={() => void health.refetch()}
             />
