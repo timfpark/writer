@@ -43,7 +43,8 @@ stripped-Markdown UAX #29 word counting (`count_markdown_prose` in
 Markdown syntax are not counted as prose words. Reuse those prose rules for
 both word indicators.
 
-[Writing progress over time](./0031-writing-progress.md) measures content
+Writing progress over time
+([ADR 0015](../adrs/0015-change-control.md#progress-measures)) measures content
 added and removed between commits. Today's live writing measures instead
 record writer activity, including uncommitted edits, and exclude pasted
 words. Do not derive them from commit diffs or from the difference between

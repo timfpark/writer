@@ -403,29 +403,36 @@ Playwright tests from [e2e/](./e2e/) in real browsers, as
 | `npm run e2e:browsers` | Chromium and WebKit launch; exits 2, naming the fix, if one cannot     |
 | `npm run e2e`          | Every browser test, with WCAG 2.2 AA checks by axe-core in both themes |
 
-Each run starts the service with `cargo run` and `WRITER_PAIR_WRITER=scripted`
-(with shortened scripted pacing) on loopback port 8898, with a
-new, empty data folder, `writer-e2e-8898` in the system's temporary
-directory, that it removes afterward, and this folder's development server
-on port 5198 in Vite's `e2e` mode, which serves packages' production
-exports as the build does, proxying to
-it. It needs neither `npm run dev` nor a running service, and leaves those on
-8888 and 5180 alone; it fails if 8898 or 5198 is taken. A test fails if the
-page requests any other origin, so runs need no network.
+Each run starts the service (building `writer-server` once upfront with Cargo
+unless `WRITER_E2E_SERVER_BIN` supplies a pre-built executable binary or
+`WRITER_E2E_SKIP_BUILD=1` reuses an existing `CARGO_TARGET_DIR` binary) with
+`WRITER_PAIR_WRITER=scripted` (with shortened scripted pacing) on loopback
+port 8898, with a new, empty data folder, `writer-e2e-8898` in the system's
+temporary directory, that it removes afterward, and this folder's development
+server on port 5198 in Vite's `e2e` mode, which serves packages' production
+exports as the build does, proxying to it. It needs neither `npm run dev` nor
+a running service, and leaves those on 8888 and 5180 alone; it fails if 8898
+or 5198 is taken. A test fails if the page requests any other origin, so runs
+need no network.
 
-Every test runs in four projects: Chromium and WebKit at a desktop size, and
-WebKit with touch on an iPad in portrait and landscape. Firefox is not a
-supported browser, so no project runs it. The responsiveness test, which
-types into a synthetic 1 MiB document with the CPU throttled 4×, runs alone
-in a fifth project, `responsiveness`, in desktop Chromium after the others
-finish, because its timings need an otherwise idle machine and throttling
-needs the Chrome DevTools Protocol. In CI, where `CI` is set and runners are
-no particular hardware, it runs unthrottled against the same targets and
-ADR 0008's unthrottled 33 ms for keystrokes. Each test may take 30 seconds,
-or 60 in CI, whose runners vary in speed from run to run. To run one
-project, one file, or tests by title, pass Playwright's options after `--`:
+Every test runs in four device families: Chromium and WebKit at a desktop
+size, and WebKit with touch on an iPad in portrait and landscape. Firefox is
+not a supported browser, so no project runs it. `persistence` restarts the
+service in place to verify durable disk state, and `responsiveness` types into
+a synthetic 1 MiB document with the CPU throttled 4× in desktop Chromium after
+the other projects finish, because its timings need an otherwise idle machine
+and throttling needs the Chrome DevTools Protocol. In CI, where `CI` is set
+and runners are no particular hardware, it runs unthrottled against the same
+targets and ADR 0008's unthrottled 33 ms for keystrokes. Each test may take
+30 seconds, or 60 in CI, whose runners vary in speed from run to run. To run
+one browser family or target group without pulling in sibling families through
+project dependencies, set `WRITER_E2E_TARGETS` (comma-separated values from
+`chromium`, `webkit`, `ipad-portrait`, `ipad-landscape`, `persistence`,
+`responsiveness`, or `all`). To run one project, one file, or tests by title,
+pass Playwright's options after `--`:
 
 ```bash
+WRITER_E2E_TARGETS=ipad-portrait npm run e2e
 npm run e2e -- --project=ipad-portrait
 npm run e2e -- e2e/shell.spec.ts -g "collapses"
 ```
