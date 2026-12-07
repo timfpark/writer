@@ -44,6 +44,7 @@ browser tests in [ADR 0009](../docs/adrs/0009-browser-tests.md).
 | [src/api/sse.ts](./src/api/sse.ts)                           | ADR 0004 server-sent event parser over `openapi-fetch` streams              |
 | [src/api/languages.ts](./src/api/languages.ts)               | Supported document languages (`en`, `es`) and their own names               |
 | [src/api/queries.ts](./src/api/queries.ts)                   | The query client, retry policy, and query options components read through   |
+| [src/api/historyQueries.ts](./src/api/historyQueries.ts)     | Lazy-loaded ADR 0015 commit history queries and restore mutations           |
 | [src/api/workspaceChanges.ts](./src/api/workspaceChanges.ts) | Tree changes queued in order, and the tree with pending changes applied     |
 | [src/api/workspaceTree.ts](./src/api/workspaceTree.ts)       | Pure functions that apply tree changes and nest the pre-order item list     |
 | [src/api/generated/](./src/api/generated/)                   | Types generated from [service/openapi.json](../service/openapi.json)        |
@@ -68,6 +69,7 @@ server, build, tests, and `npm run typecheck` write and Git ignores.
 |--------------------------------------|-----------------------------------------------------------------------|
 | Navigator button or `Mod+\`          | Shows or hides the navigator                                          |
 | Assistant button or `Mod+Shift+\`    | Shows or hides the assistant                                          |
+| History button or `Mod+Shift+H`      | Shows or hides commit history, diffs, and restore over the page       |
 | `F6` and `Shift+F6`                  | Moves focus to the next or previous pane                              |
 | Keyboard shortcuts button or `Mod+/` | Lists every keyboard shortcut in the workspace                        |
 | Profile button                       | Opens the local writer menu with Model settings (no sign-in needed)   |
@@ -244,6 +246,27 @@ nothing; the next page saves it. When a document changed elsewhere, such as
 its file in another editor, Writer keeps that version as a copy titled with
 `(saved elsewhere)` beside it, saves the writer's text to the original, and
 says so in a notice above the page.
+
+### History
+
+Opening History from the header button or with `Mod+Shift+H` shows ADR 0015's
+commit history over the writing region while keeping the live document editor
+mounted underneath (`Back to document` or `Escape` returns without losing
+unsaved edits or undo history). The header button carries an indicator dot
+whenever the working state differs from the latest explicit commit or when an
+automatic snapshot failed.
+
+Inside History, writers can record an explicit commit with an optional message
+(flushing pending autosaves first), filter commits to the whole workspace or
+the currently open document, page backward through history with `Load older
+commits`, expand collapsed automatic snapshot groups (or show all snapshots
+inline), inspect any commit's folder and document tree and read its documents
+read-only, compare a document between two commits or between a commit and the
+working state with inline word highlights, and restore one document, a deleted
+folder, or the whole workspace after confirmation. Before every restore, the
+webapp flushes pending edits so the service's pre-restore safety snapshot
+captures them, and any open tab holding unacknowledged edits recovers through
+ADR 0005's revision-checked conflict flow without discarding text.
 
 ### Dependencies and typefaces
 

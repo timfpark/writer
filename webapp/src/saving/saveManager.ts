@@ -62,6 +62,7 @@ export class SaveManager {
   private readonly replacedListeners = new Set<
     (from: string, to: string) => void
   >();
+  private readonly reloadVersions = new Map<string, number>();
   private noticeList: SaveNotice[] = [];
   private nextNotice = 1;
   private tabId = "";
@@ -101,6 +102,51 @@ export class SaveManager {
 
   status(documentId: string): SaveStatus {
     return this.saverFor(documentId)?.status ?? savedStatus;
+  }
+
+  hasUnsettled(documentId?: string): boolean {
+    if (documentId !== undefined) {
+      return this.saverFor(documentId)?.unsettled ?? false;
+    }
+    for (const saver of this.savers.values()) {
+      if (saver.unsettled) return true;
+    }
+    return false;
+  }
+
+  reloadVersion(documentId: string): number {
+    return this.reloadVersions.get(documentId) ?? 0;
+  }
+
+  // Signals the open editor for a document to reload its content non-undoably
+  // after a restore succeeded, without touching any unsettled local edits.
+  markRestored(documentId: string): void {
+    if (this.hasUnsettled(documentId)) return;
+    this.reloadVersions.set(
+      documentId,
+      (this.reloadVersions.get(documentId) ?? 0) + 1,
+    );
+    this.emit();
+  }
+
+  // Flushes every saver and waits until all active saves and conflict
+  // recoveries settle (or pause on a failure). Returns whether every saver
+  // is now settled.
+  flushAllAndWait(): Promise<boolean> {
+    this.flushAll();
+    return new Promise<boolean>((resolve) => {
+      let unsubscribe = () => {};
+      const check = () => {
+        const busy = [...this.savers.values()].some((saver) =>
+          isBusy(saver.status),
+        );
+        if (busy) return;
+        unsubscribe();
+        resolve(!this.hasUnsettled());
+      };
+      unsubscribe = this.subscribe(check);
+      check();
+    });
   }
 
   // This tab's saver for a document, or else one recovering text for it.
@@ -342,6 +388,14 @@ export class SaveManager {
           documentQueryOptions(document.id).queryKey,
           document,
         );
+        // Flip the cached dirty indicator optimistically rather than
+        // refetching the whole workspace tree on every autosave; HistoryView
+        // and window focus still fetch the authoritative server state.
+        queryClient.setQueryData(workspaceQueryOptions.queryKey, (data) =>
+          data && !data.hasUncommittedChanges
+            ? { ...data, hasUncommittedChanges: true }
+            : data,
+        );
       },
       notice: (message) => {
         this.noticeList = [
@@ -407,4 +461,18 @@ export function useSaveNotices(): {
     () => manager.notices,
   );
   return { notices, dismiss: manager.dismissNotice };
+}
+
+export function useHasUnsettledSaves(): boolean {
+  const manager = useSaveManager();
+  return useSyncExternalStore(manager.subscribe, () => manager.hasUnsettled());
+}
+
+export function useReloadVersion(documentId: string): number {
+  const manager = useSaveManager();
+  const snapshot = useCallback(
+    () => manager.reloadVersion(documentId),
+    [manager, documentId],
+  );
+  return useSyncExternalStore(manager.subscribe, snapshot);
 }

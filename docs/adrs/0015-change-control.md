@@ -494,7 +494,7 @@ linear chain. Writer never prunes, compacts, or squashes snapshots, so:
 * Daily writing progress keeps session-level accuracy indefinitely.
 * No hash-rewriting or garbage-collection step risks corrupting history.
 
-In the webapp ([backlog 30](../backlog/0030-history-view.md)), the default
+In the webapp (backlog 30), the default
 history view emphasizes explicit `commit` entries and groups intervening
 `snapshot` entries behind a compact expandable toggle (for example,
 "4 automatic snapshots"), with a filter to show all snapshots inline.
@@ -1289,7 +1289,7 @@ Trade-offs and risks:
   vectors and conformance tests, automatic snapshot timers, and history
   migration in the copy command across both `FilesystemStore` and
   `SqliteStore`.
-* Webapp history view ([backlog 30](../backlog/0030-history-view.md)):
+* Webapp history view (backlog 30):
   delivers explicit commit UI, collapsed automatic snapshots, read-only
   historical browsing, document diffs, and restore confirmations.
 * Writing progress ([backlog 31](../backlog/0031-writing-progress.md)):

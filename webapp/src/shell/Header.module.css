@@ -11,7 +11,7 @@
   --end-pane: 0px;
   --start-reach: calc(var(--space-4) + var(--control-size));
   --end-reach: calc(
-    var(--space-4) + 2 * var(--space-2) + 3 * var(--control-size)
+    var(--space-4) + 3 * var(--space-2) + 4 * var(--control-size)
   );
 
   display: grid;
@@ -211,6 +211,10 @@
 
 .signalDot[data-signal="streaming"] {
   animation: toggle-pulse 1.2s ease-in-out infinite;
+}
+
+.signalDot[data-signal="error"] {
+  background: var(--color-conflict);
 }
 
 @keyframes toggle-pulse {

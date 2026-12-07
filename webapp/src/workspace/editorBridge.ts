@@ -117,6 +117,7 @@ export interface EditorHandle {
 
 export class EditorBridge {
   private handle: EditorHandle | null = null;
+  private handleVersion = 0;
   private currentSummary: EditorSummary | null = null;
   private pendingQuoteJump: { documentId: string; quote: string } | null = null;
   private readonly quoteCache = new Map<string, boolean>();
@@ -161,17 +162,24 @@ export class EditorBridge {
     return this.currentSummary;
   }
 
+  // Changes whenever an editor handle registers/re-registers (such as after a
+  // restore reload) or its summary version updates.
+  get snapshotVersion(): string {
+    return `${this.handleVersion}:${this.currentSummary?.version ?? ""}`;
+  }
+
   get activeHandle(): EditorHandle | null {
     return this.handle;
   }
 
   register(handle: EditorHandle, initial?: EditorSummary): () => void {
     this.handle = handle;
+    this.handleVersion += 1;
     this.quoteCache.clear();
     if (initial) {
       this.currentSummary = initial;
-      this.emit();
     }
+    this.emit();
     if (
       this.pendingQuoteJump &&
       this.pendingQuoteJump.documentId === handle.documentId
@@ -184,6 +192,7 @@ export class EditorBridge {
     return () => {
       if (this.handle !== handle) return;
       this.handle = null;
+      this.handleVersion += 1;
       this.currentSummary = null;
       this.quoteCache.clear();
       this.emit();
