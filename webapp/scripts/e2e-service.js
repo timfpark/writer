@@ -34,7 +34,6 @@ const targetDir = process.env.CARGO_TARGET_DIR || join(serviceDir, "target");
 const binaryName =
   process.platform === "win32" ? "writer-server.exe" : "writer-server";
 const configuredBinary = process.env.WRITER_E2E_SERVER_BIN?.trim();
-const skipBuild = process.env.WRITER_E2E_SKIP_BUILD === "1";
 
 let binaryPath;
 if (configuredBinary) {
@@ -50,21 +49,18 @@ if (configuredBinary) {
   }
 } else {
   binaryPath = join(targetDir, "debug", binaryName);
-  const canReuseBuiltBinary = skipBuild && existsSync(binaryPath);
-  if (!canReuseBuiltBinary) {
-    // Build once upfront so in-place restarts spawn the binary directly in ~20 ms.
-    const build = spawnSync(
-      "cargo",
-      ["build", "--locked", "--quiet", "-p", "writer-server"],
-      { cwd: serviceDir, stdio: "inherit" },
+  // Build once upfront so in-place restarts spawn the binary directly in ~20 ms.
+  const build = spawnSync(
+    "cargo",
+    ["build", "--locked", "--quiet", "-p", "writer-server"],
+    { cwd: serviceDir, stdio: "inherit" },
+  );
+  if (build.error || build.status !== 0) {
+    console.error(
+      `e2e-service: could not build writer-server in ${serviceDir} (${build.error?.message ?? `exit ${build.status}`})`,
     );
-    if (build.error || build.status !== 0) {
-      console.error(
-        `e2e-service: could not build writer-server in ${serviceDir} (${build.error?.message ?? `exit ${build.status}`})`,
-      );
-      removeDataDir();
-      process.exit(2);
-    }
+    removeDataDir();
+    process.exit(2);
   }
 }
 

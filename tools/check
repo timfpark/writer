@@ -77,9 +77,13 @@ parse_phase_list() {
     usage >&2
     exit 2
   fi
-  local IFS=','
+  if [[ "$raw" == *, ]]; then
+    echo "check: $flag contains an empty phase name in '$raw'" >&2
+    usage >&2
+    exit 2
+  fi
   local items=()
-  read -r -a items <<<"$raw"
+  IFS=',' read -r -a items <<<"$raw"
   local item
   for item in "${items[@]}"; do
     if [[ -z "$item" ]]; then

@@ -35,19 +35,18 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Prepare CI cache directories
-        run: mkdir -p .local/ci-cache/cargo-home .local/ci-cache/cargo-target .local/ci-cache/npm
+        run: mkdir -p .local/ci-cache/cargo-home .local/ci-cache/npm
 
-      - name: Cache Cargo registry and build output
+      - name: Cache Cargo registry
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .local/ci-cache/cargo-home/registry/index
             .local/ci-cache/cargo-home/registry/cache
             .local/ci-cache/cargo-home/git/db
-            .local/ci-cache/cargo-target
-          key: cargo-${{ runner.os }}-${{ hashFiles('service/rust-toolchain.toml', 'service/Cargo.lock') }}
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('service/rust-toolchain.toml', 'service/Cargo.lock') }}
           restore-keys: |
-            cargo-${{ runner.os }}-
+            cargo-registry-${{ runner.os }}-
 
       - name: Cache npm downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -62,20 +61,19 @@ jobs:
         with:
           push: never
           cacheFrom: type=gha,scope=devcontainer
-          cacheTo: type=gha,scope=devcontainer,mode=max
+          cacheTo: type=gha,scope=devcontainer,mode=max,ignore-error=true
           # Forwards CI so tools/check runs clean npm ci installs; disables
-          # Cargo incremental artifacts to keep the build cache lean.
+          # Cargo incremental artifacts to keep one-shot CI builds lean.
           env: |
             CI
             CARGO_INCREMENTAL=0
           runCmd: |
             set -euo pipefail
             CARGO_HOME="$PWD/.local/ci-cache/cargo-home" \
-            CARGO_TARGET_DIR="$PWD/.local/ci-cache/cargo-target" \
             npm_config_cache="$PWD/.local/ci-cache/npm" \
             tools/check --skip browser
             mkdir -p "$PWD/.local/ci-artifacts"
-            cp "$PWD/.local/ci-cache/cargo-target/debug/writer-server" "$PWD/.local/ci-artifacts/writer-server"
+            cp "${CARGO_TARGET_DIR:-$PWD/service/target}/debug/writer-server" "$PWD/.local/ci-artifacts/writer-server"
 
       - name: Upload built writer-server binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

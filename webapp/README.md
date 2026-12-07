@@ -404,8 +404,7 @@ Playwright tests from [e2e/](./e2e/) in real browsers, as
 | `npm run e2e`          | Every browser test, with WCAG 2.2 AA checks by axe-core in both themes |
 
 Each run starts the service (building `writer-server` once upfront with Cargo
-unless `WRITER_E2E_SERVER_BIN` supplies a pre-built executable binary or
-`WRITER_E2E_SKIP_BUILD=1` reuses an existing `CARGO_TARGET_DIR` binary) with
+unless `WRITER_E2E_SERVER_BIN` supplies a pre-built executable binary) with
 `WRITER_PAIR_WRITER=scripted` (with shortened scripted pacing) on loopback
 port 8898, with a new, empty data folder, `writer-e2e-8898` in the system's
 temporary directory, that it removes afterward, and this folder's development

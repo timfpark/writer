@@ -58,11 +58,11 @@ comma-separated `--phase` and `--skip` options while keeping zero-argument
 supports `WRITER_E2E_TARGETS` to filter to one browser family or target group
 without pulling in sibling families through `dependencies`, and
 `scripts/e2e-service.js` reuses a pre-built binary when `WRITER_E2E_SERVER_BIN`
-(or `WRITER_E2E_SKIP_BUILD=1` with an existing `CARGO_TARGET_DIR` binary) is
-set. In CI, a `Core checks` job runs `tools/check --skip browser` with BuildKit
-GitHub Actions container caching and Actions caches for Cargo and npm, uploads
-the built `writer-server` binary, and triggers five parallel `Browser` matrix
-jobs (`chromium`, `webkit`, `ipad-portrait`, `ipad-landscape`, and
+is set. In CI, a `Core checks` job runs `tools/check --skip browser` with
+BuildKit GitHub Actions container caching (`ignore-error=true` on export) and
+Actions caches for the Cargo registry and npm, uploads the built
+`writer-server` binary, and triggers five parallel `Browser` matrix jobs
+(`chromium`, `webkit`, `ipad-portrait`, `ipad-landscape`, and
 `persistence,responsiveness`) that each run `tools/check --phase browser`
 against the downloaded binary and cached container layers. Both `check` and
 `browser` feed into `CI result`.
@@ -324,8 +324,9 @@ without duplicating its commands:
 
 * The `Core checks` job runs `tools/check --skip browser` inside the
   development container with BuildKit GitHub Actions layer caching
-  (`type=gha,scope=devcontainer`) and Actions caches for Cargo and npm, then
-  uploads the built `writer-server` binary as a workflow artifact.
+  (`type=gha,scope=devcontainer`, with `ignore-error=true` on export) and
+  Actions caches for the Cargo registry and npm, then uploads the built
+  `writer-server` binary as a workflow artifact.
 * Five parallel `Browser` matrix jobs depend on `Core checks`, download the
   `writer-server` artifact, restore the npm download cache, reuse the cached
   devcontainer layers (`cacheFrom: type=gha,scope=devcontainer`), and run
