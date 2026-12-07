@@ -102,16 +102,16 @@ export function ProgressView({
 }: ProgressViewProps) {
   const containerRef = useRef<HTMLElement>(null);
   const backButtonRef = useRef<HTMLButtonElement>(null);
-  const barRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const today = useMemo(() => localDateIso(), []);
   const tzOffsetMin = useMemo(() => localTzOffsetMin(), []);
   const initialRange = useMemo(() => presetDateRange("30d", today), [today]);
 
   const [scopeId, setScopeId] = useState<string>(WORKSPACE_SCOPE);
-  const [deletedScopeTitle, setDeletedScopeTitle] = useState<string | null>(
-    null,
-  );
+  const [deletedScope, setDeletedScope] = useState<{
+    title: string;
+    kind: "document" | "folder";
+  } | null>(null);
   const [preset, setPreset] = useState<RangePreset>("30d");
   const [fromDate, setFromDate] = useState<string>(initialRange.from);
   const [toDate, setToDate] = useState<string>(initialRange.to);
@@ -145,7 +145,7 @@ export function ProgressView({
       const active = document.activeElement;
       if (
         active?.closest(
-          "[role='dialog'], [role='alertdialog'], [role='listbox'], [role='menu']",
+          "[role='dialog'], [role='alertdialog'], [role='listbox']:not([data-chart-listbox]), [role='menu']",
         )
       ) {
         return;
@@ -183,21 +183,23 @@ export function ProgressView({
     ) {
       base.push({
         id: scopeId,
-        label: deletedScopeTitle
-          ? `${deletedScopeTitle} (deleted)`
+        label: deletedScope
+          ? `${deletedScope.kind === "folder" ? "Folder: " : ""}${deletedScope.title} (deleted)`
           : "Deleted item",
-        kind: "document",
+        kind: deletedScope?.kind ?? "document",
         deleted: true,
       });
     }
     return base;
-  }, [workspaceItems, scopeId, deletedScopeTitle]);
+  }, [workspaceItems, scopeId, deletedScope]);
 
   const activeScopeOption = useMemo(
     () =>
       scopeOptions.find((option) => option.id === scopeId) ?? scopeOptions[0],
     [scopeOptions, scopeId],
   );
+
+  const isReversedRange = Boolean(fromDate && toDate && fromDate > toDate);
 
   const queryParams = useMemo(
     () => ({
@@ -210,8 +212,11 @@ export function ProgressView({
     [fromDate, toDate, scopeId, groupBy, tzOffsetMin],
   );
 
-  const progressQuery = useQuery(progressQueryOptions(queryParams));
-  const report = progressQuery.data;
+  const progressQuery = useQuery({
+    ...progressQueryOptions(queryParams),
+    enabled: !isReversedRange,
+  });
+  const report = isReversedRange ? undefined : progressQuery.data;
 
   const buckets = useMemo(() => report?.buckets ?? [], [report?.buckets]);
   const maxActivity = useMemo(
@@ -266,9 +271,11 @@ export function ProgressView({
 
   const filteredItems = useMemo(() => {
     const items = report?.byItem ?? [];
-    if (itemFilter === "all") return items;
+    if (activeScopeOption?.kind === "document" || itemFilter === "all") {
+      return items;
+    }
     return items.filter((item) => item.kind === itemFilter);
-  }, [report?.byItem, itemFilter]);
+  }, [report?.byItem, activeScopeOption?.kind, itemFilter]);
 
   function applyPreset(nextPreset: Exclude<RangePreset, "custom">) {
     setPreset(nextPreset);
@@ -277,34 +284,27 @@ export function ProgressView({
     setToDate(range.to);
   }
 
+  function changeScope(
+    nextId: string,
+    nextDeleted: { title: string; kind: "document" | "folder" } | null = null,
+  ) {
+    setScopeId(nextId);
+    setDeletedScope(nextDeleted);
+    setItemFilter("all");
+    setSelectedBucketKey(null);
+  }
+
   function selectScope(key: Key | null) {
     if (key === null) return;
     const next = String(key);
-    setScopeId(next);
-    if (next === WORKSPACE_SCOPE) {
-      setDeletedScopeTitle(null);
-    }
-    setSelectedBucketKey(null);
+    changeScope(next, next === scopeId ? deletedScope : null);
   }
 
   function drillIntoItem(item: ItemStats) {
-    setScopeId(item.itemId);
-    setDeletedScopeTitle(item.deleted ? item.title : null);
-    setSelectedBucketKey(null);
-  }
-
-  function handleBarKeyDown(index: number, key: string) {
-    let nextIndex: number | null = null;
-    if (key === "ArrowRight")
-      nextIndex = Math.min(buckets.length - 1, index + 1);
-    else if (key === "ArrowLeft") nextIndex = Math.max(0, index - 1);
-    else if (key === "Home") nextIndex = 0;
-    else if (key === "End") nextIndex = buckets.length - 1;
-    if (nextIndex === null || nextIndex === index) return;
-    const target = buckets[nextIndex];
-    if (!target) return;
-    setSelectedBucketKey(target.key);
-    barRefs.current.get(target.key)?.focus();
+    changeScope(
+      item.itemId,
+      item.deleted ? { title: item.title, kind: item.kind } : null,
+    );
   }
 
   const unitLabel = metric === "words" ? "words" : "characters";
@@ -354,10 +354,7 @@ export function ProgressView({
           {openDocumentId && scopeId !== openDocumentId ? (
             <Button
               className={styles.secondaryButton}
-              onPress={() => {
-                setScopeId(openDocumentId);
-                setDeletedScopeTitle(null);
-              }}
+              onPress={() => changeScope(openDocumentId)}
             >
               Current document
             </Button>
@@ -365,10 +362,7 @@ export function ProgressView({
           {scopeId !== WORKSPACE_SCOPE ? (
             <Button
               className={styles.secondaryButton}
-              onPress={() => {
-                setScopeId(WORKSPACE_SCOPE);
-                setDeletedScopeTitle(null);
-              }}
+              onPress={() => changeScope(WORKSPACE_SCOPE)}
             >
               Whole workspace
             </Button>
@@ -541,7 +535,11 @@ export function ProgressView({
         </div>
       </div>
 
-      {progressQuery.isError ? (
+      {isReversedRange ? (
+        <div role="alert" className={styles.bannerAlert}>
+          <span>The start date must be on or before the end date.</span>
+        </div>
+      ) : progressQuery.isError ? (
         <div role="alert" className={styles.bannerAlert}>
           <span>{progressErrorMessage(progressQuery.error)}</span>
           <Button
@@ -554,7 +552,7 @@ export function ProgressView({
         </div>
       ) : null}
 
-      {progressQuery.isPending ? (
+      {isReversedRange ? null : progressQuery.isPending ? (
         <p className={styles.muted} aria-busy="true">
           Loading writing progress…
         </p>
@@ -629,8 +627,20 @@ export function ProgressView({
             ) : (
               <>
                 <div className={styles.chartWrap}>
-                  <ul
+                  <ListBox
                     className={styles.chartList}
+                    orientation="horizontal"
+                    selectionMode="single"
+                    selectionBehavior="replace"
+                    disallowEmptySelection
+                    selectedKeys={activeBucket ? [activeBucket.key] : []}
+                    onSelectionChange={(keys) => {
+                      if (keys === "all") return;
+                      const next = keys.values().next().value;
+                      if (next !== undefined)
+                        setSelectedBucketKey(String(next));
+                    }}
+                    data-chart-listbox=""
                     aria-label={
                       groupBy === "day"
                         ? "Daily writing chart"
@@ -653,7 +663,6 @@ export function ProgressView({
                               Math.round((removed / maxActivity) * 100),
                             )
                           : 0;
-                      const isSelected = activeBucket?.key === bucket.key;
                       const shortLabel =
                         groupBy === "day"
                           ? formatShortDate(bucket.date)
@@ -664,49 +673,31 @@ export function ProgressView({
                           : `${shortLabel} ${bucketHeading(bucket)}`;
                       const ariaLabel = `${namePrefix}: +${formatCount(added)} ${unitLabel} added, -${formatCount(removed)} ${unitLabel} removed, ${formatCount(total)} total ${unitLabel}`;
                       return (
-                        <li key={bucket.key} className={styles.chartItem}>
-                          <Button
-                            ref={(el) => {
-                              if (el) barRefs.current.set(bucket.key, el);
-                              else barRefs.current.delete(bucket.key);
-                            }}
-                            className={styles.barButton}
-                            aria-label={ariaLabel}
-                            aria-pressed={isSelected}
-                            onPress={() => setSelectedBucketKey(bucket.key)}
-                            onKeyDown={(event) => {
-                              if (
-                                event.key === "ArrowLeft" ||
-                                event.key === "ArrowRight" ||
-                                event.key === "Home" ||
-                                event.key === "End"
-                              ) {
-                                event.preventDefault();
-                                handleBarKeyDown(index, event.key);
-                              }
-                            }}
-                          >
-                            <span className={styles.barPair} aria-hidden="true">
-                              <span
-                                className={styles.barAdded}
-                                style={{ blockSize: `${addedPct}%` }}
-                              />
-                              <span
-                                className={styles.barRemoved}
-                                style={{ blockSize: `${removedPct}%` }}
-                              />
-                            </span>
+                        <ListBoxItem
+                          key={bucket.key}
+                          id={bucket.key}
+                          textValue={ariaLabel}
+                          aria-label={ariaLabel}
+                          className={styles.barButton}
+                          onFocus={() => setSelectedBucketKey(bucket.key)}
+                        >
+                          <span className={styles.barPair} aria-hidden="true">
                             <span
-                              className={styles.barLabel}
-                              aria-hidden="true"
-                            >
-                              {shortLabel}
-                            </span>
-                          </Button>
-                        </li>
+                              className={styles.barAdded}
+                              style={{ blockSize: `${addedPct}%` }}
+                            />
+                            <span
+                              className={styles.barRemoved}
+                              style={{ blockSize: `${removedPct}%` }}
+                            />
+                          </span>
+                          <span className={styles.barLabel} aria-hidden="true">
+                            {shortLabel}
+                          </span>
+                        </ListBoxItem>
                       );
                     })}
-                  </ul>
+                  </ListBox>
                 </div>
 
                 {activeBucket ? (

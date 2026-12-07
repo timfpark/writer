@@ -1393,6 +1393,27 @@ async fn sqlite_progress_recomputes_missing_and_outdated_stats_rows_on_demand() 
     assert_eq!(v2, i64::from(STATS_VERSION));
     assert_eq!(w2, 2);
 
+    // Read-only open on outdated stats must not attempt a write transaction.
+    sqlx::query("UPDATE history_commit_stats SET stats_version = 0 WHERE commit_hash = ?")
+        .bind(c1.id.as_str())
+        .execute(&mut conn)
+        .await
+        .unwrap();
     drop(conn);
     store.close().await;
+    drop(store);
+
+    let ro = SqliteStore::open_read_only(&db_path).await.unwrap();
+    let ro_query = resolve_progress_query(
+        Some(&c1.created_at),
+        Some(&c2.created_at),
+        None,
+        ProgressGroupBy::Commit,
+        0,
+        to_ms,
+    )
+    .unwrap();
+    let ro_report = ro.progress(ro_query).await.unwrap();
+    assert_eq!(ro_report.totals.words_added, 5);
+    ro.close().await;
 }

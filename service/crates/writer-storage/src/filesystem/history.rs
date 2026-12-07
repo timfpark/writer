@@ -774,19 +774,29 @@ pub(crate) fn get_commit_stats(disk: &Disk, id: &CommitId) -> Result<CommitStats
     load_or_compute_stats(disk, id, &obj, OP)
 }
 
-/// Returns `true` if any commit in the history chain is missing its stats file
-/// or has an outdated `statsVersion`.
-pub(crate) fn needs_stats_recompute(disk: &Disk, op: Operation) -> Result<bool, StoreError> {
-    let mut cur = read_head(disk, op)?;
-    while let Some(cid) = cur {
-        match read_stats_optional(disk, &cid, op)? {
-            Some(stats) if stats.stats_version == STATS_VERSION => {}
-            _ => return Ok(true),
+/// Outcome of reading progress under the shared lock: either the completed
+/// report, or a signal that at least one required stats file is missing or
+/// outdated and must be recomputed under the exclusive lock.
+pub(crate) enum ProgressLookup {
+    Ready(ProgressReport),
+    NeedsRecompute,
+}
+
+fn load_progress_stats(
+    disk: &Disk,
+    cid: &CommitId,
+    obj: &ParsedCommitObject,
+    require_fresh_stats: bool,
+    op: Operation,
+) -> Result<Option<CommitStats>, StoreError> {
+    if require_fresh_stats {
+        match read_stats_optional(disk, cid, op)? {
+            Some(stats) if stats.stats_version == STATS_VERSION => Ok(Some(stats)),
+            _ => Ok(None),
         }
-        let obj = read_commit_obj(disk, &cid, op)?;
-        cur = obj.parent_id;
+    } else {
+        Ok(Some(load_or_compute_stats(disk, cid, obj, op)?))
     }
-    Ok(false)
 }
 
 /// Recomputes and atomically persists any missing or outdated commit stats
@@ -873,10 +883,14 @@ pub(crate) fn recompute_missing_stats(disk: &Disk, op: Operation) -> Result<(), 
 }
 
 /// Computes writing progress over stored sparse per-commit stats (ADR 0015).
+/// When `require_fresh_stats` is `true`, returns [`ProgressLookup::NeedsRecompute`]
+/// on the first required stats file that is missing or outdated so the caller
+/// can recompute once under the exclusive lock without scanning history twice.
 pub(crate) fn get_progress(
     state: &State,
     query: ProgressQuery,
-) -> Result<ProgressReport, StoreError> {
+    require_fresh_stats: bool,
+) -> Result<ProgressLookup, StoreError> {
     const OP: Operation = Operation::GetProgress;
     let working_items = state.index.items();
     let working_map: BTreeMap<ItemId, &WorkspaceItem> = working_items
@@ -884,7 +898,7 @@ pub(crate) fn get_progress(
         .map(|item| (item.id.clone(), item))
         .collect();
 
-    // Load commit chain chronologically (oldest to newest).
+    // Load commit chain chronologically (oldest to newest) once.
     let mut chain: Vec<(CommitId, ParsedCommitObject, u64)> = Vec::new();
     let mut cur = read_head(&state.disk, OP)?;
     while let Some(cid) = cur {
@@ -897,6 +911,19 @@ pub(crate) fn get_progress(
     }
     chain.reverse();
 
+    let mut before_indices: Vec<usize> = Vec::new();
+    let mut in_range_indices: Vec<usize> = Vec::new();
+    let mut after_indices: Vec<usize> = Vec::new();
+    for (idx, (_, _, ts_ms)) in chain.iter().enumerate() {
+        if *ts_ms < query.from_ms {
+            before_indices.push(idx);
+        } else if *ts_ms <= query.to_ms {
+            in_range_indices.push(idx);
+        } else {
+            after_indices.push(idx);
+        }
+    }
+
     // Cache loaded tree objects across commits in this query.
     let mut tree_cache: BTreeMap<TreeHash, HistoryTree> = BTreeMap::new();
     let mut load_tree_cached = |hash: &TreeHash| -> Result<HistoryTree, StoreError> {
@@ -908,111 +935,146 @@ pub(crate) fn get_progress(
         Ok(tree)
     };
 
-    // Load stats for each commit up through `to_ms` (and check item existence across full history).
-    let mut item_seen_in_history = false;
     let mut baseline = ProseCounts::default();
     let mut commits_in_range: Vec<ProgressCommitInput> = Vec::new();
     let mut last_commit_for_item: BTreeMap<ItemId, (TreeHash, Option<TreeHash>)> = BTreeMap::new();
 
-    for idx in 0..chain.len() {
-        let (ref cid, ref obj, ts_ms) = chain[idx];
-        let parent_tree_hash = if idx > 0 {
-            Some(chain[idx - 1].1.tree_hash.clone())
-        } else {
-            None
-        };
+    if let Some(ref target_id) = query.item_id {
+        let mut item_seen_in_history = false;
 
-        // If we are past `to_ms`, we only continue if we still need to verify
-        // whether `query.item_id` existed anywhere in history.
-        if ts_ms > query.to_ms {
-            if let Some(ref target_id) = query.item_id
-                && !working_map.contains_key(target_id)
-                && !item_seen_in_history
-            {
-                let stats = load_or_compute_stats(&state.disk, cid, obj, OP)?;
+        // Baseline: walk backwards from just before `from_ms` and stop at the
+        // first sparse stats entry for `target_id`.
+        for &idx in before_indices.iter().rev() {
+            let (ref cid, ref obj, _) = chain[idx];
+            let Some(stats) = load_progress_stats(&state.disk, cid, obj, require_fresh_stats, OP)?
+            else {
+                return Ok(ProgressLookup::NeedsRecompute);
+            };
+            if let Some(target_entry) = stats.items.iter().find(|e| &e.item_id == target_id) {
+                item_seen_in_history = true;
+                baseline = ProseCounts {
+                    words: target_entry.word_count,
+                    chars: target_entry.char_count,
+                };
+                break;
+            }
+        }
+
+        for &idx in &in_range_indices {
+            let (ref cid, ref obj, ts_ms) = chain[idx];
+            let parent_tree_hash = if idx > 0 {
+                Some(chain[idx - 1].1.tree_hash.clone())
+            } else {
+                None
+            };
+            let Some(stats) = load_progress_stats(&state.disk, cid, obj, require_fresh_stats, OP)?
+            else {
+                return Ok(ProgressLookup::NeedsRecompute);
+            };
+            if let Some(target_entry) = stats.items.iter().find(|e| &e.item_id == target_id) {
+                item_seen_in_history = true;
+                if query.group_by == ProgressGroupBy::Commit
+                    && commits_in_range.len() >= MAX_PROGRESS_COMMITS
+                {
+                    return Err(StoreError::InvalidProgressQuery(
+                        ProgressQueryError::RangeTooLarge,
+                    ));
+                }
+                let scoped_items = match target_entry.kind {
+                    ItemKind::Document => vec![target_entry.clone()],
+                    ItemKind::Folder => {
+                        let (all_c, desc_c) = collect_tree_membership(
+                            &obj.tree_hash,
+                            target_id,
+                            &mut load_tree_cached,
+                        )?;
+                        let desc_p = match parent_tree_hash.as_ref() {
+                            Some(ph) => {
+                                collect_tree_membership(ph, target_id, &mut load_tree_cached)?.1
+                            }
+                            None => BTreeSet::new(),
+                        };
+                        stats
+                            .items
+                            .iter()
+                            .filter(|entry| {
+                                &entry.item_id != target_id
+                                    && (desc_c.contains(&entry.item_id)
+                                        || (!all_c.contains(&entry.item_id)
+                                            && desc_p.contains(&entry.item_id)))
+                            })
+                            .cloned()
+                            .collect()
+                    }
+                };
+                for entry in &scoped_items {
+                    last_commit_for_item.insert(
+                        entry.item_id.clone(),
+                        (obj.tree_hash.clone(), parent_tree_hash.clone()),
+                    );
+                }
+                commits_in_range.push(ProgressCommitInput {
+                    commit_id: cid.clone(),
+                    kind: obj.kind,
+                    message: obj.message.clone(),
+                    created_at: obj.created_at.clone(),
+                    created_at_ms: ts_ms,
+                    delta: CommitDelta {
+                        words_added: target_entry.words_added,
+                        words_removed: target_entry.words_removed,
+                        chars_added: target_entry.chars_added,
+                        chars_removed: target_entry.chars_removed,
+                        total_words: target_entry.word_count,
+                        total_chars: target_entry.char_count,
+                    },
+                    scoped_items,
+                });
+            }
+        }
+
+        if !working_map.contains_key(target_id) && !item_seen_in_history {
+            for &idx in &after_indices {
+                let (ref cid, ref obj, _) = chain[idx];
+                let Some(stats) =
+                    load_progress_stats(&state.disk, cid, obj, require_fresh_stats, OP)?
+                else {
+                    return Ok(ProgressLookup::NeedsRecompute);
+                };
                 if stats.items.iter().any(|entry| &entry.item_id == target_id) {
                     item_seen_in_history = true;
                     break;
                 }
-                continue;
             }
-            break;
+            if !item_seen_in_history {
+                return Err(StoreError::NotFound);
+            }
         }
-
-        let stats = load_or_compute_stats(&state.disk, cid, obj, OP)?;
-        if let Some(ref target_id) = query.item_id {
-            if let Some(target_entry) = stats.items.iter().find(|e| &e.item_id == target_id) {
-                item_seen_in_history = true;
-                if ts_ms < query.from_ms {
-                    baseline = ProseCounts {
-                        words: target_entry.word_count,
-                        chars: target_entry.char_count,
-                    };
-                } else {
-                    if query.group_by == ProgressGroupBy::Commit
-                        && commits_in_range.len() >= MAX_PROGRESS_COMMITS
-                    {
-                        return Err(StoreError::InvalidProgressQuery(
-                            ProgressQueryError::RangeTooLarge,
-                        ));
-                    }
-                    let scoped_items = match target_entry.kind {
-                        ItemKind::Document => vec![target_entry.clone()],
-                        ItemKind::Folder => {
-                            let (all_c, desc_c) = collect_tree_membership(
-                                &obj.tree_hash,
-                                target_id,
-                                &mut load_tree_cached,
-                            )?;
-                            let desc_p = match parent_tree_hash.as_ref() {
-                                Some(ph) => {
-                                    collect_tree_membership(ph, target_id, &mut load_tree_cached)?.1
-                                }
-                                None => BTreeSet::new(),
-                            };
-                            stats
-                                .items
-                                .iter()
-                                .filter(|entry| {
-                                    &entry.item_id != target_id
-                                        && (desc_c.contains(&entry.item_id)
-                                            || (!all_c.contains(&entry.item_id)
-                                                && desc_p.contains(&entry.item_id)))
-                                })
-                                .cloned()
-                                .collect()
-                        }
-                    };
-                    for entry in &scoped_items {
-                        last_commit_for_item.insert(
-                            entry.item_id.clone(),
-                            (obj.tree_hash.clone(), parent_tree_hash.clone()),
-                        );
-                    }
-                    commits_in_range.push(ProgressCommitInput {
-                        commit_id: cid.clone(),
-                        kind: obj.kind,
-                        message: obj.message.clone(),
-                        created_at: obj.created_at.clone(),
-                        created_at_ms: ts_ms,
-                        delta: CommitDelta {
-                            words_added: target_entry.words_added,
-                            words_removed: target_entry.words_removed,
-                            chars_added: target_entry.chars_added,
-                            chars_removed: target_entry.chars_removed,
-                            total_words: target_entry.word_count,
-                            total_chars: target_entry.char_count,
-                        },
-                        scoped_items,
-                    });
-                }
-            }
-        } else if ts_ms < query.from_ms {
+    } else {
+        // Workspace scope: only the single commit immediately before `from_ms`
+        // is needed for the baseline cumulative total.
+        if let Some(&idx) = before_indices.last() {
+            let (ref cid, ref obj, _) = chain[idx];
+            let Some(stats) = load_progress_stats(&state.disk, cid, obj, require_fresh_stats, OP)?
+            else {
+                return Ok(ProgressLookup::NeedsRecompute);
+            };
             baseline = ProseCounts {
                 words: stats.delta.total_words,
                 chars: stats.delta.total_chars,
             };
-        } else {
+        }
+
+        for &idx in &in_range_indices {
+            let (ref cid, ref obj, ts_ms) = chain[idx];
+            let parent_tree_hash = if idx > 0 {
+                Some(chain[idx - 1].1.tree_hash.clone())
+            } else {
+                None
+            };
+            let Some(stats) = load_progress_stats(&state.disk, cid, obj, require_fresh_stats, OP)?
+            else {
+                return Ok(ProgressLookup::NeedsRecompute);
+            };
             if query.group_by == ProgressGroupBy::Commit
                 && commits_in_range.len() >= MAX_PROGRESS_COMMITS
             {
@@ -1036,13 +1098,6 @@ pub(crate) fn get_progress(
                 scoped_items: stats.items,
             });
         }
-    }
-
-    if let Some(ref target_id) = query.item_id
-        && !working_map.contains_key(target_id)
-        && !item_seen_in_history
-    {
-        return Err(StoreError::NotFound);
     }
 
     let mut item_meta: BTreeMap<ItemId, ProgressItemMeta> = BTreeMap::new();
@@ -1076,7 +1131,9 @@ pub(crate) fn get_progress(
         }
     }
 
-    build_progress_report(&query, baseline, commits_in_range, &item_meta).map_err(StoreError::from)
+    build_progress_report(&query, baseline, commits_in_range, &item_meta)
+        .map(ProgressLookup::Ready)
+        .map_err(StoreError::from)
 }
 
 // --- Restore and Two-Phase Roll-Forward Recovery (ADR 0015) ---

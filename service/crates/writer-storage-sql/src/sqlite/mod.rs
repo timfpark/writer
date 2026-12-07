@@ -117,6 +117,7 @@ pub struct SqliteStore {
     write_lock: Arc<AsyncMutex<()>>,
     last_ts: Arc<Mutex<String>>,
     path: Arc<PathBuf>,
+    pub(crate) read_only: bool,
     _lock: Arc<Option<File>>,
 }
 
@@ -254,6 +255,7 @@ impl SqliteStore {
             write_lock: Arc::new(AsyncMutex::new(())),
             last_ts: Arc::new(Mutex::new(last_ts)),
             path: Arc::new(path),
+            read_only: false,
             _lock: Arc::new(Some(lock_file)),
         })
     }
@@ -341,6 +343,7 @@ impl SqliteStore {
             write_lock: Arc::new(AsyncMutex::new(())),
             last_ts: Arc::new(Mutex::new(String::new())),
             path: Arc::new(path),
+            read_only: true,
             _lock: Arc::new(lock_file),
         })
     }

@@ -1024,7 +1024,6 @@ impl SqliteStore {
         query: CommitListQuery,
     ) -> Result<Page<CommitRecord>, StoreError> {
         const OP: Operation = Operation::ListCommits;
-        self.ensure_stats_up_to_date(OP).await?;
         let limit = resolve_page_limit(query.limit)?;
         let mut conn = self
             .pool
@@ -1122,7 +1121,6 @@ impl SqliteStore {
 
     pub(crate) async fn commit_impl(&self, id: CommitId) -> Result<CommitRecord, StoreError> {
         const OP: Operation = Operation::GetCommit;
-        self.ensure_stats_up_to_date(OP).await?;
         let mut conn = self
             .pool
             .acquire()
@@ -1183,7 +1181,6 @@ impl SqliteStore {
 
     pub(crate) async fn commit_stats_impl(&self, id: CommitId) -> Result<CommitStats, StoreError> {
         const OP: Operation = Operation::GetCommitStats;
-        self.ensure_stats_up_to_date(OP).await?;
         let mut conn = self
             .pool
             .acquire()
@@ -1330,7 +1327,9 @@ impl SqliteStore {
         query: ProgressQuery,
     ) -> Result<ProgressReport, StoreError> {
         const OP: Operation = Operation::GetProgress;
-        self.ensure_stats_up_to_date(OP).await?;
+        if !self.read_only {
+            self.ensure_stats_up_to_date(OP).await?;
+        }
 
         let mut conn = self
             .pool
