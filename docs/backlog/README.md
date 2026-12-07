@@ -2,7 +2,7 @@
 title: Backlog
 description: Prioritized index of planned work for the Writer service and clients
 author: Tim Park
-ms.date: 2026-12-04
+ms.date: 2026-12-07
 ms.topic: reference
 keywords:
   - backlog
@@ -36,6 +36,7 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 
 | #  | Work item                                                                                                         | Subsystems                       | Outcome                                                                                      | Prerequisite   |
 |----|-------------------------------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|----------------|
+| 72 | [Show word count and active typing time in the title bar](./0072-title-bar-word-count-and-active-time.md)         | `service`, `webapp`              | Writers see the open document's live word count and active typing time in the title bar.     | None           |
 | 67 | [Add transcript inspection and reference-solution validation](./0067-eval-transcripts-and-reference-solutions.md) | `evals`                          | An inspect command renders local transcripts, and cases carry verified references.           | None           |
 | 69 | [Add balanced negative and boundary cases for conversation and review](./0069-balanced-negative-eval-cases.md)    | `evals`                          | Conversation and review cases test restraint, missing facts, and non-contradictions.         | None           |
 | 70 | [Add multi-turn and stateful service evals through ServiceRuntime](./0070-multi-turn-stateful-service-evals.md)   | `evals`, `service`               | Service evals test multi-turn threads, history budgets, handoffs, and edit state.            | None           |
@@ -83,7 +84,9 @@ assistant pane with a conversation answered by a stub, and item 33 fixed
 what first use of the writing surface exposed: `Enter` now breaks a line
 without a gap, and the markers of formatted text show at the caret. Item 26
 completed it with the navigator's remaining shortcuts, `F6` between the
-panes, a shortcut reference, and keyboard-only browser tests.
+panes, a shortcut reference, and keyboard-only browser tests. Item 72 adds
+the open document's live word count and persisted active typing time to the
+top title bar.
 
 The pair-writing agent follows the workspace. It answers the writer in the
 assistant pane and runs background agents that review their text and keep
