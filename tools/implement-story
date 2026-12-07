@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Implement a backlog story with GitHub Copilot CLI in a new sibling worktree,
-# review it, assess the feedback, merge origin/main until current, and push.
-# Exit codes: 0 pushed, 1 workflow or git error, 2 usage or prerequisite error.
+# review it, assess the feedback, merge origin/main until current, push, and
+# open a pull request.
+# Exit codes: 0 pull request ready, 1 workflow, git, or GitHub error, 2 usage or prerequisite error.
 #
 # Bash reads a script as it runs it. The braces and the final exit make it parse
 # the whole file first, so editing this file during a run cannot corrupt the run.
@@ -16,16 +17,18 @@ usage() {
 Usage: ${0##*/} [--skip-implement] <story-path>
 
 Implement a backlog story with GitHub Copilot CLI in a new sibling worktree,
-review it, address the review, merge origin/main until current, and push the branch.
+review it, address the review, merge origin/main until current, push the branch,
+and open a pull request using the implementation commit's title and body.
 <story-path> is relative to the repository root, or an absolute path inside it.
 
 Options:
   --skip-implement  Skip worktree creation and implementation; reuse the existing
                     branch worktree (or create a sibling worktree for it) and run
-                    code review, feedback assessment, merging origin/main, and push
+                    code review, feedback assessment, merging origin/main, push,
+                    and pull request creation
   -h, --help        Show this help message and exit
 
-Exit codes: 0 pushed, 1 workflow or git error, 2 usage or prerequisite error.
+Exit codes: 0 pull request ready, 1 workflow, git, or GitHub error, 2 usage or prerequisite error.
 USAGE
 }
 
@@ -95,6 +98,7 @@ step() {
 }
 
 command -v git >/dev/null 2>&1 || fail_usage 'prerequisite missing: git must be on PATH'
+command -v gh >/dev/null 2>&1 || fail_usage 'prerequisite missing: GitHub CLI (gh) must be on PATH'
 command -v copilot >/dev/null 2>&1 || fail_usage 'prerequisite missing: GitHub Copilot CLI (copilot) must be on PATH'
 command -v cargo >/dev/null 2>&1 || fail_usage 'prerequisite missing: Cargo (cargo) must be on PATH'
 
@@ -153,7 +157,8 @@ done <<<"$worktree_list"
 
 repo_name=$(basename -- "$main_worktree")
 worktree_path="$(dirname -- "$main_worktree")/$repo_name-$branch"
-base_ref=origin/main
+base_branch=main
+base_ref="origin/$base_branch"
 
 step "Fetching origin"
 git -C "$repo_root" fetch origin
@@ -340,6 +345,32 @@ done
 
 step "Pushing $branch to origin"
 git push -u origin "$branch"
-printf '\nPushed %s from %s. Open a pull request to main when ready.\n' "$branch" "$worktree_path"
+
+implement_commits=$(git rev-list --first-parent --no-merges --reverse "$base_ref..HEAD")
+implement_commit=${implement_commits%%$'\n'*}
+if [[ -z $implement_commit ]]; then
+  implement_commits=$(git rev-list --first-parent --no-merges --reverse "$base..HEAD")
+  implement_commit=${implement_commits%%$'\n'*}
+fi
+if [[ -z $implement_commit ]]; then
+  implement_commit=$(git rev-parse HEAD)
+fi
+
+pr_title=$(git show -s --format=%s "$implement_commit")
+[[ -n $pr_title ]] || fail "could not determine pull request title from commit $implement_commit"
+pr_body=$(git show -s --format=%b "$implement_commit")
+
+existing_pr=$(gh pr list --head "$branch" --base "$base_branch" --state open --json url --jq '.[0].url // empty') ||
+  fail "could not check for an existing pull request for $branch"
+if [[ -n $existing_pr ]]; then
+  step "Pull request already exists for $branch"
+  pr_url=$existing_pr
+else
+  step "Creating pull request for $branch against $base_branch"
+  pr_url=$(gh pr create --base "$base_branch" --head "$branch" "--title=$pr_title" "--body=$pr_body") ||
+    fail "could not create pull request for $branch"
+fi
+
+printf '\nPushed %s from %s. Pull request: %s\n' "$branch" "$worktree_path" "$pr_url"
 exit
 }
