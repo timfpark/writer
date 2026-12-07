@@ -36,7 +36,7 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 
 | #  | Work item                                                                                                         | Subsystems                       | Outcome                                                                                      | Prerequisite   |
 |----|-------------------------------------------------------------------------------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------------|----------------|
-| 72 | [Show word count and active typing time in the title bar](./0072-title-bar-word-count-and-active-time.md)         | `service`, `webapp`              | Writers see the open document's live word count and active typing time in the title bar.     | None           |
+| 72 | [Show document and daily writing measures in the title bar](./0072-title-bar-word-count-and-active-time.md)       | `service`, `webapp`              | Writers see document words and lifetime time alongside today's workspace words and time.     | None           |
 | 67 | [Add transcript inspection and reference-solution validation](./0067-eval-transcripts-and-reference-solutions.md) | `evals`                          | An inspect command renders local transcripts, and cases carry verified references.           | None           |
 | 69 | [Add balanced negative and boundary cases for conversation and review](./0069-balanced-negative-eval-cases.md)    | `evals`                          | Conversation and review cases test restraint, missing facts, and non-contradictions.         | None           |
 | 70 | [Add multi-turn and stateful service evals through ServiceRuntime](./0070-multi-turn-stateful-service-evals.md)   | `evals`, `service`               | Service evals test multi-turn threads, history budgets, handoffs, and edit state.            | None           |
@@ -85,8 +85,10 @@ what first use of the writing surface exposed: `Enter` now breaks a line
 without a gap, and the markers of formatted text show at the caret. Item 26
 completed it with the navigator's remaining shortcuts, `F6` between the
 panes, a shortcut reference, and keyboard-only browser tests. Item 72 adds
-the open document's live word count and persisted active typing time to the
-top title bar.
+document words and lifetime writing time alongside workspace-wide words
+written and active writing time today in the top title bar, with a
+15-second think-time allowance and daily word credit for typing and dictation
+only.
 
 The pair-writing agent follows the workspace. It answers the writer in the
 assistant pane and runs background agents that review their text and keep
