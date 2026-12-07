@@ -14,9 +14,11 @@ use std::future::Future;
 use std::sync::Arc;
 
 use writer_domain::{
-    CommitId, CommitKind, CommitListQuery, CommitMessage, Conflict, HistoryTree, HistoryTreeEntry,
-    Item, ItemId, ItemKind, Language, MAX_CONTENT_BYTES, MAX_DEPTH, Markdown, NewItem, Placement,
-    Revision, Title, Violation, WorkspaceImportItem, WorkspaceItem,
+    CommitId, CommitKind, CommitListQuery, CommitMessage, Conflict, HistoryBlobDump,
+    HistoryCommitDump, HistoryDump, HistoryTree, HistoryTreeDump, HistoryTreeEntry, Item, ItemId,
+    ItemKind, Language, MAX_CONTENT_BYTES, MAX_DEPTH, Markdown, NewItem, Placement,
+    ProgressGroupBy, ProseCounts, Revision, Title, TreeHash, Violation, WorkspaceImportItem,
+    WorkspaceItem, compute_commit_stats, parse_utc_rfc3339_millis, resolve_progress_query,
 };
 
 use crate::history::{
@@ -74,6 +76,7 @@ macro_rules! conformance_tests {
             restore_whole_workspace_single_document_and_deleted_items_with_safety_snapshots,
             sparse_commit_stats_record_exact_deltas_for_affected_items_and_ancestors,
             history_export_and_import_round_trip,
+            progress_aggregates_ranges_timezones_folder_rollups_renames_moves_and_deletions,
         );
     };
     (@cases $harness:ty; $($case:ident),+ $(,)?) => {
@@ -1919,4 +1922,470 @@ pub async fn history_export_and_import_round_trip<H: Harness>() {
         dst.commit_stats(s2.id.clone()).await.unwrap(),
         src.commit_stats(s2.id.clone()).await.unwrap()
     );
+}
+
+pub async fn progress_aggregates_ranges_timezones_folder_rollups_renames_moves_and_deletions<
+    H: Harness,
+>() {
+    let harness = H::open().await;
+    let store = harness.store();
+
+    // Synthetic multi-day history with known word/char counts:
+    //   Folder A (id 1), Folder B (id 2)
+    //   Doc 1 (id 3): created in Folder A on Nov 1, edited on Nov 1 late UTC (crosses midnight at +120),
+    //                 renamed + moved to Folder B on Nov 2 (zero diff!), edited inside Folder B on Nov 4.
+    //   Doc 2 (id 4): created in Folder A on Nov 1, deleted on Nov 4 (removes words from Doc 2 & Folder A).
+    //   Doc 3 (id 5): created in working state only (never committed) -> 200 with zero totals.
+    let folder_a = id(1);
+    let folder_b = id(2);
+    let doc_1 = id(3);
+    let doc_2 = id(4);
+    let doc_3_uncommitted = id(5);
+    let unknown_id = id(999);
+
+    let d1_v1 = "One two three.\n"; // 3 words, 11 chars
+    let d1_v2 = "One two four five six.\n"; // +3 words (four,five,six=11 chars), -1 word (three=5 chars) => 5 words, 17 chars
+    let d1_v3 = "One two four five six seven eight.\n"; // +2 words (seven,eight=10 chars), -0 => 7 words, 27 chars
+    let d2_v1 = "Alpha beta.\n"; // 2 words, 9 chars
+
+    let b1_v1 = blob_hash_of(d1_v1.as_bytes());
+    let b1_v2 = blob_hash_of(d1_v2.as_bytes());
+    let b1_v3 = blob_hash_of(d1_v3.as_bytes());
+    let b2_v1 = blob_hash_of(d2_v1.as_bytes());
+
+    let mut blobs_map = BTreeMap::new();
+    blobs_map.insert(b1_v1.clone(), d1_v1.to_owned());
+    blobs_map.insert(b1_v2.clone(), d1_v2.to_owned());
+    blobs_map.insert(b1_v3.clone(), d1_v3.to_owned());
+    blobs_map.insert(b2_v1.clone(), d2_v1.to_owned());
+
+    let mut trees_map: BTreeMap<TreeHash, (HistoryTree, String)> = BTreeMap::new();
+    let mut put_tree = |entries: Vec<HistoryTreeEntry>| -> TreeHash {
+        let tree = HistoryTree { entries };
+        let bytes = canonical_tree_json(&tree);
+        let hash = tree_hash_of(&bytes);
+        let json = String::from_utf8(bytes).unwrap();
+        trees_map.insert(hash.clone(), (tree, json));
+        hash
+    };
+
+    let empty_t = put_tree(vec![]);
+
+    // C1 (2026-11-01T10:00:00.000Z): Folder A { Doc 1 (v1), Doc 2 (v1) }, Folder B {}
+    let fa_1 = put_tree(vec![
+        HistoryTreeEntry::Document {
+            id: doc_1.clone(),
+            title: title("Scene One"),
+            language: Language::En,
+            blob: b1_v1.clone(),
+        },
+        HistoryTreeEntry::Document {
+            id: doc_2.clone(),
+            title: title("Scratchpad"),
+            language: Language::En,
+            blob: b2_v1.clone(),
+        },
+    ]);
+    let root_1 = put_tree(vec![
+        HistoryTreeEntry::Folder {
+            id: folder_a.clone(),
+            title: title("Part One"),
+            tree: fa_1,
+        },
+        HistoryTreeEntry::Folder {
+            id: folder_b.clone(),
+            title: title("Part Two"),
+            tree: empty_t.clone(),
+        },
+    ]);
+
+    // C2 (2026-11-01T23:30:00.000Z, snapshot): edit Doc 1 to v2 inside Folder A.
+    let fa_2 = put_tree(vec![
+        HistoryTreeEntry::Document {
+            id: doc_1.clone(),
+            title: title("Scene One"),
+            language: Language::En,
+            blob: b1_v2.clone(),
+        },
+        HistoryTreeEntry::Document {
+            id: doc_2.clone(),
+            title: title("Scratchpad"),
+            language: Language::En,
+            blob: b2_v1.clone(),
+        },
+    ]);
+    let root_2 = put_tree(vec![
+        HistoryTreeEntry::Folder {
+            id: folder_a.clone(),
+            title: title("Part One"),
+            tree: fa_2,
+        },
+        HistoryTreeEntry::Folder {
+            id: folder_b.clone(),
+            title: title("Part Two"),
+            tree: empty_t.clone(),
+        },
+    ]);
+
+    // C3 (2026-11-02T12:00:00.000Z): rename Doc 1 -> "Opening Harbor" & move to Folder B (no text edit!).
+    let fa_3 = put_tree(vec![HistoryTreeEntry::Document {
+        id: doc_2.clone(),
+        title: title("Scratchpad"),
+        language: Language::En,
+        blob: b2_v1.clone(),
+    }]);
+    let fb_3 = put_tree(vec![HistoryTreeEntry::Document {
+        id: doc_1.clone(),
+        title: title("Opening Harbor"),
+        language: Language::En,
+        blob: b1_v2.clone(),
+    }]);
+    let root_3 = put_tree(vec![
+        HistoryTreeEntry::Folder {
+            id: folder_a.clone(),
+            title: title("Part One"),
+            tree: fa_3,
+        },
+        HistoryTreeEntry::Folder {
+            id: folder_b.clone(),
+            title: title("Part Two"),
+            tree: fb_3,
+        },
+    ]);
+
+    // C4 (2026-11-04T15:00:00.000Z): edit Doc 1 -> v3 in Folder B, and delete Doc 2 from Folder A.
+    let fb_4 = put_tree(vec![HistoryTreeEntry::Document {
+        id: doc_1.clone(),
+        title: title("Opening Harbor"),
+        language: Language::En,
+        blob: b1_v3.clone(),
+    }]);
+    let root_4 = put_tree(vec![
+        HistoryTreeEntry::Folder {
+            id: folder_a.clone(),
+            title: title("Part One"),
+            tree: empty_t.clone(),
+        },
+        HistoryTreeEntry::Folder {
+            id: folder_b.clone(),
+            title: title("Part Two"),
+            tree: fb_4,
+        },
+    ]);
+
+    let commit_specs = [
+        (
+            "2026-11-01T10:00:00.000Z",
+            CommitKind::Commit,
+            Some("Initial scenes"),
+            root_1,
+        ),
+        (
+            "2026-11-01T23:30:00.000Z",
+            CommitKind::Snapshot,
+            None,
+            root_2,
+        ),
+        (
+            "2026-11-02T12:00:00.000Z",
+            CommitKind::Commit,
+            Some("Move scene one"),
+            root_3,
+        ),
+        (
+            "2026-11-04T15:00:00.000Z",
+            CommitKind::Commit,
+            Some("Expand opening and cut scratchpad"),
+            root_4,
+        ),
+    ];
+
+    let mut commits = Vec::new();
+    let mut prev_id: Option<CommitId> = None;
+    let mut prev_tree: Option<TreeHash> = None;
+    let mut prev_total = ProseCounts::default();
+    let mut latest_counts: BTreeMap<ItemId, ProseCounts> = BTreeMap::new();
+
+    for (idx, (created_at, kind, msg_opt, root_hash)) in commit_specs.into_iter().enumerate() {
+        let message = msg_opt.map(commit_msg);
+        let commit_bytes = canonical_commit_json(
+            created_at,
+            kind,
+            message.as_ref(),
+            prev_id.as_ref(),
+            &root_hash,
+        );
+        let cid = commit_id_of(&commit_bytes);
+        let stats = compute_commit_stats(
+            prev_tree.as_ref(),
+            &root_hash,
+            prev_total,
+            |h| Ok::<_, ()>(trees_map[h].0.clone()),
+            |h| Ok(blobs_map[h].clone()),
+            |item| Ok(latest_counts.get(item).copied()),
+        )
+        .unwrap();
+        for item in &stats.items {
+            latest_counts.insert(
+                item.item_id.clone(),
+                ProseCounts {
+                    words: item.word_count,
+                    chars: item.char_count,
+                },
+            );
+        }
+        prev_total = ProseCounts {
+            words: stats.delta.total_words,
+            chars: stats.delta.total_chars,
+        };
+        commits.push(HistoryCommitDump {
+            id: cid.clone(),
+            seq: (idx as u64) + 1,
+            tree_hash: root_hash.clone(),
+            parent_id: prev_id,
+            kind,
+            message,
+            created_at: created_at.to_owned(),
+            stats,
+        });
+        prev_id = Some(cid);
+        prev_tree = Some(root_hash);
+    }
+
+    // Populate working tree matching C4 + one extra uncommitted document (Doc 3).
+    new_folder(&*store, 1, "Part One", at(None, None)).await;
+    new_folder(&*store, 2, "Part Two", at(None, None)).await;
+    new_document(
+        &*store,
+        3,
+        "Opening Harbor",
+        at(Some(&folder_b), None),
+        d1_v3,
+    )
+    .await;
+    new_document(
+        &*store,
+        5,
+        "Uncommitted Draft",
+        at(None, None),
+        "Drafting locally.\n",
+    )
+    .await;
+
+    store
+        .import_history(HistoryDump {
+            head: prev_id,
+            blobs: blobs_map
+                .into_iter()
+                .map(|(hash, text)| HistoryBlobDump {
+                    hash,
+                    markdown: markdown(&text),
+                })
+                .collect(),
+            trees: trees_map
+                .into_iter()
+                .map(|(hash, (_, canonical_json))| HistoryTreeDump {
+                    hash,
+                    canonical_json,
+                })
+                .collect(),
+            commits,
+        })
+        .await
+        .unwrap();
+
+    let now = parse_utc_rfc3339_millis("2026-11-10T12:00:00.000Z").unwrap();
+
+    // 1. Workspace daily progress in UTC across 2026-11-01..=2026-11-04.
+    let q_ws = resolve_progress_query(
+        Some("2026-11-01"),
+        Some("2026-11-04"),
+        None,
+        ProgressGroupBy::Day,
+        0,
+        now,
+    )
+    .unwrap();
+    let r_ws = store.progress(q_ws).await.unwrap();
+    // Workspace totals:
+    //   C1: +5/-0 (total 5)
+    //   C2: +3/-1 (total 7)
+    //   C3: +0/-0 (total 7)
+    //   C4: +2/-2 (total 7)
+    //   Sum: +10/-3, net +7, totalWords 7, commitCount 4
+    assert_eq!(r_ws.totals.words_added, 10);
+    assert_eq!(r_ws.totals.words_removed, 3);
+    assert_eq!(r_ws.totals.net_words, 7);
+    assert_eq!(r_ws.totals.total_words, 7);
+    assert_eq!(r_ws.totals.commit_count, 4);
+    assert_eq!(r_ws.buckets.len(), 4);
+    assert_eq!(r_ws.buckets[0].date, "2026-11-01");
+    assert_eq!(r_ws.buckets[0].words_added, 8);
+    assert_eq!(r_ws.buckets[0].words_removed, 1);
+    assert_eq!(r_ws.buckets[0].total_words, 7);
+    assert_eq!(r_ws.buckets[0].commit_count, 2);
+    assert_eq!(r_ws.buckets[1].date, "2026-11-02");
+    assert_eq!(r_ws.buckets[1].words_added, 0);
+    assert_eq!(r_ws.buckets[1].words_removed, 0);
+    assert_eq!(r_ws.buckets[1].total_words, 7);
+    assert_eq!(r_ws.buckets[1].commit_count, 1);
+    assert_eq!(r_ws.buckets[2].date, "2026-11-03");
+    assert_eq!(r_ws.buckets[2].words_added, 0);
+    assert_eq!(r_ws.buckets[2].total_words, 7);
+    assert_eq!(r_ws.buckets[2].commit_count, 0);
+    assert_eq!(r_ws.buckets[3].date, "2026-11-04");
+    assert_eq!(r_ws.buckets[3].words_added, 2);
+    assert_eq!(r_ws.buckets[3].words_removed, 2);
+    assert_eq!(r_ws.buckets[3].total_words, 7);
+    assert_eq!(r_ws.buckets[3].commit_count, 1);
+
+    // Check byItem includes renamed+moved Doc 1, deleted Doc 2 (with last known title), Folder A, Folder B.
+    let by_id: BTreeMap<_, _> = r_ws
+        .by_item
+        .iter()
+        .map(|i| (i.item_id.clone(), i))
+        .collect();
+    assert_eq!(by_id[&doc_1].title.as_str(), "Opening Harbor");
+    assert!(!by_id[&doc_1].deleted);
+    assert_eq!(by_id[&doc_1].words_added, 8);
+    assert_eq!(by_id[&doc_1].words_removed, 1);
+    assert_eq!(by_id[&doc_1].word_count, 7);
+    assert_eq!(by_id[&doc_2].title.as_str(), "Scratchpad");
+    assert!(by_id[&doc_2].deleted);
+    assert_eq!(by_id[&doc_2].words_added, 2);
+    assert_eq!(by_id[&doc_2].words_removed, 2);
+    assert_eq!(by_id[&doc_2].word_count, 0);
+
+    // 2. Timezone shift (+120 = UTC+2): C2 (2026-11-01T23:30Z) moves to 2026-11-02!
+    let q_tz = resolve_progress_query(
+        Some("2026-11-01"),
+        Some("2026-11-02"),
+        None,
+        ProgressGroupBy::Day,
+        120,
+        now,
+    )
+    .unwrap();
+    let r_tz = store.progress(q_tz).await.unwrap();
+    assert_eq!(r_tz.buckets[0].date, "2026-11-01");
+    assert_eq!(r_tz.buckets[0].words_added, 5);
+    assert_eq!(r_tz.buckets[0].words_removed, 0);
+    assert_eq!(r_tz.buckets[1].date, "2026-11-02");
+    assert_eq!(r_tz.buckets[1].words_added, 3);
+    assert_eq!(r_tz.buckets[1].words_removed, 1);
+
+    // 3. Document scope follows Doc 1 continuously across rename and move (C1, C2, C3, C4).
+    let q_doc1 = resolve_progress_query(
+        Some("2026-11-01"),
+        Some("2026-11-04"),
+        Some(doc_1.clone()),
+        ProgressGroupBy::Commit,
+        0,
+        now,
+    )
+    .unwrap();
+    let r_doc1 = store.progress(q_doc1).await.unwrap();
+    assert_eq!(r_doc1.totals.words_added, 8);
+    assert_eq!(r_doc1.totals.words_removed, 1);
+    assert_eq!(r_doc1.totals.total_words, 7);
+    assert_eq!(r_doc1.buckets.len(), 4);
+    // C3 (rename+move) recorded zero words added/removed and kept word count 5.
+    assert_eq!(r_doc1.buckets[2].words_added, 0);
+    assert_eq!(r_doc1.buckets[2].words_removed, 0);
+    assert_eq!(r_doc1.buckets[2].total_words, 5);
+    assert_eq!(r_doc1.by_item.len(), 1);
+    assert_eq!(r_doc1.by_item[0].item_id, doc_1);
+
+    // 4. Folder A rollup:
+    //   C1: +5 (Doc 1 +3, Doc 2 +2), total 5
+    //   C2: +3/-1 (Doc 1), total 7
+    //   C3: +0/-0 (Doc 1 moved out), total 2
+    //   C4: +0/-2 (Doc 2 deleted), total 0
+    //   Folder A totals: +8/-3, totalWords 0!
+    //   And Folder A's byItem must NOT include Doc 1's C4 edit (+2 inside Folder B)!
+    let q_fa = resolve_progress_query(
+        Some("2026-11-01"),
+        Some("2026-11-04"),
+        Some(folder_a.clone()),
+        ProgressGroupBy::Day,
+        0,
+        now,
+    )
+    .unwrap();
+    let r_fa = store.progress(q_fa).await.unwrap();
+    assert_eq!(r_fa.totals.words_added, 8);
+    assert_eq!(r_fa.totals.words_removed, 3);
+    assert_eq!(r_fa.totals.total_words, 0);
+    let fa_items: BTreeMap<_, _> = r_fa
+        .by_item
+        .iter()
+        .map(|i| (i.item_id.clone(), i))
+        .collect();
+    assert_eq!(fa_items.len(), 2);
+    assert_eq!(fa_items[&doc_1].words_added, 6);
+    assert_eq!(fa_items[&doc_1].words_removed, 1);
+    assert_eq!(fa_items[&doc_2].words_added, 2);
+    assert_eq!(fa_items[&doc_2].words_removed, 2);
+
+    // 5. Folder B rollup:
+    //   C1: created empty (+0/-0, total 0)
+    //   C3: Doc 1 moved in (+0/-0, total 5)
+    //   C4: Doc 1 edited (+2/-0, total 7)
+    let q_fb = resolve_progress_query(
+        Some("2026-11-01"),
+        Some("2026-11-04"),
+        Some(folder_b.clone()),
+        ProgressGroupBy::Day,
+        0,
+        now,
+    )
+    .unwrap();
+    let r_fb = store.progress(q_fb).await.unwrap();
+    assert_eq!(r_fb.totals.words_added, 2);
+    assert_eq!(r_fb.totals.words_removed, 0);
+    assert_eq!(r_fb.totals.total_words, 7);
+    assert_eq!(r_fb.by_item.len(), 1);
+    assert_eq!(r_fb.by_item[0].item_id, doc_1);
+    assert_eq!(r_fb.by_item[0].words_added, 2);
+
+    // 6. Deleted Doc 2 is still queryable by itemId (200), and unchanged range carries prior totalWords.
+    let q_del = resolve_progress_query(
+        Some("2026-11-02"),
+        Some("2026-11-03"),
+        Some(doc_2.clone()),
+        ProgressGroupBy::Day,
+        0,
+        now,
+    )
+    .unwrap();
+    let r_del = store.progress(q_del).await.unwrap();
+    assert_eq!(r_del.totals.words_added, 0);
+    assert_eq!(r_del.totals.words_removed, 0);
+    assert_eq!(r_del.totals.total_words, 2);
+    assert!(r_del.by_item.is_empty());
+
+    // 7. Working-only uncommitted item returns 200 with zero totals; unknown item returns NotFound.
+    let q_uncommitted = resolve_progress_query(
+        Some("2026-11-01"),
+        Some("2026-11-04"),
+        Some(doc_3_uncommitted),
+        ProgressGroupBy::Day,
+        0,
+        now,
+    )
+    .unwrap();
+    let r_uncommitted = store.progress(q_uncommitted).await.unwrap();
+    assert_eq!(r_uncommitted.totals.words_added, 0);
+    assert_eq!(r_uncommitted.totals.total_words, 0);
+
+    let q_unknown = resolve_progress_query(
+        Some("2026-11-01"),
+        Some("2026-11-04"),
+        Some(unknown_id),
+        ProgressGroupBy::Day,
+        0,
+        now,
+    )
+    .unwrap();
+    assert_err!(store.progress(q_unknown).await, StoreError::NotFound);
 }

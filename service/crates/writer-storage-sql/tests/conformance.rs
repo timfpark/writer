@@ -1285,3 +1285,135 @@ async fn copy_round_trip_preserves_identical_commit_ids_and_history_across_backe
     );
     src_sql.close().await;
 }
+
+#[tokio::test]
+async fn sqlite_progress_recomputes_missing_and_outdated_stats_rows_on_demand() {
+    use writer_domain::{
+        CommitMessage, ProgressGroupBy, STATS_VERSION, parse_utc_rfc3339_millis,
+        resolve_progress_query,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join(DATABASE_FILE);
+    let store = SqliteStore::open(&db_path).await.unwrap();
+
+    store
+        .create(NewItem::folder(
+            item_id(1),
+            title("Book"),
+            Placement::default(),
+        ))
+        .await
+        .unwrap();
+    store
+        .create(NewItem::document(
+            item_id(2),
+            title("Chapter"),
+            Placement {
+                parent_id: Some(item_id(1)),
+                before_id: None,
+            },
+            markdown("One two three.\n"),
+            Language::En,
+        ))
+        .await
+        .unwrap();
+    let c1 = store
+        .create_commit(Some(CommitMessage::parse("First").unwrap()))
+        .await
+        .unwrap();
+
+    let rev = store.content(item_id(2)).await.unwrap().revision;
+    store
+        .replace_content(item_id(2), markdown("One two four five.\n"), rev)
+        .await
+        .unwrap();
+    let c2 = store
+        .create_commit(Some(CommitMessage::parse("Second").unwrap()))
+        .await
+        .unwrap();
+
+    // Mark c1 outdated (`stats_version = 0`) and delete c2's stats rows completely.
+    let mut conn = SqliteConnectOptions::new()
+        .filename(&db_path)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE history_commit_stats SET stats_version = 0, words_added = 999 WHERE commit_hash = ?",
+    )
+    .bind(c1.id.as_str())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM history_commit_item_stats WHERE commit_hash = ?")
+        .bind(c2.id.as_str())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM history_commit_stats WHERE commit_hash = ?")
+        .bind(c2.id.as_str())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+
+    let to_ms = parse_utc_rfc3339_millis(&c2.created_at).unwrap();
+    let query = resolve_progress_query(
+        Some(&c1.created_at),
+        Some(&c2.created_at),
+        None,
+        ProgressGroupBy::Commit,
+        0,
+        to_ms,
+    )
+    .unwrap();
+    let report = store.progress(query).await.unwrap();
+    assert_eq!(report.totals.words_added, 5);
+    assert_eq!(report.totals.words_removed, 1);
+    assert_eq!(report.totals.total_words, 4);
+
+    // Verify SQLite healed both rows with current STATS_VERSION and exact counts.
+    let (v1, w1): (i64, i64) = sqlx::query_as(
+        "SELECT stats_version, words_added FROM history_commit_stats WHERE commit_hash = ?",
+    )
+    .bind(c1.id.as_str())
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(v1, i64::from(STATS_VERSION));
+    assert_eq!(w1, 3);
+
+    let (v2, w2): (i64, i64) = sqlx::query_as(
+        "SELECT stats_version, words_added FROM history_commit_stats WHERE commit_hash = ?",
+    )
+    .bind(c2.id.as_str())
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(v2, i64::from(STATS_VERSION));
+    assert_eq!(w2, 2);
+
+    // Read-only open on outdated stats must not attempt a write transaction.
+    sqlx::query("UPDATE history_commit_stats SET stats_version = 0 WHERE commit_hash = ?")
+        .bind(c1.id.as_str())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    drop(conn);
+    store.close().await;
+    drop(store);
+
+    let ro = SqliteStore::open_read_only(&db_path).await.unwrap();
+    let ro_query = resolve_progress_query(
+        Some(&c1.created_at),
+        Some(&c2.created_at),
+        None,
+        ProgressGroupBy::Commit,
+        0,
+        to_ms,
+    )
+    .unwrap();
+    let ro_report = ro.progress(ro_query).await.unwrap();
+    assert_eq!(ro_report.totals.words_added, 5);
+    ro.close().await;
+}

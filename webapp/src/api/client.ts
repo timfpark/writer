@@ -21,6 +21,11 @@ export type CreateCommitRequest = components["schemas"]["CreateCommitRequest"];
 export type CreateCommitRestoreRequest =
   components["schemas"]["CreateCommitRestoreRequest"];
 export type CommitRestoreResult = components["schemas"]["CommitRestoreResult"];
+export type ProgressGroupBy = components["schemas"]["ProgressGroupBy"];
+export type ProgressTotals = components["schemas"]["ProgressTotals"];
+export type ProgressBucket = components["schemas"]["ProgressBucket"];
+export type ItemStats = components["schemas"]["ItemStats"];
+export type ProgressReport = components["schemas"]["ProgressReport"];
 export type PairWriterStatus = components["schemas"]["PairWriterStatus"];
 export type PairWriterIssue = components["schemas"]["PairWriterIssue"];
 export type ChatSelectionInput = components["schemas"]["ChatSelectionInput"];

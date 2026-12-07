@@ -661,6 +661,40 @@ impl WorkspaceStore for FilesystemStore {
         })
     }
 
+    fn progress(
+        &self,
+        query: writer_domain::ProgressQuery,
+    ) -> StoreFuture<'_, writer_domain::ProgressReport> {
+        Box::pin(async move {
+            let item_id = query.item_id.clone();
+            let require_fresh = !self.read_only;
+            let first = self
+                .shared(Operation::GetProgress, item_id.as_ref(), {
+                    let query = query.clone();
+                    move |state| history::get_progress(state, query, require_fresh)
+                })
+                .await??;
+            match first {
+                history::ProgressLookup::Ready(report) => Ok(report),
+                history::ProgressLookup::NeedsRecompute => {
+                    self.exclusive(Operation::GetProgress, None, |state| {
+                        history::recompute_missing_stats(&state.disk, Operation::GetProgress)
+                    })
+                    .await?;
+                    let retry = self
+                        .shared(Operation::GetProgress, item_id.as_ref(), move |state| {
+                            history::get_progress(state, query, false)
+                        })
+                        .await??;
+                    match retry {
+                        history::ProgressLookup::Ready(report) => Ok(report),
+                        history::ProgressLookup::NeedsRecompute => unreachable!(),
+                    }
+                }
+            }
+        })
+    }
+
     fn restore_commit(
         &self,
         commit_id: CommitId,

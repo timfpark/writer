@@ -50,7 +50,6 @@ Every subsystem shares one backlog of delivery stories and open decisions.
 | 58 | [Check technical nonfiction](./0058-nonfiction-agents.md)                                                         | `service`, `webapp`, `evals`     | Technical books get terminology, concept order, code, and cross-reference checks.            | 54             |
 | 43 | [Measure cloud models for pair writing](./0043-cloud-model-evals.md)                                              | `evals`                          | Cheap and frontier cloud models are measured beside local ones for quality and price.        | None           |
 | 40 | [Record the cloud model fallback ADR](./0040-cloud-model-fallback-adr.md)                                         | `service`, `webapp`              | An accepted ADR decides whether and where a cloud model backs up the local one.              | 43             |
-| 31 | [Show writing progress over time](./0031-writing-progress.md)                                                     | `service`, `webapp`              | Writers see words added and removed per document and folder over time.                       | None           |
 | 42 | [Measure the pair writer in Spanish](./0042-spanish-pair-writing-evals.md)                                        | `evals`, `service`               | Spanish cases measure the local models, and the model ADR names Spanish models.              | None           |
 
 [ADR 0002](../adrs/0002-service-architecture.md),
@@ -284,7 +283,12 @@ and document-scope filtering, read-only commit trees and document inspection,
 line-and-word document comparison between commits or against the working state,
 and confirmed single-document, deleted-item, and whole-workspace restore with
 pre-restore flushing, non-undoable reloads, and ADR 0005 conflict recovery.
-Next, progress views measure what changed over time (31).
+Item 31 then added `GET /api/v1/progress` (`getProgress`) over sparse
+per-commit stats with `from`/`to` date or UTC RFC 3339 bounds, `itemId`
+scoping, `day`/`commit` grouping, `tzOffsetMin` local-day bucketing, and
+on-demand missing or outdated stats recomputation across both
+`FilesystemStore` and `SqliteStore`, together with the webapp's lazy-loaded
+Writing progress view over workspaces, folders, and documents.
 
 Writing in Spanish follows. Item 41 stored each document's language in the
 workspace, added a picker, and marked the writing surface so spellcheck and

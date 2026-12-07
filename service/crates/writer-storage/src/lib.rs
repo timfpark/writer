@@ -25,10 +25,10 @@ use writer_domain::{
     CommitStats, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
     DocumentContent, DocumentFindings, Finding, FindingFallbackPrompts, FindingId, FindingsUpdate,
     HistoryDump, Item, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem,
-    NewThread, NewTurn, OpenThreadState, Page, PageQuery, Placement, RestoreOutcome,
-    ReviewedPassageHash, Revision, SnapshotId, SuggestionOutcome, TextSnapshot, Thread, ThreadId,
-    ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion, TurnId,
-    WorkspaceHistoryStatus, WorkspaceImportItem, WorkspaceItem,
+    NewThread, NewTurn, OpenThreadState, Page, PageQuery, Placement, ProgressQuery, ProgressReport,
+    RestoreOutcome, ReviewedPassageHash, Revision, SnapshotId, SuggestionOutcome, TextSnapshot,
+    Thread, ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion,
+    TurnId, WorkspaceHistoryStatus, WorkspaceImportItem, WorkspaceItem,
 };
 
 pub use copy::{CopyError, CopyOptions, CopyReport, copy_workspace};
@@ -150,6 +150,10 @@ pub trait WorkspaceStore: Send + Sync {
 
     /// Reads the stored sparse progress statistics for a commit.
     fn commit_stats(&self, id: CommitId) -> StoreFuture<'_, CommitStats>;
+
+    /// Computes writing progress over stored sparse per-commit stats, recomputing
+    /// missing or outdated stats on demand (ADR 0015).
+    fn progress(&self, query: ProgressQuery) -> StoreFuture<'_, ProgressReport>;
 
     /// Restores the whole workspace (`item_id = None`) or one item from
     /// `commit_id`, taking a pre-restore safety snapshot first when dirty.

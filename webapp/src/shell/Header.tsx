@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import {
+  BarChart3,
   History,
   Keyboard,
   PanelLeft,
@@ -51,6 +52,8 @@ interface HeaderProps {
   findings: FindingsStore | null;
   showingHistory: boolean;
   onToggleHistory: () => void;
+  showingProgress: boolean;
+  onToggleProgress: () => void;
   onShowShortcuts: () => void;
   onShowModelSettings: () => void;
 }
@@ -64,6 +67,8 @@ export function Header({
   findings,
   showingHistory,
   onToggleHistory,
+  showingProgress,
+  onToggleProgress,
   onShowShortcuts,
   onShowModelSettings,
 }: HeaderProps) {
@@ -82,6 +87,7 @@ export function Header({
         <div className={styles.endPane} />
       </div>
       <div className={styles.end}>
+        <ProgressToggle showing={showingProgress} onToggle={onToggleProgress} />
         <HistoryToggle showing={showingHistory} onToggle={onToggleHistory} />
         <TooltipTrigger delay={600}>
           <Button
@@ -104,6 +110,30 @@ export function Header({
         <ProfileMenu onOpenModelSettings={onShowModelSettings} />
       </div>
     </header>
+  );
+}
+
+function ProgressToggle({
+  showing,
+  onToggle,
+}: {
+  showing: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <TooltipTrigger delay={600}>
+      <ToggleButton
+        className={`${controls.iconButton} ${styles.toggle}`}
+        aria-label="Writing progress"
+        isSelected={showing}
+        onChange={onToggle}
+      >
+        <BarChart3 aria-hidden size={18} />
+      </ToggleButton>
+      <Tooltip className={controls.tooltip} offset={6}>
+        {showing ? "Hide writing progress" : "Show writing progress"}
+      </Tooltip>
+    </TooltipTrigger>
   );
 }
 

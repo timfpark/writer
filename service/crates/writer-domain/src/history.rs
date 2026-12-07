@@ -21,6 +21,21 @@ pub const MAX_COMMIT_MESSAGE_CHARS: usize = 2_000;
 /// Current version of derived per-commit progress statistics (ADR 0015).
 pub const STATS_VERSION: u32 = 1;
 
+/// Maximum inclusive local calendar days allowed for `groupBy = day` (ADR 0015).
+pub const MAX_PROGRESS_DAYS: u32 = 366;
+
+/// Maximum commits allowed for `groupBy = commit` (ADR 0015).
+pub const MAX_PROGRESS_COMMITS: usize = 500;
+
+/// Minimum allowed `tzOffsetMin` (UTC-14:00, ADR 0015).
+pub const MIN_TZ_OFFSET_MIN: i32 = -840;
+
+/// Maximum allowed `tzOffsetMin` (UTC+14:00, ADR 0015).
+pub const MAX_TZ_OFFSET_MIN: i32 = 840;
+
+/// Default inclusive calendar-day span when `from` or `to` is omitted.
+pub const DEFAULT_PROGRESS_DAYS: u32 = 30;
+
 fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64
         && value
@@ -1371,6 +1386,551 @@ where
     })
 }
 
+// --- Writing progress queries and aggregation (ADR 0015) ---
+
+/// Grouping granularity for `GET /api/v1/progress` (ADR 0015).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ProgressGroupBy {
+    #[default]
+    Day,
+    Commit,
+}
+
+impl ProgressGroupBy {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "day" => Some(Self::Day),
+            "commit" => Some(Self::Commit),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Day => "day",
+            Self::Commit => "commit",
+        }
+    }
+}
+
+impl fmt::Display for ProgressGroupBy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Validation failure for `GET /api/v1/progress` query parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgressQueryError {
+    InvalidFrom,
+    InvalidTo,
+    InvalidRange,
+    RangeTooLarge,
+    InvalidTzOffset,
+}
+
+impl fmt::Display for ProgressQueryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidFrom => "invalid from date or timestamp",
+            Self::InvalidTo => "invalid to date or timestamp",
+            Self::InvalidRange => "from must not be after to",
+            Self::RangeTooLarge => "requested progress range exceeds maximum limit",
+            Self::InvalidTzOffset => "tzOffsetMin must be between -840 and 840",
+        })
+    }
+}
+
+/// Resolved query parameters for `WorkspaceStore::progress` (ADR 0015).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgressQuery {
+    pub from_ms: u64,
+    pub to_ms: u64,
+    pub start_local_day: i64,
+    pub end_local_day: i64,
+    pub item_id: Option<ItemId>,
+    pub group_by: ProgressGroupBy,
+    pub tz_offset_min: i32,
+}
+
+/// Aggregate progress totals over the queried scope and range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProgressTotals {
+    pub words_added: u64,
+    pub words_removed: u64,
+    pub net_words: i64,
+    pub chars_added: u64,
+    pub chars_removed: u64,
+    pub net_chars: i64,
+    pub commit_count: u64,
+    pub total_words: u64,
+    pub total_chars: u64,
+}
+
+/// One time bucket (local calendar day or single commit) in a progress report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgressBucket {
+    pub key: String,
+    pub date: String,
+    pub commit_id: Option<CommitId>,
+    pub commit_kind: Option<CommitKind>,
+    pub commit_message: Option<CommitMessage>,
+    pub created_at: Option<String>,
+    pub commit_count: u64,
+    pub words_added: u64,
+    pub words_removed: u64,
+    pub net_words: i64,
+    pub chars_added: u64,
+    pub chars_removed: u64,
+    pub net_chars: i64,
+    pub total_words: u64,
+    pub total_chars: u64,
+}
+
+/// Per-document or per-folder aggregated stats over the queried range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemProgressStats {
+    pub item_id: ItemId,
+    pub kind: ItemKind,
+    pub title: Title,
+    pub parent_id: Option<ItemId>,
+    pub deleted: bool,
+    pub words_added: u64,
+    pub words_removed: u64,
+    pub net_words: i64,
+    pub chars_added: u64,
+    pub chars_removed: u64,
+    pub net_chars: i64,
+    pub word_count: u64,
+    pub char_count: u64,
+    pub commit_count: u64,
+}
+
+/// Complete response model for `GET /api/v1/progress` (ADR 0015).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgressReport {
+    pub from: String,
+    pub to: String,
+    pub group_by: ProgressGroupBy,
+    pub totals: ProgressTotals,
+    pub buckets: Vec<ProgressBucket>,
+    pub by_item: Vec<ItemProgressStats>,
+}
+
+/// One chronologically ordered commit within the progress range, supplied by a backend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgressCommitInput {
+    pub commit_id: CommitId,
+    pub kind: CommitKind,
+    pub message: Option<CommitMessage>,
+    pub created_at: String,
+    pub created_at_ms: u64,
+    pub delta: CommitDelta,
+    pub scoped_items: Vec<ItemCommitStats>,
+}
+
+/// Display metadata resolved for an item appearing in `ProgressReport.by_item`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgressItemMeta {
+    pub title: Title,
+    pub parent_id: Option<ItemId>,
+    pub deleted: bool,
+}
+
+/// Formats days since Unix epoch (`1970-01-01` = 0) as `YYYY-MM-DD`.
+pub fn format_calendar_date(days: i64) -> String {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+/// Parses a bare Gregorian calendar date `YYYY-MM-DD` into days since `1970-01-01`.
+pub fn parse_calendar_date(raw: &str) -> Option<i64> {
+    let b = raw.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    if !b[0..4].iter().all(u8::is_ascii_digit)
+        || !b[5..7].iter().all(u8::is_ascii_digit)
+        || !b[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let year: i64 = raw[0..4].parse().ok()?;
+    let month: u64 = raw[5..7].parse().ok()?;
+    let day: u64 = raw[8..10].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m_shifted = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * m_shifted + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    if days < 0 || format_calendar_date(days) != raw {
+        return None;
+    }
+    Some(days)
+}
+
+/// Parses a UTC RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SSZ` or with fractional
+/// seconds `YYYY-MM-DDTHH:MM:SS.<digits>Z`) into Unix epoch milliseconds.
+pub fn parse_utc_rfc3339_timestamp(raw: &str) -> Option<u64> {
+    let body = raw.strip_suffix('Z')?;
+    let (datetime, millis) = match body.split_once('.') {
+        Some((dt, frac)) => {
+            if frac.is_empty() || frac.len() > 9 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let padded = format!("{frac:0<3}");
+            let ms: u64 = padded[..3].parse().ok()?;
+            (dt, ms)
+        }
+        None => (body, 0),
+    };
+    let b = datetime.as_bytes();
+    if b.len() != 19 || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let days = parse_calendar_date(&datetime[0..10])?;
+    if !b[11..13].iter().all(u8::is_ascii_digit)
+        || !b[14..16].iter().all(u8::is_ascii_digit)
+        || !b[17..19].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let hour: u64 = datetime[11..13].parse().ok()?;
+    let minute: u64 = datetime[14..16].parse().ok()?;
+    let second: u64 = datetime[17..19].parse().ok()?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let secs = (days as u64)
+        .checked_mul(86_400)?
+        .checked_add(hour * 3_600 + minute * 60 + second)?;
+    secs.checked_mul(1_000)?.checked_add(millis)
+}
+
+/// Maps a UTC epoch millisecond timestamp to its local calendar day at `tz_offset_min`.
+pub fn local_day_from_utc_ms(utc_ms: u64, tz_offset_min: i32) -> i64 {
+    let shifted = i128::from(utc_ms) + i128::from(tz_offset_min) * 60_000;
+    shifted.div_euclid(86_400_000) as i64
+}
+
+/// Start (`00:00:00.000`) of `local_day` at `tz_offset_min` expressed in UTC epoch ms.
+pub fn local_day_start_utc_ms(local_day: i64, tz_offset_min: i32) -> Option<u64> {
+    let utc_ms = i128::from(local_day) * 86_400_000 - i128::from(tz_offset_min) * 60_000;
+    u64::try_from(utc_ms).ok()
+}
+
+/// End (`23:59:59.999`) of `local_day` at `tz_offset_min` expressed in UTC epoch ms.
+pub fn local_day_end_utc_ms(local_day: i64, tz_offset_min: i32) -> Option<u64> {
+    let utc_ms =
+        i128::from(local_day) * 86_400_000 + 86_399_999 - i128::from(tz_offset_min) * 60_000;
+    u64::try_from(utc_ms).ok()
+}
+
+/// Current UTC Unix epoch milliseconds.
+pub fn utc_now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Parses and validates `GET /api/v1/progress` bounds against ADR 0015 rules.
+pub fn resolve_progress_query(
+    from: Option<&str>,
+    to: Option<&str>,
+    item_id: Option<ItemId>,
+    group_by: ProgressGroupBy,
+    tz_offset_min: i32,
+    now_ms: u64,
+) -> Result<ProgressQuery, ProgressQueryError> {
+    if !(MIN_TZ_OFFSET_MIN..=MAX_TZ_OFFSET_MIN).contains(&tz_offset_min) {
+        return Err(ProgressQueryError::InvalidTzOffset);
+    }
+
+    let parse_start = |raw: &str| -> Result<u64, ProgressQueryError> {
+        if let Some(day) = parse_calendar_date(raw) {
+            local_day_start_utc_ms(day, tz_offset_min).ok_or(ProgressQueryError::InvalidFrom)
+        } else {
+            parse_utc_rfc3339_timestamp(raw).ok_or(ProgressQueryError::InvalidFrom)
+        }
+    };
+    let parse_end = |raw: &str| -> Result<u64, ProgressQueryError> {
+        if let Some(day) = parse_calendar_date(raw) {
+            local_day_end_utc_ms(day, tz_offset_min).ok_or(ProgressQueryError::InvalidTo)
+        } else {
+            parse_utc_rfc3339_timestamp(raw).ok_or(ProgressQueryError::InvalidTo)
+        }
+    };
+
+    let today_local = local_day_from_utc_ms(now_ms, tz_offset_min);
+    let default_span = i64::from(DEFAULT_PROGRESS_DAYS - 1);
+
+    let (from_ms, to_ms) = match (from, to) {
+        (Some(f), Some(t)) => (parse_start(f)?, parse_end(t)?),
+        (Some(f), None) => {
+            let f_ms = parse_start(f)?;
+            let t_ms = local_day_end_utc_ms(today_local, tz_offset_min)
+                .ok_or(ProgressQueryError::InvalidTo)?;
+            (f_ms, t_ms)
+        }
+        (None, Some(t)) => {
+            let t_ms = parse_end(t)?;
+            let end_day = local_day_from_utc_ms(t_ms, tz_offset_min);
+            let start_day = (end_day - default_span).max(0);
+            let f_ms = local_day_start_utc_ms(start_day, tz_offset_min).unwrap_or(0);
+            (f_ms, t_ms)
+        }
+        (None, None) => {
+            let start_day = (today_local - default_span).max(0);
+            let f_ms = local_day_start_utc_ms(start_day, tz_offset_min).unwrap_or(0);
+            let t_ms = local_day_end_utc_ms(today_local, tz_offset_min)
+                .ok_or(ProgressQueryError::InvalidTo)?;
+            (f_ms, t_ms)
+        }
+    };
+
+    if from_ms > to_ms {
+        return Err(ProgressQueryError::InvalidRange);
+    }
+
+    let start_local_day = local_day_from_utc_ms(from_ms, tz_offset_min);
+    let end_local_day = local_day_from_utc_ms(to_ms, tz_offset_min);
+
+    if group_by == ProgressGroupBy::Day {
+        let span_days = end_local_day.saturating_sub(start_local_day) + 1;
+        if span_days > i64::from(MAX_PROGRESS_DAYS) {
+            return Err(ProgressQueryError::RangeTooLarge);
+        }
+    }
+
+    Ok(ProgressQuery {
+        from_ms,
+        to_ms,
+        start_local_day,
+        end_local_day,
+        item_id,
+        group_by,
+        tz_offset_min,
+    })
+}
+
+fn signed_net(added: u64, removed: u64) -> i64 {
+    i64::try_from(i128::from(added) - i128::from(removed)).unwrap_or(if added >= removed {
+        i64::MAX
+    } else {
+        i64::MIN
+    })
+}
+
+/// Builds a deterministic [`ProgressReport`] from pre-filtered chronological
+/// commits and resolved item metadata (shared by all storage backends).
+pub fn build_progress_report(
+    query: &ProgressQuery,
+    baseline: ProseCounts,
+    commits: Vec<ProgressCommitInput>,
+    item_meta: &BTreeMap<ItemId, ProgressItemMeta>,
+) -> Result<ProgressReport, ProgressQueryError> {
+    if query.group_by == ProgressGroupBy::Commit && commits.len() > MAX_PROGRESS_COMMITS {
+        return Err(ProgressQueryError::RangeTooLarge);
+    }
+
+    let mut words_added = 0u64;
+    let mut words_removed = 0u64;
+    let mut chars_added = 0u64;
+    let mut chars_removed = 0u64;
+    for commit in &commits {
+        words_added += commit.delta.words_added;
+        words_removed += commit.delta.words_removed;
+        chars_added += commit.delta.chars_added;
+        chars_removed += commit.delta.chars_removed;
+    }
+    let (total_words, total_chars) = commits
+        .last()
+        .map_or((baseline.words, baseline.chars), |c| {
+            (c.delta.total_words, c.delta.total_chars)
+        });
+
+    let totals = ProgressTotals {
+        words_added,
+        words_removed,
+        net_words: signed_net(words_added, words_removed),
+        chars_added,
+        chars_removed,
+        net_chars: signed_net(chars_added, chars_removed),
+        commit_count: commits.len() as u64,
+        total_words,
+        total_chars,
+    };
+
+    let buckets = match query.group_by {
+        ProgressGroupBy::Commit => commits
+            .iter()
+            .map(|c| {
+                let day = local_day_from_utc_ms(c.created_at_ms, query.tz_offset_min);
+                ProgressBucket {
+                    key: c.commit_id.as_str().to_owned(),
+                    date: format_calendar_date(day),
+                    commit_id: Some(c.commit_id.clone()),
+                    commit_kind: Some(c.kind),
+                    commit_message: c.message.clone(),
+                    created_at: Some(c.created_at.clone()),
+                    commit_count: 1,
+                    words_added: c.delta.words_added,
+                    words_removed: c.delta.words_removed,
+                    net_words: signed_net(c.delta.words_added, c.delta.words_removed),
+                    chars_added: c.delta.chars_added,
+                    chars_removed: c.delta.chars_removed,
+                    net_chars: signed_net(c.delta.chars_added, c.delta.chars_removed),
+                    total_words: c.delta.total_words,
+                    total_chars: c.delta.total_chars,
+                }
+            })
+            .collect(),
+        ProgressGroupBy::Day => {
+            let mut by_day: BTreeMap<i64, Vec<&ProgressCommitInput>> = BTreeMap::new();
+            for commit in &commits {
+                let day = local_day_from_utc_ms(commit.created_at_ms, query.tz_offset_min);
+                by_day.entry(day).or_default().push(commit);
+            }
+            let mut running_words = baseline.words;
+            let mut running_chars = baseline.chars;
+            let mut out = Vec::with_capacity(
+                usize::try_from(query.end_local_day - query.start_local_day + 1).unwrap_or(0),
+            );
+            for day in query.start_local_day..=query.end_local_day {
+                let date = format_calendar_date(day);
+                let mut day_wa = 0u64;
+                let mut day_wr = 0u64;
+                let mut day_ca = 0u64;
+                let mut day_cr = 0u64;
+                let mut day_commits = 0u64;
+                if let Some(day_list) = by_day.get(&day) {
+                    day_commits = day_list.len() as u64;
+                    for c in day_list {
+                        day_wa += c.delta.words_added;
+                        day_wr += c.delta.words_removed;
+                        day_ca += c.delta.chars_added;
+                        day_cr += c.delta.chars_removed;
+                        running_words = c.delta.total_words;
+                        running_chars = c.delta.total_chars;
+                    }
+                }
+                out.push(ProgressBucket {
+                    key: date.clone(),
+                    date,
+                    commit_id: None,
+                    commit_kind: None,
+                    commit_message: None,
+                    created_at: None,
+                    commit_count: day_commits,
+                    words_added: day_wa,
+                    words_removed: day_wr,
+                    net_words: signed_net(day_wa, day_wr),
+                    chars_added: day_ca,
+                    chars_removed: day_cr,
+                    net_chars: signed_net(day_ca, day_cr),
+                    total_words: running_words,
+                    total_chars: running_chars,
+                });
+            }
+            out
+        }
+    };
+
+    struct ItemAcc {
+        kind: ItemKind,
+        words_added: u64,
+        words_removed: u64,
+        chars_added: u64,
+        chars_removed: u64,
+        word_count: u64,
+        char_count: u64,
+        commit_count: u64,
+    }
+
+    let mut acc_map: BTreeMap<ItemId, ItemAcc> = BTreeMap::new();
+    for commit in &commits {
+        for entry in &commit.scoped_items {
+            let acc = acc_map.entry(entry.item_id.clone()).or_insert(ItemAcc {
+                kind: entry.kind,
+                words_added: 0,
+                words_removed: 0,
+                chars_added: 0,
+                chars_removed: 0,
+                word_count: entry.word_count,
+                char_count: entry.char_count,
+                commit_count: 0,
+            });
+            acc.words_added += entry.words_added;
+            acc.words_removed += entry.words_removed;
+            acc.chars_added += entry.chars_added;
+            acc.chars_removed += entry.chars_removed;
+            acc.word_count = entry.word_count;
+            acc.char_count = entry.char_count;
+            acc.commit_count += 1;
+        }
+    }
+
+    let fallback_title = Title::parse("Untitled").expect("valid fallback title");
+    let mut by_item: Vec<ItemProgressStats> = acc_map
+        .into_iter()
+        .map(|(item_id, acc)| {
+            let (title, parent_id, deleted) = match item_meta.get(&item_id) {
+                Some(meta) => (meta.title.clone(), meta.parent_id.clone(), meta.deleted),
+                None => (fallback_title.clone(), None, true),
+            };
+            ItemProgressStats {
+                item_id,
+                kind: acc.kind,
+                title,
+                parent_id,
+                deleted,
+                words_added: acc.words_added,
+                words_removed: acc.words_removed,
+                net_words: signed_net(acc.words_added, acc.words_removed),
+                chars_added: acc.chars_added,
+                chars_removed: acc.chars_removed,
+                net_chars: signed_net(acc.chars_added, acc.chars_removed),
+                word_count: acc.word_count,
+                char_count: acc.char_count,
+                commit_count: acc.commit_count,
+            }
+        })
+        .collect();
+
+    by_item.sort_by(|a, b| {
+        let act_a = a.words_added.saturating_add(a.words_removed);
+        let act_b = b.words_added.saturating_add(b.words_removed);
+        act_b
+            .cmp(&act_a)
+            .then_with(|| b.word_count.cmp(&a.word_count))
+            .then_with(|| a.title.as_str().cmp(b.title.as_str()))
+            .then_with(|| a.item_id.cmp(&b.item_id))
+    });
+
+    Ok(ProgressReport {
+        from: format_utc_rfc3339_millis(query.from_ms),
+        to: format_utc_rfc3339_millis(query.to_ms),
+        group_by: query.group_by,
+        totals,
+        buckets,
+        by_item,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1922,5 +2482,257 @@ let lamp = 1;
         assert_eq!(by_id[&doc_1].word_count, 4);
         assert_eq!(by_id[&doc_2].word_count, 0);
         assert_eq!(by_id[&doc_2].words_removed, 2);
+    }
+
+    #[test]
+    fn progress_query_parsing_timezone_and_bounds() {
+        assert_eq!(parse_calendar_date("1970-01-01"), Some(0));
+        assert_eq!(format_calendar_date(0), "1970-01-01");
+        assert_eq!(parse_calendar_date("2026-02-29"), None);
+        assert_eq!(
+            parse_calendar_date("2024-02-29").map(format_calendar_date),
+            Some("2024-02-29".to_owned())
+        );
+        assert_eq!(parse_calendar_date("2026-11-1"), None);
+
+        assert_eq!(
+            parse_utc_rfc3339_timestamp("2026-11-01T14:30:00Z"),
+            parse_utc_rfc3339_millis("2026-11-01T14:30:00.000Z")
+        );
+        assert_eq!(
+            parse_utc_rfc3339_timestamp("2026-11-01T14:30:00.5Z"),
+            parse_utc_rfc3339_millis("2026-11-01T14:30:00.500Z")
+        );
+        assert_eq!(
+            parse_utc_rfc3339_timestamp("2026-11-01T14:30:00+02:00"),
+            None
+        );
+
+        let now = parse_utc_rfc3339_millis("2026-11-20T12:00:00.000Z").unwrap();
+
+        // Local date bounds shift by tzOffsetMin (-300 = UTC-5).
+        let q = resolve_progress_query(
+            Some("2026-11-01"),
+            Some("2026-11-01"),
+            None,
+            ProgressGroupBy::Day,
+            -300,
+            now,
+        )
+        .unwrap();
+        assert_eq!(
+            format_utc_rfc3339_millis(q.from_ms),
+            "2026-11-01T05:00:00.000Z"
+        );
+        assert_eq!(
+            format_utc_rfc3339_millis(q.to_ms),
+            "2026-11-02T04:59:59.999Z"
+        );
+        assert_eq!(q.start_local_day, q.end_local_day);
+
+        // 366 inclusive days succeeds; 367 fails.
+        assert!(
+            resolve_progress_query(
+                Some("2025-01-01"),
+                Some("2026-01-01"),
+                None,
+                ProgressGroupBy::Day,
+                0,
+                now,
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            resolve_progress_query(
+                Some("2025-01-01"),
+                Some("2026-01-02"),
+                None,
+                ProgressGroupBy::Day,
+                0,
+                now,
+            ),
+            Err(ProgressQueryError::RangeTooLarge)
+        );
+        // Reversed range fails.
+        assert_eq!(
+            resolve_progress_query(
+                Some("2026-11-10"),
+                Some("2026-11-01"),
+                None,
+                ProgressGroupBy::Day,
+                0,
+                now,
+            ),
+            Err(ProgressQueryError::InvalidRange)
+        );
+        // Out-of-range tzOffsetMin fails.
+        assert_eq!(
+            resolve_progress_query(
+                Some("2026-11-01"),
+                Some("2026-11-02"),
+                None,
+                ProgressGroupBy::Day,
+                841,
+                now,
+            ),
+            Err(ProgressQueryError::InvalidTzOffset)
+        );
+        assert_eq!(
+            resolve_progress_query(
+                Some("2026-11-01"),
+                Some("2026-11-02"),
+                None,
+                ProgressGroupBy::Day,
+                -841,
+                now,
+            ),
+            Err(ProgressQueryError::InvalidTzOffset)
+        );
+    }
+
+    #[test]
+    fn builds_progress_report_for_days_timezone_and_commits() {
+        let now = parse_utc_rfc3339_millis("2026-11-10T12:00:00.000Z").unwrap();
+        let doc_a = ItemId::parse("00000000-0000-4000-8000-000000000010").unwrap();
+        let cid1 = CommitId::parse(&format!("{:064x}", 1)).unwrap();
+        let cid2 = CommitId::parse(&format!("{:064x}", 2)).unwrap();
+
+        let ts1 = "2026-11-01T23:30:00.000Z";
+        let ts2 = "2026-11-03T10:00:00.000Z";
+        let ms1 = parse_utc_rfc3339_millis(ts1).unwrap();
+        let ms2 = parse_utc_rfc3339_millis(ts2).unwrap();
+
+        let commits = vec![
+            ProgressCommitInput {
+                commit_id: cid1.clone(),
+                kind: CommitKind::Commit,
+                message: Some(CommitMessage::parse("Evening draft").unwrap()),
+                created_at: ts1.to_owned(),
+                created_at_ms: ms1,
+                delta: CommitDelta {
+                    words_added: 50,
+                    words_removed: 10,
+                    chars_added: 250,
+                    chars_removed: 50,
+                    total_words: 140,
+                    total_chars: 700,
+                },
+                scoped_items: vec![ItemCommitStats {
+                    item_id: doc_a.clone(),
+                    kind: ItemKind::Document,
+                    words_added: 50,
+                    words_removed: 10,
+                    chars_added: 250,
+                    chars_removed: 50,
+                    word_count: 140,
+                    char_count: 700,
+                }],
+            },
+            ProgressCommitInput {
+                commit_id: cid2.clone(),
+                kind: CommitKind::Snapshot,
+                message: None,
+                created_at: ts2.to_owned(),
+                created_at_ms: ms2,
+                delta: CommitDelta {
+                    words_added: 20,
+                    words_removed: 5,
+                    chars_added: 100,
+                    chars_removed: 25,
+                    total_words: 155,
+                    total_chars: 775,
+                },
+                scoped_items: vec![ItemCommitStats {
+                    item_id: doc_a.clone(),
+                    kind: ItemKind::Document,
+                    words_added: 20,
+                    words_removed: 5,
+                    chars_added: 100,
+                    chars_removed: 25,
+                    word_count: 155,
+                    char_count: 775,
+                }],
+            },
+        ];
+
+        let mut meta = BTreeMap::new();
+        meta.insert(
+            doc_a.clone(),
+            ProgressItemMeta {
+                title: Title::parse("Chapter One").unwrap(),
+                parent_id: None,
+                deleted: false,
+            },
+        );
+
+        // At tzOffsetMin = +120 (UTC+2), 2026-11-01T23:30:00.000Z falls on 2026-11-02!
+        let query = resolve_progress_query(
+            Some("2026-11-01"),
+            Some("2026-11-03"),
+            None,
+            ProgressGroupBy::Day,
+            120,
+            now,
+        )
+        .unwrap();
+        let report = build_progress_report(
+            &query,
+            ProseCounts {
+                words: 100,
+                chars: 500,
+            },
+            commits.clone(),
+            &meta,
+        )
+        .unwrap();
+
+        assert_eq!(report.totals.words_added, 70);
+        assert_eq!(report.totals.words_removed, 15);
+        assert_eq!(report.totals.net_words, 55);
+        assert_eq!(report.totals.total_words, 155);
+        assert_eq!(report.totals.commit_count, 2);
+        assert_eq!(report.buckets.len(), 3);
+        // 2026-11-01 carries forward baseline 100 words.
+        assert_eq!(report.buckets[0].date, "2026-11-01");
+        assert_eq!(report.buckets[0].words_added, 0);
+        assert_eq!(report.buckets[0].total_words, 100);
+        // 2026-11-02 gets commit 1 due to +120 offset.
+        assert_eq!(report.buckets[1].date, "2026-11-02");
+        assert_eq!(report.buckets[1].words_added, 50);
+        assert_eq!(report.buckets[1].words_removed, 10);
+        assert_eq!(report.buckets[1].total_words, 140);
+        // 2026-11-03 gets commit 2.
+        assert_eq!(report.buckets[2].date, "2026-11-03");
+        assert_eq!(report.buckets[2].words_added, 20);
+        assert_eq!(report.buckets[2].total_words, 155);
+        assert_eq!(report.by_item.len(), 1);
+        assert_eq!(report.by_item[0].words_added, 70);
+        assert_eq!(report.by_item[0].word_count, 155);
+
+        // groupBy=commit returns 2 buckets with commit metadata.
+        let commit_query = resolve_progress_query(
+            Some("2026-11-01"),
+            Some("2026-11-03"),
+            None,
+            ProgressGroupBy::Commit,
+            120,
+            now,
+        )
+        .unwrap();
+        let commit_report = build_progress_report(
+            &commit_query,
+            ProseCounts {
+                words: 100,
+                chars: 500,
+            },
+            commits,
+            &meta,
+        )
+        .unwrap();
+        assert_eq!(commit_report.buckets.len(), 2);
+        assert_eq!(commit_report.buckets[0].commit_id, Some(cid1));
+        assert_eq!(commit_report.buckets[0].date, "2026-11-02");
+        assert_eq!(commit_report.buckets[1].commit_id, Some(cid2));
+        assert_eq!(commit_report.buckets[1].date, "2026-11-03");
     }
 }
