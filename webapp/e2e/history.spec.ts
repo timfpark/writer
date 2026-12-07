@@ -203,7 +203,8 @@ test("commits, compares versions, and restores both edited text and a deleted it
   await expect(diffBox.locator("ins").first()).toContainText("fierce");
   await expectAccessible(page);
 
-  // Switch Compare to -> Commit 2 to verify commit-to-commit diffing.
+  // Switch Compare to -> Commit 2 to verify commit-to-commit diffing, then
+  // back to Working state so we verify the diff updates right after restore.
   const compareToButton = detailsRegion.getByRole("button", {
     name: /Compare to/,
   });
@@ -213,6 +214,10 @@ test("commits, compares versions, and restores both edited text and a deleted it
   });
   await press(commit2Option, hasTouch);
   await expect(diffBox.locator("ins").first()).toContainText("bright");
+
+  await press(compareToButton, hasTouch);
+  await press(page.getByRole("option", { name: "Working state" }), hasTouch);
+  await expect(diffBox.locator("ins").first()).toContainText("fierce");
 
   // Restore the edited document from Commit 1 with confirmation.
   await press(
@@ -228,6 +233,9 @@ test("commits, compares versions, and restores both edited text and a deleted it
   );
   await expect(restoreDocDialog).toBeHidden();
   await expect(history).toContainText(`Restored “${chapterTitle}”`);
+  await expect(
+    detailsRegion.getByText("No differences between these versions."),
+  ).toBeVisible();
 
   // Recover the deleted notes document from Commit 1.
   await press(
@@ -261,10 +269,52 @@ test("commits, compares versions, and restores both edited text and a deleted it
     history.getByRole("button", { name: "Back to document" }),
     hasTouch,
   );
-  await expect(surface(page, chapterTitle)).toHaveText(
+  const liveEditor = surface(page, chapterTitle);
+  await expect(liveEditor).toHaveText(
     "The brass lantern burned low above the wet stones.",
   );
   expect(await storedContent(page, notesId)).toBe(notesBody);
+
+  // Verify restoring a different document keeps the open editor's undo history intact.
+  if (!hasTouch) {
+    await press(liveEditor, false);
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Undo check.");
+    await expect(liveEditor).toContainText("Undo check.");
+
+    await updateContent(page, notesId, "Temporarily modified notes.\n");
+    await press(historyButton(page), false);
+    await expect(history).toBeVisible();
+    await press(
+      commitsRegion.getByRole("button", { name: new RegExp(firstCommitMsg) }),
+      false,
+    );
+    await press(
+      detailsRegion.getByRole("button", { name: new RegExp(notesTitle) }),
+      false,
+    );
+    await press(
+      detailsRegion.getByRole("button", { name: "Restore document" }),
+      false,
+    );
+    await press(
+      page
+        .getByRole("alertdialog")
+        .getByRole("button", { name: "Restore document" }),
+      false,
+    );
+    await expect(page.getByRole("alertdialog")).toBeHidden();
+    await press(
+      history.getByRole("button", { name: "Back to document" }),
+      false,
+    );
+    await expect(liveEditor).toContainText("Undo check.");
+    await press(liveEditor, false);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(liveEditor).toHaveText(
+      "The brass lantern burned low above the wet stones.",
+    );
+  }
 });
 
 test("keeps unsaved changes recoverable on restore via pre-restore safety snapshot and ADR 0005 conflict recovery", async ({

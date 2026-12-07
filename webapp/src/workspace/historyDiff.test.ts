@@ -58,15 +58,47 @@ describe("diffMarkdown", () => {
   });
 
   it("handles large diffs without stalling", () => {
-    const before = Array.from({ length: 500 }, (_, i) => `Old line ${i}`).join(
+    const before = Array.from({ length: 1200 }, (_, i) => `Old line ${i}`).join(
       "\n",
     );
-    const after = Array.from({ length: 500 }, (_, i) => `New line ${i}`).join(
+    const after = Array.from({ length: 1200 }, (_, i) => `New line ${i}`).join(
       "\n",
     );
     const diff = diffMarkdown(before, after);
     expect(diff.changed).toBe(true);
-    expect(diff.removedLines).toBe(500);
-    expect(diff.addedLines).toBe(500);
+    expect(diff.simplified).toBe(true);
+    expect(diff.removedLines).toBe(1200);
+    expect(diff.addedLines).toBe(1200);
+  });
+
+  it("diffs large documents with scattered edits minimally using Myers", () => {
+    const beforeLines = Array.from(
+      { length: 1000 },
+      (_, i) => `Paragraph ${i}.`,
+    );
+    const afterLines = [...beforeLines];
+    afterLines[5] = "Paragraph 5 revised.";
+    afterLines[990] = "Paragraph 990 revised.";
+
+    const diff = diffMarkdown(beforeLines.join("\n"), afterLines.join("\n"));
+    expect(diff.changed).toBe(true);
+    expect(diff.simplified).toBe(false);
+    expect(diff.removedLines).toBe(2);
+    expect(diff.addedLines).toBe(2);
+  });
+
+  it("skips inline highlights when paired lines share only whitespace", () => {
+    const diff = diffMarkdown("Alpha beta gamma.\n", "One two three.\n");
+    expect(diff.changed).toBe(true);
+    expect(diff.lines[0]).toMatchObject({
+      kind: "removed",
+      text: "Alpha beta gamma.",
+    });
+    expect(
+      diff.lines[0]?.kind === "removed" ? diff.lines[0].segments : "wrong",
+    ).toBeUndefined();
+    expect(
+      diff.lines[1]?.kind === "added" ? diff.lines[1].segments : "wrong",
+    ).toBeUndefined();
   });
 });

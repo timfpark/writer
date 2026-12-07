@@ -20,7 +20,12 @@ import type {
   SnapshotError,
   WorkspaceItem,
 } from "../api/client";
-import { createQueryClient } from "../api/queries";
+import {
+  createQueryClient,
+  documentContentQueryOptions,
+  documentQueryOptions,
+} from "../api/queries";
+import { saveManagerFor } from "../saving/saveManager";
 import { EditorBridge } from "./editorBridge";
 import { HistoryView } from "./HistoryView";
 
@@ -499,6 +504,192 @@ describe("HistoryView", () => {
     expect(alert.textContent).toContain("Harbor Chapter");
 
     fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes live Working state comparison after restoring the open document", async () => {
+    setupFakeHistoryService({
+      workingMarkdown: "The lantern burned bright by the quay.\n",
+    });
+    const { queryClient, bridge } = renderHistory(doc1Id);
+    const manager = saveManagerFor(queryClient);
+
+    // Seed the open editor's live snapshot; simulate DocumentEditor updating
+    // its live text when reloadVersion bumps after restore.
+    let editorMarkdown = "The lantern burned bright by the quay.\n";
+    let seenReload = manager.reloadVersion(doc1Id);
+    const unsub = manager.subscribe(() => {
+      const next = manager.reloadVersion(doc1Id);
+      if (next !== seenReload) {
+        seenReload = next;
+        const cached = queryClient.getQueryData(
+          documentContentQueryOptions(doc1Id).queryKey,
+        );
+        if (cached) editorMarkdown = cached.markdown;
+      }
+    });
+    bridge.register({
+      documentId: doc1Id,
+      readSnapshot: () => ({
+        documentId: doc1Id,
+        markdown: editorMarkdown,
+        plainText: editorMarkdown,
+        wordCount: 7,
+        cursorOffset: 0,
+        selectionOffset: null,
+        selection: null,
+        version: `v:${seenReload}`,
+      }),
+      hasExactQuote: () => false,
+      highlightQuote: () => false,
+      setSelectionIgnored: () => {},
+      readPassages: () => [],
+      resolveAnchor: () => null,
+      syncFindingDecorations: () => {},
+      focusFindingRange: () => false,
+    });
+
+    const details = await screen.findByRole("region", {
+      name: "Commit details",
+    });
+    await within(details).findByText("The lantern burned warm by the quay.");
+
+    fireEvent.click(within(details).getByRole("button", { name: "Compare" }));
+    await within(details).findByText("+1 line added, -1 line removed");
+
+    fireEvent.click(
+      within(details).getByRole("button", { name: "Restore document" }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Restore document" }),
+    );
+
+    const noDiff = await within(details).findByText(
+      "No differences between these versions.",
+    );
+    expect(noDiff).toBeTruthy();
+    unsub();
+  });
+
+  it("preserves open editor undo history when restoring a different document", async () => {
+    setupFakeHistoryService();
+    const { queryClient } = renderHistory(doc1Id);
+    const manager = saveManagerFor(queryClient);
+
+    // Seed cached open-document metadata so revision comparison works.
+    queryClient.setQueryData(documentQueryOptions(doc1Id).queryKey, {
+      id: doc1Id,
+      parentId: null,
+      title: "Harbor Chapter",
+      language: "en",
+      revision: "rev-current",
+    });
+
+    const commitsPanel = await screen.findByRole("region", { name: "Commits" });
+    fireEvent.click(
+      await within(commitsPanel).findByRole("button", {
+        name: "Load older commits",
+      }),
+    );
+    fireEvent.click(
+      await within(commitsPanel).findByRole("button", {
+        name: /Initial harbor draft/,
+      }),
+    );
+
+    const details = screen.getByRole("region", { name: "Commit details" });
+    fireEvent.click(
+      await within(details).findByRole("button", { name: /Deleted Notes/ }),
+    );
+    fireEvent.click(
+      within(details).getByRole("button", { name: "Recover document" }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Recover document" }),
+    );
+
+    await screen.findByText(/Recovered “Deleted Notes”/);
+    expect(manager.reloadVersion(doc1Id)).toBe(0);
+  });
+
+  it("notes unsettled edits when pre-commit or pre-restore flush does not settle", async () => {
+    setupFakeHistoryService({ hasUncommittedChanges: true });
+    const { queryClient } = renderHistory(doc1Id);
+    const manager = saveManagerFor(queryClient);
+    vi.spyOn(manager, "flushAllAndWait").mockResolvedValue(false);
+
+    await screen.findByText("Uncommitted changes");
+    fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+    const commitNote = await screen.findByText(
+      /Some unsaved edits could not be flushed first and remain in your open editor/,
+    );
+    expect(commitNote).toBeTruthy();
+
+    const details = screen.getByRole("region", { name: "Commit details" });
+    fireEvent.click(
+      await within(details).findByRole("button", { name: "Restore document" }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Restore document" }),
+    );
+    const restoreNote = await screen.findByText(
+      /Unsaved edits that could not be saved beforehand remain in your open editor for recovery/,
+    );
+    expect(restoreNote).toBeTruthy();
+  });
+
+  it("does not close on Escape from the commit input, a menu, outside History, or a prevented event", async () => {
+    setupFakeHistoryService();
+    const onClose = vi.fn<() => void>();
+    renderHistory(doc1Id, onClose);
+
+    const input = await screen.findByLabelText("Commit message");
+    input.focus();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Outside History in a role="menu" (such as ProfileMenu).
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    const menuItem = document.createElement("button");
+    menu.appendChild(menuItem);
+    document.body.appendChild(menu);
+    try {
+      menuItem.focus();
+      fireEvent.keyDown(menuItem, { key: "Escape" });
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      menu.remove();
+    }
+
+    // Outside History in a side pane button.
+    const externalButton = document.createElement("button");
+    document.body.appendChild(externalButton);
+    try {
+      externalButton.focus();
+      fireEvent.keyDown(externalButton, { key: "Escape" });
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      externalButton.remove();
+    }
+
+    // Already-prevented Escape inside History.
+    const back = screen.getByRole("button", { name: "Back to document" });
+    back.focus();
+    const prevented = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    prevented.preventDefault();
+    window.dispatchEvent(prevented);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Unprevented Escape inside History closes it.
+    fireEvent.keyDown(back, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

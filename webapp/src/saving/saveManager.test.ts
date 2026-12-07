@@ -1,5 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { workspaceQueryOptions } from "../api/queries";
 import { SaveManager } from "./saveManager";
 import { memoryStore } from "./unsavedText";
 
@@ -123,5 +124,58 @@ describe("SaveManager recovery", () => {
 
     manager.markRestored(documentId);
     expect(manager.reloadVersion(documentId)).toBe(1);
+  });
+
+  it("marks cached workspace dirty on autosave without refetching GET /api/v1/workspace", async () => {
+    const fetch = vi.fn<(request: Request) => Promise<Response>>(() =>
+      Promise.resolve(
+        Response.json({
+          id: documentId,
+          parentId: null,
+          title: "Quay",
+          language: "en",
+          revision: "r2",
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const queryClient = new QueryClient();
+    const initialItems = [
+      {
+        id: documentId,
+        kind: "document" as const,
+        parentId: null,
+        title: "Quay",
+        language: "en",
+      },
+    ];
+    queryClient.setQueryData(workspaceQueryOptions.queryKey, {
+      items: initialItems,
+      headCommitId: "1".repeat(64),
+      latestManualCommitId: "1".repeat(64),
+      hasUncommittedChanges: false,
+      lastSnapshotError: null,
+    });
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const manager = new SaveManager(queryClient, memoryStore(), () =>
+      Promise.resolve("tab-1"),
+    );
+    managers.push(manager);
+    await manager.ready;
+
+    let current = "Initial draft.\n";
+    const { saver } = manager.open(documentId, {
+      markdown: current,
+      revision: "r1",
+    });
+    saver.attach(() => current);
+    current = "Edited draft.\n";
+    saver.change();
+    await manager.flushAllAndWait();
+
+    const updated = queryClient.getQueryData(workspaceQueryOptions.queryKey);
+    expect(updated?.hasUncommittedChanges).toBe(true);
+    expect(updated?.items).toBe(initialItems);
+    expect(invalidateSpy).not.toHaveBeenCalled();
   });
 });

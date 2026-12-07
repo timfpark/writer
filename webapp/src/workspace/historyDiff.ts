@@ -26,10 +26,12 @@ export interface DocumentDiff {
   addedLines: number;
   removedLines: number;
   changed: boolean;
+  simplified: boolean;
 }
 
-// Cap quadratic DP work so even a 1 MiB document diffs instantaneously.
-const MAX_LCS_CELLS = 160_000;
+// Cap Myers' search depth so even a completely rewritten 1 MiB document diffs
+// instantaneously without stalling the main thread.
+const MAX_MYERS_D = 1000;
 const MAX_INLINE_TOKENS = 400;
 
 function splitLines(text: string): string[] {
@@ -42,10 +44,10 @@ function splitLines(text: string): string[] {
 
 type Op<T> = { kind: "equal" | "removed" | "added"; value: T };
 
-function lcsDiff(
+function myersDiff(
   before: readonly string[],
   after: readonly string[],
-): Op<string>[] {
+): { ops: Op<string>[]; simplified: boolean } {
   let prefix = 0;
   while (
     prefix < before.length &&
@@ -72,56 +74,91 @@ function lcsDiff(
     ops.push({ kind: "equal", value: before[i] ?? "" });
   }
 
-  const m = midBefore.length;
-  const n = midAfter.length;
-  if (m === 0) {
+  const n = midBefore.length;
+  const m = midAfter.length;
+  let simplified = false;
+
+  if (n === 0) {
     for (const value of midAfter) ops.push({ kind: "added", value });
-  } else if (n === 0) {
+  } else if (m === 0) {
     for (const value of midBefore) ops.push({ kind: "removed", value });
-  } else if (m * n > MAX_LCS_CELLS) {
-    for (const value of midBefore) ops.push({ kind: "removed", value });
-    for (const value of midAfter) ops.push({ kind: "added", value });
   } else {
-    const stride = n + 1;
-    const table = new Uint32Array((m + 1) * stride);
-    for (let i = m - 1; i >= 0; i -= 1) {
-      const row = i * stride;
-      const nextRow = (i + 1) * stride;
-      for (let j = n - 1; j >= 0; j -= 1) {
-        if (midBefore[i] === midAfter[j]) {
-          table[row + j] = (table[nextRow + j + 1] ?? 0) + 1;
+    const maxD = Math.min(n + m, MAX_MYERS_D);
+    const offset = maxD;
+    const v = new Int32Array(2 * maxD + 1);
+    const trace: Int32Array[] = [];
+    let foundD = -1;
+
+    for (let d = 0; d <= maxD; d += 1) {
+      trace.push(v.slice(offset - d, offset + d + 1));
+      for (let k = -d; k <= d; k += 2) {
+        let x: number;
+        if (
+          k === -d ||
+          (k !== d && (v[k - 1 + offset] ?? 0) < (v[k + 1 + offset] ?? 0))
+        ) {
+          x = v[k + 1 + offset] ?? 0;
         } else {
-          const down = table[nextRow + j] ?? 0;
-          const right = table[row + j + 1] ?? 0;
-          table[row + j] = down >= right ? down : right;
+          x = (v[k - 1 + offset] ?? 0) + 1;
+        }
+        let y = x - k;
+        while (x < n && y < m && midBefore[x] === midAfter[y]) {
+          x += 1;
+          y += 1;
+        }
+        v[k + offset] = x;
+        if (x === n && y === m) {
+          foundD = d;
+          break;
         }
       }
+      if (foundD !== -1) break;
     }
 
-    let i = 0;
-    let j = 0;
-    while (i < m && j < n) {
-      if (midBefore[i] === midAfter[j]) {
-        ops.push({ kind: "equal", value: midBefore[i] ?? "" });
-        i += 1;
-        j += 1;
-      } else if (
-        (table[(i + 1) * stride + j] ?? 0) >= (table[i * stride + j + 1] ?? 0)
-      ) {
-        ops.push({ kind: "removed", value: midBefore[i] ?? "" });
-        i += 1;
-      } else {
-        ops.push({ kind: "added", value: midAfter[j] ?? "" });
-        j += 1;
+    if (foundD === -1) {
+      simplified = true;
+      for (const value of midBefore) ops.push({ kind: "removed", value });
+      for (const value of midAfter) ops.push({ kind: "added", value });
+    } else {
+      const midOps: Op<string>[] = [];
+      let x = n;
+      let y = m;
+      for (let d = foundD; d > 0; d -= 1) {
+        const vPrev = trace[d];
+        const k = x - y;
+        let prevK: number;
+        if (
+          k === -d ||
+          (k !== d && (vPrev?.[k - 1 + d] ?? 0) < (vPrev?.[k + 1 + d] ?? 0))
+        ) {
+          prevK = k + 1;
+        } else {
+          prevK = k - 1;
+        }
+        const prevX = vPrev?.[prevK + d] ?? 0;
+        const prevY = prevX - prevK;
+        while (x > prevX && y > prevY) {
+          midOps.push({ kind: "equal", value: midBefore[x - 1] ?? "" });
+          x -= 1;
+          y -= 1;
+        }
+        if (x === prevX) {
+          midOps.push({ kind: "added", value: midAfter[prevY] ?? "" });
+        } else {
+          midOps.push({ kind: "removed", value: midBefore[prevX] ?? "" });
+        }
+        x = prevX;
+        y = prevY;
       }
-    }
-    while (i < m) {
-      ops.push({ kind: "removed", value: midBefore[i] ?? "" });
-      i += 1;
-    }
-    while (j < n) {
-      ops.push({ kind: "added", value: midAfter[j] ?? "" });
-      j += 1;
+      while (x > 0 && y > 0) {
+        midOps.push({ kind: "equal", value: midBefore[x - 1] ?? "" });
+        x -= 1;
+        y -= 1;
+      }
+      for (let i = midOps.length - 1; i >= 0; i -= 1) {
+        const op = midOps[i];
+        if (op) ops.push(op);
+      }
     }
   }
 
@@ -129,7 +166,7 @@ function lcsDiff(
     ops.push({ kind: "equal", value: before[i] ?? "" });
   }
 
-  return ops;
+  return { ops, simplified };
 }
 
 function tokenizeInline(line: string): string[] {
@@ -164,13 +201,13 @@ function inlineSegments(
   ) {
     return null;
   }
-  const ops = lcsDiff(beforeTokens, afterTokens);
+  const { ops } = myersDiff(beforeTokens, afterTokens);
   const removed: DiffSegment[] = [];
   const added: DiffSegment[] = [];
-  let hasEqual = false;
+  let hasWordEqual = false;
   for (const op of ops) {
     if (op.kind === "equal") {
-      hasEqual = true;
+      if (/\S/.test(op.value)) hasWordEqual = true;
       removed.push({ kind: "equal", text: op.value });
       added.push({ kind: "equal", text: op.value });
     } else if (op.kind === "removed") {
@@ -179,7 +216,7 @@ function inlineSegments(
       added.push({ kind: "added", text: op.value });
     }
   }
-  if (!hasEqual) return null;
+  if (!hasWordEqual) return null;
   return {
     removed: mergeSegments(removed),
     added: mergeSegments(added),
@@ -192,7 +229,7 @@ export function diffMarkdown(
 ): DocumentDiff {
   const before = splitLines(beforeText);
   const after = splitLines(afterText);
-  const ops = lcsDiff(before, after);
+  const { ops, simplified } = myersDiff(before, after);
 
   const lines: DiffLine[] = [];
   let oldLine = 1;
@@ -250,5 +287,6 @@ export function diffMarkdown(
     addedLines,
     removedLines,
     changed: addedLines > 0 || removedLines > 0,
+    simplified,
   };
 }

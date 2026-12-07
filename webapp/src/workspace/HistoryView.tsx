@@ -14,7 +14,14 @@ import {
   GitCommitHorizontal,
   RotateCcw,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+} from "react";
 import {
   Button,
   Input,
@@ -36,6 +43,7 @@ import {
   commitTreeQueryOptions,
   createCommit,
   createCommitRestore,
+  workingContentQueryKeyPrefix,
   workingDocumentContentQueryOptions,
 } from "../api/historyQueries";
 import {
@@ -46,7 +54,11 @@ import {
   workspaceQueryOptions,
 } from "../api/queries";
 import { buildTree, subtreeIds, type TreeNode } from "../api/workspaceTree";
-import { useHasUnsettledSaves, useSaveManager } from "../saving/saveManager";
+import {
+  useHasUnsettledSaves,
+  useReloadVersion,
+  useSaveManager,
+} from "../saving/saveManager";
 import type { EditorBridge } from "./editorBridge";
 import { diffMarkdown, type DiffSegment } from "./historyDiff";
 import {
@@ -241,14 +253,31 @@ export function HistoryView({
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const active = document.activeElement;
       if (
-        document.activeElement?.closest(
-          "[role='dialog'], [role='alertdialog'], [role='listbox']",
+        active?.closest(
+          "[role='dialog'], [role='alertdialog'], [role='listbox'], [role='menu']",
         )
       ) {
         return;
       }
+      // Keep Escape inside text inputs (such as the commit message field or
+      // inline rename) rather than discarding typed text.
+      if (
+        active instanceof HTMLElement &&
+        (active.matches("input, textarea") || active.isContentEditable)
+      ) {
+        return;
+      }
+      // Only handle Escape when focus is in History, the writing region, or
+      // document.body (for example right after a dialog unmounts).
+      const inHistoryOrWriting =
+        active === null ||
+        active === document.body ||
+        Boolean(containerRef.current?.contains(active)) ||
+        Boolean(active.closest("[data-region='writing']"));
+      if (!inHistoryOrWriting) return;
       event.preventDefault();
       onClose();
     }
@@ -337,11 +366,27 @@ export function HistoryView({
     (effectiveCompareBase === WORKING_VERSION ||
       effectiveCompareTarget === WORKING_VERSION);
 
+  const openDocReloadVersion = useReloadVersion(openDocumentId ?? "");
+  const editorSnapshotVersion = useSyncExternalStore(
+    editorBridge.subscribe,
+    () => editorBridge.snapshotVersion,
+  );
+
   const liveEditorSnapshot = useMemo(() => {
     if (!needsWorkingContent || !activeDocId || activeDocId !== openDocumentId)
       return null;
-    return editorBridge.readSnapshot(activeDocId);
-  }, [needsWorkingContent, activeDocId, openDocumentId, editorBridge]);
+    if (openDocReloadVersion < 0) return null;
+    return editorSnapshotVersion.length >= 0
+      ? editorBridge.readSnapshot(activeDocId)
+      : null;
+  }, [
+    needsWorkingContent,
+    activeDocId,
+    openDocumentId,
+    editorBridge,
+    openDocReloadVersion,
+    editorSnapshotVersion,
+  ]);
 
   const workingDocQuery = useQuery({
     ...workingDocumentContentQueryOptions(activeDocId ?? ""),
@@ -491,6 +536,9 @@ export function HistoryView({
 
   const hasChanges =
     (workspace?.hasUncommittedChanges ?? false) || hasUnsettledSaves;
+  // ADR 0015 allows an explicit commit whenever working changes exist or HEAD
+  // is an automatic snapshot (even if the working tree matches the last manual
+  // commit), so the writer can name and checkpoint the current state.
   const canCommit =
     workspace !== undefined &&
     (hasChanges ||
@@ -526,7 +574,7 @@ export function HistoryView({
     setErrorBanner(null);
     setStatusBanner(null);
     try {
-      await saveManager.flushAllAndWait();
+      const flushed = await saveManager.flushAllAndWait();
       const trimmed = messageInput.trim();
       const created = await createCommit(
         trimmed.length > 0 ? { message: trimmed } : {},
@@ -541,10 +589,13 @@ export function HistoryView({
         }),
         queryClient.invalidateQueries({ queryKey: commitsQueryKeyPrefix }),
       ]);
+      const flushNote = flushed
+        ? ""
+        : " Some unsaved edits could not be flushed first and remain in your open editor.";
       setStatusBanner({
         text: created.message
-          ? `Committed “${created.message}”.`
-          : "Committed workspace.",
+          ? `Committed “${created.message}”.${flushNote}`
+          : `Committed workspace.${flushNote}`,
       });
     } catch (error) {
       setErrorBanner(problemMessage("commit", error));
@@ -562,7 +613,20 @@ export function HistoryView({
     try {
       // Flush pending autosave first so the service's pre-restore safety
       // snapshot captures the writer's latest keystrokes (ADR 0015).
-      await saveManager.flushAllAndWait();
+      const flushed = await saveManager.flushAllAndWait();
+      const openDocCouldChange =
+        openDocumentId !== null &&
+        (target.kind === "workspace" ||
+          (target.kind === "document" && target.itemId === openDocumentId));
+      const priorOpenRevision = openDocCouldChange
+        ? (queryClient.getQueryData(
+            documentQueryOptions(openDocumentId).queryKey,
+          )?.revision ??
+          queryClient.getQueryData(
+            documentContentQueryOptions(openDocumentId).queryKey,
+          )?.revision)
+        : undefined;
+
       const body = target.kind === "workspace" ? {} : { itemId: target.itemId };
       const outcome = await createCommitRestore(target.commitId, body);
 
@@ -573,8 +637,9 @@ export function HistoryView({
       });
       await queryClient.invalidateQueries({ queryKey: commitsQueryKeyPrefix });
 
-      // Reconcile the currently open document per ADR 0015 & ADR 0005.
-      if (openDocumentId) {
+      // Reconcile the currently open document per ADR 0015 & ADR 0005 only when
+      // the restore could have affected it, preserving undo history otherwise.
+      if (openDocCouldChange) {
         const stillExists = freshWorkspace.items.some(
           (item) => item.id === openDocumentId && item.kind === "document",
         );
@@ -595,7 +660,7 @@ export function HistoryView({
             saveManager.flushAll();
           }
         } else if (!unsettled) {
-          await Promise.all([
+          const [, freshContent] = await Promise.all([
             queryClient.fetchQuery({
               ...documentQueryOptions(openDocumentId),
               staleTime: 0,
@@ -605,7 +670,12 @@ export function HistoryView({
               staleTime: 0,
             }),
           ]);
-          saveManager.markRestored(openDocumentId);
+          if (
+            priorOpenRevision === undefined ||
+            freshContent.revision !== priorOpenRevision
+          ) {
+            saveManager.markRestored(openDocumentId);
+          }
         } else {
           // Unsaved text stayed local; flushing now triggers ADR 0005's
           // revision-checked conflict recovery rather than discarding edits.
@@ -613,29 +683,30 @@ export function HistoryView({
         }
       }
 
-      if (target.kind === "document") {
-        await queryClient.invalidateQueries({
-          queryKey: workingDocumentContentQueryOptions(target.itemId).queryKey,
-        });
-      }
+      await queryClient.invalidateQueries({
+        queryKey: workingContentQueryKeyPrefix,
+      });
 
       const safetyNote = outcome.safetySnapshotId
         ? " Your previous working state was saved in an automatic snapshot."
         : "";
+      const flushNote = flushed
+        ? ""
+        : " Unsaved edits that could not be saved beforehand remain in your open editor for recovery.";
       if (target.kind === "workspace") {
         setStatusBanner({
-          text: `Restored workspace to “${target.commitLabel}”.${safetyNote}`,
+          text: `Restored workspace to “${target.commitLabel}”.${safetyNote}${flushNote}`,
         });
       } else if (target.kind === "document") {
         setStatusBanner({
           text: target.deleted
-            ? `Recovered “${target.title}” from “${target.commitLabel}”.${safetyNote}`
-            : `Restored “${target.title}” from “${target.commitLabel}”.${safetyNote}`,
+            ? `Recovered “${target.title}” from “${target.commitLabel}”.${safetyNote}${flushNote}`
+            : `Restored “${target.title}” from “${target.commitLabel}”.${safetyNote}${flushNote}`,
           openDocId: target.itemId,
         });
       } else {
         setStatusBanner({
-          text: `Recovered folder “${target.title}” from “${target.commitLabel}”.${safetyNote}`,
+          text: `Recovered folder “${target.title}” from “${target.commitLabel}”.${safetyNote}${flushNote}`,
         });
       }
       setRestoreTarget(null);
@@ -1270,7 +1341,9 @@ export function HistoryView({
                                   ? `Document is absent from the target version · -${diff.removedLines} ${diff.removedLines === 1 ? "line" : "lines"}`
                                   : !diff.changed
                                     ? "No differences between these versions."
-                                    : `+${diff.addedLines} ${diff.addedLines === 1 ? "line" : "lines"} added, -${diff.removedLines} ${diff.removedLines === 1 ? "line" : "lines"} removed`}
+                                    : diff.simplified
+                                      ? `Simplified comparison (large change) · +${diff.addedLines} ${diff.addedLines === 1 ? "line" : "lines"} added, -${diff.removedLines} ${diff.removedLines === 1 ? "line" : "lines"} removed`
+                                      : `+${diff.addedLines} ${diff.addedLines === 1 ? "line" : "lines"} added, -${diff.removedLines} ${diff.removedLines === 1 ? "line" : "lines"} removed`}
                           </p>
                           <div
                             className={styles.diffBox}

@@ -388,9 +388,14 @@ export class SaveManager {
           documentQueryOptions(document.id).queryKey,
           document,
         );
-        void queryClient.invalidateQueries({
-          queryKey: workspaceQueryOptions.queryKey,
-        });
+        // Flip the cached dirty indicator optimistically rather than
+        // refetching the whole workspace tree on every autosave; HistoryView
+        // and window focus still fetch the authoritative server state.
+        queryClient.setQueryData(workspaceQueryOptions.queryKey, (data) =>
+          data && !data.hasUncommittedChanges
+            ? { ...data, hasUncommittedChanges: true }
+            : data,
+        );
       },
       notice: (message) => {
         this.noticeList = [

@@ -16,6 +16,11 @@ import { isDocumentId, read } from "./queries";
 
 export const commitsQueryKeyPrefix = ["commits"] as const;
 
+export const workingContentQueryKeyPrefix = [
+  "history",
+  "working-content",
+] as const;
+
 export const defaultCommitsPageSize = 20;
 
 export interface ListCommitsParams {
@@ -113,7 +118,7 @@ export function commitDocumentQueryOptions(
 // the open editor's cached content query.
 export function workingDocumentContentQueryOptions(documentId: string) {
   return queryOptions({
-    queryKey: ["history", "working-content", documentId] as const,
+    queryKey: [...workingContentQueryKeyPrefix, documentId] as const,
     enabled: isDocumentId(documentId),
     staleTime: 0,
     gcTime: 0,
