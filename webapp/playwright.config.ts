@@ -20,6 +20,9 @@ const navigatorTests = /navigator\.spec\.ts$/;
 // Tests that commit and restore the workspace; run serially so no sibling
 // worker mutates or gets overwritten by a workspace restore.
 const historyTests = /history\.spec\.ts$/;
+// Tests that commit synthetic histories and inspect writing progress; run
+// serially in their own project chain so no sibling worker shares commits.
+const progressTests = /progress\.spec\.ts$/;
 const workspaceCleanup = /cleanup\.setup\.ts$/;
 // Tests that restart the shared writer-server process in place, so they run
 // alone after the browser projects finish.
@@ -153,6 +156,7 @@ export default defineConfig({
         referenceTests,
         navigatorTests,
         historyTests,
+        progressTests,
         workspaceCleanup,
         restart,
       ],
@@ -200,9 +204,37 @@ export default defineConfig({
       dependencies: ["history-ipad-portrait"],
     },
     {
+      name: "progress-chromium",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: progressTests,
+      fullyParallel: false,
+      dependencies: ["history-ipad-landscape"],
+    },
+    {
+      name: "progress-webkit",
+      use: { ...devices["Desktop Safari"] },
+      testMatch: progressTests,
+      fullyParallel: false,
+      dependencies: ["progress-chromium"],
+    },
+    {
+      name: "progress-ipad-portrait",
+      use: iPadPortrait,
+      testMatch: progressTests,
+      fullyParallel: false,
+      dependencies: ["progress-webkit"],
+    },
+    {
+      name: "progress-ipad-landscape",
+      use: { ...devices["iPad Pro 11 landscape"] },
+      testMatch: progressTests,
+      fullyParallel: false,
+      dependencies: ["progress-ipad-portrait"],
+    },
+    {
       name: "cleanup",
       testMatch: workspaceCleanup,
-      dependencies: ["history-ipad-landscape"],
+      dependencies: ["progress-ipad-landscape"],
     },
     // Restarts the shared service process to verify durable disk persistence.
     {

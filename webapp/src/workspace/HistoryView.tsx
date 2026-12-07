@@ -6,6 +6,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeft,
+  BarChart3,
   Check,
   ChevronDown,
   ChevronRight,
@@ -46,6 +47,7 @@ import {
   workingContentQueryKeyPrefix,
   workingDocumentContentQueryOptions,
 } from "../api/historyQueries";
+import { progressQueryKeyPrefix } from "../api/progressQueries";
 import {
   documentContentQueryOptions,
   documentQueryOptions,
@@ -78,6 +80,7 @@ interface HistoryViewProps {
   openDocumentId: string | null;
   editorBridge: EditorBridge;
   onClose: () => void;
+  onOpenProgress?: () => void;
 }
 
 type DetailMode = "read" | "compare";
@@ -170,6 +173,7 @@ export function HistoryView({
   openDocumentId,
   editorBridge,
   onClose,
+  onOpenProgress,
 }: HistoryViewProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -588,6 +592,7 @@ export function HistoryView({
           queryKey: workspaceQueryOptions.queryKey,
         }),
         queryClient.invalidateQueries({ queryKey: commitsQueryKeyPrefix }),
+        queryClient.invalidateQueries({ queryKey: progressQueryKeyPrefix }),
       ]);
       const flushNote = flushed
         ? ""
@@ -635,7 +640,10 @@ export function HistoryView({
         ...workspaceQueryOptions,
         staleTime: 0,
       });
-      await queryClient.invalidateQueries({ queryKey: commitsQueryKeyPrefix });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: commitsQueryKeyPrefix }),
+        queryClient.invalidateQueries({ queryKey: progressQueryKeyPrefix }),
+      ]);
 
       // Reconcile the currently open document per ADR 0015 & ADR 0005 only when
       // the restore could have affected it, preserving undo history otherwise.
@@ -758,27 +766,35 @@ export function HistoryView({
           </Button>
           <h2 className={styles.heading}>History</h2>
         </div>
-        <div
-          className={`${styles.statusBadge} ${
-            hasChanges
-              ? styles.statusDirty
+        <div className={styles.headerRight}>
+          {onOpenProgress ? (
+            <Button className={styles.secondaryButton} onPress={onOpenProgress}>
+              <BarChart3 size={15} aria-hidden="true" />
+              <span>Writing progress</span>
+            </Button>
+          ) : null}
+          <div
+            className={`${styles.statusBadge} ${
+              hasChanges
+                ? styles.statusDirty
+                : workspace?.latestManualCommitId
+                  ? styles.statusClean
+                  : ""
+            }`}
+            data-history-status={
+              hasChanges
+                ? "dirty"
+                : workspace?.latestManualCommitId
+                  ? "clean"
+                  : "empty"
+            }
+          >
+            {hasChanges
+              ? "Uncommitted changes"
               : workspace?.latestManualCommitId
-                ? styles.statusClean
-                : ""
-          }`}
-          data-history-status={
-            hasChanges
-              ? "dirty"
-              : workspace?.latestManualCommitId
-                ? "clean"
-                : "empty"
-          }
-        >
-          {hasChanges
-            ? "Uncommitted changes"
-            : workspace?.latestManualCommitId
-              ? "Up to date with latest commit"
-              : "No commits yet"}
+                ? "Up to date with latest commit"
+                : "No commits yet"}
+          </div>
         </div>
       </div>
 

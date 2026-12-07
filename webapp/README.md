@@ -45,6 +45,7 @@ browser tests in [ADR 0009](../docs/adrs/0009-browser-tests.md).
 | [src/api/languages.ts](./src/api/languages.ts)               | Supported document languages (`en`, `es`) and their own names               |
 | [src/api/queries.ts](./src/api/queries.ts)                   | The query client, retry policy, and query options components read through   |
 | [src/api/historyQueries.ts](./src/api/historyQueries.ts)     | Lazy-loaded ADR 0015 commit history queries and restore mutations           |
+| [src/api/progressQueries.ts](./src/api/progressQueries.ts)   | Lazy-loaded ADR 0015 writing progress query options                         |
 | [src/api/workspaceChanges.ts](./src/api/workspaceChanges.ts) | Tree changes queued in order, and the tree with pending changes applied     |
 | [src/api/workspaceTree.ts](./src/api/workspaceTree.ts)       | Pure functions that apply tree changes and nest the pre-order item list     |
 | [src/api/generated/](./src/api/generated/)                   | Types generated from [service/openapi.json](../service/openapi.json)        |
@@ -65,14 +66,15 @@ server, build, tests, and `npm run typecheck` write and Git ignores.
 
 ### The workspace
 
-| Control                              | Effect                                                                |
-|--------------------------------------|-----------------------------------------------------------------------|
-| Navigator button or `Mod+\`          | Shows or hides the navigator                                          |
-| Assistant button or `Mod+Shift+\`    | Shows or hides the assistant                                          |
-| History button or `Mod+Shift+H`      | Shows or hides commit history, diffs, and restore over the page       |
-| `F6` and `Shift+F6`                  | Moves focus to the next or previous pane                              |
-| Keyboard shortcuts button or `Mod+/` | Lists every keyboard shortcut in the workspace                        |
-| Profile button                       | Opens the local writer menu with Model settings (no sign-in needed)   |
+| Control                              | Effect                                                                              |
+|--------------------------------------|-------------------------------------------------------------------------------------|
+| Navigator button or `Mod+\`          | Shows or hides the navigator                                                        |
+| Assistant button or `Mod+Shift+\`    | Shows or hides the assistant                                                        |
+| Writing progress button              | Shows or hides writing progress over time for the workspace, folders, and documents |
+| History button or `Mod+Shift+H`      | Shows or hides commit history, diffs, and restore over the page                     |
+| `F6` and `Shift+F6`                  | Moves focus to the next or previous pane                                            |
+| Keyboard shortcuts button or `Mod+/` | Lists every keyboard shortcut in the workspace                                      |
+| Profile button                       | Opens the local writer menu with Model settings (no sign-in needed)                 |
 
 `F6` moves focus among the panes shown beside the writing page, wrapping
 around: to the tree's current row, the open document (or the writing region

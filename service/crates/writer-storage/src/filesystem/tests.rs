@@ -1961,3 +1961,71 @@ async fn interrupted_commit_and_two_phase_restore_recover_consistently() {
         );
     }
 }
+
+#[tokio::test]
+async fn progress_recomputes_missing_and_outdated_stats_files_on_demand() {
+    use writer_domain::{
+        CommitMessage, ProgressGroupBy, STATS_VERSION, parse_utc_rfc3339_millis,
+        resolve_progress_query,
+    };
+
+    let fs_store = Fs::open().await;
+    let store = &fs_store.store;
+    let root = fs_store.root();
+
+    folder(store, 1, "Book", at(None, None)).await;
+    document(store, 2, "Chapter", at(Some(1), None), "One two three.\n").await;
+    let c1 = store
+        .create_commit(Some(CommitMessage::parse("First").unwrap()))
+        .await
+        .unwrap();
+
+    let rev = store.content(id(2)).await.unwrap().revision;
+    store
+        .replace_content(id(2), markdown("One two four five.\n"), rev)
+        .await
+        .unwrap();
+    let c2 = store
+        .create_commit(Some(CommitMessage::parse("Second").unwrap()))
+        .await
+        .unwrap();
+
+    // Corrupt version on c1 (statsVersion = 0) and delete stats file on c2.
+    let (p1, r1) = c1.id.shard();
+    let s1_path = root.join(format!(".writer/history/stats/{p1}/{r1}.json"));
+    let mut s1_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&s1_path).unwrap()).unwrap();
+    s1_json["statsVersion"] = serde_json::json!(0);
+    s1_json["wordsAdded"] = serde_json::json!(999);
+    fs::write(&s1_path, serde_json::to_vec(&s1_json).unwrap()).unwrap();
+
+    let (p2, r2) = c2.id.shard();
+    let s2_path = root.join(format!(".writer/history/stats/{p2}/{r2}.json"));
+    fs::remove_file(&s2_path).unwrap();
+    assert!(!s2_path.is_file());
+
+    let from_ms = parse_utc_rfc3339_millis(&c1.created_at).unwrap();
+    let to_ms = parse_utc_rfc3339_millis(&c2.created_at).unwrap();
+    let query = resolve_progress_query(
+        Some(&c1.created_at),
+        Some(&c2.created_at),
+        None,
+        ProgressGroupBy::Commit,
+        0,
+        to_ms.max(from_ms),
+    )
+    .unwrap();
+    let report = store.progress(query).await.unwrap();
+    assert_eq!(report.totals.words_added, 5); // 3 + 2
+    assert_eq!(report.totals.words_removed, 1); // 0 + 1
+    assert_eq!(report.totals.total_words, 4);
+
+    // Both stats files should be healed on disk with current STATS_VERSION.
+    let healed1: serde_json::Value = serde_json::from_slice(&fs::read(&s1_path).unwrap()).unwrap();
+    assert_eq!(healed1["statsVersion"], serde_json::json!(STATS_VERSION));
+    assert_eq!(healed1["wordsAdded"], serde_json::json!(3));
+    assert!(s2_path.is_file());
+    let healed2: serde_json::Value = serde_json::from_slice(&fs::read(&s2_path).unwrap()).unwrap();
+    assert_eq!(healed2["statsVersion"], serde_json::json!(STATS_VERSION));
+    assert_eq!(healed2["wordsAdded"], serde_json::json!(2));
+}

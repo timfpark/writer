@@ -13,6 +13,7 @@ mod folders;
 mod health;
 mod pair_writer;
 mod problem;
+mod progress;
 mod reviews;
 mod snapshots;
 mod threads;
@@ -63,6 +64,7 @@ pub use pair_writer::{
     ReviewAbReadyEvent, ThreadActivityEvent,
 };
 pub use problem::{Problem, ProblemCode, ProblemFieldError};
+pub use progress::{ItemStats, ProgressBucket, ProgressGroupBy, ProgressReport, ProgressTotals};
 pub use reviews::{
     BackgroundAgent, BlindReviewFinding, BlindReviewPassage, BlockKind,
     CreateDocumentDismissalRequest, CreateDocumentReviewRequest, Dismissal, DismissalList,
@@ -137,6 +139,7 @@ impl FromRef<AppState> for SnapshotTracker {
         (name = "folders", description = "Folders, which hold folders and documents"),
         (name = "documents", description = "Documents and their Markdown content"),
         (name = "commits", description = "Workspace version history, explicit commits, snapshots, and restores"),
+        (name = "progress", description = "Writing progress over time for the workspace, folders, and documents"),
         (name = "pair-writer", description = "Pair-writer readiness, pause control, and workspace events"),
         (name = "findings", description = "Background review finding audits and lifecycle"),
         (name = "artifacts", description = "Book-scoped living artifacts, writer overrides, and suppressions"),
@@ -207,6 +210,7 @@ fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(commits::get_commit_tree))
         .routes(routes!(commits::get_commit_document))
         .routes(routes!(commits::create_commit_restore))
+        .routes(routes!(progress::get_progress))
         .routes(
             routes!(reviews::create_document_review)
                 .layer(DefaultBodyLimit::max(CONTENT_BODY_LIMIT)),

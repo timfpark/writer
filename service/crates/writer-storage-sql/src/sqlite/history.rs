@@ -8,15 +8,17 @@ use writer_domain::{
     BlobHash, CommitCursor, CommitDelta, CommitDocument, CommitId, CommitKind, CommitListQuery,
     CommitMessage, CommitRecord, CommitStats, Conflict, CursorError, HistoryBlobDump,
     HistoryCommitDump, HistoryDump, HistoryTree, HistoryTreeDump, HistoryTreeEntry,
-    ItemCommitStats, ItemId, ItemKind, Language, MAX_CONTENT_BYTES, MAX_DEPTH, MAX_ITEMS, Markdown,
-    Node, Page, Position, ProseCounts, RestoreOutcome, STATS_VERSION, Tree, TreeHash, Violation,
-    WorkspaceHistoryStatus, WorkspaceItem, compute_commit_stats, next_commit_timestamp,
-    resolve_page_limit,
+    ItemCommitStats, ItemId, ItemKind, Language, MAX_CONTENT_BYTES, MAX_DEPTH, MAX_ITEMS,
+    MAX_PROGRESS_COMMITS, Markdown, Node, Page, Position, ProgressCommitInput, ProgressGroupBy,
+    ProgressItemMeta, ProgressQuery, ProgressQueryError, ProgressReport, ProseCounts,
+    RestoreOutcome, STATS_VERSION, Tree, TreeHash, Violation, WorkspaceHistoryStatus,
+    WorkspaceItem, build_progress_report, compute_commit_stats, format_utc_rfc3339_millis,
+    next_commit_timestamp, parse_utc_rfc3339_millis, resolve_page_limit,
 };
 use writer_storage::history::{
     BuiltTreeObject, FlattenedCommitItem, blob_hash_of, build_tree_objects, canonical_commit_json,
-    canonical_tree_json, collect_reachable_objects, commit_id_of, flatten_commit_tree,
-    parse_canonical_tree_json, tree_hash_of,
+    canonical_tree_json, collect_reachable_objects, collect_tree_membership, commit_id_of,
+    find_item_title_in_tree, flatten_commit_tree, parse_canonical_tree_json, tree_hash_of,
 };
 use writer_storage::{Cause, Operation, StoreError};
 
@@ -1187,6 +1189,577 @@ impl SqliteStore {
         read_commit_stats_conn(&mut conn, &id, OP).await
     }
 
+    /// Recomputes and persists any missing or outdated (`stats_version != STATS_VERSION`)
+    /// per-commit stats in topological `seq` order inside one write transaction (ADR 0015).
+    async fn ensure_stats_up_to_date(&self, op: Operation) -> Result<(), StoreError> {
+        let expected_version = i64::from(STATS_VERSION);
+        {
+            let mut conn = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|e| db_err(op, None, &e))?;
+            let missing_seq: Option<i64> = sqlx::query_scalar(
+                "SELECT MIN(c.seq)
+                 FROM history_commits c
+                 LEFT JOIN history_commit_stats s ON s.commit_hash = c.hash
+                 WHERE s.commit_hash IS NULL OR s.stats_version != ?",
+            )
+            .bind(expected_version)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|e| db_err(op, None, &e))?;
+            if missing_seq.is_none() {
+                return Ok(());
+            }
+        }
+
+        let mut tx = self.begin_write(op, None).await?;
+        let first_bad_seq: Option<i64> = sqlx::query_scalar(
+            "SELECT MIN(c.seq)
+             FROM history_commits c
+             LEFT JOIN history_commit_stats s ON s.commit_hash = c.hash
+             WHERE s.commit_hash IS NULL OR s.stats_version != ?",
+        )
+        .bind(expected_version)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| db_err(op, None, &e))?;
+
+        let Some(first_bad_seq) = first_bad_seq else {
+            tx.commit(op, None).await?;
+            return Ok(());
+        };
+
+        // Load prior commit state immediately before `first_bad_seq`, if any.
+        let prior_row = sqlx::query(
+            "SELECT c.tree_hash, s.total_words, s.total_chars
+             FROM history_commits c
+             JOIN history_commit_stats s ON s.commit_hash = c.hash
+             WHERE c.seq < ?
+             ORDER BY c.seq DESC
+             LIMIT 1",
+        )
+        .bind(first_bad_seq)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| db_err(op, None, &e))?;
+
+        let (mut prev_tree, mut prev_total) = match prior_row {
+            None => (None, ProseCounts::default()),
+            Some(row) => {
+                let th_str: String = row.try_get("tree_hash").map_err(|e| db_err(op, None, &e))?;
+                let th = TreeHash::parse(&th_str)
+                    .map_err(|_| StoreError::internal(op, Some(&th_str), Cause::Corrupt))?;
+                let tw: i64 = row
+                    .try_get("total_words")
+                    .map_err(|e| db_err(op, None, &e))?;
+                let tc: i64 = row
+                    .try_get("total_chars")
+                    .map_err(|e| db_err(op, None, &e))?;
+                (
+                    Some(th),
+                    ProseCounts {
+                        words: i64_to_u64(tw),
+                        chars: i64_to_u64(tc),
+                    },
+                )
+            }
+        };
+
+        // Clear all stale stats from `first_bad_seq` onward so `ORDER BY seq DESC LIMIT 1`
+        // inside `compute_stats_in_tx` reads strictly prior clean stats.
+        sqlx::query("DELETE FROM history_commit_item_stats WHERE seq >= ?")
+            .bind(first_bad_seq)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| db_err(op, None, &e))?;
+        sqlx::query(
+            "DELETE FROM history_commit_stats
+             WHERE commit_hash IN (SELECT hash FROM history_commits WHERE seq >= ?)",
+        )
+        .bind(first_bad_seq)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| db_err(op, None, &e))?;
+
+        let rows = sqlx::query(
+            "SELECT hash, seq, tree_hash
+             FROM history_commits
+             WHERE seq >= ?
+             ORDER BY seq ASC",
+        )
+        .bind(first_bad_seq)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| db_err(op, None, &e))?;
+
+        for row in rows {
+            let hash_str: String = row.try_get("hash").map_err(|e| db_err(op, None, &e))?;
+            let cid = CommitId::parse(&hash_str)
+                .map_err(|_| StoreError::internal(op, Some(&hash_str), Cause::Corrupt))?;
+            let seq: i64 = row
+                .try_get("seq")
+                .map_err(|e| db_err(op, Some(&hash_str), &e))?;
+            let th_str: String = row
+                .try_get("tree_hash")
+                .map_err(|e| db_err(op, Some(&hash_str), &e))?;
+            let th = TreeHash::parse(&th_str)
+                .map_err(|_| StoreError::internal(op, Some(&hash_str), Cause::Corrupt))?;
+
+            let stats =
+                compute_stats_in_tx(&mut tx, prev_tree.as_ref(), &th, &[], prev_total, op).await?;
+            insert_commit_stats_in_tx(&mut tx, &cid, seq, &stats, op).await?;
+
+            prev_total = ProseCounts {
+                words: stats.delta.total_words,
+                chars: stats.delta.total_chars,
+            };
+            prev_tree = Some(th);
+        }
+
+        tx.commit(op, None).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn progress_impl(
+        &self,
+        query: ProgressQuery,
+    ) -> Result<ProgressReport, StoreError> {
+        const OP: Operation = Operation::GetProgress;
+        if !self.read_only {
+            self.ensure_stats_up_to_date(OP).await?;
+        }
+
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| db_err(OP, query.item_id.as_ref().map(ItemId::as_str), &e))?;
+
+        let working_items = load_tree(&mut conn, OP).await?.items();
+        let working_map: BTreeMap<ItemId, &WorkspaceItem> = working_items
+            .iter()
+            .map(|item| (item.id.clone(), item))
+            .collect();
+
+        let from_str = format_utc_rfc3339_millis(query.from_ms);
+        let to_str = format_utc_rfc3339_millis(query.to_ms);
+
+        let mut tree_cache: BTreeMap<TreeHash, HistoryTree> = BTreeMap::new();
+        let mut commit_tree_cache: BTreeMap<CommitId, TreeHash> = BTreeMap::new();
+
+        async fn load_tree_cached_conn(
+            conn: &mut SqliteConnection,
+            cache: &mut BTreeMap<TreeHash, HistoryTree>,
+            hash: &TreeHash,
+            op: Operation,
+        ) -> Result<(), StoreError> {
+            let mut stack = vec![hash.clone()];
+            while let Some(cur) = stack.pop() {
+                if cache.contains_key(&cur) {
+                    continue;
+                }
+                let tree = read_tree_conn(conn, &cur, op).await?;
+                for entry in &tree.entries {
+                    if let HistoryTreeEntry::Folder { tree: child, .. } = entry
+                        && !cache.contains_key(child)
+                    {
+                        stack.push(child.clone());
+                    }
+                }
+                cache.insert(cur, tree);
+            }
+            Ok(())
+        }
+
+        async fn load_commit_tree_hash_conn(
+            conn: &mut SqliteConnection,
+            cache: &mut BTreeMap<CommitId, TreeHash>,
+            cid: &CommitId,
+            op: Operation,
+        ) -> Result<TreeHash, StoreError> {
+            if let Some(th) = cache.get(cid) {
+                return Ok(th.clone());
+            }
+            let raw: String =
+                sqlx::query_scalar("SELECT tree_hash FROM history_commits WHERE hash = ?")
+                    .bind(cid.as_str())
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(|e| db_err(op, Some(cid.as_str()), &e))?
+                    .ok_or_else(|| StoreError::internal(op, Some(cid.as_str()), Cause::Corrupt))?;
+            let th = TreeHash::parse(&raw)
+                .map_err(|_| StoreError::internal(op, Some(cid.as_str()), Cause::Corrupt))?;
+            cache.insert(cid.clone(), th.clone());
+            Ok(th)
+        }
+
+        let mut commits_in_range: Vec<ProgressCommitInput> = Vec::new();
+        let mut last_commit_for_item: BTreeMap<ItemId, (TreeHash, Option<CommitId>)> =
+            BTreeMap::new();
+        let baseline: ProseCounts;
+
+        if let Some(ref target_id) = query.item_id {
+            let history_kind_str: Option<String> = sqlx::query_scalar(
+                "SELECT kind FROM history_commit_item_stats WHERE item_id = ? LIMIT 1",
+            )
+            .bind(target_id.as_str())
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| db_err(OP, Some(target_id.as_str()), &e))?;
+
+            if !working_map.contains_key(target_id) && history_kind_str.is_none() {
+                return Err(StoreError::NotFound);
+            }
+
+            let base_row = sqlx::query(
+                "SELECT i.word_count, i.char_count
+                 FROM history_commit_item_stats i
+                 JOIN history_commits c ON c.hash = i.commit_hash
+                 WHERE i.item_id = ? AND c.created_at < ?
+                 ORDER BY i.seq DESC
+                 LIMIT 1",
+            )
+            .bind(target_id.as_str())
+            .bind(&from_str)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| db_err(OP, Some(target_id.as_str()), &e))?;
+
+            baseline = match base_row {
+                None => ProseCounts::default(),
+                Some(row) => ProseCounts {
+                    words: i64_to_u64(
+                        row.try_get("word_count")
+                            .map_err(|e| db_err(OP, Some(target_id.as_str()), &e))?,
+                    ),
+                    chars: i64_to_u64(
+                        row.try_get("char_count")
+                            .map_err(|e| db_err(OP, Some(target_id.as_str()), &e))?,
+                    ),
+                },
+            };
+
+            let rows = sqlx::query(
+                "SELECT c.hash, c.seq, c.tree_hash, c.parent_hash, c.kind, c.message, c.created_at,
+                        i.kind AS item_kind, i.words_added, i.words_removed,
+                        i.chars_added, i.chars_removed, i.word_count, i.char_count
+                 FROM history_commit_item_stats i
+                 JOIN history_commits c ON c.hash = i.commit_hash
+                 WHERE i.item_id = ? AND c.created_at >= ? AND c.created_at <= ?
+                 ORDER BY i.seq ASC",
+            )
+            .bind(target_id.as_str())
+            .bind(&from_str)
+            .bind(&to_str)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|e| db_err(OP, Some(target_id.as_str()), &e))?;
+
+            if query.group_by == ProgressGroupBy::Commit && rows.len() > MAX_PROGRESS_COMMITS {
+                return Err(StoreError::InvalidProgressQuery(
+                    ProgressQueryError::RangeTooLarge,
+                ));
+            }
+
+            for row in rows {
+                let hash_str: String = row.try_get("hash").map_err(|e| db_err(OP, None, &e))?;
+                let cid = CommitId::parse(&hash_str)
+                    .map_err(|_| StoreError::internal(OP, Some(&hash_str), Cause::Corrupt))?;
+                let tree_str: String = row
+                    .try_get("tree_hash")
+                    .map_err(|e| db_err(OP, Some(&hash_str), &e))?;
+                let tree_hash = TreeHash::parse(&tree_str)
+                    .map_err(|_| StoreError::internal(OP, Some(&hash_str), Cause::Corrupt))?;
+                commit_tree_cache.insert(cid.clone(), tree_hash.clone());
+                let parent_str: Option<String> = row
+                    .try_get("parent_hash")
+                    .map_err(|e| db_err(OP, Some(&hash_str), &e))?;
+                let parent_id = parent_str
+                    .as_deref()
+                    .map(CommitId::parse)
+                    .transpose()
+                    .map_err(|_| StoreError::internal(OP, Some(&hash_str), Cause::Corrupt))?;
+                let kind_str: String = row
+                    .try_get("kind")
+                    .map_err(|e| db_err(OP, Some(&hash_str), &e))?;
+                let kind = CommitKind::parse(&kind_str)
+                    .ok_or_else(|| StoreError::internal(OP, Some(&hash_str), Cause::Corrupt))?;
+                let message_str: Option<String> = row
+                    .try_get("message")
+                    .map_err(|e| db_err(OP, Some(&hash_str), &e))?;
+                let message = message_str
+                    .map(CommitMessage::parse)
+                    .transpose()
+                    .map_err(|_| StoreError::internal(OP, Some(&hash_str), Cause::Corrupt))?;
+                let created_at: String = row
+                    .try_get("created_at")
+                    .map_err(|e| db_err(OP, Some(&hash_str), &e))?;
+                let created_at_ms = parse_utc_rfc3339_millis(&created_at)
+                    .ok_or_else(|| StoreError::internal(OP, Some(&hash_str), Cause::Corrupt))?;
+
+                let item_kind_str: String = row
+                    .try_get("item_kind")
+                    .map_err(|e| db_err(OP, Some(&hash_str), &e))?;
+                let item_kind = kind_from_str(&item_kind_str)
+                    .ok_or_else(|| StoreError::internal(OP, Some(&hash_str), Cause::Corrupt))?;
+                let target_entry = ItemCommitStats {
+                    item_id: target_id.clone(),
+                    kind: item_kind,
+                    words_added: i64_to_u64(
+                        row.try_get("words_added")
+                            .map_err(|e| db_err(OP, Some(&hash_str), &e))?,
+                    ),
+                    words_removed: i64_to_u64(
+                        row.try_get("words_removed")
+                            .map_err(|e| db_err(OP, Some(&hash_str), &e))?,
+                    ),
+                    chars_added: i64_to_u64(
+                        row.try_get("chars_added")
+                            .map_err(|e| db_err(OP, Some(&hash_str), &e))?,
+                    ),
+                    chars_removed: i64_to_u64(
+                        row.try_get("chars_removed")
+                            .map_err(|e| db_err(OP, Some(&hash_str), &e))?,
+                    ),
+                    word_count: i64_to_u64(
+                        row.try_get("word_count")
+                            .map_err(|e| db_err(OP, Some(&hash_str), &e))?,
+                    ),
+                    char_count: i64_to_u64(
+                        row.try_get("char_count")
+                            .map_err(|e| db_err(OP, Some(&hash_str), &e))?,
+                    ),
+                };
+
+                let scoped_items = match item_kind {
+                    ItemKind::Document => vec![target_entry.clone()],
+                    ItemKind::Folder => {
+                        load_tree_cached_conn(&mut conn, &mut tree_cache, &tree_hash, OP).await?;
+                        let parent_tree_hash = match parent_id.as_ref() {
+                            Some(pid) => {
+                                let pth = load_commit_tree_hash_conn(
+                                    &mut conn,
+                                    &mut commit_tree_cache,
+                                    pid,
+                                    OP,
+                                )
+                                .await?;
+                                load_tree_cached_conn(&mut conn, &mut tree_cache, &pth, OP).await?;
+                                Some(pth)
+                            }
+                            None => None,
+                        };
+                        let (all_c, desc_c) =
+                            collect_tree_membership(&tree_hash, target_id, &mut |h| {
+                                tree_cache.get(h).cloned().ok_or_else(|| {
+                                    StoreError::internal(OP, Some(h.as_str()), Cause::Corrupt)
+                                })
+                            })?;
+                        let desc_p = match parent_tree_hash.as_ref() {
+                            Some(pth) => {
+                                collect_tree_membership(pth, target_id, &mut |h| {
+                                    tree_cache.get(h).cloned().ok_or_else(|| {
+                                        StoreError::internal(OP, Some(h.as_str()), Cause::Corrupt)
+                                    })
+                                })?
+                                .1
+                            }
+                            None => BTreeSet::new(),
+                        };
+
+                        let all_commit_items =
+                            read_commit_item_stats_conn(&mut conn, &cid, OP).await?;
+                        all_commit_items
+                            .into_iter()
+                            .filter(|entry| {
+                                &entry.item_id != target_id
+                                    && (desc_c.contains(&entry.item_id)
+                                        || (!all_c.contains(&entry.item_id)
+                                            && desc_p.contains(&entry.item_id)))
+                            })
+                            .collect()
+                    }
+                };
+
+                for entry in &scoped_items {
+                    last_commit_for_item.insert(
+                        entry.item_id.clone(),
+                        (tree_hash.clone(), parent_id.clone()),
+                    );
+                }
+                commits_in_range.push(ProgressCommitInput {
+                    commit_id: cid,
+                    kind,
+                    message,
+                    created_at,
+                    created_at_ms,
+                    delta: CommitDelta {
+                        words_added: target_entry.words_added,
+                        words_removed: target_entry.words_removed,
+                        chars_added: target_entry.chars_added,
+                        chars_removed: target_entry.chars_removed,
+                        total_words: target_entry.word_count,
+                        total_chars: target_entry.char_count,
+                    },
+                    scoped_items,
+                });
+            }
+        } else {
+            let base_row = sqlx::query(
+                "SELECT s.total_words, s.total_chars
+                 FROM history_commits c
+                 JOIN history_commit_stats s ON s.commit_hash = c.hash
+                 WHERE c.created_at < ?
+                 ORDER BY c.seq DESC
+                 LIMIT 1",
+            )
+            .bind(&from_str)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| db_err(OP, None, &e))?;
+
+            baseline = match base_row {
+                None => ProseCounts::default(),
+                Some(row) => ProseCounts {
+                    words: i64_to_u64(
+                        row.try_get("total_words")
+                            .map_err(|e| db_err(OP, None, &e))?,
+                    ),
+                    chars: i64_to_u64(
+                        row.try_get("total_chars")
+                            .map_err(|e| db_err(OP, None, &e))?,
+                    ),
+                },
+            };
+
+            let rows = sqlx::query(
+                "SELECT c.hash, c.seq, c.tree_hash, c.parent_hash, c.kind, c.message, c.created_at,
+                        s.words_added, s.words_removed, s.chars_added, s.chars_removed,
+                        s.total_words, s.total_chars
+                 FROM history_commits c
+                 JOIN history_commit_stats s ON s.commit_hash = c.hash
+                 WHERE c.created_at >= ? AND c.created_at <= ?
+                 ORDER BY c.seq ASC",
+            )
+            .bind(&from_str)
+            .bind(&to_str)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|e| db_err(OP, None, &e))?;
+
+            if query.group_by == ProgressGroupBy::Commit && rows.len() > MAX_PROGRESS_COMMITS {
+                return Err(StoreError::InvalidProgressQuery(
+                    ProgressQueryError::RangeTooLarge,
+                ));
+            }
+
+            let mut decoded: Vec<StoredCommitRow> = Vec::with_capacity(rows.len());
+            for row in rows {
+                let rec = decode_commit_row(&row, OP)?;
+                commit_tree_cache.insert(rec.id.clone(), rec.tree_hash.clone());
+                decoded.push(rec);
+            }
+
+            let mut items_by_commit: BTreeMap<CommitId, Vec<ItemCommitStats>> = BTreeMap::new();
+            if let (Some(first), Some(last)) = (decoded.first(), decoded.last()) {
+                let item_rows = sqlx::query(
+                    "SELECT commit_hash, item_id, kind, words_added, words_removed,
+                            chars_added, chars_removed, word_count, char_count
+                     FROM history_commit_item_stats
+                     WHERE seq >= ? AND seq <= ?
+                     ORDER BY seq ASC, item_id ASC",
+                )
+                .bind(first.seq)
+                .bind(last.seq)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(|e| db_err(OP, None, &e))?;
+
+                for row in item_rows {
+                    let ch_str: String = row
+                        .try_get("commit_hash")
+                        .map_err(|e| db_err(OP, None, &e))?;
+                    let cid = CommitId::parse(&ch_str)
+                        .map_err(|_| StoreError::internal(OP, Some(&ch_str), Cause::Corrupt))?;
+                    let entry = decode_item_stats_row(&row, OP)?;
+                    items_by_commit.entry(cid).or_default().push(entry);
+                }
+            }
+
+            for rec in decoded {
+                let created_at_ms = parse_utc_rfc3339_millis(&rec.created_at).ok_or_else(|| {
+                    StoreError::internal(OP, Some(rec.id.as_str()), Cause::Corrupt)
+                })?;
+                let scoped_items = items_by_commit.remove(&rec.id).unwrap_or_default();
+                for entry in &scoped_items {
+                    last_commit_for_item.insert(
+                        entry.item_id.clone(),
+                        (rec.tree_hash.clone(), rec.parent_id.clone()),
+                    );
+                }
+                commits_in_range.push(ProgressCommitInput {
+                    commit_id: rec.id,
+                    kind: rec.kind,
+                    message: rec.message,
+                    created_at: rec.created_at,
+                    created_at_ms,
+                    delta: rec.delta,
+                    scoped_items,
+                });
+            }
+        }
+
+        let mut item_meta: BTreeMap<ItemId, ProgressItemMeta> = BTreeMap::new();
+        for (item_id, (tree_hash, parent_id)) in last_commit_for_item {
+            if let Some(working) = working_map.get(&item_id) {
+                item_meta.insert(
+                    item_id,
+                    ProgressItemMeta {
+                        title: working.title.clone(),
+                        parent_id: working.parent_id.clone(),
+                        deleted: false,
+                    },
+                );
+            } else {
+                load_tree_cached_conn(&mut conn, &mut tree_cache, &tree_hash, OP).await?;
+                let mut found = find_item_title_in_tree(&tree_hash, &item_id, &mut |h| {
+                    tree_cache
+                        .get(h)
+                        .cloned()
+                        .ok_or_else(|| StoreError::internal(OP, Some(h.as_str()), Cause::Corrupt))
+                })?;
+                if found.is_none()
+                    && let Some(ref pid) = parent_id
+                {
+                    let pth =
+                        load_commit_tree_hash_conn(&mut conn, &mut commit_tree_cache, pid, OP)
+                            .await?;
+                    load_tree_cached_conn(&mut conn, &mut tree_cache, &pth, OP).await?;
+                    found = find_item_title_in_tree(&pth, &item_id, &mut |h| {
+                        tree_cache.get(h).cloned().ok_or_else(|| {
+                            StoreError::internal(OP, Some(h.as_str()), Cause::Corrupt)
+                        })
+                    })?;
+                }
+                if let Some(title) = found {
+                    item_meta.insert(
+                        item_id,
+                        ProgressItemMeta {
+                            title,
+                            parent_id: None,
+                            deleted: true,
+                        },
+                    );
+                }
+            }
+        }
+
+        build_progress_report(&query, baseline, commits_in_range, &item_meta)
+            .map_err(StoreError::from)
+    }
+
     pub(crate) async fn restore_commit_impl(
         &self,
         commit_id: CommitId,
@@ -1621,6 +2194,72 @@ impl SqliteStore {
     }
 }
 
+async fn read_commit_item_stats_conn(
+    conn: &mut SqliteConnection,
+    id: &CommitId,
+    op: Operation,
+) -> Result<Vec<ItemCommitStats>, StoreError> {
+    let item_rows = sqlx::query(
+        "SELECT item_id, kind, words_added, words_removed, chars_added, chars_removed,
+                word_count, char_count
+         FROM history_commit_item_stats
+         WHERE commit_hash = ?
+         ORDER BY item_id ASC",
+    )
+    .bind(id.as_str())
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| db_err(op, Some(id.as_str()), &e))?;
+
+    let mut items = Vec::with_capacity(item_rows.len());
+    for row in item_rows {
+        items.push(decode_item_stats_row(&row, op)?);
+    }
+    Ok(items)
+}
+
+fn decode_item_stats_row(
+    row: &sqlx::sqlite::SqliteRow,
+    op: Operation,
+) -> Result<ItemCommitStats, StoreError> {
+    let item_str: String = row.try_get("item_id").map_err(|e| db_err(op, None, &e))?;
+    let item_id = ItemId::parse(&item_str)
+        .map_err(|_| StoreError::internal(op, Some(&item_str), Cause::Corrupt))?;
+    let kind_str: String = row
+        .try_get("kind")
+        .map_err(|e| db_err(op, Some(&item_str), &e))?;
+    let kind = kind_from_str(&kind_str)
+        .ok_or_else(|| StoreError::internal(op, Some(&item_str), Cause::Corrupt))?;
+    Ok(ItemCommitStats {
+        item_id,
+        kind,
+        words_added: i64_to_u64(
+            row.try_get("words_added")
+                .map_err(|e| db_err(op, Some(&item_str), &e))?,
+        ),
+        words_removed: i64_to_u64(
+            row.try_get("words_removed")
+                .map_err(|e| db_err(op, Some(&item_str), &e))?,
+        ),
+        chars_added: i64_to_u64(
+            row.try_get("chars_added")
+                .map_err(|e| db_err(op, Some(&item_str), &e))?,
+        ),
+        chars_removed: i64_to_u64(
+            row.try_get("chars_removed")
+                .map_err(|e| db_err(op, Some(&item_str), &e))?,
+        ),
+        word_count: i64_to_u64(
+            row.try_get("word_count")
+                .map_err(|e| db_err(op, Some(&item_str), &e))?,
+        ),
+        char_count: i64_to_u64(
+            row.try_get("char_count")
+                .map_err(|e| db_err(op, Some(&item_str), &e))?,
+        ),
+    })
+}
+
 async fn read_commit_stats_conn(
     conn: &mut SqliteConnection,
     id: &CommitId,
@@ -1674,59 +2313,7 @@ async fn read_commit_stats_conn(
         ),
     };
 
-    let item_rows = sqlx::query(
-        "SELECT item_id, kind, words_added, words_removed, chars_added, chars_removed,
-                word_count, char_count
-         FROM history_commit_item_stats
-         WHERE commit_hash = ?
-         ORDER BY item_id ASC",
-    )
-    .bind(id.as_str())
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(|e| db_err(op, Some(id.as_str()), &e))?;
-
-    let mut items = Vec::with_capacity(item_rows.len());
-    for row in item_rows {
-        let item_str: String = row
-            .try_get("item_id")
-            .map_err(|e| db_err(op, Some(id.as_str()), &e))?;
-        let item_id = ItemId::parse(&item_str)
-            .map_err(|_| StoreError::internal(op, Some(&item_str), Cause::Corrupt))?;
-        let kind_str: String = row
-            .try_get("kind")
-            .map_err(|e| db_err(op, Some(&item_str), &e))?;
-        let kind = kind_from_str(&kind_str)
-            .ok_or_else(|| StoreError::internal(op, Some(&item_str), Cause::Corrupt))?;
-        items.push(ItemCommitStats {
-            item_id,
-            kind,
-            words_added: i64_to_u64(
-                row.try_get("words_added")
-                    .map_err(|e| db_err(op, Some(&item_str), &e))?,
-            ),
-            words_removed: i64_to_u64(
-                row.try_get("words_removed")
-                    .map_err(|e| db_err(op, Some(&item_str), &e))?,
-            ),
-            chars_added: i64_to_u64(
-                row.try_get("chars_added")
-                    .map_err(|e| db_err(op, Some(&item_str), &e))?,
-            ),
-            chars_removed: i64_to_u64(
-                row.try_get("chars_removed")
-                    .map_err(|e| db_err(op, Some(&item_str), &e))?,
-            ),
-            word_count: i64_to_u64(
-                row.try_get("word_count")
-                    .map_err(|e| db_err(op, Some(&item_str), &e))?,
-            ),
-            char_count: i64_to_u64(
-                row.try_get("char_count")
-                    .map_err(|e| db_err(op, Some(&item_str), &e))?,
-            ),
-        });
-    }
+    let items = read_commit_item_stats_conn(conn, id, op).await?;
 
     Ok(CommitStats {
         stats_version: u32::try_from(stats_version).unwrap_or(STATS_VERSION),

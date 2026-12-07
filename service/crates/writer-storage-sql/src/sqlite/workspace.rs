@@ -731,6 +731,13 @@ impl WorkspaceStore for SqliteStore {
         Box::pin(self.commit_stats_impl(id))
     }
 
+    fn progress(
+        &self,
+        query: writer_domain::ProgressQuery,
+    ) -> StoreFuture<'_, writer_domain::ProgressReport> {
+        Box::pin(self.progress_impl(query))
+    }
+
     fn restore_commit(
         &self,
         commit_id: CommitId,
