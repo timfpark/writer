@@ -632,3 +632,102 @@ fn tree_from_import_validates_order_duplicates_parents_and_limits() {
         Err(DomainError::Invalid(Violation::DepthLimit))
     );
 }
+
+#[test]
+fn activity_record_validation_checks_ids_dates_bounds_and_non_empty() {
+    let valid = ActivityRecord::parse(
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        "2026-12-07",
+        15,
+        12,
+    )
+    .unwrap();
+    assert_eq!(valid.active_seconds, 15);
+    assert_eq!(valid.words_written, 12);
+    assert_eq!(valid.local_date.as_str(), "2026-12-07");
+
+    // Time-only (e.g. paste or deletion) and word-only records are valid.
+    assert!(
+        ActivityRecord::parse(
+            "11111111-1111-4111-8111-111111111112",
+            "22222222-2222-4222-8222-222222222222",
+            "2024-02-29",
+            5,
+            0,
+        )
+        .is_ok()
+    );
+    assert!(
+        ActivityRecord::parse(
+            "11111111-1111-4111-8111-111111111113",
+            "22222222-2222-4222-8222-222222222222",
+            "2026-12-07",
+            0,
+            1,
+        )
+        .is_ok()
+    );
+
+    // Invalid IDs, non-leap Feb 29, out-of-bounds, and all-zero records fail.
+    let err = ActivityRecord::parse(
+        "NOT-A-UUID",
+        "ALSO-BAD",
+        "2026-02-29",
+        MAX_ACTIVITY_SECONDS_PER_RECORD + 1,
+        MAX_ACTIVITY_WORDS_PER_RECORD + 1,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        vec![
+            Violation::ActivityId,
+            Violation::ActivityDocumentId,
+            Violation::LocalDate,
+            Violation::ActiveSeconds,
+            Violation::WordsWritten,
+        ]
+    );
+
+    let empty_err = ActivityRecord::parse(
+        "11111111-1111-4111-8111-111111111114",
+        "22222222-2222-4222-8222-222222222222",
+        "2026-12-07",
+        0,
+        0,
+    )
+    .unwrap_err();
+    assert_eq!(empty_err, vec![Violation::EmptyActivity]);
+}
+
+#[test]
+fn prose_word_count_matches_shared_parity_fixtures() {
+    let raw = include_str!("../fixtures/prose-word-count-parity.txt");
+    let mut lines = raw.lines().peekable();
+    let mut cases = 0usize;
+    while let Some(header) = lines.next() {
+        let rest = header
+            .strip_prefix("=== CASE: ")
+            .and_then(|s| s.strip_suffix(" ==="))
+            .expect("valid case header");
+        let (name, words_part) = rest.split_once(" | WORDS: ").expect("case words");
+        let expected_words: u64 = words_part.parse().expect("u64 word count");
+        let mut body_lines = Vec::new();
+        for line in lines.by_ref() {
+            if line == "=== END ===" {
+                break;
+            }
+            body_lines.push(line);
+        }
+        let markdown = body_lines.join("\n");
+        let counts = count_markdown_prose(&markdown);
+        assert_eq!(
+            counts.words,
+            expected_words,
+            "parity fixture '{name}' word count mismatch; tokens={:?}",
+            extract_markdown_prose_tokens(&markdown)
+        );
+        cases += 1;
+    }
+    assert!(cases >= 10, "expected at least 10 shared parity cases");
+}

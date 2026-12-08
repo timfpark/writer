@@ -69,6 +69,12 @@ start with [README.md](./README.md).
   (`getProgress`), with additive `Workspace`
   fields (`headCommitId`, `latestManualCommitId`, `hasUncommittedChanges`,
   `lastSnapshotError`) and `ProblemCode::UnreadableContent` (`409`).
+  Live writing activity routes live under `/api/v1/activity`
+  (`getDailyActivity`, `createActivityRecord`), alongside additive
+  `Document.activeWritingSeconds`, persisted outside `.md` files and commits
+  in `.writer/activity.jsonl` (with `.writer/activity.json` compatibility) and
+  SQLite `activity_*` tables (verified in
+  [writer-api/tests/activity.rs](./crates/writer-api/tests/activity.rs)).
   `writer-server` runs `SnapshotCoordinator` background timers configured by
   `WRITER_SNAPSHOT_IDLE_SECONDS` (default `300`) and
   `WRITER_SNAPSHOT_MAX_SECONDS` (default `1800`, both `0` to disable timers)

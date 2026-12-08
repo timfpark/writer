@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 
 use tempfile::NamedTempFile;
 use writer_domain::{
-    BookScopeChange, Conflict, CreateCheck, Document, DocumentContent, Folder, Item, ItemId,
-    ItemKind, Language, MAX_CONTENT_BYTES, Markdown, NewItem, Node, Placement, Position, Revision,
-    Title, Tree, WorkspaceImportItem, WorkspaceItem, book_root_map,
+    ActivityDump, ActivityRecord, BookScopeChange, Conflict, CreateCheck, DailyActivity, Document,
+    DocumentContent, Folder, Item, ItemId, ItemKind, Language, LocalDate, MAX_CONTENT_BYTES,
+    Markdown, NewItem, Node, Placement, Position, RecordedActivity, Revision, Title, Tree,
+    WorkspaceImportItem, WorkspaceItem, book_root_map,
 };
 
+use super::activity::{self, ActivityState};
 use super::disk::{self, Disk, FileIdentity, ReadFailure, identity, new_id, sync_dir};
 use super::history::{self, FileHashCache};
 use super::index::{self, Index, Pending, PendingMove, Previous};
@@ -74,6 +76,8 @@ fn collect_subtree_documents(node: &Node<String>, out: &mut Vec<ItemId>) {
 pub(crate) struct State {
     pub disk: Disk,
     pub index: Index,
+    /// Persisted cumulative per-document and daily writing activity metadata.
+    pub activity: ActivityState,
     /// A committed change whose record could not be cleared from the index;
     /// every write retries clearing it first.
     pub pending: Option<Pending>,
@@ -246,6 +250,7 @@ impl State {
                     title,
                     language,
                     revision: revision_of(&bytes),
+                    active_writing_seconds: self.activity.document_seconds(id),
                 }))),
                 None | Some(Err(ReadFailure::Missing)) => Lookup::Stale,
                 Some(Err(failure)) => Lookup::Found(Err(read_error(operation, id, failure))),
@@ -741,6 +746,7 @@ impl State {
                     title,
                     language,
                     revision: current,
+                    active_writing_seconds: self.activity.document_seconds(id),
                 });
             }
             if let Err(reason) = check_bytes(&stored) {
@@ -778,6 +784,7 @@ impl State {
                 title,
                 language,
                 revision,
+                active_writing_seconds: self.activity.document_seconds(id),
             });
         }
         Err(StoreError::Conflict(Conflict::StaleRevision))
@@ -807,6 +814,53 @@ impl State {
             Item::Document(document) => Ok(document),
             Item::Folder(_) => Err(StoreError::NotFound),
         }
+    }
+
+    pub fn record_activity(
+        &mut self,
+        record: ActivityRecord,
+    ) -> Result<RecordedActivity, StoreError> {
+        const OP: Operation = Operation::RecordActivity;
+        let doc_id = record.document_id.clone();
+        if let Some(node) = self.index.get(&doc_id)
+            && node.kind == ItemKind::Folder
+        {
+            return Err(StoreError::Conflict(Conflict::OtherKind));
+        }
+        if let Some(replayed) = self
+            .activity
+            .check_record(&record)
+            .map_err(StoreError::Conflict)?
+        {
+            return Ok(replayed);
+        }
+        activity::append_record(&self.disk, &record)
+            .map_err(|error| StoreError::io(OP, Some(doc_id.as_str()), &error))?;
+        Ok(self.activity.apply_new(record))
+    }
+
+    pub fn daily_activity(&self, date: &LocalDate) -> DailyActivity {
+        self.activity.daily(date)
+    }
+
+    pub fn export_activity(&self) -> ActivityDump {
+        self.activity.export()
+    }
+
+    pub fn import_activity(&mut self, dump: ActivityDump) -> Result<(), StoreError> {
+        const OP: Operation = Operation::ImportActivity;
+        if !self.activity.is_empty() {
+            return Err(StoreError::Conflict(Conflict::NonEmptyDestination));
+        }
+        if dump.is_empty() {
+            return Ok(());
+        }
+        activity::check_import_consistency(&dump)?;
+        let next = ActivityState::from_dump(dump)?;
+        activity::save_import(&self.disk, &next)
+            .map_err(|error| StoreError::io(OP, None, &error))?;
+        self.activity = next;
+        Ok(())
     }
 
     pub fn import_workspace(&mut self, items: &[WorkspaceImportItem]) -> Result<(), StoreError> {

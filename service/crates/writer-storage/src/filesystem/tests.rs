@@ -2029,3 +2029,161 @@ async fn progress_recomputes_missing_and_outdated_stats_files_on_demand() {
     assert_eq!(healed2["statsVersion"], serde_json::json!(STATS_VERSION));
     assert_eq!(healed2["wordsAdded"], serde_json::json!(2));
 }
+
+#[tokio::test]
+async fn activity_appends_bounded_lines_recovers_torn_tail_and_handles_faults() {
+    use writer_domain::{ActivityId, ActivityRecord, LocalDate};
+
+    let fs_store = Fs::open().await;
+    let data = fs_store.data();
+    let root = fs_store.root();
+    document(&fs_store.store, 1, "Chapter", at(None, None), "Prose.\n").await;
+
+    let day = LocalDate::parse("2026-12-07").unwrap();
+    let log_path = root.join(".writer/activity.jsonl");
+    let json_path = root.join(".writer/activity.json");
+
+    // Append 120 records and assert each append grows the log by a small
+    // constant O(1) slice rather than rewriting a growing JSON snapshot.
+    let mut prev_len = 0u64;
+    for n in 1u32..=120 {
+        let rec = ActivityRecord {
+            activity_id: ActivityId::parse(&format!("a0f0a000-0000-4000-8000-{n:012x}")).unwrap(),
+            document_id: id(1),
+            local_date: day.clone(),
+            active_seconds: 5,
+            words_written: 3,
+        };
+        let res = fs_store.store.record_activity(rec).await.unwrap();
+        assert!(res.is_new);
+        let len = fs::metadata(&log_path).unwrap().len();
+        let delta = len - prev_len;
+        assert!(
+            delta > 0 && delta < 256,
+            "record {n} wrote unexpected delta {delta} bytes (total {len})"
+        );
+        prev_len = len;
+    }
+    assert!(
+        !json_path.exists(),
+        "normal appends should not rewrite .writer/activity.json"
+    );
+
+    // Simulate a torn partial trailing line (no newline) as from power loss.
+    let mut torn = fs::read(&log_path).unwrap();
+    torn.extend_from_slice(br#"{"activityId":"truncated"#);
+    fs::write(&log_path, &torn).unwrap();
+    let torn_len = torn.len() as u64;
+
+    // Read-only open ignores the torn tail without modifying the file on disk.
+    drop(fs_store.store);
+    let ro = FilesystemStore::open_read_only(&data).await.unwrap();
+    assert_eq!(
+        ro.daily_activity(day.clone()).await.unwrap().words_written,
+        360
+    );
+    assert_eq!(fs::metadata(&log_path).unwrap().len(), torn_len);
+    drop(ro);
+
+    // Normal open truncates the torn tail and preserves all 120 complete records.
+    let reopened = FilesystemStore::open(&data).await.unwrap();
+    assert_eq!(fs::metadata(&log_path).unwrap().len(), prev_len);
+    let daily = reopened.daily_activity(day.clone()).await.unwrap();
+    assert_eq!(daily.active_writing_seconds, 600);
+    assert_eq!(daily.words_written, 360);
+    drop(reopened);
+
+    // Fault injection: I/O failure during append rolls back the file length
+    // and leaves the record cleanly retryable.
+    let faults = Arc::new(Faults::default());
+    let store = FilesystemStore::open_with_faults(&data, faults.clone())
+        .await
+        .unwrap();
+    let rec_fault = ActivityRecord {
+        activity_id: ActivityId::parse("a0f0a000-0000-4000-8000-000000000999").unwrap(),
+        document_id: id(1),
+        local_date: day.clone(),
+        active_seconds: 12,
+        words_written: 7,
+    };
+    faults.arm(2, Action::Fail); // fail at activity.sync after write_all
+    assert!(store.record_activity(rec_fault.clone()).await.is_err());
+    assert_eq!(fs::metadata(&log_path).unwrap().len(), prev_len);
+    assert_eq!(
+        store
+            .daily_activity(day.clone())
+            .await
+            .unwrap()
+            .active_writing_seconds,
+        600
+    );
+
+    // Retry succeeds cleanly and credits exactly once.
+    let applied = store.record_activity(rec_fault).await.unwrap();
+    assert!(applied.is_new);
+    assert_eq!(applied.document_active_writing_seconds, 612);
+    assert_eq!(applied.daily.words_written, 367);
+}
+
+#[tokio::test]
+async fn activity_loads_legacy_json_snapshot_and_appends_new_records_to_log() {
+    use writer_domain::{ActivityId, ActivityRecord, LocalDate};
+
+    let fs_store = Fs::open().await;
+    let data = fs_store.data();
+    let root = fs_store.root();
+    document(&fs_store.store, 1, "Legacy Doc", at(None, None), "Text.\n").await;
+    drop(fs_store.store);
+
+    let legacy_id = "a0f0a000-0000-4000-8000-000000000001";
+    let doc_id = id(1);
+    let legacy_json = serde_json::json!({
+        "format": 1,
+        "documents": { doc_id.as_str(): 30 },
+        "daily": { "2026-12-07": { "wordsWritten": 20, "activeWritingSeconds": 30 } },
+        "records": [{
+            "activityId": legacy_id,
+            "documentId": doc_id.as_str(),
+            "localDate": "2026-12-07",
+            "activeSeconds": 30,
+            "wordsWritten": 20
+        }]
+    });
+    fs::write(
+        root.join(".writer/activity.json"),
+        serde_json::to_vec_pretty(&legacy_json).unwrap(),
+    )
+    .unwrap();
+
+    let store = FilesystemStore::open(&data).await.unwrap();
+    let day = LocalDate::parse("2026-12-07").unwrap();
+    // Exact replay of legacy record is idempotent.
+    let replay = store
+        .record_activity(ActivityRecord {
+            activity_id: ActivityId::parse(legacy_id).unwrap(),
+            document_id: doc_id.clone(),
+            local_date: day.clone(),
+            active_seconds: 30,
+            words_written: 20,
+        })
+        .await
+        .unwrap();
+    assert!(!replay.is_new);
+    assert_eq!(replay.document_active_writing_seconds, 30);
+
+    // New record appends to activity.jsonl and sums on top of legacy state.
+    let next = store
+        .record_activity(ActivityRecord {
+            activity_id: ActivityId::parse("a0f0a000-0000-4000-8000-000000000002").unwrap(),
+            document_id: doc_id,
+            local_date: day.clone(),
+            active_seconds: 15,
+            words_written: 10,
+        })
+        .await
+        .unwrap();
+    assert!(next.is_new);
+    assert_eq!(next.document_active_writing_seconds, 45);
+    assert_eq!(next.daily.words_written, 30);
+    assert!(root.join(".writer/activity.jsonl").is_file());
+}

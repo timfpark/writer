@@ -1,5 +1,24 @@
 -- Generated from migrations/sqlite/. Regenerate with UPDATE_SQL_SCHEMA=1 cargo test -p writer-storage-sql --test schema.
 
+CREATE TABLE activity_daily (
+    local_date TEXT PRIMARY KEY NOT NULL,
+    words_written INTEGER NOT NULL DEFAULT 0 CHECK (words_written >= 0),
+    active_writing_seconds INTEGER NOT NULL DEFAULT 0 CHECK (active_writing_seconds >= 0)
+);
+
+CREATE TABLE activity_documents (
+    document_id TEXT PRIMARY KEY NOT NULL,
+    active_writing_seconds INTEGER NOT NULL DEFAULT 0 CHECK (active_writing_seconds >= 0)
+);
+
+CREATE TABLE activity_records (
+    activity_id TEXT PRIMARY KEY NOT NULL,
+    document_id TEXT NOT NULL,
+    local_date TEXT NOT NULL,
+    active_seconds INTEGER NOT NULL CHECK (active_seconds >= 0),
+    words_written INTEGER NOT NULL CHECK (words_written >= 0)
+);
+
 CREATE TABLE agent_ab_stats (
     singleton INTEGER PRIMARY KEY NOT NULL CHECK (singleton = 1),
     stats_json TEXT NOT NULL
@@ -213,6 +232,10 @@ CREATE TABLE items (
         OR (kind = 'document' AND language IN ('en', 'es'))
     )
 );
+
+CREATE INDEX activity_records_document_id ON activity_records (document_id);
+
+CREATE INDEX activity_records_local_date ON activity_records (local_date);
 
 CREATE INDEX history_commit_item_stats_item_seq
     ON history_commit_item_stats (item_id, seq DESC);

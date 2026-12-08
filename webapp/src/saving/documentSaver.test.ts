@@ -49,6 +49,7 @@ function harness(initial = "Rain on the harbor.\n", language = "en") {
         title: "Harbor",
         language,
         revision: `r${revision}`,
+        activeWritingSeconds: 0,
       };
       return Promise.resolve(document);
     },
@@ -69,6 +70,7 @@ function harness(initial = "Rain on the harbor.\n", language = "en") {
         title: request.title,
         language: request.language ?? "en",
         revision: "copy",
+        activeWritingSeconds: 0,
       });
     },
     place: () => ({

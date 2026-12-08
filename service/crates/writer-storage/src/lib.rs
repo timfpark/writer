@@ -19,13 +19,14 @@ use std::future::Future;
 use std::pin::Pin;
 
 use writer_domain::{
-    AbStats, AgentSettings, AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
-    ArtifactOverlays, ArtifactOverride, ArtifactSlice, ArtifactSuppression, AuditRecord,
-    BookScopeChange, CommitDocument, CommitId, CommitListQuery, CommitMessage, CommitRecord,
-    CommitStats, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
-    DocumentContent, DocumentFindings, Finding, FindingFallbackPrompts, FindingId, FindingsUpdate,
-    HistoryDump, Item, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem,
-    NewThread, NewTurn, OpenThreadState, Page, PageQuery, Placement, ProgressQuery, ProgressReport,
+    AbStats, ActivityDump, ActivityRecord, AgentSettings, AgentStateDump, ArtifactEntryId,
+    ArtifactEntryRef, ArtifactKind, ArtifactOverlays, ArtifactOverride, ArtifactSlice,
+    ArtifactSuppression, AuditRecord, BookScopeChange, CommitDocument, CommitId, CommitListQuery,
+    CommitMessage, CommitRecord, CommitStats, CreatedDismissal, CreatedThread, DailyActivity,
+    Dismissal, DismissalId, Document, DocumentContent, DocumentFindings, Finding,
+    FindingFallbackPrompts, FindingId, FindingsUpdate, HistoryDump, Item, ItemId, ItemKind,
+    Language, LocalDate, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread, NewTurn,
+    OpenThreadState, Page, PageQuery, Placement, ProgressQuery, ProgressReport, RecordedActivity,
     RestoreOutcome, ReviewedPassageHash, Revision, SnapshotId, SuggestionOutcome, TextSnapshot,
     Thread, ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion,
     TurnId, WorkspaceHistoryStatus, WorkspaceImportItem, WorkspaceItem,
@@ -169,6 +170,25 @@ pub trait WorkspaceStore: Send + Sync {
 
     /// Bulk-imports exported commit history into a store with no prior history.
     fn import_history(&self, dump: HistoryDump) -> StoreFuture<'_, ()>;
+
+    // --- Live writing activity (ADR 0005, ADR 0006, ADR 0015) ---
+
+    /// Atomically records one validated activity increment, crediting the
+    /// document's lifetime active writing seconds and the local calendar day's
+    /// workspace totals exactly once on retry. Never modifies `.md` files,
+    /// `revision`, `hasUncommittedChanges`, or commit history.
+    fn record_activity(&self, record: ActivityRecord) -> StoreFuture<'_, RecordedActivity>;
+
+    /// Reads workspace-wide gross words written and active writing seconds for
+    /// one local calendar day.
+    fn daily_activity(&self, date: LocalDate) -> StoreFuture<'_, DailyActivity>;
+
+    /// Exports all stored writing activity metadata for cross-backend copy.
+    fn export_activity(&self) -> StoreFuture<'_, ActivityDump>;
+
+    /// Bulk-imports exported writing activity metadata into a store with no
+    /// prior activity.
+    fn import_activity(&self, dump: ActivityDump) -> StoreFuture<'_, ()>;
 }
 
 /// Object-safe async persistence interface for ADR 0014 agent conversations,

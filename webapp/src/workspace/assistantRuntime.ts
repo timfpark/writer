@@ -1,3 +1,5 @@
+import { WritingMeasures } from "../shell/WritingMeasures";
+import { ActivityTracker } from "./activity";
 import { ArtifactsStore } from "./artifacts";
 import { AssistantPane } from "./AssistantPane";
 import {
@@ -13,6 +15,7 @@ export interface AssistantRuntime {
   conversation: ConversationStore;
   findings: FindingsStore;
   artifacts: ArtifactsStore;
+  activity: ActivityTracker;
   dispose: () => void;
 }
 
@@ -24,6 +27,15 @@ export function createAssistantRuntime(
 ): AssistantRuntime {
   const conversation = new ConversationStore(assistant, bridge);
   const artifacts = new ArtifactsStore(assistant);
+  const activity = new ActivityTracker();
+  const unsubActivity = bridge.onActivity((report) => {
+    activity.recordEditorActivity(
+      report.documentId,
+      report.totalDocumentWords,
+      report.isUserEdit,
+      report.eligibleWordsAdded,
+    );
+  });
   let disposed = false;
   let initialStatusPromise: Promise<
     Awaited<ReturnType<ConversationStore["checkReadiness"]>>
@@ -150,6 +162,7 @@ export function createAssistantRuntime(
     if (disposed) return;
     disposed = true;
     unsubStatus();
+    unsubActivity();
     eventsController.abort();
     if (reconnectTimer !== null) {
       clearTimeout(reconnectTimer);
@@ -158,9 +171,10 @@ export function createAssistantRuntime(
     conversation.dispose();
     findings.dispose();
     artifacts.dispose();
+    activity.dispose();
   };
 
-  return { conversation, findings, artifacts, dispose };
+  return { conversation, findings, artifacts, activity, dispose };
 }
 
-export { AssistantPane, ModelSettingsDialog };
+export { AssistantPane, ModelSettingsDialog, WritingMeasures };

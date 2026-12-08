@@ -5,6 +5,7 @@
 //! tested without a runtime. Storage backends apply [`Tree`]'s checks in the
 //! same serialized step as their writes.
 
+mod activity;
 mod agent;
 mod error;
 mod history;
@@ -14,6 +15,12 @@ mod values;
 
 #[cfg(test)]
 mod tests;
+
+pub use activity::{
+    ActivityDump, ActivityId, ActivityRecord, DailyActivity, DailyActivityDump,
+    DocumentActivityDump, LocalDate, MAX_ACTIVITY_SECONDS_PER_RECORD,
+    MAX_ACTIVITY_WORDS_PER_RECORD, RecordedActivity,
+};
 
 pub use agent::{
     AbLatencyTotals, AbMatchupStats, AbOutcome, AbStats, AbTrialConfig, AbTrialEndedReason,

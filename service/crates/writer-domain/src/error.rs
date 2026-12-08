@@ -64,6 +64,8 @@ pub enum Conflict {
     RestoreTargetConflict,
     /// Whole-workspace restore cannot remove a folder containing untracked or unlisted entries.
     UntrackedEntriesInRemovedFolder,
+    /// An activity record with the requested identifier already exists with different values.
+    DuplicateActivity,
 }
 
 impl Conflict {
@@ -87,6 +89,9 @@ impl Conflict {
             Self::UntrackedEntriesInRemovedFolder => {
                 "A folder that would be removed contains untracked or unlisted entries."
             }
+            Self::DuplicateActivity => {
+                "An activity record with this identifier already exists with different values."
+            }
         }
     }
 }
@@ -108,20 +113,36 @@ pub enum Violation {
     Identifier(ItemKind),
     /// A commit message breaks the commit message rules.
     CommitMessage,
+    /// An activity record identifier is not a lowercase hyphenated UUID.
+    ActivityId,
+    /// An activity record document identifier is not a lowercase hyphenated UUID.
+    ActivityDocumentId,
+    /// An activity local calendar date is not a valid `YYYY-MM-DD` date.
+    LocalDate,
+    /// Active writing seconds exceed the per-record bound.
+    ActiveSeconds,
+    /// Words written exceed the per-record bound.
+    WordsWritten,
+    /// Both `activeSeconds` and `wordsWritten` are zero.
+    EmptyActivity,
 }
 
 impl Violation {
     /// The JSON Pointer of the request field the violation is reported against.
     pub fn pointer(self) -> &'static str {
         match self {
-            Self::ItemLimit => "",
+            Self::ItemLimit | Self::EmptyActivity => "",
             Self::DepthLimit => "/parentId",
             Self::Title => "/title",
             Self::Content => "/markdown",
             Self::Language => "/language",
             Self::Identifier(ItemKind::Folder) => "/folderId",
-            Self::Identifier(ItemKind::Document) => "/documentId",
+            Self::Identifier(ItemKind::Document) | Self::ActivityDocumentId => "/documentId",
             Self::CommitMessage => "/message",
+            Self::ActivityId => "/activityId",
+            Self::LocalDate => "/localDate",
+            Self::ActiveSeconds => "/activeSeconds",
+            Self::WordsWritten => "/wordsWritten",
         }
     }
 
@@ -135,9 +156,17 @@ impl Violation {
             }
             Self::Content => "Must be at most 1048576 bytes of UTF-8 with no U+0000 characters.",
             Self::Language => "Must be a supported BCP 47 language tag (en or es).",
-            Self::Identifier(_) => "Must be a lowercase hyphenated UUID.",
+            Self::Identifier(_) | Self::ActivityId | Self::ActivityDocumentId => {
+                "Must be a lowercase hyphenated UUID."
+            }
             Self::CommitMessage => {
                 "Must be 1 to 2000 characters with no surrounding whitespace or disallowed control characters."
+            }
+            Self::LocalDate => "Must be a valid local calendar date in YYYY-MM-DD format.",
+            Self::ActiveSeconds => "Must be an integer between 0 and 90000 seconds.",
+            Self::WordsWritten => "Must be an integer between 0 and 100000 words.",
+            Self::EmptyActivity => {
+                "At least one of activeSeconds or wordsWritten must be greater than zero."
             }
         }
     }

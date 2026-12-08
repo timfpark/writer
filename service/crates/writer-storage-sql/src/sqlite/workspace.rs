@@ -9,11 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 use writer_domain::{
-    BookScopeChange, CommitDocument, CommitId, CommitListQuery, CommitMessage, CommitRecord,
-    CommitStats, Conflict, CreateCheck, Document, DocumentContent, Folder, HistoryDump, Item,
-    ItemId, ItemKind, Language, MAX_CONTENT_BYTES, Markdown, NewItem, Node, Page, Placement,
-    RestoreOutcome, Revision, Title, Tree, WorkspaceHistoryStatus, WorkspaceImportItem,
-    WorkspaceItem, book_root_map,
+    ActivityDump, ActivityId, ActivityRecord, BookScopeChange, CommitDocument, CommitId,
+    CommitListQuery, CommitMessage, CommitRecord, CommitStats, Conflict, CreateCheck,
+    DailyActivity, DailyActivityDump, Document, DocumentActivityDump, DocumentContent, Folder,
+    HistoryDump, Item, ItemId, ItemKind, Language, LocalDate, MAX_CONTENT_BYTES, Markdown, NewItem,
+    Node, Page, Placement, RecordedActivity, RestoreOutcome, Revision, Title, Tree,
+    WorkspaceHistoryStatus, WorkspaceImportItem, WorkspaceItem, book_root_map,
 };
 use writer_storage::{
     Cause, Created, Operation, StoreError, StoreFuture, Unreadable, WorkspaceStore, blob_hash_of,
@@ -152,9 +153,11 @@ async fn fetch_item(
     op: Operation,
 ) -> Result<Item, StoreError> {
     let row = sqlx::query(
-        "SELECT i.kind, i.parent_id, i.title, i.language, c.revision
+        "SELECT i.kind, i.parent_id, i.title, i.language, c.revision,
+                COALESCE(a.active_writing_seconds, 0) AS active_writing_seconds
          FROM items i
          LEFT JOIN contents c ON c.item_id = i.id
+         LEFT JOIN activity_documents a ON a.document_id = i.id
          WHERE i.id = ?",
     )
     .bind(id.as_str())
@@ -209,12 +212,18 @@ async fn fetch_item(
                 rev_str
                     .ok_or_else(|| StoreError::internal(op, Some(id.as_str()), Cause::Corrupt))?,
             );
+            let active_seconds_i64: i64 = row
+                .try_get("active_writing_seconds")
+                .map_err(|e| db_err(op, Some(id.as_str()), &e))?;
+            let active_writing_seconds = u64::try_from(active_seconds_i64)
+                .map_err(|_| StoreError::internal(op, Some(id.as_str()), Cause::Corrupt))?;
             Ok(Item::Document(Document {
                 id: id.clone(),
                 parent_id,
                 title,
                 language,
                 revision,
+                active_writing_seconds,
             }))
         }
     }
@@ -483,9 +492,11 @@ impl WorkspaceStore for SqliteStore {
             let mut tx = self.begin_write(OP, Some(id.as_str())).await?;
 
             let row = sqlx::query(
-                "SELECT i.parent_id, i.title, i.language, c.markdown, c.revision
+                "SELECT i.parent_id, i.title, i.language, c.markdown, c.revision,
+                        COALESCE(a.active_writing_seconds, 0) AS active_writing_seconds
                  FROM items i
                  JOIN contents c ON c.item_id = i.id
+                 LEFT JOIN activity_documents a ON a.document_id = i.id
                  WHERE i.id = ? AND i.kind = 'document'",
             )
             .bind(id.as_str())
@@ -518,6 +529,11 @@ impl WorkspaceStore for SqliteStore {
             let stored_revision: String = row
                 .try_get("revision")
                 .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
+            let active_seconds_i64: i64 = row
+                .try_get("active_writing_seconds")
+                .map_err(|e| db_err(OP, Some(id.as_str()), &e))?;
+            let active_writing_seconds = u64::try_from(active_seconds_i64)
+                .map_err(|_| StoreError::internal(OP, Some(id.as_str()), Cause::Corrupt))?;
 
             if stored_markdown == markdown.as_str() {
                 tx.commit(OP, Some(id.as_str())).await?;
@@ -527,6 +543,7 @@ impl WorkspaceStore for SqliteStore {
                     title,
                     language,
                     revision: Revision::new(stored_revision),
+                    active_writing_seconds,
                 });
             }
 
@@ -561,6 +578,7 @@ impl WorkspaceStore for SqliteStore {
                 title,
                 language,
                 revision: next_revision,
+                active_writing_seconds,
             })
         })
     }
@@ -752,5 +770,383 @@ impl WorkspaceStore for SqliteStore {
 
     fn import_history(&self, dump: HistoryDump) -> StoreFuture<'_, ()> {
         Box::pin(self.import_history_impl(dump))
+    }
+
+    fn record_activity(&self, record: ActivityRecord) -> StoreFuture<'_, RecordedActivity> {
+        Box::pin(async move {
+            const OP: Operation = Operation::RecordActivity;
+            let doc_id_str = record.document_id.as_str().to_owned();
+            let mut tx = self.begin_write(OP, Some(&doc_id_str)).await?;
+
+            // Reject crediting an existing folder identifier.
+            if let Some(kind_row) = sqlx::query("SELECT kind FROM items WHERE id = ?")
+                .bind(record.document_id.as_str())
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|error| db_err(OP, Some(&doc_id_str), &error))?
+            {
+                let kind_str: String = kind_row
+                    .try_get("kind")
+                    .map_err(|e| db_err(OP, Some(&doc_id_str), &e))?;
+                if kind_str == "folder" {
+                    return Err(StoreError::Conflict(Conflict::OtherKind));
+                }
+            }
+
+            let existing = sqlx::query(
+                "SELECT document_id, local_date, active_seconds, words_written
+                 FROM activity_records
+                 WHERE activity_id = ?",
+            )
+            .bind(record.activity_id.as_str())
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|error| db_err(OP, Some(&doc_id_str), &error))?;
+
+            let is_new = if let Some(row) = existing {
+                let existing_doc: String = row
+                    .try_get("document_id")
+                    .map_err(|e| db_err(OP, Some(&doc_id_str), &e))?;
+                let existing_date: String = row
+                    .try_get("local_date")
+                    .map_err(|e| db_err(OP, Some(&doc_id_str), &e))?;
+                let existing_seconds: i64 = row
+                    .try_get("active_seconds")
+                    .map_err(|e| db_err(OP, Some(&doc_id_str), &e))?;
+                let existing_words: i64 = row
+                    .try_get("words_written")
+                    .map_err(|e| db_err(OP, Some(&doc_id_str), &e))?;
+                let same = existing_doc == record.document_id.as_str()
+                    && existing_date == record.local_date.as_str()
+                    && u64::try_from(existing_seconds).ok() == Some(record.active_seconds)
+                    && u64::try_from(existing_words).ok() == Some(record.words_written);
+                if !same {
+                    return Err(StoreError::Conflict(Conflict::DuplicateActivity));
+                }
+                false
+            } else {
+                let sec_i64 = i64::try_from(record.active_seconds)
+                    .map_err(|_| StoreError::internal(OP, Some(&doc_id_str), Cause::Corrupt))?;
+                let words_i64 = i64::try_from(record.words_written)
+                    .map_err(|_| StoreError::internal(OP, Some(&doc_id_str), Cause::Corrupt))?;
+                sqlx::query(
+                    "INSERT INTO activity_records (activity_id, document_id, local_date, active_seconds, words_written)
+                     VALUES (?, ?, ?, ?, ?)",
+                )
+                .bind(record.activity_id.as_str())
+                .bind(record.document_id.as_str())
+                .bind(record.local_date.as_str())
+                .bind(sec_i64)
+                .bind(words_i64)
+                .execute(&mut **tx)
+                .await
+                .map_err(|error| db_err(OP, Some(&doc_id_str), &error))?;
+
+                if record.active_seconds > 0 {
+                    sqlx::query(
+                        "INSERT INTO activity_documents (document_id, active_writing_seconds)
+                         VALUES (?, ?)
+                         ON CONFLICT(document_id) DO UPDATE
+                         SET active_writing_seconds = active_writing_seconds + excluded.active_writing_seconds",
+                    )
+                    .bind(record.document_id.as_str())
+                    .bind(sec_i64)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|error| db_err(OP, Some(&doc_id_str), &error))?;
+                }
+
+                sqlx::query(
+                    "INSERT INTO activity_daily (local_date, words_written, active_writing_seconds)
+                     VALUES (?, ?, ?)
+                     ON CONFLICT(local_date) DO UPDATE
+                     SET words_written = words_written + excluded.words_written,
+                         active_writing_seconds = active_writing_seconds + excluded.active_writing_seconds",
+                )
+                .bind(record.local_date.as_str())
+                .bind(words_i64)
+                .bind(sec_i64)
+                .execute(&mut **tx)
+                .await
+                .map_err(|error| db_err(OP, Some(&doc_id_str), &error))?;
+
+                true
+            };
+
+            let doc_seconds_i64: i64 = sqlx::query(
+                "SELECT COALESCE((SELECT active_writing_seconds FROM activity_documents WHERE document_id = ?), 0) AS total",
+            )
+            .bind(record.document_id.as_str())
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| db_err(OP, Some(&doc_id_str), &error))?
+            .try_get("total")
+            .map_err(|e| db_err(OP, Some(&doc_id_str), &e))?;
+            let document_active_writing_seconds = u64::try_from(doc_seconds_i64)
+                .map_err(|_| StoreError::internal(OP, Some(&doc_id_str), Cause::Corrupt))?;
+
+            let daily_row = sqlx::query(
+                "SELECT words_written, active_writing_seconds
+                 FROM activity_daily
+                 WHERE local_date = ?",
+            )
+            .bind(record.local_date.as_str())
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|error| db_err(OP, Some(&doc_id_str), &error))?;
+
+            let daily = match daily_row {
+                Some(row) => {
+                    let words: i64 = row
+                        .try_get("words_written")
+                        .map_err(|e| db_err(OP, Some(&doc_id_str), &e))?;
+                    let seconds: i64 = row
+                        .try_get("active_writing_seconds")
+                        .map_err(|e| db_err(OP, Some(&doc_id_str), &e))?;
+                    DailyActivity {
+                        date: record.local_date.clone(),
+                        words_written: u64::try_from(words).map_err(|_| {
+                            StoreError::internal(OP, Some(&doc_id_str), Cause::Corrupt)
+                        })?,
+                        active_writing_seconds: u64::try_from(seconds).map_err(|_| {
+                            StoreError::internal(OP, Some(&doc_id_str), Cause::Corrupt)
+                        })?,
+                    }
+                }
+                None => DailyActivity::empty(record.local_date.clone()),
+            };
+
+            tx.commit(OP, Some(&doc_id_str)).await?;
+            Ok(RecordedActivity {
+                record,
+                is_new,
+                document_active_writing_seconds,
+                daily,
+            })
+        })
+    }
+
+    fn daily_activity(&self, date: LocalDate) -> StoreFuture<'_, DailyActivity> {
+        Box::pin(async move {
+            const OP: Operation = Operation::DailyActivity;
+            let row = sqlx::query(
+                "SELECT words_written, active_writing_seconds
+                 FROM activity_daily
+                 WHERE local_date = ?",
+            )
+            .bind(date.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| db_err(OP, None, &error))?;
+
+            let Some(row) = row else {
+                return Ok(DailyActivity::empty(date));
+            };
+            let words: i64 = row
+                .try_get("words_written")
+                .map_err(|e| db_err(OP, None, &e))?;
+            let seconds: i64 = row
+                .try_get("active_writing_seconds")
+                .map_err(|e| db_err(OP, None, &e))?;
+            Ok(DailyActivity {
+                date,
+                words_written: u64::try_from(words)
+                    .map_err(|_| StoreError::internal(OP, None, Cause::Corrupt))?,
+                active_writing_seconds: u64::try_from(seconds)
+                    .map_err(|_| StoreError::internal(OP, None, Cause::Corrupt))?,
+            })
+        })
+    }
+
+    fn export_activity(&self) -> StoreFuture<'_, ActivityDump> {
+        Box::pin(async move {
+            const OP: Operation = Operation::ExportActivity;
+            let doc_rows = sqlx::query(
+                "SELECT document_id, active_writing_seconds
+                 FROM activity_documents
+                 WHERE active_writing_seconds > 0
+                 ORDER BY document_id ASC",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| db_err(OP, None, &error))?;
+
+            let mut documents = Vec::with_capacity(doc_rows.len());
+            for row in doc_rows {
+                let id_str: String = row
+                    .try_get("document_id")
+                    .map_err(|e| db_err(OP, None, &e))?;
+                let seconds: i64 = row
+                    .try_get("active_writing_seconds")
+                    .map_err(|e| db_err(OP, Some(&id_str), &e))?;
+                documents.push(DocumentActivityDump {
+                    document_id: ItemId::parse(&id_str)
+                        .map_err(|_| StoreError::internal(OP, Some(&id_str), Cause::Corrupt))?,
+                    active_writing_seconds: u64::try_from(seconds)
+                        .map_err(|_| StoreError::internal(OP, Some(&id_str), Cause::Corrupt))?,
+                });
+            }
+
+            let daily_rows = sqlx::query(
+                "SELECT local_date, words_written, active_writing_seconds
+                 FROM activity_daily
+                 WHERE words_written > 0 OR active_writing_seconds > 0
+                 ORDER BY local_date ASC",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| db_err(OP, None, &error))?;
+
+            let mut daily = Vec::with_capacity(daily_rows.len());
+            for row in daily_rows {
+                let date_str: String = row
+                    .try_get("local_date")
+                    .map_err(|e| db_err(OP, None, &e))?;
+                let words: i64 = row
+                    .try_get("words_written")
+                    .map_err(|e| db_err(OP, None, &e))?;
+                let seconds: i64 = row
+                    .try_get("active_writing_seconds")
+                    .map_err(|e| db_err(OP, None, &e))?;
+                daily.push(DailyActivityDump {
+                    date: LocalDate::parse(&date_str)
+                        .map_err(|_| StoreError::internal(OP, None, Cause::Corrupt))?,
+                    words_written: u64::try_from(words)
+                        .map_err(|_| StoreError::internal(OP, None, Cause::Corrupt))?,
+                    active_writing_seconds: u64::try_from(seconds)
+                        .map_err(|_| StoreError::internal(OP, None, Cause::Corrupt))?,
+                });
+            }
+
+            let record_rows = sqlx::query(
+                "SELECT activity_id, document_id, local_date, active_seconds, words_written
+                 FROM activity_records
+                 ORDER BY activity_id ASC",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| db_err(OP, None, &error))?;
+
+            let mut records = Vec::with_capacity(record_rows.len());
+            for row in record_rows {
+                let act_str: String = row
+                    .try_get("activity_id")
+                    .map_err(|e| db_err(OP, None, &e))?;
+                let doc_str: String = row
+                    .try_get("document_id")
+                    .map_err(|e| db_err(OP, Some(&act_str), &e))?;
+                let date_str: String = row
+                    .try_get("local_date")
+                    .map_err(|e| db_err(OP, Some(&act_str), &e))?;
+                let seconds: i64 = row
+                    .try_get("active_seconds")
+                    .map_err(|e| db_err(OP, Some(&act_str), &e))?;
+                let words: i64 = row
+                    .try_get("words_written")
+                    .map_err(|e| db_err(OP, Some(&act_str), &e))?;
+                records.push(ActivityRecord {
+                    activity_id: ActivityId::parse(&act_str)
+                        .map_err(|_| StoreError::internal(OP, Some(&act_str), Cause::Corrupt))?,
+                    document_id: ItemId::parse(&doc_str)
+                        .map_err(|_| StoreError::internal(OP, Some(&act_str), Cause::Corrupt))?,
+                    local_date: LocalDate::parse(&date_str)
+                        .map_err(|_| StoreError::internal(OP, Some(&act_str), Cause::Corrupt))?,
+                    active_seconds: u64::try_from(seconds)
+                        .map_err(|_| StoreError::internal(OP, Some(&act_str), Cause::Corrupt))?,
+                    words_written: u64::try_from(words)
+                        .map_err(|_| StoreError::internal(OP, Some(&act_str), Cause::Corrupt))?,
+                });
+            }
+
+            Ok(ActivityDump {
+                documents,
+                daily,
+                records,
+            })
+        })
+    }
+
+    fn import_activity(&self, dump: ActivityDump) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            const OP: Operation = Operation::ImportActivity;
+            let mut tx = self.begin_write(OP, None).await?;
+
+            let existing_count: i64 = sqlx::query(
+                "SELECT (SELECT COUNT(*) FROM activity_documents)
+                      + (SELECT COUNT(*) FROM activity_daily)
+                      + (SELECT COUNT(*) FROM activity_records) AS total",
+            )
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| db_err(OP, None, &error))?
+            .try_get("total")
+            .map_err(|e| db_err(OP, None, &e))?;
+            if existing_count > 0 {
+                return Err(StoreError::Conflict(Conflict::NonEmptyDestination));
+            }
+            if dump.is_empty() {
+                tx.commit(OP, None).await?;
+                return Ok(());
+            }
+
+            for doc in dump.documents {
+                if doc.active_writing_seconds == 0 {
+                    continue;
+                }
+                let sec = i64::try_from(doc.active_writing_seconds)
+                    .map_err(|_| StoreError::internal(OP, None, Cause::Corrupt))?;
+                sqlx::query(
+                    "INSERT INTO activity_documents (document_id, active_writing_seconds)
+                     VALUES (?, ?)",
+                )
+                .bind(doc.document_id.as_str())
+                .bind(sec)
+                .execute(&mut **tx)
+                .await
+                .map_err(|error| db_err(OP, Some(doc.document_id.as_str()), &error))?;
+            }
+
+            for day in dump.daily {
+                if day.words_written == 0 && day.active_writing_seconds == 0 {
+                    continue;
+                }
+                let words = i64::try_from(day.words_written)
+                    .map_err(|_| StoreError::internal(OP, None, Cause::Corrupt))?;
+                let sec = i64::try_from(day.active_writing_seconds)
+                    .map_err(|_| StoreError::internal(OP, None, Cause::Corrupt))?;
+                sqlx::query(
+                    "INSERT INTO activity_daily (local_date, words_written, active_writing_seconds)
+                     VALUES (?, ?, ?)",
+                )
+                .bind(day.date.as_str())
+                .bind(words)
+                .bind(sec)
+                .execute(&mut **tx)
+                .await
+                .map_err(|error| db_err(OP, None, &error))?;
+            }
+
+            for rec in dump.records {
+                let sec = i64::try_from(rec.active_seconds)
+                    .map_err(|_| StoreError::internal(OP, None, Cause::Corrupt))?;
+                let words = i64::try_from(rec.words_written)
+                    .map_err(|_| StoreError::internal(OP, None, Cause::Corrupt))?;
+                sqlx::query(
+                    "INSERT INTO activity_records (activity_id, document_id, local_date, active_seconds, words_written)
+                     VALUES (?, ?, ?, ?, ?)",
+                )
+                .bind(rec.activity_id.as_str())
+                .bind(rec.document_id.as_str())
+                .bind(rec.local_date.as_str())
+                .bind(sec)
+                .bind(words)
+                .execute(&mut **tx)
+                .await
+                .map_err(|error| db_err(OP, Some(rec.activity_id.as_str()), &error))?;
+            }
+
+            tx.commit(OP, None).await?;
+            Ok(())
+        })
     }
 }

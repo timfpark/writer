@@ -40,8 +40,26 @@ import {
   syncFindingDecorationsInEditor,
 } from "./passageHighlights";
 
+const loadEditorExtras = () => import("./editorExtras");
 const LinkDialog = lazy(() =>
-  import("./LinkDialog").then((module) => ({ default: module.LinkDialog })),
+  loadEditorExtras().then((module) => ({
+    default: ({
+      editor,
+      target,
+      onClose,
+    }: {
+      editor: Editor;
+      target: LinkTarget;
+      onClose: () => void;
+    }) => (
+      <module.LinkDialog
+        target={target}
+        onApply={(href) => module.applyLink(editor, target, href)}
+        onRemove={() => module.removeLink(editor, target)}
+        onClose={onClose}
+      />
+    ),
+  })),
 );
 
 interface DocumentEditorProps {
@@ -157,21 +175,27 @@ export default function DocumentEditor({
       Extension.create({
         name: "writerShortcuts",
         addKeyboardShortcuts() {
+          const bound =
+            (end: boolean, extend: boolean) =>
+            ({ editor }: { editor: Editor }) =>
+              toBoundary(editor, end, extend);
+          const start = bound(false, false);
+          const end = bound(true, false);
+          const selectStart = bound(false, true);
+          const selectEnd = bound(true, true);
           return {
             "Mod-k": () => {
               openLinkRef.current();
               return true;
             },
-            "Mod-Home": ({ editor }) => toBoundary(editor, false, false),
-            "Mod-End": ({ editor }) => toBoundary(editor, true, false),
-            "Shift-Mod-Home": ({ editor }) => toBoundary(editor, false, true),
-            "Shift-Mod-End": ({ editor }) => toBoundary(editor, true, true),
-            "Meta-ArrowUp": ({ editor }) => toBoundary(editor, false, false),
-            "Meta-ArrowDown": ({ editor }) => toBoundary(editor, true, false),
-            "Shift-Meta-ArrowUp": ({ editor }) =>
-              toBoundary(editor, false, true),
-            "Shift-Meta-ArrowDown": ({ editor }) =>
-              toBoundary(editor, true, true),
+            "Mod-Home": start,
+            "Mod-End": end,
+            "Shift-Mod-Home": selectStart,
+            "Shift-Mod-End": selectEnd,
+            "Meta-ArrowUp": start,
+            "Meta-ArrowDown": end,
+            "Shift-Meta-ArrowUp": selectStart,
+            "Shift-Meta-ArrowDown": selectEnd,
           };
         },
       }),
@@ -281,15 +305,20 @@ export default function DocumentEditor({
     const versionStamp = () =>
       `${content.revision}:${reloadVersion}:${versionRef.current}`;
 
+    const docText = () =>
+      editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n");
+
     const pushSummary = () => {
       if (editor.isDestroyed) return;
       const selection = activeSelection(editor);
       hadSelectionRef.current = selection !== null;
-      const curDoc = editor.state.doc;
       bridge.updateSummary({
         documentId,
-        wordCount: countWords(curDoc.textBetween(0, curDoc.content.size, "\n")),
-        cursorOffset: docPosToTextOffset(curDoc, editor.state.selection.head),
+        wordCount: countWords(docText()),
+        cursorOffset: docPosToTextOffset(
+          editor.state.doc,
+          editor.state.selection.head,
+        ),
         selection,
         version: versionStamp(),
       });
@@ -341,11 +370,7 @@ export default function DocumentEditor({
       documentId,
       readSnapshot: () => {
         const currentLoaded = loadedRef.current?.loaded;
-        const plainText = editor.state.doc.textBetween(
-          0,
-          editor.state.doc.content.size,
-          "\n",
-        );
+        const plainText = docText();
         const liveMarkdown = currentLoaded
           ? serializeMarkdown(editor.state.doc, currentLoaded)
           : plainText;
@@ -391,43 +416,36 @@ export default function DocumentEditor({
         focusFindingRangeInEditor(editor, from, to, moveCaret),
     });
 
-    // Defer the initial word count and summary emission until after the first
-    // editable frame so opening a 1 MiB document never blocks its paint.
-    let summaryFrame: number | null = null;
-    let initialTimer: ReturnType<typeof setTimeout> | null = null;
-    summaryFrame = requestAnimationFrame(() => {
-      summaryFrame = null;
-      initialTimer = setTimeout(() => {
-        initialTimer = null;
-        if (editor.isDestroyed) return;
-        bridge.updateSummary({
-          documentId,
-          wordCount: countWords(content.markdown),
-          cursorOffset: 0,
-          selection: activeSelection(editor),
-          version: versionStamp(),
-        });
-      }, 0);
+    // Defer the initial word count, activity plugin registration, and summary
+    // emission until after the first editable frame so opening a 1 MiB
+    // document never blocks its paint.
+    let active = true;
+    let stopActivity: (() => void) | undefined;
+    const summaryFrame = requestAnimationFrame(() => {
+      void loadEditorExtras().then((m) => {
+        if (active && !editor.isDestroyed) {
+          stopActivity = m.attachActivityPlugin(
+            editor,
+            documentId,
+            bridge,
+            versionStamp(),
+          );
+        }
+      });
     });
 
     return () => {
-      if (summaryFrame !== null) cancelAnimationFrame(summaryFrame);
-      if (initialTimer !== null) clearTimeout(initialTimer);
+      active = false;
+      cancelAnimationFrame(summaryFrame);
       if (summaryTimerRef.current !== null) {
         clearTimeout(summaryTimerRef.current);
         summaryTimerRef.current = null;
       }
+      stopActivity?.();
       setFindingCallbacks(editor, null);
       unregister();
     };
-  }, [
-    editor,
-    documentId,
-    content.markdown,
-    content.revision,
-    reloadVersion,
-    bridge,
-  ]);
+  }, [editor, documentId, content.revision, reloadVersion, bridge]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -449,33 +467,8 @@ export default function DocumentEditor({
       {link ? (
         <Suspense fallback={null}>
           <LinkDialog
+            editor={editor}
             target={link}
-            onApply={(href) => {
-              const chain = editor
-                .chain()
-                .focus()
-                .setTextSelection({ from: link.from, to: link.to });
-              if (link.isLink) chain.extendMarkRange("link");
-              if (link.from === link.to && !link.isLink) {
-                return chain
-                  .insertContent({
-                    type: "text",
-                    text: href,
-                    marks: [{ type: "link", attrs: { href } }],
-                  })
-                  .run();
-              }
-              return chain.setLink({ href }).run();
-            }}
-            onRemove={() => {
-              editor
-                .chain()
-                .focus()
-                .setTextSelection({ from: link.from, to: link.to })
-                .extendMarkRange("link")
-                .unsetLink()
-                .run();
-            }}
             onClose={() => {
               setLink(null);
               editor.commands.focus();

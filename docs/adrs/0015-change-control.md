@@ -2,7 +2,7 @@
 title: "ADR 0015: Change control, version history, and writing progress"
 description: Adopts a Writer-owned content-addressed hash tree shared across every storage backend with Git as an export format, combines explicit commits with permanent automatic snapshots on one linear chain, defines restore semantics, filter-bound commit cursor pagination, and stripped-Markdown progress measures, and reconciles history with ADR 0014 agent conversations
 author: Tim Park
-ms.date: 2026-12-03
+ms.date: 2026-12-07
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -46,6 +46,16 @@ in every backend, extending the copy command to history, adding a stat-keyed
 hash cache and two-phase roll-forward `"operation": "restore"` recovery to
 the filesystem backend, noting that deleting `.writer/` now also deletes
 history, and ordering the SQLite backend before service history.
+
+Amended on 2026-12-07 to distinguish live writing activity measures
+(`/api/v1/activity/*` and `Document.activeWritingSeconds`) from commit-derived
+progress (`GET /api/v1/progress`): live activity records uncommitted typing
+and dictation words and active writing time with a 15-second think-time
+allowance, excludes pasted words from daily credit, lives outside the Merkle
+hash tree so activity writes never change commit hashes or
+`hasUncommittedChanges`, and is never rolled back or manufactured by
+restores. Both measures share the stripped-Markdown UAX #29 prose word rules
+in [Progress measures](#progress-measures).
 
 ## Decision summary
 

@@ -32,6 +32,7 @@ pub struct Document {
     pub title: Title,
     pub language: Language,
     pub revision: Revision,
+    pub active_writing_seconds: u64,
 }
 
 /// A folder or a document, with a document's current revision.

@@ -1,0 +1,91 @@
+=== CASE: empty | WORDS: 0 ===
+=== END ===
+=== CASE: whitespace-and-punctuation | WORDS: 0 ===
+   ... --- !!! ***
+=== END ===
+=== CASE: basic-prose-and-contractions | WORDS: 8 ===
+Don't forget O'Connor's well-known lantern by 2026.
+=== END ===
+=== CASE: yaml-frontmatter | WORDS: 4 ===
+---
+title: Synthetic Chapter
+tags: [draft, harbor]
+---
+
+Dawn reached the pier.
+=== END ===
+=== CASE: toml-frontmatter | WORDS: 3 ===
++++
+title = "Synthetic"
+count = 99
++++
+
+Salt air lingered.
+=== END ===
+=== CASE: unclosed-frontmatter-rule | WORDS: 3 ===
+---
+
+Three quiet words.
+=== END ===
+=== CASE: headings-emphasis-links | WORDS: 11 ===
+# Harbor Dawn
+
+*Quiet* **lanterns** glowed along [the stone quay](https://example.com/quay "Quay Title") at [dusk][ref].
+
+[ref]: https://example.com/dusk "Dusk Title"
+=== END ===
+=== CASE: images-code-and-blocks | WORDS: 10 ===
+Look ![wooden skiff](https://example.com/skiff.png "Skiff Title") beside `rope_coil`.
+
+```
+signal_lamp 42
+```
+
+More prose here.
+=== END ===
+=== CASE: gfm-table-strikethrough-task-footnotes | WORDS: 14 ===
+| Vessel | Port |
+| --- | --- |
+| ~~Sloop~~ Cutter | North |
+
+- [x] Check rigging
+- [ ] Log tide
+
+Note[^1].
+
+[^1]: High water at noon.
+=== END ===
+=== CASE: html-inline-and-block | WORDS: 5 ===
+<div>
+ignored html block words
+</div>
+
+Keep <span>visible</span> inline words here.
+=== END ===
+=== CASE: unicode-multilingual | WORDS: 10 ===
+¡Hola, señor! Café naïve résumé, πύλη, море, سلام, 👋 3.14 мир.
+=== END ===
+=== CASE: line-breaks-and-blockquotes | WORDS: 7 ===
+> First line  
+> Second line
+
+Third\
+fourth fifth.
+=== END ===
+=== CASE: full-and-collapsed-reference-images | WORDS: 6 ===
+Look ![wooden skiff][img] and ![cover][] here.
+
+[img]: https://example.com/a.png
+[cover]: https://example.com/b.png
+=== END ===
+=== CASE: undefined-reference-image | WORDS: 5 ===
+Look ![wooden skiff][missing] here.
+=== END ===
+=== CASE: table-with-reference-link-and-image | WORDS: 5 ===
+| Vessel | Notes |
+| --- | --- |
+| [harbor][ref] | ![wooden skiff][img] |
+
+[ref]: https://example.com/harbor
+[img]: https://example.com/skiff.png
+=== END ===

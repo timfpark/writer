@@ -34,6 +34,9 @@ pub struct Document {
     /// An opaque token that changes whenever the content changes; compare
     /// it only for equality.
     pub revision: String,
+    /// Cumulative active writing time spent on this document across all days,
+    /// in non-negative integer seconds.
+    pub active_writing_seconds: u64,
 }
 
 impl From<domain::Document> for Document {
@@ -44,6 +47,7 @@ impl From<domain::Document> for Document {
             title: document.title.into_string(),
             language: document.language.as_str().to_owned(),
             revision: document.revision.as_str().to_owned(),
+            active_writing_seconds: document.active_writing_seconds,
         }
     }
 }

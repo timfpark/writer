@@ -154,6 +154,11 @@ async fn editing_an_applied_migration_refuses_to_open() {
         include_str!("../migrations/sqlite/0002_history.sql"),
     )
     .unwrap();
+    fs::write(
+        edited_dir.path().join("0003_activity.sql"),
+        include_str!("../migrations/sqlite/0003_activity.sql"),
+    )
+    .unwrap();
     let edited_migrator = Migrator::new(edited_dir.path()).await.unwrap();
 
     let err = SqliteStore::open_with_migrator(&db_path, &edited_migrator)
@@ -1112,7 +1117,7 @@ async fn open_read_only_never_modifies_database_and_refuses_pending_migrations()
         "read-only SQLite open must not modify writer.db or source directory"
     );
 
-    // Read-only open with a pending 0003 migration must refuse without mutating writer.db.
+    // Read-only open with a pending 0004 migration must refuse without mutating writer.db.
     let mig_dir = TempDir::new().unwrap();
     fs::write(
         mig_dir.path().join("0001_initial.sql"),
@@ -1125,7 +1130,12 @@ async fn open_read_only_never_modifies_database_and_refuses_pending_migrations()
     )
     .unwrap();
     fs::write(
-        mig_dir.path().join("0003_future.sql"),
+        mig_dir.path().join("0003_activity.sql"),
+        include_str!("../migrations/sqlite/0003_activity.sql"),
+    )
+    .unwrap();
+    fs::write(
+        mig_dir.path().join("0004_future.sql"),
         "CREATE TABLE future_table (id TEXT PRIMARY KEY NOT NULL);\n",
     )
     .unwrap();
@@ -1416,4 +1426,121 @@ async fn sqlite_progress_recomputes_missing_and_outdated_stats_rows_on_demand() 
     let ro_report = ro.progress(ro_query).await.unwrap();
     assert_eq!(ro_report.totals.words_added, 5);
     ro.close().await;
+}
+
+#[tokio::test]
+async fn copy_round_trip_preserves_activity_and_deduplication_across_backends() {
+    use writer_domain::{ActivityId, ActivityRecord, Item, LocalDate};
+
+    let fs1_dir = TempDir::new().unwrap();
+    let sql_dir = TempDir::new().unwrap();
+    let fs2_dir = TempDir::new().unwrap();
+
+    let fs1 = FilesystemStore::open(fs1_dir.path()).await.unwrap();
+    fs1.create(NewItem::document(
+        item_id(1),
+        title("Alive"),
+        Placement::default(),
+        markdown("Alive draft.\n"),
+        Language::En,
+    ))
+    .await
+    .unwrap();
+    fs1.create(NewItem::document(
+        item_id(2),
+        title("Deleted Later"),
+        Placement::default(),
+        markdown("Removed draft.\n"),
+        Language::En,
+    ))
+    .await
+    .unwrap();
+
+    let day1 = LocalDate::parse("2026-12-06").unwrap();
+    let day2 = LocalDate::parse("2026-12-07").unwrap();
+    let act1 = ActivityRecord {
+        activity_id: ActivityId::parse("f0000000-0000-4000-8000-000000000001").unwrap(),
+        document_id: item_id(1),
+        local_date: day1.clone(),
+        active_seconds: 95,
+        words_written: 40,
+    };
+    let act2 = ActivityRecord {
+        activity_id: ActivityId::parse("f0000000-0000-4000-8000-000000000002").unwrap(),
+        document_id: item_id(2),
+        local_date: day1.clone(),
+        active_seconds: 35,
+        words_written: 15,
+    };
+    let act3 = ActivityRecord {
+        activity_id: ActivityId::parse("f0000000-0000-4000-8000-000000000003").unwrap(),
+        document_id: item_id(1),
+        local_date: day2.clone(),
+        active_seconds: 60,
+        words_written: 22,
+    };
+    fs1.record_activity(act1.clone()).await.unwrap();
+    fs1.record_activity(act2).await.unwrap();
+    fs1.record_activity(act3).await.unwrap();
+    // Delete doc 2; its activity must remain in daily totals and survive copy.
+    fs1.delete(item_id(2), ItemKind::Document).await.unwrap();
+    drop(fs1);
+
+    // 1. Filesystem -> SQLite
+    let src_fs = FilesystemStore::open_read_only(fs1_dir.path())
+        .await
+        .unwrap();
+    let dst_sql = SqliteStore::open(sql_dir.path().join(DATABASE_FILE))
+        .await
+        .unwrap();
+    copy_workspace(&src_fs, &src_fs, &dst_sql, &dst_sql, CopyOptions::default())
+        .await
+        .unwrap();
+
+    match dst_sql.item(item_id(1), ItemKind::Document).await.unwrap() {
+        Item::Document(doc) => assert_eq!(doc.active_writing_seconds, 155),
+        _ => panic!("expected document"),
+    }
+    let sql_day1 = dst_sql.daily_activity(day1.clone()).await.unwrap();
+    assert_eq!(sql_day1.words_written, 55);
+    assert_eq!(sql_day1.active_writing_seconds, 130);
+    let sql_day2 = dst_sql.daily_activity(day2.clone()).await.unwrap();
+    assert_eq!(sql_day2.words_written, 22);
+    assert_eq!(sql_day2.active_writing_seconds, 60);
+    // Replay of act1 after copy must deduplicate without double-crediting.
+    let replayed = dst_sql.record_activity(act1.clone()).await.unwrap();
+    assert!(!replayed.is_new);
+    assert_eq!(replayed.document_active_writing_seconds, 155);
+
+    drop(src_fs);
+    dst_sql.close().await;
+    drop(dst_sql);
+
+    // 2. SQLite -> Filesystem (--workspace-only still preserves activity)
+    let src_sql = SqliteStore::open_read_only(sql_dir.path().join(DATABASE_FILE))
+        .await
+        .unwrap();
+    let dst_fs = FilesystemStore::open(fs2_dir.path()).await.unwrap();
+    copy_workspace(
+        &src_sql,
+        &src_sql,
+        &dst_fs,
+        &dst_fs,
+        CopyOptions {
+            workspace_only: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    match dst_fs.item(item_id(1), ItemKind::Document).await.unwrap() {
+        Item::Document(doc) => assert_eq!(doc.active_writing_seconds, 155),
+        _ => panic!("expected document"),
+    }
+    let fs_day1 = dst_fs.daily_activity(day1).await.unwrap();
+    assert_eq!(fs_day1.words_written, 55);
+    assert_eq!(fs_day1.active_writing_seconds, 130);
+    let replayed_fs = dst_fs.record_activity(act1).await.unwrap();
+    assert!(!replayed_fs.is_new);
+    src_sql.close().await;
 }

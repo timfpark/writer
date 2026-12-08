@@ -5,6 +5,7 @@
 //! registration, so every served route is documented.
 
 mod ab;
+mod activity;
 mod artifacts;
 mod commits;
 mod documents;
@@ -42,6 +43,7 @@ pub use ab::{
     SuggestionOutcome, SuggestionOutcomeStatsView,
 };
 
+pub use activity::{ActivityRecordResult, CreateActivityRecordRequest, DailyActivity};
 pub use artifacts::{
     ArtifactCitation, ArtifactEntry, ArtifactKind, ArtifactList, ArtifactProvenance,
     DocumentSettlement, OpenThreadStatus, ReplaceArtifactOverrideRequest,
@@ -140,6 +142,7 @@ impl FromRef<AppState> for SnapshotTracker {
         (name = "documents", description = "Documents and their Markdown content"),
         (name = "commits", description = "Workspace version history, explicit commits, snapshots, and restores"),
         (name = "progress", description = "Writing progress over time for the workspace, folders, and documents"),
+        (name = "activity", description = "Live writing activity reporting and daily summaries"),
         (name = "pair-writer", description = "Pair-writer readiness, pause control, and workspace events"),
         (name = "findings", description = "Background review finding audits and lifecycle"),
         (name = "artifacts", description = "Book-scoped living artifacts, writer overrides, and suppressions"),
@@ -211,6 +214,8 @@ fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(commits::get_commit_document))
         .routes(routes!(commits::create_commit_restore))
         .routes(routes!(progress::get_progress))
+        .routes(routes!(activity::get_daily_activity))
+        .routes(routes!(activity::create_activity_record))
         .routes(
             routes!(reviews::create_document_review)
                 .layer(DefaultBodyLimit::max(CONTENT_BODY_LIMIT)),

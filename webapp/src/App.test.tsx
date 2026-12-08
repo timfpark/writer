@@ -141,7 +141,36 @@ function createFakeService(options?: {
         title: "Synthetic Chapter One",
         language: "en",
         revision: "r1",
+        activeWritingSeconds: 0,
       });
+    }
+    if (path === "/api/v1/activity/daily") {
+      const date = url.searchParams.get("date") ?? "2026-12-07";
+      return Response.json({
+        date,
+        wordsWritten: 0,
+        activeWritingSeconds: 0,
+      });
+    }
+    if (path === "/api/v1/activity/records" && request.method === "POST") {
+      const body = await readJsonObject(request);
+      const localDate = stringField(body, "localDate") || "2026-12-07";
+      const activeSeconds = Number(body["activeSeconds"] ?? 0);
+      const wordsWritten = Number(body["wordsWritten"] ?? 0);
+      return Response.json(
+        {
+          activityId: stringField(body, "activityId"),
+          documentId: stringField(body, "documentId"),
+          localDate,
+          documentActiveWritingSeconds: activeSeconds,
+          daily: {
+            date: localDate,
+            wordsWritten,
+            activeWritingSeconds: activeSeconds,
+          },
+        },
+        { status: 201 },
+      );
     }
     if (path === `/api/v1/documents/${documentId}/content`) {
       return Response.json({

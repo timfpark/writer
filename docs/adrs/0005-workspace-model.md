@@ -2,7 +2,7 @@
 title: "ADR 0005: Workspace model, autosave, and API"
 description: Defines folders and documents with client-generated identifiers and one manual sibling order, bounds the workspace so its tree is read whole, and specifies the workspace API, autosave with revision tokens and conflict recovery, the domain crate, and where version history attaches later
 author: Tim Park
-ms.date: 2026-12-03
+ms.date: 2026-12-07
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -78,6 +78,17 @@ chain, and specifies whole-workspace restore, single-document restore
 (content and language, preserving title and placement), deleted-item
 recovery, and automatic pre-restore safety snapshots alongside the
 open-client conflict recovery here.
+
+Amended on 2026-12-07 to add live writing activity metadata: each `Document`
+response exposes `activeWritingSeconds` (non-negative integer seconds of
+cumulative active writing time across all days, defaulting to `0`), and
+additive `/api/v1/activity/records` (`POST`, idempotent by client-generated
+`activityId` with original `localDate` attribution) and
+`/api/v1/activity/daily` (`GET`, queried by `date` in `YYYY-MM-DD` form)
+record and report workspace-wide daily gross authored words and active writing
+time without modifying `.md` bytes, `revision`, `hasUncommittedChanges`, or
+commit history. Activity payloads, logs, and error responses never include
+document titles, prose, pasted text, or dictated text.
 
 ## Decision summary
 
