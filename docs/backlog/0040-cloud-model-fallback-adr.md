@@ -2,7 +2,7 @@
 title: Record the cloud model fallback ADR
 description: After writers have used the local pair writer, decide whether and where Writer falls back to a cloud model, and how writers consent before any text leaves their machine.
 author: Tim Park
-ms.date: 2026-11-27
+ms.date: 2026-12-08
 ms.topic: reference
 subsystems:
   - service
@@ -56,7 +56,11 @@ network dependency to the service
   is not running. Confirm `tools/check` needs no credentials or network
   access to model providers.
 * Amend the experience and agent ADRs where the fallback changes them, and
-  add the delivery stories that build it to the backlog.
+  refine or confirm the delivery stories that build it
+  ([backlog 76](./0076-service-cloud-model-proxy-provider.md),
+  [backlog 77](./0077-webapp-cloud-model-settings-and-consent.md), and
+  [backlog 78](./0078-cloud-ab-trials-and-service-evals.md)), or retire them
+  if the ADR chooses no cloud model.
 * Commit no credentials, and quote only synthetic text in the ADR.
 * Add the ADR to the ADR index with `service` and `webapp` in its
   `subsystems` field.
@@ -69,7 +73,11 @@ network dependency to the service
   and the journeys that may use them.
 * [ ] If a cloud model is chosen, the ADR defines the writer's consent, the
   provider terms, the cost targets, and how the service reaches the proxy,
-  and the backlog lists the stories that build it.
+  and the backlog stories
+  ([76](./0076-service-cloud-model-proxy-provider.md),
+  [77](./0077-webapp-cloud-model-settings-and-consent.md), and
+  [78](./0078-cloud-ab-trials-and-service-evals.md)) reflect the accepted
+  design.
 * [ ] `tools/check` exits 0.
 
 ## Prerequisites
