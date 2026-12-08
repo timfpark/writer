@@ -1,0 +1,233 @@
+{
+  "schema": 1,
+  "kind": "run",
+  "id": "2026-12-08-foundry-gpt-6-luna-486a",
+  "started": "2026-12-08T18:14:17Z",
+  "machine": {
+    "chip": "Apple M5 Max",
+    "model": "Mac17,7",
+    "memoryGb": 128,
+    "os": "macOS 26.7.3"
+  },
+  "runtime": {
+    "name": "proxy",
+    "version": "litellm-proxy"
+  },
+  "harness": {
+    "commit": "aa484e3ccbd0",
+    "digest": "bcad4f4db52e"
+  },
+  "cases": {
+    "digest": "ca2c01853d58"
+  },
+  "prompts": {
+    "clarity": "7d5dff7b58ac",
+    "clarity-examples": "61816e9c52f6",
+    "continuity": "c22bff24c360",
+    "continuity-focused": "ff05b68c6d2a",
+    "conversation": "48035782578d",
+    "conversation-concise": "dc48e533876b",
+    "conversation-grounded": "c0a3c0b9f874",
+    "conversation-sharp": "bee8b5f0cc3d",
+    "judge-agent-coverage": "ae47485d9abc",
+    "judge-agent-grounding": "7c9ded29bab3",
+    "judge-agent-restraint": "2cd46d2fa5fc",
+    "judge-agent-usefulness": "39741e234653",
+    "judge-continuity-coverage": "04fb69bf595c",
+    "judge-continuity-grounding": "74f47de50483",
+    "judge-continuity-restraint": "7afcaea29f61",
+    "judge-continuity-usefulness": "7e962e2016cc",
+    "judge-conversation-grounding": "0062dc577d91",
+    "judge-conversation-restraint": "5b04caf52171",
+    "judge-conversation-usefulness": "4fb4175d606e",
+    "judge-review-coverage": "3a041268264e",
+    "judge-review-grounding": "0e1f36568d90",
+    "judge-review-restraint": "e6937855c97a",
+    "judge-review-usefulness": "6733bb09036a",
+    "open-questions": "17842d74c238",
+    "open-questions-examples": "7e4f23804a0c",
+    "pause-combined-focused": "f0900ff22d82",
+    "pov-tense": "0c4cb268a730",
+    "pov-tense-examples": "4bc73cee32bf",
+    "repetition": "20486d134b22",
+    "repetition-focused": "d70002e24294",
+    "review": "1edf7c91d081",
+    "story-notes": "139258aabb5b",
+    "story-notes-focused": "a7c6944a9f95",
+    "timeline": "5be018836624",
+    "timeline-focused": "f01d24ddbffe",
+    "weak-prose": "8885cce1c9f6",
+    "weak-prose-examples": "04ce18866a2d"
+  },
+  "trials": 1,
+  "seedOffsets": [
+    0
+  ],
+  "config": {
+    "name": "foundry-gpt-6-luna",
+    "model": {
+      "name": "foundry-gpt-6-luna",
+      "digest": "",
+      "family": "",
+      "parameter_size": "",
+      "quantization": "",
+      "format": "",
+      "runner": "proxy",
+      "context_length": null,
+      "license_head": "",
+      "thinking": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "sampling": ""
+    },
+    "hypothesis": "Inexpensive OpenAI tier on Azure AI Foundry (gpt-6-luna, DataZoneStandard): high quality-to-cost ratio for chat and background review",
+    "conversation": {
+      "prompt": "conversation",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 2000
+      },
+      "promptDigest": "48035782578d"
+    },
+    "review": {
+      "prompt": "review",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "1edf7c91d081"
+    }
+  },
+  "coldLoadSeconds": 0.0,
+  "items": [
+    {
+      "case": "review-harbor",
+      "task": "review",
+      "split": "tune",
+      "length": "scene",
+      "words": 582,
+      "prompt": "review",
+      "promptDigest": "1edf7c91d081",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 8.17,
+      "firstTokenSeconds": 8.17,
+      "totalSeconds": 10.75,
+      "loadSeconds": null,
+      "promptTokens": 1050,
+      "promptTokensPerSecond": null,
+      "outputTokens": 381,
+      "tokensPerSecond": 147.7,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 66.9,
+        "maxWatts": 66.9,
+        "energyJoules": 723.7,
+        "energyWh": 0.201,
+        "maxMemoryUsedGb": 72.3,
+        "maxRunnerGb": 0.0,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "9ac0e547aaea",
+      "costUsd": 0.00034075,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "suggestion": 1,
+          "question": 1,
+          "disconnect": 0
+        },
+        "anchors": 3,
+        "anchorsResolved": 3,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "weak-paragraph": true,
+          "unopened-letter": true
+        },
+        "falseAlarms": {
+          "disconnect": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        }
+      }
+    }
+  ],
+  "totalCostUsd": 0.00034075,
+  "caseSummaries": [
+    {
+      "case": "review-harbor",
+      "task": "review",
+      "split": "tune",
+      "trials": 1,
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 10.75,
+        "mean": 10.75,
+        "min": 10.75,
+        "max": 10.75,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 381.0,
+        "mean": 381.0,
+        "min": 381.0,
+        "max": 381.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    }
+  ],
+  "finished": "2026-12-08T18:14:28Z"
+}
