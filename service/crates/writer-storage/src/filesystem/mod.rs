@@ -366,19 +366,14 @@ fn open_read_only_blocking(disk: Disk) -> Result<(State, AgentState), OpenError>
         Err(LoadError::Invalid) => return Err(OpenError::InvalidIndex { path: disk.index }),
     };
 
-    let activity_state = match activity::load(&disk.activity) {
+    let activity_state = match activity::load(&disk.activity, &disk.activity_log, false) {
         Ok(loaded) => loaded,
-        Err(activity::LoadError::Io(error)) => return Err(failed(&disk.activity)(error)),
-        Err(activity::LoadError::Newer(format)) => {
-            return Err(OpenError::NewerIndex {
-                path: disk.activity,
-                format,
-            });
+        Err(activity::LoadError::Io(path, error)) => return Err(failed(&path)(error)),
+        Err(activity::LoadError::Newer(path, format)) => {
+            return Err(OpenError::NewerIndex { path, format });
         }
-        Err(activity::LoadError::Invalid) => {
-            return Err(OpenError::InvalidIndex {
-                path: disk.activity,
-            });
+        Err(activity::LoadError::Invalid(path)) => {
+            return Err(OpenError::InvalidIndex { path });
         }
     };
 
@@ -448,19 +443,14 @@ fn open_blocking(disk: Disk) -> Result<(State, AgentState), OpenError> {
     disk::empty_dir(&disk.tmp).map_err(failed(&disk.data))?;
     disk::empty_dir(&disk.trash).map_err(failed(&disk.data))?;
 
-    let activity_state = match activity::load(&disk.activity) {
+    let activity_state = match activity::load(&disk.activity, &disk.activity_log, true) {
         Ok(loaded) => loaded,
-        Err(activity::LoadError::Io(error)) => return Err(failed(&disk.activity)(error)),
-        Err(activity::LoadError::Newer(format)) => {
-            return Err(OpenError::NewerIndex {
-                path: disk.activity,
-                format,
-            });
+        Err(activity::LoadError::Io(path, error)) => return Err(failed(&path)(error)),
+        Err(activity::LoadError::Newer(path, format)) => {
+            return Err(OpenError::NewerIndex { path, format });
         }
-        Err(activity::LoadError::Invalid) => {
-            return Err(OpenError::InvalidIndex {
-                path: disk.activity,
-            });
+        Err(activity::LoadError::Invalid(path)) => {
+            return Err(OpenError::InvalidIndex { path });
         }
     };
 

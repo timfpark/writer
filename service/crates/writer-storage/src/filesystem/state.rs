@@ -827,16 +827,16 @@ impl State {
         {
             return Err(StoreError::Conflict(Conflict::OtherKind));
         }
-        match self.activity.prepare_record(record) {
-            Err(conflict) => Err(StoreError::Conflict(conflict)),
-            Ok(Err(replayed)) => Ok(replayed),
-            Ok(Ok((next, recorded))) => {
-                activity::save(&self.disk, &next)
-                    .map_err(|error| StoreError::io(OP, Some(doc_id.as_str()), &error))?;
-                self.activity = next;
-                Ok(recorded)
-            }
+        if let Some(replayed) = self
+            .activity
+            .check_record(&record)
+            .map_err(StoreError::Conflict)?
+        {
+            return Ok(replayed);
         }
+        activity::append_record(&self.disk, &record)
+            .map_err(|error| StoreError::io(OP, Some(doc_id.as_str()), &error))?;
+        Ok(self.activity.apply_new(record))
     }
 
     pub fn daily_activity(&self, date: &LocalDate) -> DailyActivity {
@@ -857,7 +857,8 @@ impl State {
         }
         activity::check_import_consistency(&dump)?;
         let next = ActivityState::from_dump(dump)?;
-        activity::save(&self.disk, &next).map_err(|error| StoreError::io(OP, None, &error))?;
+        activity::save_import(&self.disk, &next)
+            .map_err(|error| StoreError::io(OP, None, &error))?;
         self.activity = next;
         Ok(())
     }

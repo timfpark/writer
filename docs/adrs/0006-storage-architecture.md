@@ -83,8 +83,10 @@ copy command `writer-server copy --from <backend> --from-dir <dir> --to
 
 Amended on 2026-12-07 to persist live writing activity metadata on
 `WorkspaceStore` (`record_activity`, `daily_activity`, `export_activity`, and
-`import_activity`): `FilesystemStore` writes atomic `.writer/activity.json`
-files through `.writer/tmp/` while keeping format-1 `.writer/workspace.json`
+`import_activity`): `FilesystemStore` appends each record as a single compact
+JSON line to `.writer/activity.jsonl` (with `sync_all` and torn-tail recovery
+on open, plus format-1 `.writer/activity.json` compatibility for baseline or
+summary-only imports) while keeping format-1 `.writer/workspace.json`
 indexes and `.md` files untouched; `SqliteStore` adds forward-only migration
 `0003_activity.sql` (`activity_documents`, `activity_daily`, and
 `activity_records` without cascading deletes from `items`); both backends

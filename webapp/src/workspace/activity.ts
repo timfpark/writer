@@ -198,6 +198,8 @@ export class ActivityTracker {
   // Sealed records persisted in IndexedDB waiting for server acknowledgement.
   private readonly pending = new Map<string, PendingActivityRecord>();
   private readonly inFlight = new Set<string>();
+  // Records rejected with a non-retryable 4xx so newer records still flush.
+  private readonly rejected = new Set<string>();
 
   // Active think-time interval state.
   private active = false;
@@ -245,19 +247,17 @@ export class ActivityTracker {
           this.pause("remote-claim", Math.min(this.now(), msg.timestamp));
         } else if (msg.type === "synced") {
           if (!this.hasPendingForDoc(msg.documentId)) {
-            this.serverDocSeconds.set(
+            this.mergeServerDocSeconds(
               msg.documentId,
-              Math.max(
-                this.serverDocSeconds.get(msg.documentId) ?? 0,
-                msg.documentActiveWritingSeconds,
-              ),
+              msg.documentActiveWritingSeconds,
             );
           }
           if (!this.hasPendingForDate(msg.localDate)) {
-            this.serverDaily.set(msg.localDate, {
-              words: msg.daily.wordsWritten,
-              seconds: msg.daily.activeWritingSeconds,
-            });
+            this.mergeServerDaily(
+              msg.localDate,
+              msg.daily.wordsWritten,
+              msg.daily.activeWritingSeconds,
+            );
           }
           this.emit();
         }
@@ -278,7 +278,7 @@ export class ActivityTracker {
         this.pause("unload");
       };
       const onOnline = () => {
-        if (this.pending.size > 0) {
+        if (this.hasRetryablePending()) {
           this.retryDelayMs = INITIAL_RETRY_MS;
           void this.flushPending();
         }
@@ -354,10 +354,9 @@ export class ActivityTracker {
     activeWritingSeconds: number,
   ): void {
     if (this.hasInFlightForDoc(documentId)) return;
-    const safe = Math.max(0, Math.floor(activeWritingSeconds));
-    if (this.serverDocSeconds.get(documentId) === safe) return;
-    this.serverDocSeconds.set(documentId, safe);
-    this.emit();
+    if (this.mergeServerDocSeconds(documentId, activeWritingSeconds)) {
+      this.emit();
+    }
   }
 
   /**
@@ -468,6 +467,7 @@ export class ActivityTracker {
   }
 
   retrySync(): void {
+    this.rejected.clear();
     this.retryDelayMs = INITIAL_RETRY_MS;
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
@@ -502,11 +502,15 @@ export class ActivityTracker {
     try {
       const daily = await this.api.getDaily(date);
       if (this.disposed || this.hasInFlightForDate(date)) return;
-      this.serverDaily.set(daily.date, {
-        words: daily.wordsWritten,
-        seconds: daily.activeWritingSeconds,
-      });
-      this.emit();
+      if (
+        this.mergeServerDaily(
+          daily.date,
+          daily.wordsWritten,
+          daily.activeWritingSeconds,
+        )
+      ) {
+        this.emit();
+      }
     } catch {
       // Daily summary will reconcile on next successful activity flush or retry.
     }
@@ -652,17 +656,22 @@ export class ActivityTracker {
   }
 
   private async flushPending(keepalive = false): Promise<void> {
-    if (this.pending.size === 0) return;
+    if (!this.hasRetryablePending()) return;
 
     const release = keepalive
       ? null
       : await acquireFlushLock(FLUSH_LOCK_NAME, 2_000);
     try {
-      const queue = [...this.pending.values()].sort(
-        (a, b) => a.createdAt - b.createdAt,
-      );
+      const queue = [...this.pending.values()]
+        .filter((record) => !this.rejected.has(record.activityId))
+        .sort((a, b) => a.createdAt - b.createdAt);
       for (const record of queue) {
-        if (this.inFlight.has(record.activityId)) continue;
+        if (
+          this.inFlight.has(record.activityId) ||
+          this.rejected.has(record.activityId)
+        ) {
+          continue;
+        }
         this.inFlight.add(record.activityId);
         try {
           const result = await this.api.recordActivity(
@@ -677,16 +686,18 @@ export class ActivityTracker {
           );
           this.inFlight.delete(record.activityId);
           this.pending.delete(record.activityId);
+          this.rejected.delete(record.activityId);
           await this.persistence.delete(record.activityId).catch(() => {});
 
-          this.serverDocSeconds.set(
+          this.mergeServerDocSeconds(
             result.documentId,
             result.documentActiveWritingSeconds,
           );
-          this.serverDaily.set(result.daily.date, {
-            words: result.daily.wordsWritten,
-            seconds: result.daily.activeWritingSeconds,
-          });
+          this.mergeServerDaily(
+            result.daily.date,
+            result.daily.wordsWritten,
+            result.daily.activeWritingSeconds,
+          );
           this.channel?.post({
             type: "synced",
             tabId: this.tabId,
@@ -699,6 +710,8 @@ export class ActivityTracker {
           if (this.pending.size === 0) {
             this.syncStatus = "ok";
             this.retryDelayMs = INITIAL_RETRY_MS;
+          } else if (this.rejected.size > 0 && !this.hasRetryablePending()) {
+            this.syncStatus = "failed";
           }
           this.emit();
         } catch (error) {
@@ -706,11 +719,12 @@ export class ActivityTracker {
           if (isRetryableError(error)) {
             this.syncStatus = "retrying";
             this.scheduleRetry();
-          } else {
-            this.syncStatus = "failed";
+            this.emit();
+            break;
           }
+          this.rejected.add(record.activityId);
+          this.syncStatus = "failed";
           this.emit();
-          break;
         }
       }
     } finally {
@@ -724,10 +738,43 @@ export class ActivityTracker {
     this.retryDelayMs = Math.min(MAX_RETRY_MS, this.retryDelayMs * 2);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      if (!this.disposed && this.pending.size > 0) {
+      if (!this.disposed && this.hasRetryablePending()) {
         void this.flushPending();
       }
     }, delay);
+  }
+
+  private mergeServerDocSeconds(documentId: string, seconds: number): boolean {
+    const safe = Math.max(0, Math.floor(seconds));
+    const prev = this.serverDocSeconds.get(documentId) ?? 0;
+    const next = Math.max(prev, safe);
+    if (this.serverDocSeconds.has(documentId) && next === prev) return false;
+    this.serverDocSeconds.set(documentId, next);
+    return true;
+  }
+
+  private mergeServerDaily(
+    date: string,
+    wordsWritten: number,
+    activeWritingSeconds: number,
+  ): boolean {
+    const safeWords = Math.max(0, Math.floor(wordsWritten));
+    const safeSeconds = Math.max(0, Math.floor(activeWritingSeconds));
+    const prev = this.serverDaily.get(date);
+    const nextWords = Math.max(prev?.words ?? 0, safeWords);
+    const nextSeconds = Math.max(prev?.seconds ?? 0, safeSeconds);
+    if (prev && prev.words === nextWords && prev.seconds === nextSeconds) {
+      return false;
+    }
+    this.serverDaily.set(date, { words: nextWords, seconds: nextSeconds });
+    return true;
+  }
+
+  private hasRetryablePending(): boolean {
+    for (const id of this.pending.keys()) {
+      if (!this.rejected.has(id)) return true;
+    }
+    return false;
   }
 
   private hasPendingForDoc(documentId: string): boolean {

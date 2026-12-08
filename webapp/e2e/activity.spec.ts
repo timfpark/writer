@@ -300,3 +300,44 @@ test("tracks typing vs paste, replacements, deletions, document switching, blur 
 
   await expectAccessible(page);
 });
+
+test("stops crediting active time at the 15-second idle cutoff without backfilling later edits", async ({
+  page,
+}) => {
+  await page.clock.install();
+
+  const title = unique("Idle Cutoff Doc");
+  const documentId = await createDocument(page, title, "");
+  const editor = await openDocument(page, documentId, title);
+  const docMeasure = page.locator('[data-measure="document"]');
+  await expect(docMeasure).toContainText("Document: 0 words / 0m");
+
+  await editor.click();
+  await page.keyboard.type("start");
+  await expect(docMeasure).toContainText("Document: 1 word /");
+
+  // Advance 16 seconds with no further edits: think-time allowance caps at 15 s.
+  await page.clock.fastForward(16_000);
+  await expect
+    .poll(async () =>
+      parseSecondsFromExactLabel(
+        (await docMeasure.getAttribute("title")) ?? "",
+      ),
+    )
+    .toBe(15);
+
+  // Advance another 10 idle seconds: active time must stay at 15 s.
+  await page.clock.fastForward(10_000);
+  expect(
+    parseSecondsFromExactLabel((await docMeasure.getAttribute("title")) ?? ""),
+  ).toBe(15);
+
+  // Typing again after the idle gap must not backfill the intervening idle time.
+  await page.keyboard.type(" again");
+  await expect(docMeasure).toContainText("Document: 2 words /");
+  expect(
+    parseSecondsFromExactLabel((await docMeasure.getAttribute("title")) ?? ""),
+  ).toBe(15);
+
+  await expectAccessible(page);
+});

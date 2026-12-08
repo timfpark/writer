@@ -257,90 +257,179 @@ export function countMarkdownProseWords(
   return countProseWordsInText(parts.join(""));
 }
 
-// Per-block cache keyed by immutable ProseMirror block node references so
-// typing in a 1 MiB document only recounts the single edited block.
-const blockWordCache = new WeakMap<PMNode, number>();
-const leadingFrontmatterCache = new WeakMap<PMNode, number>();
+interface BlockWordCacheEntry {
+  count: number;
+  hasRaw: boolean;
+  defs: string;
+}
 
-function collectBlockProse(node: PMNode, parts: string[]): void {
+// Per-block caches keyed by immutable ProseMirror block node references so
+// typing in a 1 MiB document only recounts the single edited block.
+const blockWordCache = new WeakMap<PMNode, BlockWordCacheEntry>();
+const leadingFrontmatterCache = new WeakMap<
+  PMNode,
+  { defs: string; count: number }
+>();
+const rawBlockDefsCache = new WeakMap<PMNode, string>();
+
+function extractRawBlockDefinitions(block: PMNode): string {
+  const cached = rawBlockDefsCache.get(block);
+  if (cached !== undefined) return cached;
+  const source = block.textContent;
+  if (!source.includes("]:")) {
+    rawBlockDefsCache.set(block, "");
+    return "";
+  }
+  const root = parseSyntax(source);
+  const defs: string[] = [];
+  const walk = (n: Nodes): void => {
+    if (n.type === "definition") {
+      const label = (n.label ?? n.identifier).replace(/\r\n?|\n/g, " ");
+      defs.push(`[${label}]: <https://example.invalid>`);
+      return;
+    }
+    if (n.type === "footnoteDefinition") {
+      const label = (n.label ?? n.identifier).replace(/\r\n?|\n/g, " ");
+      defs.push(`[^${label}]: .`);
+      return;
+    }
+    if ("children" in n && Array.isArray(n.children)) {
+      for (const child of n.children) walk(child);
+    }
+  };
+  walk(root);
+  const result = defs.join("\n");
+  rawBlockDefsCache.set(block, result);
+  return result;
+}
+
+function collectDocumentDefinitions(doc: PMNode): string {
+  let defs: string[] | null = null;
+  for (let i = 0; i < doc.childCount; i += 1) {
+    const child = doc.child(i);
+    if (child.type.name === "rawBlock") {
+      const blockDefs = extractRawBlockDefinitions(child);
+      if (blockDefs) {
+        if (!defs) defs = [];
+        defs.push(blockDefs);
+      }
+    }
+  }
+  return defs ? defs.join("\n") : "";
+}
+
+function collectBlockProse(
+  node: PMNode,
+  parts: string[],
+  docDefs: string,
+): boolean {
   if (node.isText) {
     if (node.text) parts.push(node.text);
-    return;
+    return false;
   }
   const name = node.type.name;
   if (name === "hardBreak") {
     pushSep(parts);
-    return;
+    return false;
   }
   if (name === "horizontalRule") {
-    return;
+    return false;
   }
   if (name === "rawInline") {
     const source = String(node.attrs["source"] ?? "");
     if (source && !/^\[\^[^\s\]]+\]$/.test(source)) {
-      const root = parseSyntax(source);
+      const input = docDefs ? `${source}\n\n${docDefs}` : source;
+      const root = parseSyntax(input);
       collectMdastProse(root, parts);
     }
-    return;
+    return true;
   }
   if (name === "rawBlock") {
     const source = node.textContent;
     if (source) {
-      const root = parseSyntax(source);
+      const input = docDefs ? `${source}\n\n${docDefs}` : source;
+      const root = parseSyntax(input);
       collectMdastProse(root, parts);
       pushSep(parts);
     }
-    return;
+    return true;
   }
+  let hasRaw = false;
   node.forEach((child) => {
-    collectBlockProse(child, parts);
+    if (collectBlockProse(child, parts, docDefs)) {
+      hasRaw = true;
+    }
   });
   if (node.isBlock) {
     pushSep(parts);
   }
+  return hasRaw;
 }
 
 export function extractEditorBlockProseTokens(
   block: PMNode,
   isFirstBlock: boolean,
+  docDefs = "",
 ): string[] {
   if (block.type.name === "rawBlock") {
     const source = block.textContent;
+    const withDefs = docDefs ? `${source}\n\n${docDefs}` : source;
     if (isFirstBlock) {
       const stripped = stripFrontmatter(
         source.endsWith("\n") ? source : `${source}\n`,
       );
       if (stripped.length === 0) return [];
-      return extractMarkdownProseTokens(source, true);
+      return extractMarkdownProseTokens(withDefs, true);
     }
-    return extractMarkdownProseTokens(source, false);
+    return extractMarkdownProseTokens(withDefs, false);
   }
   const parts: string[] = [];
-  collectBlockProse(block, parts);
+  collectBlockProse(block, parts, docDefs);
   return extractProseWordTokens(parts.join(""));
 }
 
-function countEditorBlockWords(block: PMNode, isFirstBlock: boolean): number {
-  const cache = isFirstBlock ? leadingFrontmatterCache : blockWordCache;
-  const cached = cache.get(block);
-  if (cached !== undefined) return cached;
-  let count: number;
+function countEditorBlockWords(
+  block: PMNode,
+  isFirstBlock: boolean,
+  docDefs: string,
+): number {
   if (block.type.name === "rawBlock") {
-    const source = block.textContent;
     if (isFirstBlock) {
+      const cached = leadingFrontmatterCache.get(block);
+      if (cached !== undefined && cached.defs === docDefs) return cached.count;
+      const source = block.textContent;
       const stripped = stripFrontmatter(
         source.endsWith("\n") ? source : `${source}\n`,
       );
-      count = stripped.length === 0 ? 0 : countMarkdownProseWords(source, true);
-    } else {
-      count = countMarkdownProseWords(source, false);
+      const count =
+        stripped.length === 0
+          ? 0
+          : countMarkdownProseWords(
+              docDefs ? `${source}\n\n${docDefs}` : source,
+              true,
+            );
+      leadingFrontmatterCache.set(block, { defs: docDefs, count });
+      return count;
     }
-  } else {
-    const parts: string[] = [];
-    collectBlockProse(block, parts);
-    count = countProseWordsInText(parts.join(""));
+    const cached = blockWordCache.get(block);
+    if (cached !== undefined && cached.defs === docDefs) return cached.count;
+    const source = block.textContent;
+    const count = countMarkdownProseWords(
+      docDefs ? `${source}\n\n${docDefs}` : source,
+      false,
+    );
+    blockWordCache.set(block, { count, hasRaw: true, defs: docDefs });
+    return count;
   }
-  cache.set(block, count);
+
+  const cached = blockWordCache.get(block);
+  if (cached !== undefined && (!cached.hasRaw || cached.defs === docDefs)) {
+    return cached.count;
+  }
+  const parts: string[] = [];
+  const hasRaw = collectBlockProse(block, parts, docDefs);
+  const count = countProseWordsInText(parts.join(""));
+  blockWordCache.set(block, { count, hasRaw, defs: hasRaw ? docDefs : "" });
   return count;
 }
 
@@ -349,9 +438,10 @@ function countEditorBlockWords(block: PMNode, isFirstBlock: boolean): number {
  * editor document with per-block WeakMap caching.
  */
 export function countEditorProseWords(doc: PMNode): number {
+  const docDefs = collectDocumentDefinitions(doc);
   let total = 0;
   for (let i = 0; i < doc.childCount; i += 1) {
-    total += countEditorBlockWords(doc.child(i), i === 0);
+    total += countEditorBlockWords(doc.child(i), i === 0, docDefs);
   }
   return total;
 }

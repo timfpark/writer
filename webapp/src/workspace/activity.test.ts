@@ -313,4 +313,105 @@ describe("ActivityTracker", () => {
     expect(tracker.getSnapshot().todayWords).toBe(12);
     expect(tracker.getSnapshot().todayActiveSeconds).toBe(10);
   });
+
+  it("skips a permanently rejected 4xx record so later records still flush while preserving failure state", async () => {
+    const server = new MockServer();
+    const persistence = memoryPendingActivityStore();
+    let clock = new Date(2026, 11, 7, 13, 0, 0, 0).getTime();
+    const docId = "00000000-0000-4000-8000-000000000040";
+
+    const tracker = makeTracker({ api: server, persistence, now: () => clock });
+    tracker.setOpenDocument(docId);
+
+    // First record gets a non-retryable 409/422 from the service.
+    server.failNext = 1;
+    server.failStatus = 409;
+    tracker.recordEditorActivity(docId, 4, true, 4);
+    clock += 5_000;
+    await tracker.flushNow();
+
+    expect(tracker.getSnapshot().syncStatus).toBe("failed");
+    expect(tracker.getSnapshot().pendingCount).toBe(1);
+    expect(server.docSeconds.get(docId)).toBeUndefined();
+
+    // A later edit flushes cleanly past the permanently rejected record while
+    // keeping the visible failure status for the rejected record.
+    server.failStatus = undefined;
+    tracker.recordEditorActivity(docId, 10, true, 6);
+    clock += 7_000;
+    await tracker.flushNow();
+
+    expect(server.docSeconds.get(docId)).toBe(7);
+    expect(server.daily.get("2026-12-07")).toEqual({ words: 6, seconds: 7 });
+    expect(tracker.getSnapshot().syncStatus).toBe("failed");
+    expect(tracker.getSnapshot().pendingCount).toBe(1);
+
+    // Manual retry retries the rejected record and clears failure once accepted.
+    tracker.retrySync();
+    await vi.waitFor(() => {
+      expect(tracker.getSnapshot().pendingCount).toBe(0);
+    });
+    expect(tracker.getSnapshot().syncStatus).toBe("ok");
+    expect(server.docSeconds.get(docId)).toBe(12);
+    expect(server.daily.get("2026-12-07")).toEqual({ words: 10, seconds: 12 });
+  });
+
+  it("never steps document or daily totals backward on stale server baselines", async () => {
+    const server = new MockServer();
+    let resolveStaleDaily: ((daily: DailyActivity) => void) | null = null;
+    const staleDailyApi: ActivityApi = {
+      getDaily(date) {
+        return new Promise<DailyActivity>((resolve) => {
+          resolveStaleDaily = resolve;
+          void date;
+        });
+      },
+      recordActivity(body) {
+        return server.recordActivity(body);
+      },
+    };
+    let clock = new Date(2026, 11, 7, 14, 0, 0, 0).getTime();
+    const docId = "00000000-0000-4000-8000-000000000050";
+
+    const tracker = new ActivityTracker({
+      api: staleDailyApi,
+      persistence: memoryPendingActivityStore(),
+      channel: null,
+      now: () => clock,
+      isVisible: () => true,
+      isFocused: () => true,
+      attachWindowEvents: false,
+    });
+    trackers.push(tracker);
+
+    tracker.setOpenDocument(docId);
+    server.docSeconds.set(docId, 50);
+    tracker.syncDocumentServerSeconds(docId, 50);
+    tracker.recordEditorActivity(docId, 5, true, 5);
+    clock += 10_000;
+    await tracker.flushNow();
+
+    expect(tracker.getSnapshot().documentActiveSeconds).toBe(60);
+    expect(tracker.getSnapshot().todayWords).toBe(5);
+    expect(tracker.getSnapshot().todayActiveSeconds).toBe(10);
+
+    // A stale cached document baseline (e.g. from an earlier autosave PUT or
+    // TanStack Query cache hit) must not reduce documentActiveSeconds.
+    tracker.syncDocumentServerSeconds(docId, 50);
+    expect(tracker.getSnapshot().documentActiveSeconds).toBe(60);
+
+    // A stale in-flight getDaily response resolving after the activity POST ack
+    // must not reduce todayWords or todayActiveSeconds.
+    await vi.waitFor(() => {
+      expect(resolveStaleDaily).not.toBeNull();
+    });
+    resolveStaleDaily!({
+      date: "2026-12-07",
+      wordsWritten: 0,
+      activeWritingSeconds: 0,
+    });
+    await Promise.resolve();
+    expect(tracker.getSnapshot().todayWords).toBe(5);
+    expect(tracker.getSnapshot().todayActiveSeconds).toBe(10);
+  });
 });

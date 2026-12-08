@@ -72,3 +72,20 @@ Keep <span>visible</span> inline words here.
 Third\
 fourth fifth.
 === END ===
+=== CASE: full-and-collapsed-reference-images | WORDS: 6 ===
+Look ![wooden skiff][img] and ![cover][] here.
+
+[img]: https://example.com/a.png
+[cover]: https://example.com/b.png
+=== END ===
+=== CASE: undefined-reference-image | WORDS: 5 ===
+Look ![wooden skiff][missing] here.
+=== END ===
+=== CASE: table-with-reference-link-and-image | WORDS: 5 ===
+| Vessel | Notes |
+| --- | --- |
+| [harbor][ref] | ![wooden skiff][img] |
+
+[ref]: https://example.com/harbor
+[img]: https://example.com/skiff.png
+=== END ===

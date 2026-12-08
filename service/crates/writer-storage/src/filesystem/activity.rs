@@ -1,10 +1,11 @@
+//! `.writer/activity.jsonl` (append-only activity record log) and legacy/baseline
 //! `.writer/activity.json`: cumulative per-document active writing seconds,
 //! per-local-day workspace writing totals, and idempotent activity records.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io;
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use writer_domain::{
@@ -15,7 +16,8 @@ use writer_domain::{
 use super::disk::{self, Disk};
 use crate::{Cause, Operation, StoreError};
 
-/// The activity file format this backend writes.
+/// The activity snapshot file format this backend writes when storing
+/// summary-only imports without individual records.
 pub(crate) const FORMAT: u64 = 1;
 
 #[derive(Serialize, Deserialize)]
@@ -47,11 +49,23 @@ struct StoredRecord {
     words_written: u64,
 }
 
+impl From<&ActivityRecord> for StoredRecord {
+    fn from(rec: &ActivityRecord) -> Self {
+        Self {
+            activity_id: rec.activity_id.as_str().to_owned(),
+            document_id: rec.document_id.as_str().to_owned(),
+            local_date: rec.local_date.as_str().to_owned(),
+            active_seconds: rec.active_seconds,
+            words_written: rec.words_written,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum LoadError {
-    Io(io::Error),
-    Newer(u64),
-    Invalid,
+    Io(PathBuf, io::Error),
+    Newer(PathBuf, u64),
+    Invalid(PathBuf),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -80,35 +94,41 @@ impl ActivityState {
         }
     }
 
-    /// Validates idempotency against recorded entries and returns either a
-    /// replay outcome or the updated state ready to persist atomically.
-    pub fn prepare_record(
+    /// Checks whether `record` is already recorded without mutating or cloning
+    /// state. Returns `Ok(Some(replayed))` for an exact idempotent replay,
+    /// `Err(Conflict::DuplicateActivity)` for a conflicting replay, or
+    /// `Ok(None)` when the record is new.
+    pub fn check_record(
         &self,
-        record: ActivityRecord,
-    ) -> Result<Result<(ActivityState, RecordedActivity), RecordedActivity>, Conflict> {
+        record: &ActivityRecord,
+    ) -> Result<Option<RecordedActivity>, Conflict> {
         if let Some(existing) = self.records.get(&record.activity_id) {
-            if *existing != record {
+            if *existing != *record {
                 return Err(Conflict::DuplicateActivity);
             }
             let doc_seconds = self.document_seconds(&record.document_id);
             let daily = self.daily(&record.local_date);
-            return Ok(Err(RecordedActivity {
-                record,
+            return Ok(Some(RecordedActivity {
+                record: record.clone(),
                 is_new: false,
                 document_active_writing_seconds: doc_seconds,
                 daily,
             }));
         }
+        Ok(None)
+    }
 
-        let mut next = self.clone();
-        let doc_entry = next
+    /// Applies a validated new record in place after it has been durably
+    /// appended to `.writer/activity.jsonl`.
+    pub fn apply_new(&mut self, record: ActivityRecord) -> RecordedActivity {
+        let doc_entry = self
             .documents
             .entry(record.document_id.clone())
             .or_insert(0);
         *doc_entry = doc_entry.saturating_add(record.active_seconds);
         let doc_seconds = *doc_entry;
 
-        let daily_entry = next
+        let daily_entry = self
             .daily
             .entry(record.local_date.clone())
             .or_insert((0, 0));
@@ -120,17 +140,14 @@ impl ActivityState {
             active_writing_seconds: daily_entry.1,
         };
 
-        next.records
+        self.records
             .insert(record.activity_id.clone(), record.clone());
-        Ok(Ok((
-            next,
-            RecordedActivity {
-                record,
-                is_new: true,
-                document_active_writing_seconds: doc_seconds,
-                daily,
-            },
-        )))
+        RecordedActivity {
+            record,
+            is_new: true,
+            document_active_writing_seconds: doc_seconds,
+            daily,
+        }
     }
 
     pub fn export(&self) -> ActivityDump {
@@ -190,32 +207,43 @@ impl ActivityState {
     }
 }
 
-pub(crate) fn load(path: &Path) -> Result<ActivityState, LoadError> {
+pub(crate) fn load(
+    json_path: &Path,
+    log_path: &Path,
+    recover_truncated_tail: bool,
+) -> Result<ActivityState, LoadError> {
+    let mut state = load_snapshot(json_path)?;
+    load_log(log_path, &mut state, recover_truncated_tail)?;
+    Ok(state)
+}
+
+fn load_snapshot(path: &Path) -> Result<ActivityState, LoadError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(ActivityState::default());
         }
-        Err(error) => return Err(LoadError::Io(error)),
+        Err(error) => return Err(LoadError::Io(path.to_owned(), error)),
     };
     let value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| LoadError::Invalid)?;
+        serde_json::from_slice(&bytes).map_err(|_| LoadError::Invalid(path.to_owned()))?;
     match value.get("format").and_then(serde_json::Value::as_u64) {
         Some(FORMAT) => {}
-        Some(format) if format > FORMAT => return Err(LoadError::Newer(format)),
-        _ => return Err(LoadError::Invalid),
+        Some(format) if format > FORMAT => return Err(LoadError::Newer(path.to_owned(), format)),
+        _ => return Err(LoadError::Invalid(path.to_owned())),
     }
-    let file: ActivityFile = serde_json::from_value(value).map_err(|_| LoadError::Invalid)?;
+    let file: ActivityFile =
+        serde_json::from_value(value).map_err(|_| LoadError::Invalid(path.to_owned()))?;
 
     let mut state = ActivityState::default();
     for (id_str, seconds) in file.documents {
-        let id = ItemId::parse(&id_str).map_err(|_| LoadError::Invalid)?;
+        let id = ItemId::parse(&id_str).map_err(|_| LoadError::Invalid(path.to_owned()))?;
         if seconds > 0 {
             state.documents.insert(id, seconds);
         }
     }
     for (date_str, stored) in file.daily {
-        let date = LocalDate::parse(&date_str).map_err(|_| LoadError::Invalid)?;
+        let date = LocalDate::parse(&date_str).map_err(|_| LoadError::Invalid(path.to_owned()))?;
         if stored.words_written > 0 || stored.active_writing_seconds > 0 {
             state
                 .daily
@@ -230,19 +258,133 @@ pub(crate) fn load(path: &Path) -> Result<ActivityState, LoadError> {
             raw.active_seconds,
             raw.words_written,
         )
-        .map_err(|_| LoadError::Invalid)?;
+        .map_err(|_| LoadError::Invalid(path.to_owned()))?;
         if state
             .records
             .insert(record.activity_id.clone(), record)
             .is_some()
         {
-            return Err(LoadError::Invalid);
+            return Err(LoadError::Invalid(path.to_owned()));
         }
     }
     Ok(state)
 }
 
-pub(crate) fn save(disk: &Disk, state: &ActivityState) -> io::Result<()> {
+fn load_log(
+    path: &Path,
+    state: &mut ActivityState,
+    recover_truncated_tail: bool,
+) -> Result<(), LoadError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(LoadError::Io(path.to_owned(), error)),
+    };
+    if bytes.is_empty() {
+        return Ok(());
+    }
+
+    // Complete records are newline-terminated single-line JSON objects. A
+    // trailing slice without `\n` indicates an interrupted append; truncate
+    // it on read-write open or ignore it on read-only open.
+    let valid_len = if bytes.last() == Some(&b'\n') {
+        bytes.len()
+    } else {
+        let cut = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        if recover_truncated_tail {
+            let file = OpenOptions::new()
+                .write(true)
+                .open(path)
+                .map_err(|error| LoadError::Io(path.to_owned(), error))?;
+            file.set_len(cut as u64)
+                .map_err(|error| LoadError::Io(path.to_owned(), error))?;
+            file.sync_all()
+                .map_err(|error| LoadError::Io(path.to_owned(), error))?;
+        }
+        cut
+    };
+
+    let complete = &bytes[..valid_len];
+    let Some(trimmed) = complete.strip_suffix(b"\n") else {
+        return Ok(());
+    };
+    if trimmed.is_empty() {
+        return Err(LoadError::Invalid(path.to_owned()));
+    }
+
+    for line in trimmed.split(|&b| b == b'\n') {
+        let raw: StoredRecord =
+            serde_json::from_slice(line).map_err(|_| LoadError::Invalid(path.to_owned()))?;
+        let record = ActivityRecord::parse(
+            &raw.activity_id,
+            &raw.document_id,
+            &raw.local_date,
+            raw.active_seconds,
+            raw.words_written,
+        )
+        .map_err(|_| LoadError::Invalid(path.to_owned()))?;
+        if let Some(existing) = state.records.get(&record.activity_id) {
+            if *existing != record {
+                return Err(LoadError::Invalid(path.to_owned()));
+            }
+            continue;
+        }
+        state.apply_new(record);
+    }
+    Ok(())
+}
+
+/// Appends one activity record as a single compact JSON line to
+/// `.writer/activity.jsonl`, rolling back to the prior length on I/O failure.
+pub(crate) fn append_record(disk: &Disk, record: &ActivityRecord) -> io::Result<()> {
+    let stored = StoredRecord::from(record);
+    let mut line = serde_json::to_vec(&stored).map_err(io::Error::other)?;
+    line.push(b'\n');
+
+    let existed = disk.activity_log.exists();
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&disk.activity_log)?;
+    let prev_len = file.metadata()?.len();
+
+    let write_result = (|| -> io::Result<()> {
+        disk.step("activity.append")?;
+        file.write_all(&line)?;
+        disk.step("activity.sync")?;
+        file.sync_all()?;
+        if !existed {
+            disk.step("activity.dir_sync")?;
+            disk::sync_dir(&disk.meta)?;
+        }
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = file.set_len(prev_len);
+        let _ = file.sync_all();
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Persists an imported activity dump atomically: writes `.writer/activity.jsonl`
+/// when individual records are present (since totals derive identically from
+/// them), or `.writer/activity.json` for summary-only imports without records.
+pub(crate) fn save_import(disk: &Disk, state: &ActivityState) -> io::Result<()> {
+    if !state.records.is_empty() {
+        disk.step("activity.import.save")?;
+        let mut bytes = Vec::new();
+        for rec in state.records.values() {
+            let stored = StoredRecord::from(rec);
+            serde_json::to_writer(&mut bytes, &stored).map_err(io::Error::other)?;
+            bytes.push(b'\n');
+        }
+        return disk::write_atomic(disk, &disk.activity_log, &bytes);
+    }
+    save_snapshot(disk, state)
+}
+
+fn save_snapshot(disk: &Disk, state: &ActivityState) -> io::Result<()> {
     disk.step("activity.save")?;
     let file = ActivityFile {
         format: FORMAT,
@@ -266,17 +408,7 @@ pub(crate) fn save(disk: &Disk, state: &ActivityState) -> io::Result<()> {
                 )
             })
             .collect(),
-        records: state
-            .records
-            .values()
-            .map(|rec| StoredRecord {
-                activity_id: rec.activity_id.as_str().to_owned(),
-                document_id: rec.document_id.as_str().to_owned(),
-                local_date: rec.local_date.as_str().to_owned(),
-                active_seconds: rec.active_seconds,
-                words_written: rec.words_written,
-            })
-            .collect(),
+        records: Vec::new(),
     };
     let mut bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
     bytes.push(b'\n');
