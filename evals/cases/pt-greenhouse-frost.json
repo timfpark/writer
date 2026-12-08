@@ -24,5 +24,29 @@
       ],
       "note": "First-person narrator abruptly head-hops into Ruth's private mind and refers to himself in third person."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "pov-tense",
+        "text": "Unintentional slip from present tense to past tense.",
+        "passages": [
+          {
+            "document": "pt-greenhouse-frost",
+            "quote": "I knelt beside the kerosene heater valve, wiped the frosted pressure gauge with my wool cuff"
+          }
+        ]
+      },
+      {
+        "kind": "pov-tense",
+        "text": "First-person narrator abruptly head-hops into Ruth's private mind and refers to himself in third person.",
+        "passages": [
+          {
+            "document": "pt-greenhouse-frost",
+            "quote": "Ruth silently calculates how much she can sell her south meadow for in the spring, quietly pleased that Eli has no idea"
+          }
+        ]
+      }
+    ]
+  }
 }

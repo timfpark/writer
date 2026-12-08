@@ -11,5 +11,8 @@
   "expectNone": [
     "weak-prose"
   ],
-  "note": "Synthetic technical nonfiction control (reusable by backlog 63): any weak-prose finding is a false alarm."
+  "note": "Synthetic technical nonfiction control (reusable by backlog 63): any weak-prose finding is a false alarm.",
+  "reference": {
+    "findings": []
+  }
 }

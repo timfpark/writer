@@ -256,7 +256,7 @@ Nora’s jaw tightened. "Aoife talks too much."
 
 "She’s worried," Sean said. "She’s also your friend. She told me you’ve been sleeping in the boiling house for three nights."
 
-Nora didn’t answer. She looked out at the sea, where the supply boat, the *Peadar’s Pride*, was a distant speck on the horizon, heading back to the mainland with the week’s salt. Peadar Kane never lingered. He took the cargo and left the bills and the letters and the news.
+Nora didn’t answer. She looked out at the sea, where the supply boat, the *Mary Ellen*, was a distant speck on the horizon, heading back to the mainland with the week’s salt. Peadar Kane never lingered. He took the cargo and left the bills and the letters and the news.
 
 "I sleep where the work is," Nora said finally.
 
@@ -314,7 +314,7 @@ They found Aoife in the classroom, arranging desks in straight lines. The room w
 
 Sean looked at her. "How many children attended last week?"
 
-"Fourteen," Aoife said. "Of the twenty-one eligible."
+"Six," Aoife said. "Of the eight eligible."
 
 "Why not all?"
 
@@ -418,7 +418,7 @@ Colm stood in the doorway, his coat dripping with rain, his cap pulled low. He w
 
 Colm didn’t move. He stared at the pan, at the white crystals beginning to form on the surface of the brine. "It’s too hot in here, Nora."
 
-"It’s the work. You know that." She turned back to the damper. "Go home. Eat something. Ma’s got stew."
+"It’s the work. You know that." She turned back to the damper. "Go home. Eat something. There’s stew on the hob."
 
 "I’m not going home."
 
@@ -438,7 +438,7 @@ Nora felt a cold knot tighten in her stomach, sharper than the wind outside. "Yo
 
 Nora turned fully toward him. The steam curled around her like a shroud. "We have work. The salt works provides for the families. The mill provides the flour. It is what we do."
 
-"It’s what *you* do," Colm said. He walked to the edge of the pan, not looking at her, but at the fire. "You’ve made yourself the keeper of the flame. You’ve decided that if you keep the fires burning, the island won’t die. But it’s dying, Nora. Look around. The houses are empty. The children are gone. Father Ruane is the only one left who remembers when there were a hundred of us."
+"It’s what *you* do," Colm said. He walked to the edge of the pan, not looking at her, but at the fire. "You’ve made yourself the keeper of the flame. You’ve decided that if you keep the fires burning, the island won’t die. But it’s dying, Nora. Look around. The houses are empty. The children are gone. Father Ruane still remembers when there were two hundred of us."
 
 "And where would you go?" Nora asked. Her voice was steady, but her hands gripped the iron rod until her knuckles turned white. "Where would you go, Colm? Back to the mainland? To what? You have no trade. You have no money. You have your hands and your back, and here, those are worth something."
 
@@ -568,7 +568,7 @@ She walked toward the schoolhouse, her boots crunching on the frost-hardened gro
 
 Aoife was waiting at the door of the schoolhouse, wrapped in a shawl that had seen better decades. She looked tired. The shadows under her eyes were deep purple bruises.
 
-"He’s coughing," Aoife said, without preamble. "The little Breathnach boy. And the Mullan twins. The cold got into the walls. The damp is rising from the floor."
+"He’s coughing," Aoife said, without preamble. "The little Donnelly boy. And the McGovern twins. The cold got into the walls. The damp is rising from the floor."
 
 Nora didn’t look at her. She looked past Aoife, into the dark interior of the building. "I have no coal, Aoife."
 
@@ -726,7 +726,7 @@ Colm was waiting by the gate. "Are you going back to the pans?" he asked.
 
 "Will you tell Breathnach?"
 
-Nora looked at the dark shape of the priest’s house, where Sean Breathnach was likely writing his notes. "No," she said. "Let him wonder. Let him see the smoke from the school. Let him see the fire from the mill. Let him decide for himself what we are."
+Nora looked at the dark shape of Aoife’s cottage, where Sean Breathnach was likely writing his notes. "No," she said. "Let him wonder. Let him see the smoke from the school. Let him see the fire from the mill. Let him decide for himself what we are."
 
 She walked toward the boiling house, the wind tearing at her coat. The island was still here. For tonight, it was still here.
 
@@ -736,13 +736,13 @@ The storm had broken three days prior, but the island remained sealed in a grey,
 
 Nora woke before the light. The cold in the house was a physical thing, pressing against the glass of the window, seeping through the walls of the boiling house. She dressed in the dark, her fingers stiff, wrapping wool around her ankles before pulling on her boots. The salt pans waited. They always waited.
 
-When she stepped out into the yard, the air tasted of brine and wet ash. The supply boat had not come. It had not come for twenty-two days. The coal stockpile in the shed was low, a dark, dusty heap that smelled of ancient forests and damp earth. She calculated the burn rate in her head, a grim arithmetic that had become second nature since her father’s death. If she kept the pans at a rolling boil, the coal would last a week. If she let them simmer, barely keeping the brine from freezing, they might stretch to ten. But ten days was not enough to guarantee a harvest, and without a harvest, there was no money for the next delivery.
+When she stepped out into the yard, the air tasted of brine and wet ash. The supply boat had not come. It had not come for twenty-two days. The coal stockpile in the shed was low, a dark, dusty heap that smelled of ancient forests and damp earth. She calculated the burn rate in her head, a grim arithmetic that had become second nature since her father’s death. If she kept the pans at a rolling boil, the coal would last two days. If she let them simmer, barely keeping the brine from freezing, they might stretch to three. But three days was not enough to guarantee a harvest, and without a harvest, there was no money for the next delivery.
 
 She pushed open the heavy door of the boiling house. The heat inside was a wall of moisture and steam, thick enough to chew. The great iron pans sat like shallow lakes, their surfaces trembling under the heat from the peat fires below. The smell was sharp, metallic, and overwhelmingly saline.
 
 A figure was already there, crouched by the firebox.
 
-Sean Breathnach stood up as she entered, wiping his hands on a rag that was already stained black with soot. He looked tired. The isolation had stripped away the crispness of his mainland clothes; his shirt was untucked, his hair matted with sweat and steam. He had taken to sleeping in the barn behind Aoife’s house, and waking before dawn to help Nora. It was not a request she had made, nor one she had encouraged, but he had simply appeared, day after day, moving with a clumsy but earnest determination.
+Sean Breathnach stood up as she entered, wiping his hands on a rag that was already stained black with soot. He looked tired. The isolation had stripped away the crispness of his mainland clothes; his shirt was untucked, his hair matted with sweat and steam. He had taken to rising before dawn from Aoife’s spare room to help Nora. It was not a request she had made, nor one she had encouraged, but he had simply appeared, day after day, moving with a clumsy but earnest determination.
 
 "Brine’s thickening," he said, nodding toward the pans. His accent was soft, educated, a contrast to the guttural vowels of the islanders. "The water line is dropping."
 
@@ -878,7 +878,7 @@ She didn’t speak. She just stood there, feeling the weight of the salt in her 
 
 ## Chapter 6: The Fiddle and the Flame
 
-The wind had dropped for the first time in a week, leaving the island suspended in a brittle, silent cold. Inside the schoolhouse, the air was thick with the smell of peat smoke, damp wool, and roasting potatoes. Forty-one people had lived on Inis Breac when the year began; now, with the winter’s toll and the slow drift of families to the mainland, there were thirty-two. They crowded into the single room where Aoife taught the children their letters, the benches scraped together to form walls around the central fire.
+The wind had dropped for the first time in a week, leaving the island suspended in a brittle, silent cold. Inside the schoolhouse, the air was thick with the smell of peat smoke, damp wool, and roasting potatoes. The forty-one people of Inis Breac crowded into the single room where Aoife taught the children their letters, the benches scraped together to form walls around the central fire.
 
 Nora stood by the door, her back against the rough-hewn frame. She had come early to help set the tables, but the noise and the heat made her feel unmoored. Her hands, still stained with the grey residue of the salt pans, wiped uselessly against her apron. She watched the men shed their coats, revealing the stiff shirts beneath, and the women adjust their shawls, trying to look respectable despite the exhaustion etched into their faces.
 
@@ -890,11 +890,11 @@ Aoife moved through the room like a current, directing the placement of plates a
 
 “I’m fine,” Nora replied. The lie tasted like ash.
 
-Sean Breathnach stood near the window, looking out at the black sea. He had been stranded on the island for two weeks now, his surveyor’s gear gathering dust in Aoife’s spare room. He had helped Nora at the pans that morning, carrying sacks of coal with a strength that surprised her, though he complained of his back within the hour. He did not know what to do with himself when he wasn’t working or measuring. He stood with his hands in his pockets, looking at his boots.
+Sean Breathnach stood near the window, looking out at the black sea. He had been stranded on the island for weeks now, his surveyor’s gear gathering dust in Aoife’s spare room. He had helped Nora at the pans that morning, carrying sacks of coal with a strength that surprised her, though he complained of his back within the hour. He did not know what to do with himself when he wasn’t working or measuring. He stood with his hands in his pockets, looking at his boots.
 
 The music began when Colm brought out his fiddle. It was a battered instrument, the varnish worn away by his father’s thumbs years ago. Colm tucked it under his chin and played a jig, fast and frantic, the bow sawing across the strings. The rhythm pulled at the air, and slowly, people began to move.
 
-Nora watched her brother. He was dancing with Aoife. It was a surprise to see them together, two people who had grown up sharing secrets and now shared a silence that felt heavy with unsaid things. Colm’s steps were quick, his eyes bright with a feverish energy that Nora recognized. It was the look he got when he talked about the shipyard, about the mainland, about a life that was not this one. But here, in the circle of light, he was smiling at Aoife, and she was smiling back, a genuine, unguarded smile that Nora hadn’t seen on her friend’s face since her husband died.
+When old Tomas McGovern took up the fiddle for the next reel, Nora watched her brother. He was dancing with Aoife. It was a surprise to see them together, two people who had grown up sharing secrets and now shared a silence that felt heavy with unsaid things. Colm’s steps were quick, his eyes bright with a feverish energy that Nora recognized. It was the look he got when he talked about the shipyard, about the mainland, about a life that was not this one. But here, in the circle of light, he was smiling at Aoife, and she was smiling back, a genuine, unguarded smile that Nora hadn’t seen on her friend’s face since her husband died.
 
 Nora felt a sudden, sharp pang in her chest. It was not jealousy, exactly, but a sense of displacement. She was the pillar that held the roof up, and pillars did not dance. Pillars did not smile. They stood, and they bore weight.
 
@@ -920,13 +920,13 @@ Then, a commotion near the back of the room drew everyone’s attention. Sean Br
 
 “I… I learned a bit,” he said, his voice cracking. “In Dublin. Before I came out here.”
 
-A ripple of laughter went through the room, not unkind, but amused. Peadar Kane, the boat captain, shouted, “Let’s hear it, then, Surveyor! Don’t leave us in suspense.”
+A ripple of laughter went through the room, not unkind, but amused. Old Tomas McGovern shouted, “Let’s hear it, then, Surveyor! Don’t leave us in suspense.”
 
 Sean flushed. He looked at Aoife, who gave him an encouraging nod. He placed the bow on the strings and began to play.
 
 It was a disaster. The notes were jagged, stumbling over each other. The rhythm was erratic, the tempo dragging and then rushing. It was a reel, or it was supposed to be, but it sounded more like a carpenter’s saw hitting a knot.
 
-The laughter started small, a chuckle from old Mrs. Donnelly, and then grew. Peadar Kane slapped his knee. Even Father Ruane covered his mouth, his shoulders shaking.
+The laughter started small, a chuckle from old Mrs. Donnelly, and then grew. Tomas slapped his knee. Even Father Ruane covered his mouth, his shoulders shaking.
 
 Sean stopped, his face crimson. He looked ready to flee back to the window, to the cold dark outside.
 
@@ -1030,7 +1030,7 @@ He left, and the door swung shut. Nora was alone in the schoolhouse. The fire wa
 
 She looked toward the salt works. The building was dark, a black shape against the white snow. She walked toward it, her boots crunching on the frozen ground. She entered the boiling house and lit a lantern. The great iron pans stood empty, cold and heavy. She ran her hand along the edge of the nearest one. The iron was freezing.
 
-She thought of Sean’s bad music. She thought of Colm’s dance. She thought of the forty-one souls who had started the year, and the thirty-two who remained.
+She thought of Sean’s bad music. She thought of Colm’s dance. She thought of the forty-one souls who clung to this scrap of rock.
 
 She went to the coal store and checked the level. It was low, but there was enough. She banked the fire in the small stove for the night, ensuring it would hold until dawn.
 
@@ -1042,7 +1042,7 @@ For the first time in months, she did not count the hours. She did not calculate
 
 The fog had lifted by mid-morning, leaving the island stripped of its softness. The rock of Inis Breac lay bare, grey and jagged against a sky that was the colour of bruised iron. The air tasted of salt and the lingering, metallic tang of the winter storms that had finally broken.
 
-Nora stood at the edge of the quay, her hands tucked into the pockets of her wool coat. The *Mary Rose* was late. Peadar Kane’s boat had been due two days ago, but the tides and the government’s indecision had kept them waiting. Now, the engine’s cough echoed from behind the headland, a rhythmic thudding that vibrated in Nora’s chest.
+Nora stood at the edge of the quay, her hands tucked into the pockets of her wool coat. The *Mary Ellen* was late. Peadar Kane’s boat had been due two days ago, but the tides and the government’s indecision had kept them waiting. Now, the engine’s cough echoed from behind the headland, a rhythmic thudding that vibrated in Nora’s chest.
 
 Colm was beside her. He was pacing, a nervous habit he had picked up during the long weeks of the storm. He looked thinner than he had in autumn, the hollows of his cheeks more pronounced, his eyes too bright. He had not spoken of the shipyard since Christmas, but Nora knew the letter was in his coat pocket. She could see the bulge of the paper.
 
@@ -1060,11 +1060,11 @@ Nora looked away, toward the Skerry Head. The wind was picking up, whipping the 
 
 "Those are different things," Colm said quietly.
 
-The boat rounded the headland. It was a small vessel, painted white with peeling green trim, riding low in the water. Peadar Kane stood at the wheel, his face obscured by the shadow of the cabin. Behind him, Sean Breathnach stood at the rail, holding onto the rigging with one hand. He wore his surveyor’s coat, buttoned to the throat, and his hat was pulled low. He looked tired. The isolation had changed him, too. The crisp lines of the mainland official had softened, worn down by the wind and the wait.
+The boat rounded the headland. It was a low, sturdy vessel, painted blue and white with peeling paint, riding low in the water. Peadar Kane stood at the wheel, his face obscured by the shadow of the cabin. Beside the stone bollard further down the quay, Sean Breathnach waited with his leather satchel at his feet. He wore his surveyor’s coat, buttoned to the throat, and his hat was pulled low. He looked tired. The isolation had changed him, too. The crisp lines of the mainland official had softened, worn down by the wind and the wait.
 
-The boat nudged against the fenders. A rope was thrown. Colm moved to catch it, his movements efficient, practiced. Nora remained where she was. She watched Sean step onto the wet wood of the quay. He did not look at her immediately. He looked at the island, scanning the rooftops, the chimneys, the small gardens clinging to the soil behind the stone walls. He was checking his inventory.
+The boat nudged against the fenders. A rope was thrown. Colm moved to catch it, his movements efficient, practiced. Nora remained where she was. She watched Peadar toss the canvas mail sack onto the wet wood of the quay. Sean did not look at her immediately. He looked back up at the island, scanning the rooftops, the chimneys, the small gardens clinging to the soil behind the stone walls. He was checking his inventory one last time.
 
-Peadar jumped down, tying the line to a cleat. "Quiet sea today, Miss Faherty. Better than last month."
+Peadar jumped down, tying the line to a cleat and handing Sean a bundle of envelopes. "Quiet sea today, Miss Faherty. Better than last month."
 
 "Thank you, Peadar," Nora said.
 
@@ -1086,11 +1086,11 @@ Nora studied him. He was no longer an outsider. He had eaten their food, worked 
 
 "You should go to Aoife," Nora said. "She will have made tea. And Peadar will want to unload the mail and the new supplies."
 
-Sean nodded. He looked at Colm. "I have a letter for you, Colm. From the shipyard. Peadar brought it."
+Sean nodded. He looked at Colm, sorting through the bundle Peadar had just handed him. "I have a letter for you, Colm. From the shipyard. Peadar brought it."
 
 Colm stiffened. "I have one already."
 
-"This one is from the foreman. It says your offer stands. Until March."
+"This one is from the foreman. It says your offer stands. Until April."
 
 Colm looked at Nora. The silence between the three of them was heavy, filled with the unspoken weight of choice.
 
@@ -1132,11 +1132,11 @@ He moved closer, sitting on the stone beside her. He did not touch her. There wa
 
 Nora looked at him. "And your report?"
 
-Sean looked at his hands. They were rougher than they had been in October. There was dirt under his fingernails. "I recommended support. Subsidies for the salt works. Grants for the mill. A new boat. Not evacuation."
+Sean looked at his hands. They were rougher than they had been in November. There was dirt under his fingernails. "I recommended support. Subsidies for the salt works. Grants for the mill. A new boat. Not evacuation."
 
 Nora felt a knot in her chest loosen, just slightly. "Why?"
 
-"Because I saw you," Sean said. He looked at her, and for the first time, he did not look away. "I saw you in the boiling house. I saw you choose to freeze the schoolhouse rather than let the salt fail. I saw Colm dancing, despite everything. I saw Aoife teaching the children when she was exhausted. This is not a community that can be moved. It is a community that must be held together. If you evacuate them, you destroy something that cannot be replicated. You scatter them, and they disappear. Here, they are Inis Breac. There, they are just the Irish poor."
+"Because I saw you," Sean said. He looked at her, and for the first time, he did not look away. "I saw you in the boiling house. I saw you split your last coal between the schoolhouse and the pans rather than let either fail. I saw Colm dancing, despite everything. I saw Aoife teaching the children when she was exhausted. This is not a community that can be moved. It is a community that must be held together. If you evacuate them, you destroy something that cannot be replicated. You scatter them, and they disappear. Here, they are Inis Breac. There, they are just the Irish poor."
 
 Nora looked back at the sea. The wind was stronger now, carrying the scent of rain. "And if the government decides to cut the subsidies anyway?"
 

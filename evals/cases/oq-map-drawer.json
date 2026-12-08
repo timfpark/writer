@@ -6,7 +6,7 @@
   "documents": [
     "oq-map-drawer"
   ],
-  "changedParagraph": "When Jonah lifted the left weight to copy the tide marks, he uncovered a cramped pencil note in his late grandfather's unmistakable slanted hand tucked inside the border legend: \"Do not chart the east shoal again\u2014leave the channel line where the old pilot drew it.\" Jonah laid his boxwood ruler flat over the words, hiding them from sight, and returned to inking the western buoy markers without checking the east grid.",
+  "changedParagraph": "When Jonah lifted the left weight to copy the tide marks, he uncovered a cramped pencil note in his late grandfather's unmistakable slanted hand tucked inside the border legend: \"Do not chart the east shoal again—leave the channel line where the old pilot drew it.\" Jonah laid his boxwood ruler flat over the words, hiding them from sight, and returned to inking the western buoy markers without checking the east grid.",
   "expected": [
     {
       "id": "grandfather-warning",
@@ -26,5 +26,37 @@
       ],
       "note": "Unexplored dilemma between publishing honest soundings and losing the archive grant/job."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "open-questions",
+        "text": "Grandfather's warning note hidden without exploration.",
+        "passages": [
+          {
+            "document": "oq-map-drawer",
+            "quote": "Do not chart the east shoal again"
+          },
+          {
+            "document": "oq-map-drawer",
+            "quote": "laid his boxwood ruler flat over the words, hiding them from sight"
+          }
+        ]
+      },
+      {
+        "kind": "open-questions",
+        "text": "Unexplored dilemma between publishing honest soundings and losing the archive grant/job.",
+        "passages": [
+          {
+            "document": "oq-map-drawer",
+            "quote": "pull the archive's annual grant and ask for your resignation by Friday"
+          },
+          {
+            "document": "oq-map-drawer",
+            "quote": "leaving the telegram unopened on the baize"
+          }
+        ]
+      }
+    ]
+  }
 }

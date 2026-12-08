@@ -13,7 +13,7 @@
       "passages": [
         "Her heart was pounding like a drum."
       ],
-      "note": "Clich\u00e9d, telling paragraph amid restrained prose."
+      "note": "Clichéd, telling paragraph amid restrained prose."
     },
     {
       "id": "unopened-letter",
@@ -26,5 +26,29 @@
   ],
   "expectNone": [
     "disconnect"
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "suggestion",
+        "text": "Clichéd, telling paragraph amid restrained prose.",
+        "passages": [
+          {
+            "document": "harbor-light",
+            "quote": "Her heart was pounding like a drum."
+          }
+        ]
+      },
+      {
+        "kind": "question",
+        "text": "The letter is raised twice and never opened.",
+        "passages": [
+          {
+            "document": "harbor-light",
+            "quote": "the letter from Tomas still sat unopened"
+          }
+        ]
+      }
+    ]
+  }
 }

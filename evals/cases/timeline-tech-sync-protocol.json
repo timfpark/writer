@@ -10,5 +10,12 @@
   "expectNone": [
     "timeline"
   ],
-  "note": "Holdout technical nonfiction control: timeline extraction must stay silent."
+  "note": "Holdout technical nonfiction control: timeline extraction must stay silent.",
+  "reference": {
+    "chapters": {
+      "tech-sync-protocol": {
+        "entries": []
+      }
+    }
+  }
 }

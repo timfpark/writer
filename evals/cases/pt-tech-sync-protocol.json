@@ -11,5 +11,8 @@
   "expectNone": [
     "pov-tense"
   ],
-  "note": "Unseen synthetic technical nonfiction control (reusable by backlog 63): any pov-tense finding is a false alarm."
+  "note": "Unseen synthetic technical nonfiction control (reusable by backlog 63): any pov-tense finding is a false alarm.",
+  "reference": {
+    "findings": []
+  }
 }

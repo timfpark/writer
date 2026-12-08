@@ -24,5 +24,29 @@
       ],
       "note": "Unresolved past rift in Oporto deflected by Farid."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "open-questions",
+        "text": "Hidden locked music box introduced with tension and never explained.",
+        "passages": [
+          {
+            "document": "oq-clock-shop",
+            "quote": "Farid slid a locked mahogany music box wrapped in dark oilcloth beneath the floorboards"
+          }
+        ]
+      },
+      {
+        "kind": "open-questions",
+        "text": "Unresolved past rift in Oporto deflected by Farid.",
+        "passages": [
+          {
+            "document": "oq-clock-shop",
+            "quote": "are we ever going to talk about what happened in Oporto, or are we pretending that summer never happened"
+          }
+        ]
+      }
+    ]
+  }
 }

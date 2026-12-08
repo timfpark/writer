@@ -6,7 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 KINDS = ("suggestion", "question", "disconnect")
 PAUSE_AGENTS = ("weak-prose", "clarity", "open-questions", "pov-tense", "repetition")
@@ -85,6 +85,7 @@ class Case:
     expected_notes: List[ExpectedNote] = field(default_factory=list)
     incremental_chapter: str = ""
     note: str = ""
+    reference: Optional[Dict[str, Any]] = None
 
     @property
     def words(self) -> int:
@@ -115,6 +116,47 @@ def contains(documents: List[Document], passage: str) -> bool:
 def _require(cond: bool, path: Path, message: str) -> None:
     if not cond:
         raise CaseError(f"{path}: {message}")
+
+
+def _validate_reference_findings(obj: Any, path: Path, label: str) -> None:
+    _require(isinstance(obj, dict) and isinstance(obj.get("findings"), list), path,
+             f"{label} must be an object with a 'findings' list")
+
+
+def _validate_reference_chapters(obj: Any, doc_ids: List[str], path: Path, label: str,
+                                 list_key: str) -> None:
+    _require(isinstance(obj, dict), path, f"{label} must map document ids to objects")
+    expected_ids = set(doc_ids)
+    actual_ids = set(obj.keys())
+    _require(actual_ids == expected_ids, path,
+             f"{label} keys must match documents {sorted(expected_ids)} (got {sorted(actual_ids)})")
+    for doc_id in doc_ids:
+        entry = obj[doc_id]
+        _require(isinstance(entry, dict) and isinstance(entry.get(list_key), list), path,
+                 f"{label}[{doc_id!r}] must be an object with a {list_key!r} list")
+
+
+def _validate_reference(reference: Any, task: str, doc_ids: List[str], path: Path) -> Dict[str, Any]:
+    _require(isinstance(reference, dict), path, "'reference' must be a JSON object")
+    if task == "conversation":
+        text = reference.get("text")
+        _require(isinstance(text, str) and bool(text.strip()), path,
+                 "conversation 'reference' must include a non-empty 'text' string")
+    elif task == "review" or task in PAUSE_AGENTS:
+        _validate_reference_findings(reference, path, "'reference'")
+    elif task == "timeline":
+        _validate_reference_chapters(reference.get("chapters"), doc_ids, path,
+                                     "'reference.chapters'", "entries")
+    elif task == "continuity":
+        _validate_reference_findings(reference.get("whole"), path, "'reference.whole'")
+        _validate_reference_chapters(reference.get("extract"), doc_ids, path,
+                                     "'reference.extract'", "entries")
+        _validate_reference_chapters(reference.get("check"), doc_ids, path,
+                                     "'reference.check'", "findings")
+        if "timeline" in reference:
+            _validate_reference_chapters(reference.get("timeline"), doc_ids, path,
+                                         "'reference.timeline'", "entries")
+    return reference
 
 
 def load_cases(cases_dir: Path) -> List[Case]:
@@ -224,11 +266,15 @@ def load_cases(cases_dir: Path) -> List[Case]:
         length = data.get("length", "")
         _require(length in LENGTHS, path,
                  f"'length' must be one of {', '.join(LENGTHS)}")
+        reference = None
+        if "reference" in data and data["reference"] is not None:
+            reference = _validate_reference(data["reference"], task, doc_ids, path)
         cases.append(Case(id=cid, task=task, split=split, length=length, documents=documents,
                           domain=domain, request=request, selection=selection,
                           changed_paragraph=changed_paragraph, expected=expected,
                           expect_none=list(expect_none), expected_notes=expected_notes,
-                          incremental_chapter=incremental_chapter, note=data.get("note", "")))
+                          incremental_chapter=incremental_chapter, note=data.get("note", ""),
+                          reference=reference))
     _require(bool(cases), cases_dir, "no cases found")
     return cases
 

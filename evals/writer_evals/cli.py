@@ -9,6 +9,7 @@ from typing import List, Optional
 
 from . import cases as cases_mod
 from .calibration import CalibrationError, export_spot_check, score_spot_check
+from .inspector import CONTINUITY_MODES, InspectError, inspect_results
 from .judge import judge_results, rescore
 from .prompts import PromptError, load_templates
 from .report import report
@@ -17,6 +18,7 @@ from .runner import (CONFIG_TASKS, ConfigError, Environment, load_configs, resol
 from .runtimes import (GenerationFailed, OllamaRuntime, ProxyRuntime, RuntimeUnavailable,
                        ServiceRuntime, ollama_url_from_env, proxy_api_key_from_env,
                        proxy_url_from_env, service_url_from_env)
+from .verify import format_verification_report, verify_cases
 
 EVALS = Path(__file__).resolve().parent.parent
 REPO = EVALS.parent
@@ -98,6 +100,23 @@ def _parser() -> argparse.ArgumentParser:
     rep.add_argument("results", nargs="*", type=Path)
     rep.add_argument("--split", choices=cases_mod.SPLITS)
     rep.add_argument("--task", choices=cases_mod.TASKS + ("pause-agents",))
+
+    insp = sub.add_parser("inspect", help="render local raw transcripts and grader diagnostics for result files")
+    insp.add_argument("results", nargs="+", type=Path)
+    insp.add_argument("--case", action="append", dest="case_ids",
+                      help="filter to one or more case ids (repeatable)")
+    insp.add_argument("--failures-only", action="store_true",
+                      help="show only items that failed deterministic pass checks")
+    insp.add_argument("--thinking", action="store_true",
+                      help="include raw model thinking traces when present")
+    insp.add_argument("--mode", choices=CONTINUITY_MODES, default=None,
+                      help="filter continuity runs to one phase (whole, chain, or incremental)")
+
+    ver = sub.add_parser("verify-cases", help="verify every case's synthetic reference solution against scoring.py")
+    ver.add_argument("--case", action="append", dest="case_ids",
+                     help="verify only the named case id(s)")
+    ver.add_argument("--task", choices=cases_mod.TASKS + ("pause-agents",))
+    ver.add_argument("--split", choices=cases_mod.SPLITS)
 
     cal = sub.add_parser("calibrate", help="export blind spot-check samples and compute human-to-judge agreement")
     cal_sub = cal.add_subparsers(dest="cal_command", required=True)
@@ -213,6 +232,34 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
                           raw_dir=args.raw_dir, repo_root=REPO, log=out)
         out(f"rescored {rescore(env, args.results, by_id)} outputs")
         return 0
+    if args.command == "inspect":
+        try:
+            text = inspect_results(
+                args.results,
+                by_id,
+                args.raw_dir,
+                case_ids=args.case_ids,
+                failures_only=args.failures_only,
+                show_thinking=args.thinking,
+                mode=args.mode,
+            )
+        except InspectError as error:
+            err(f"writer_evals: {error}")
+            return 2
+        out(text.rstrip("\n"))
+        return 0
+    if args.command == "verify-cases":
+        try:
+            chosen = cases_mod.select(all_cases, args.case_ids, args.task, args.split)
+        except cases_mod.CaseError as error:
+            err(f"writer_evals: {error}")
+            return 2
+        if not chosen:
+            err("writer_evals: no cases match")
+            return 2
+        verifications = verify_cases(chosen, require_reference=True)
+        out(format_verification_report(verifications).rstrip("\n"))
+        return 0 if all(v.passed for v in verifications) else 1
     if args.command == "calibrate":
         try:
             if args.cal_command == "export":

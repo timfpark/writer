@@ -24,5 +24,29 @@
       ],
       "note": "Head-hop from Samira on the tower into Ken's private regret inside the closed van below."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "pov-tense",
+        "text": "Unintentional slip from present tense into past tense.",
+        "passages": [
+          {
+            "document": "pt-radio-tower",
+            "quote": "She clipped her safety lanyard to the upper crossarm, pried the frozen aluminum latch open"
+          }
+        ]
+      },
+      {
+        "kind": "pov-tense",
+        "text": "Head-hop from Samira on the tower into Ken's private regret inside the closed van below.",
+        "passages": [
+          {
+            "document": "pt-radio-tower",
+            "quote": "Ken nervously checks his watch and bitterly regrets lying to the district dispatcher"
+          }
+        ]
+      }
+    ]
+  }
 }

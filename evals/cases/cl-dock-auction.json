@@ -24,5 +24,29 @@
       ],
       "note": "Contradictory spatial blocking across gangplank, upper balcony, and beneath the waterline."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "clarity",
+        "text": "Ambiguous she/her pronouns between Nora and Freya.",
+        "passages": [
+          {
+            "document": "cl-dock-auction",
+            "quote": "Nora grabbed Freya's sleeve as she reached for her paddle, whispering that she had already promised her boss"
+          }
+        ]
+      },
+      {
+        "kind": "clarity",
+        "text": "Contradictory spatial blocking across gangplank, upper balcony, and beneath the waterline.",
+        "passages": [
+          {
+            "document": "cl-dock-auction",
+            "quote": "Stepping backward up the narrow gangplank into the loading bay while facing the podium from behind the stacked engine crates on the upper balcony, Freya slid her bidding card across the clerk's desk that sat beneath the waterline below the open hull beside Nora's left elbow."
+          }
+        ]
+      }
+    ]
+  }
 }
