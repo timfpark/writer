@@ -29,6 +29,7 @@ class ReferenceVerificationTest(unittest.TestCase):
             "Breathnach boy",
             "thirty-two",
             "peeling green trim",
+            "diminished in number",
         ):
             self.assertNotIn(unwanted, text)
         # Planted mill-status passages remain verbatim and verified:
@@ -423,6 +424,202 @@ class InspectCliTest(unittest.TestCase):
         self.assertIn("no items matched --case", self.errors[-1])
         self.assertEqual(self._run_cli(rt, "inspect", str(self.tmp / "does-not-exist.json")), 2)
         self.assertIn("result file not found", self.errors[-1])
+
+    def test_inspect_mode_skips_continuity_items_missing_phase(self):
+        rt = FakeRuntime(
+            reply=lambda m, msgs: json.dumps({"entries": []})
+            if "living Story Notes" in msgs[0]["content"]
+            else json.dumps({"findings": []})
+        )
+        self.assertEqual(
+            self._run_cli(
+                rt,
+                "continuity",
+                "fake-a",
+                "--case", "continuity-lighthouse-coherent",
+                "--skip-incremental",
+            ),
+            0,
+        )
+        [result_path] = self.results.glob("*.json")
+
+        # When no item ran the requested mode, do not report 0/1 or FAIL.
+        for extra in ((), ("--failures-only",)):
+            self.lines.clear()
+            self.assertEqual(
+                self._run_cli(rt, "inspect", str(result_path), "--mode", "incremental", *extra),
+                0,
+            )
+            report = self.lines[-1]
+            self.assertIn("No items ran mode 'incremental' in this summary (1 skipped: phase not run).", report)
+            self.assertNotIn("=> FAIL", report)
+            self.assertNotIn("0/1 item(s) passed", report)
+
+        # Mixed continuity summary: one item has incremental (passing) and one lacks it.
+        data = json.loads(result_path.read_text(encoding="utf-8"))
+        item_with_inc = dict(data["items"][0])
+        item_with_inc["case"] = "continuity-orchard-coherent"
+        item_with_inc["incremental"] = {
+            "chapter": "orchard-ch2",
+            "totalSeconds": 1.0,
+            "timeRatioVsRebuild": 0.2,
+            "scores": {
+                "valid": True,
+                "findings": 0,
+                "anchors": 0,
+                "anchorsResolved": 0,
+                "planted": {},
+                "falseAlarms": {"disconnect": 0},
+                "passed": True,
+                "passChecks": {"valid": True, "anchorsResolved": True, "noFalseAlarms": True},
+            },
+        }
+        data["items"].append(item_with_inc)
+        result_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+        self.lines.clear()
+        self.assertEqual(
+            self._run_cli(rt, "inspect", str(result_path), "--mode", "incremental", "--failures-only"),
+            0,
+        )
+        mixed_report = self.lines[-1]
+        self.assertIn("Summary: 1/1 item(s) passed (showing 0 failing; 1 skipped: mode 'incremental' not run)", mixed_report)
+        self.assertIn("All 1 matching item(s) passed.", mixed_report)
+        self.assertNotIn("=> FAIL", mixed_report)
+
+    def test_inspect_timeline_task_diagnostics(self):
+        def scripted(model, messages):
+            user = messages[1]["content"]
+            if "cliff-signal-ch1" in user:
+                return Generation(
+                    text=json.dumps(
+                        {
+                            "entries": [
+                                {
+                                    "when": "Monday, November 3, 5:45 AM",
+                                    "event": "Nadia Okafor climbs the watchtower in dense sea fog",
+                                    "quote": "Monday, November 3, closed in with dense sea fog along the granite bluffs of Cape Morrow. At five-forty-five in the morning, signal officer Nadia Okafor climbed the spiral stair",
+                                },
+                                {
+                                    "when": "Monday, November 3, midnight",
+                                    "event": "A hurricane sinks the lighthouse",
+                                    "quote": "A completely invented quote absent from cliff-signal-ch1.",
+                                },
+                            ]
+                        }
+                    ),
+                    thinking="Scanning cliff-signal-ch1 for dates and times.",
+                )
+            return Generation(text=json.dumps({"entries": []}), thinking="Scanning chapter 2.")
+
+        rt = FakeRuntime(reply=scripted)
+        self.assertEqual(self._run_cli(rt, "run", "fake-a", "--case", "timeline-cliff-signal"), 0)
+        [result_path] = self.results.glob("*.json")
+
+        self.lines.clear()
+        self.assertEqual(self._run_cli(rt, "inspect", str(result_path), "--thinking"), 0)
+        report = self.lines[-1]
+        self.assertIn("### timeline-cliff-signal [timeline, holdout]", report)
+        self.assertIn("Per-chapter timeline:", report)
+        self.assertIn("cliff-signal-ch1:", report)
+        self.assertIn("missed timeline ch1-ten-fifteen-dispatch", report)
+        self.assertIn("[UNGROUNDED]", report)
+        self.assertIn("A hurricane sinks the lighthouse", report)
+        self.assertIn("Scanning cliff-signal-ch1 for dates and times.", report)
+
+    def test_inspect_judge_rationales_do_not_cross_attribute_same_model_configs(self):
+        rt = FakeRuntime(reply=lambda m, msgs: json.dumps({"findings": []}))
+        self.assertEqual(self._run_cli(rt, "run", "fake-a", "--case", "review-grafting-coherent"), 0)
+        [result_path] = self.results.glob("*.json")
+        data = json.loads(result_path.read_text(encoding="utf-8"))
+        run_id = data["id"]
+        data["items"][0]["judges"] = {
+            "judge-think": {
+                "config": "judge-think",
+                "model": "fake:shared-judge",
+                "family": "fake",
+                "mode": "per-dimension",
+                "scores": {"usefulness": 5},
+            },
+            "judge-nothink": {
+                "config": "judge-nothink",
+                "model": "fake:shared-judge",
+                "family": "fake",
+                "mode": "per-dimension",
+                "scores": {"usefulness": 4},
+            },
+        }
+        result_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+        # Write raw judge file only for judge-think; judge-nothink has no file.
+        raw_judge_think = self.raw / run_id / "review-grafting-coherent.judge.judge-think.json"
+        raw_judge_think.parent.mkdir(parents=True, exist_ok=True)
+        raw_judge_think.write_text(
+            json.dumps(
+                {
+                    "config": "judge-think",
+                    "model": "fake:shared-judge",
+                    "criteria": {"usefulness": {"score": 5, "rationale": "Think judge rationale only."}},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        self.lines.clear()
+        self.assertEqual(self._run_cli(rt, "inspect", str(result_path)), 0)
+        report = self.lines[-1]
+        self.assertEqual(report.count("Think judge rationale only."), 1)
+        self.assertIn("(no local raw judge rationale file found)", report)
+
+        # Legacy judge still falls back to <stem>.judge.json by model match.
+        del data["items"][0]["judges"]
+        data["items"][0]["judge"] = {"model": "fake:legacy-judge", "usefulness": 4}
+        result_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        raw_legacy = self.raw / run_id / "review-grafting-coherent.judge.json"
+        raw_legacy.write_text(
+            json.dumps({"model": "fake:legacy-judge", "rationale": "Legacy combined rationale."}),
+            encoding="utf-8",
+        )
+
+        self.lines.clear()
+        self.assertEqual(self._run_cli(rt, "inspect", str(result_path)), 0)
+        legacy_report = self.lines[-1]
+        self.assertIn("[legacy]", legacy_report)
+        self.assertIn("Legacy combined rationale.", legacy_report)
+
+    def test_inspect_skips_unsupported_kinds_and_omits_non_matching_case_summaries(self):
+        rt = FakeRuntime(reply=lambda m, msgs: json.dumps({"findings": []}))
+        self.assertEqual(self._run_cli(rt, "run", "fake-a", "--case", "review-grafting-coherent"), 0)
+        self.assertEqual(self._run_cli(rt, "run", "fake-a", "--case", "review-harbor"), 0)
+        run_paths = sorted(self.results.glob("*.json"))
+        self.assertEqual(len(run_paths), 2)
+
+        pair_path = self.results / "0001-pair.json"
+        pair_path.write_text(json.dumps({"id": "pair-1", "kind": "pair"}), encoding="utf-8")
+        sustained_path = self.results / "0002-sustained.json"
+        sustained_path.write_text(json.dumps({"id": "sus-1", "kind": "sustained"}), encoding="utf-8")
+        all_paths = [str(pair_path), str(sustained_path), *(str(p) for p in run_paths)]
+
+        # Glob with unsupported kinds succeeds and emits a one-line skip note.
+        self.lines.clear()
+        self.assertEqual(self._run_cli(rt, "inspect", *all_paths), 0)
+        full_report = self.lines[-1]
+        self.assertIn("### review-grafting-coherent", full_report)
+        self.assertIn("### review-harbor", full_report)
+        self.assertIn("Note: skipped 2 unsupported result file(s) (pair=1, sustained=1).", full_report)
+
+        # With --case, non-matching summaries are omitted rather than printing empty blocks.
+        self.lines.clear()
+        self.assertEqual(self._run_cli(rt, "inspect", *all_paths, "--case", "review-harbor"), 0)
+        filtered = self.lines[-1]
+        self.assertIn("### review-harbor", filtered)
+        self.assertNotIn("No matching cases in this summary.", filtered)
+        self.assertEqual(filtered.count("## Run "), 1)
+        self.assertIn("Note: skipped 2 unsupported result file(s) (pair=1, sustained=1).", filtered)
+
+        # Only unsupported files still exits 2.
+        self.assertEqual(self._run_cli(rt, "inspect", str(pair_path)), 2)
+        self.assertIn("inspect supports 'run' and 'continuity' results", self.errors[-1])
 
 
 if __name__ == "__main__":

@@ -191,6 +191,8 @@ def _verify_continuity(case: Case, ref: Dict[str, Any], errors: List[str]) -> Di
                     errors.append(f"timeline[{doc.id}]: parse error ({note})")
                     tl_entries[doc.id] = []
                 else:
+                    if note:
+                        errors.append(f"timeline[{doc.id}]: unexpected stray text ({note})")
                     valid_tl += 1
                     tl_entries[doc.id] = parsed
             merged_tl = merge_timeline(tl_entries, case.documents)

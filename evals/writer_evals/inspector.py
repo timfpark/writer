@@ -73,13 +73,16 @@ def _load_judge_rationales(
     judge_model: str,
     trial: Optional[int],
     trials: int,
+    is_legacy: bool = False,
 ) -> Dict[str, str]:
     """Read per-criterion rationales from local raw judge files if present."""
-    candidates: List[Path] = [
-        raw_judge_path(raw_dir, run_id, raw_stem, trial=trial, trials=trials, judge_name=judge_key),
-        raw_judge_path(raw_dir, run_id, raw_stem, trial=trial, trials=trials, judge_name=None),
-    ]
-    base_dir = candidates[0].parent
+    exact = raw_judge_path(raw_dir, run_id, raw_stem, trial=trial, trials=trials, judge_name=judge_key)
+    candidates: List[Path] = [exact]
+    if is_legacy:
+        legacy_path = raw_judge_path(raw_dir, run_id, raw_stem, trial=trial, trials=trials, judge_name=None)
+        if legacy_path not in candidates:
+            candidates.append(legacy_path)
+    base_dir = exact.parent
     if base_dir.exists():
         for extra in sorted(base_dir.glob(f"{raw_stem}.judge*.json")):
             if extra not in candidates:
@@ -90,8 +93,17 @@ def _load_judge_rationales(
             continue
         cfg = str(data.get("config") or "")
         model = str(data.get("model") or "")
-        if cfg and cfg != judge_key and model != judge_model:
-            continue
+        if is_legacy:
+            if cfg and cfg != judge_key and model != judge_model:
+                continue
+            if not cfg and model and model != judge_model:
+                continue
+        else:
+            if cfg:
+                if cfg != judge_key:
+                    continue
+            elif path != exact:
+                continue
         criteria = data.get("criteria")
         if isinstance(criteria, dict):
             return {
@@ -100,9 +112,10 @@ def _load_judge_rationales(
                 if isinstance(rec, dict)
             }
         # Legacy combined-prompt judge file fallback.
-        rationale = str(data.get("rationale") or data.get("notes") or "").strip()
-        if rationale:
-            return {"overall": rationale}
+        if is_legacy:
+            rationale = str(data.get("rationale") or data.get("notes") or "").strip()
+            if rationale:
+                return {"overall": rationale}
     return {}
 
 
@@ -120,11 +133,12 @@ def _render_judges(
         return []
     lines = [f"{indent}Judge verdicts:"]
     for jkey, jrec in judges.items():
-        mode_tag = f" [{jrec['mode']}]" if jrec.get("mode") == "legacy" else ""
+        is_legacy = jrec.get("mode") == "legacy"
+        mode_tag = f" [{jrec['mode']}]" if is_legacy else ""
         model = jrec.get("model") or "unknown-model"
         lines.append(f"{indent}  * {jkey} ({model}){mode_tag}:")
         rationales = _load_judge_rationales(
-            raw_dir, run_id, raw_stem, jkey, model, trial=trial, trials=trials
+            raw_dir, run_id, raw_stem, jkey, model, trial=trial, trials=trials, is_legacy=is_legacy
         )
         for criterion, val in jrec.get("scores", {}).items():
             rat = rationales.get(criterion) or ""
@@ -578,13 +592,16 @@ def _render_continuity_item(
     split = str(item.get("split") or "")
     trial = item.get("trial")
     modes = [m for m in CONTINUITY_MODES if m in item and (mode_filter is None or mode_filter == m)]
-    mode_statuses = {m: block_passed(item[m]) for m in modes}
-    overall_ok = all(mode_statuses.values()) if mode_statuses else False
     header_parts = [f"### {cid} [continuity, {split}, {item.get('chapters', '?')} chapters]"]
     if trial is not None and (trials > 1 or trial != 1):
         header_parts.append(f"trial={trial}/{trials}")
     if "seed" in item:
         header_parts.append(f"seed={item['seed']}")
+    if not modes and mode_filter is not None:
+        header_parts.append(f"=> SKIPPED (mode {mode_filter!r} not run)")
+        return [" ".join(header_parts)]
+    mode_statuses = {m: block_passed(item[m]) for m in modes}
+    overall_ok = all(mode_statuses.values()) if mode_statuses else False
     header_parts.append(f"=> {'PASS' if overall_ok else 'FAIL'}")
     lines = [" ".join(header_parts)]
 
@@ -740,6 +757,8 @@ def _render_continuity_item(
 
 
 def _continuity_item_failed(item: Dict[str, Any], mode_filter: Optional[str]) -> bool:
+    if mode_filter is not None and mode_filter not in item:
+        return False
     modes = [m for m in CONTINUITY_MODES if m in item and (mode_filter is None or mode_filter == m)]
     if not modes:
         return True
@@ -790,16 +809,22 @@ def inspect_results(
     requested_cases = set(case_ids) if case_ids else None
     sections: List[str] = []
     matched_case_items = 0
+    supported_count = 0
+    skipped_unsupported: List[Tuple[Path, Any]] = []
 
     for path in paths:
         result = _load_json(path)
         kind = result.get("kind")
         if kind not in ("run", "continuity"):
-            raise InspectError(f"{path}: inspect supports 'run' and 'continuity' results (got {kind!r})")
+            skipped_unsupported.append((path, kind))
+            continue
+        supported_count += 1
         trials = int(result.get("trials") or 1)
         items = list(result.get("items") or [])
         if requested_cases is not None:
             items = [i for i in items if i.get("case") in requested_cases]
+            if not items:
+                continue
         matched_case_items += len(items)
 
         section = _format_run_header(result, path)
@@ -807,6 +832,18 @@ def inspect_results(
             section.append("No matching cases in this summary.")
             sections.append("\n".join(section))
             continue
+
+        skipped_mode = 0
+        if kind == "continuity" and mode is not None:
+            active_items = [i for i in items if mode in i]
+            skipped_mode = len(items) - len(active_items)
+            if not active_items:
+                section.append(
+                    f"No items ran mode {mode!r} in this summary ({skipped_mode} skipped: phase not run)."
+                )
+                sections.append("\n".join(section))
+                continue
+            items = active_items
 
         if failures_only:
             if kind == "run":
@@ -820,10 +857,13 @@ def inspect_results(
             1 for i in items
             if (item_passed(i) if kind == "run" else not _continuity_item_failed(i, mode))
         )
-        section.append(
-            f"Summary: {passed_count}/{len(items)} item(s) passed"
-            + (f" (showing {len(display_items)} failing)" if failures_only else "")
-        )
+        notes: List[str] = []
+        if failures_only:
+            notes.append(f"showing {len(display_items)} failing")
+        if skipped_mode:
+            notes.append(f"{skipped_mode} skipped: mode {mode!r} not run")
+        suffix = f" ({'; '.join(notes)})" if notes else ""
+        section.append(f"Summary: {passed_count}/{len(items)} item(s) passed{suffix}")
         if not display_items:
             section.append(f"All {len(items)} matching item(s) passed.")
         else:
@@ -836,7 +876,26 @@ def inspect_results(
                     section.extend(_render_continuity_item(result, item, case, raw_dir, trials, show_thinking, mode))
         sections.append("\n".join(section))
 
+    if supported_count == 0:
+        if len(skipped_unsupported) == 1:
+            bad_path, bad_kind = skipped_unsupported[0]
+            raise InspectError(f"{bad_path}: inspect supports 'run' and 'continuity' results (got {bad_kind!r})")
+        raise InspectError(
+            f"no supported 'run' or 'continuity' result files found "
+            f"(skipped {len(skipped_unsupported)} unsupported file(s))"
+        )
+
     if requested_cases is not None and matched_case_items == 0:
         raise InspectError(f"no items matched --case {', '.join(sorted(requested_cases))}")
+
+    if skipped_unsupported:
+        kind_counts: Dict[str, int] = {}
+        for _, bad_kind in skipped_unsupported:
+            key = str(bad_kind or "unknown")
+            kind_counts[key] = kind_counts.get(key, 0) + 1
+        detail = ", ".join(f"{k}={v}" for k, v in sorted(kind_counts.items()))
+        sections.append(
+            f"Note: skipped {len(skipped_unsupported)} unsupported result file(s) ({detail})."
+        )
 
     return "\n\n".join(sections) + "\n"
