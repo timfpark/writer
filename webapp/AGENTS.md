@@ -154,7 +154,7 @@ People start with [README.md](./README.md), which maps the source folders.
   `dist/` bundle via `vite preview` ([scripts/e2e-webapp.js](./scripts/e2e-webapp.js),
   which rebuilds `dist/` automatically if missing or stale) against
   `scripts/e2e-service.js` with fast scripted defaults and
-  `WRITER_SCRIPTED_PAUSE_WINDOW_MS=350`. Create the synthetic items a test
+  `WRITER_SCRIPTED_PAUSE_WINDOW_MS=500`. Create the synthetic items a test
   needs, with titles unique to it, and never assume an empty workspace or
   another test's data. Clean up navigator items via the `cleanup-navigator-*`
   projects in [playwright.config.ts](./playwright.config.ts), and opt into

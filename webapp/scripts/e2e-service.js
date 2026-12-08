@@ -80,7 +80,7 @@ const serviceEnv = {
     process.env.WRITER_SCRIPTED_TOKENS_PER_SEC ?? "0",
   WRITER_SCRIPTED_REVIEW_MS: process.env.WRITER_SCRIPTED_REVIEW_MS ?? "5",
   WRITER_SCRIPTED_PAUSE_WINDOW_MS:
-    process.env.WRITER_SCRIPTED_PAUSE_WINDOW_MS ?? "350",
+    process.env.WRITER_SCRIPTED_PAUSE_WINDOW_MS ?? "500",
 };
 
 let child = null;

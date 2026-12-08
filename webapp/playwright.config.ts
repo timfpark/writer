@@ -22,9 +22,10 @@ const timed = /responsiveness\.spec\.ts$/;
 const assistantTests = /assistant\.spec\.ts$/;
 const findingsTests = /findings\.spec\.ts$/;
 const referenceTests = /reference\.spec\.ts$/;
-// Tests that drag and delete live tree rows; they run together after the
-// per-test-cleanup specs finish so no sibling worker removes a row mid-drag
-// or mid-focus, followed by serialized history tests and workspace cleanup.
+// Tests that drag and delete live tree rows; they run one device family at a
+// time after the per-test-cleanup specs finish so no sibling worker removes a
+// row mid-drag or mid-focus, with workspace cleanup after each family before
+// the next navigator family or serialized history tests start.
 const navigatorTests = /navigator\.spec\.ts$/;
 // Tests that commit and restore the workspace; run serially so no sibling
 // worker mutates or gets overwritten by a workspace restore.

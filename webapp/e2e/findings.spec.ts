@@ -41,10 +41,12 @@ async function openAssistant(
   viewport: ViewportSize | null,
   hasTouch: boolean,
 ) {
-  const pane = assistantPane(page);
-  if (!(await pane.isVisible())) {
-    await press(assistantToggle(page), hasTouch);
+  const toggle = assistantToggle(page);
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") {
+    await press(toggle, hasTouch);
   }
+  const pane = assistantPane(page);
   await expect(pane).toBeVisible();
   if (!assistantDocked(viewport)) {
     await expect(page.getByRole("dialog", { name: "Assistant" })).toBeVisible();
@@ -269,7 +271,7 @@ test("shows all five pause agents across two scenes, highlights on select, opens
   await page.reload();
   await expect(editor).toBeVisible();
   await expect(underlines).toHaveCount(3, { timeout: 10_000 });
-  await page.waitForTimeout(Math.min(pauseWindowMs + 150, 500));
+  await page.waitForTimeout(pauseWindowMs + 150);
   expect(reviewRequests).toBe(reviewsBeforeReload);
 
   await openFindingsTab(page, viewport, hasTouch);

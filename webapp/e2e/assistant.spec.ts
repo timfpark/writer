@@ -43,10 +43,12 @@ async function openAssistant(
   viewport: ViewportSize | null,
   hasTouch: boolean,
 ) {
-  const pane = assistantPane(page);
-  if (!(await pane.isVisible())) {
-    await press(assistantToggle(page), hasTouch);
+  const toggle = assistantToggle(page);
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") {
+    await press(toggle, hasTouch);
   }
+  const pane = assistantPane(page);
   await expect(pane).toBeVisible();
   if (!assistantDocked(viewport)) {
     await expect(page.getByRole("dialog", { name: "Assistant" })).toBeVisible();
@@ -448,8 +450,9 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
   viewport,
   hasTouch,
 }) => {
-  // Throttle only the first scripted turn so Stop cancels a real server-side
-  // stream mid-flight without slowing the rest of the test or suite.
+  // Attach per-request scripted pacing headers for this test so Stop, pane
+  // collapse, and thread switching all run while real SSE tokens are arriving
+  // without slowing the rest of the suite.
   await page.route("**/api/v1/threads/*/turns", async (route) => {
     if (route.request().method() !== "POST") {
       await route.continue();
@@ -458,8 +461,8 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
     await route.continue({
       headers: {
         ...route.request().headers(),
-        "x-writer-scripted-first-token-ms": "120",
-        "x-writer-scripted-tokens-per-sec": "30",
+        "x-writer-scripted-first-token-ms": "30",
+        "x-writer-scripted-tokens-per-sec": "50",
       },
     });
   });
@@ -486,32 +489,14 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
   await messageBox(page).press("Enter");
   const stopButton = assistantPane(page).getByRole("button", { name: "Stop" });
   await expect(stopButton).toBeVisible();
+  await expect(transcript(page)).toContainText("1.");
   await press(stopButton, hasTouch);
   await expect(
     transcript(page).getByText("Stopped", { exact: true }),
   ).toBeVisible();
 
-  // For collapse and thread-switch checks, gate the unthrottled server
-  // response until the UI transition completes so replies finish immediately
-  // afterward instead of dripping tokens for seconds.
-  await page.unroute("**/api/v1/threads/*/turns");
-  const streamGates: Array<() => void> = [];
-  await page.route("**/api/v1/threads/*/turns", async (route) => {
-    if (route.request().method() !== "POST") {
-      await route.continue();
-      return;
-    }
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    streamGates.push(release);
-    const response = await route.fetch();
-    await gate;
-    await route.fulfill({ response }).catch(() => {});
-  });
-
-  // Start a new thread, send a reply, and collapse the pane while it streams.
+  // Start a new thread, wait for streaming deltas to begin, and collapse the
+  // pane mid-stream so remaining tokens arrive while AssistantPane is unmounted.
   await press(
     assistantPane(page).getByRole("button", { name: "New", exact: true }),
     hasTouch,
@@ -519,10 +504,9 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
   await messageBox(page).fill("Background stream check");
   await messageBox(page).press("Enter");
   await expect(stopButton).toBeVisible();
-  await expect.poll(() => streamGates.length).toBeGreaterThanOrEqual(1);
+  await expect(transcript(page)).toContainText("1.");
 
   await closeAssistant(page, viewport, hasTouch);
-  streamGates.shift()?.();
   // Toggle reports unread reply once the stream finishes while collapsed.
   await expect(
     page
@@ -539,7 +523,8 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
       .getByRole("button", { name: "Assistant", exact: true }),
   ).toBeVisible();
 
-  // Start another reply and immediately switch to + New: Send is disabled until it ends, and it arrives unread.
+  // Start another reply, wait for deltas to begin, and switch to + New
+  // mid-stream: Send is disabled until it ends, and it arrives unread.
   await press(
     assistantPane(page).getByRole("button", { name: "New", exact: true }),
     hasTouch,
@@ -547,7 +532,7 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
   await messageBox(page).fill("Switch thread mid-stream");
   await messageBox(page).press("Enter");
   await expect(stopButton).toBeVisible();
-  await expect.poll(() => streamGates.length).toBeGreaterThanOrEqual(1);
+  await expect(transcript(page)).toContainText("1.");
   await press(
     assistantPane(page).getByRole("button", { name: "New", exact: true }),
     hasTouch,
@@ -555,7 +540,6 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
   await expect(
     assistantPane(page).getByRole("button", { name: "Send" }),
   ).toBeDisabled();
-  streamGates.shift()?.();
 
   // Wait for completion, then return to the Chats list and verify the unread badge on that thread.
   await expect(assistantPane(page).getByText(/Replying in/)).toBeHidden({

@@ -241,7 +241,7 @@ test("tracks typing vs paste, replacements, deletions, document switching, blur 
   const pausedSeconds = parseSecondsFromExactLabel(
     (await docMeasure.getAttribute("title")) ?? "",
   );
-  await page.waitForTimeout(1_150);
+  await page.waitForTimeout(1_500);
   const afterBlurSeconds = parseSecondsFromExactLabel(
     (await docMeasure.getAttribute("title")) ?? "",
   );

@@ -2179,3 +2179,78 @@ fn render_markdown_export(thread: &Thread, turns: &[Turn]) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{HeaderMap, HeaderValue};
+
+    use super::*;
+
+    #[test]
+    fn parse_scripted_stream_override_ignored_when_not_scripted() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            SCRIPTED_FIRST_TOKEN_MS_HEADER,
+            HeaderValue::from_static("120"),
+        );
+        headers.insert(
+            SCRIPTED_TOKENS_PER_SEC_HEADER,
+            HeaderValue::from_static("40"),
+        );
+
+        assert_eq!(parse_scripted_stream_override(&headers, false), None);
+    }
+
+    #[test]
+    fn parse_scripted_stream_override_caps_first_token_delay_and_parses_values() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            SCRIPTED_FIRST_TOKEN_MS_HEADER,
+            HeaderValue::from_static(" 99999 "),
+        );
+        headers.insert(
+            SCRIPTED_TOKENS_PER_SEC_HEADER,
+            HeaderValue::from_static(" 45 "),
+        );
+
+        assert_eq!(
+            parse_scripted_stream_override(&headers, true),
+            Some(ScriptedStreamOverride {
+                first_token_delay: Some(Duration::from_millis(
+                    MAX_SCRIPTED_FIRST_TOKEN_OVERRIDE_MS
+                )),
+                tokens_per_second: Some(45),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_scripted_stream_override_handles_missing_partial_and_invalid_headers() {
+        let empty = HeaderMap::new();
+        assert_eq!(parse_scripted_stream_override(&empty, true), None);
+
+        let mut invalid = HeaderMap::new();
+        invalid.insert(
+            SCRIPTED_FIRST_TOKEN_MS_HEADER,
+            HeaderValue::from_static("-5"),
+        );
+        invalid.insert(
+            SCRIPTED_TOKENS_PER_SEC_HEADER,
+            HeaderValue::from_static("fast"),
+        );
+        assert_eq!(parse_scripted_stream_override(&invalid, true), None);
+
+        let mut partial = HeaderMap::new();
+        partial.insert(
+            SCRIPTED_TOKENS_PER_SEC_HEADER,
+            HeaderValue::from_static("0"),
+        );
+        assert_eq!(
+            parse_scripted_stream_override(&partial, true),
+            Some(ScriptedStreamOverride {
+                first_token_delay: None,
+                tokens_per_second: Some(0),
+            })
+        );
+    }
+}

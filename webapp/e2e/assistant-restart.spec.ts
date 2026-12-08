@@ -22,14 +22,14 @@ function messageBox(page: Page): Locator {
 }
 
 async function openAssistant(page: Page) {
-  const pane = assistantPane(page);
-  if (!(await pane.isVisible())) {
-    await page
-      .getByRole("banner")
-      .getByRole("button", { name: /^Assistant/ })
-      .click();
+  const toggle = page
+    .getByRole("banner")
+    .getByRole("button", { name: /^Assistant/ });
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") {
+    await toggle.click();
   }
-  await expect(pane).toBeVisible();
+  await expect(assistantPane(page)).toBeVisible();
 }
 
 test("persists threads, snapshots, revival, deletions, and exports across reload and service restart", async ({

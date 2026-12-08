@@ -79,7 +79,7 @@ running `vite dev --mode e2e`. Workspace cleanup now runs after each
 review delays (`WRITER_SCRIPTED_FIRST_TOKEN_MS=5`,
 `WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS=5`,
 `WRITER_SCRIPTED_TOKENS_PER_SEC=0`, `WRITER_SCRIPTED_REVIEW_MS=5`) and sets
-the scripted-only `WRITER_SCRIPTED_PAUSE_WINDOW_MS=350` override (ignored in
+the scripted-only `WRITER_SCRIPTED_PAUSE_WINDOW_MS=500` override (ignored in
 real Ollama mode, preserving ADR 0011's 2,600 ms AC and 12,000 ms battery
 pause windows). Tests that explicitly exercise mid-stream stop, collapse,
 thread switching, or concurrent streaming attach per-request scripted pacing
@@ -291,7 +291,7 @@ Each run starts two servers, and stops both when it ends:
    `writer-server` (or reuses `WRITER_E2E_SERVER_BIN` when set) with
    `WRITER_PORT=8898`, `WRITER_DATA_DIR` set to the folder,
    `WRITER_PAIR_WRITER=scripted`, fast scripted pacing defaults, and
-   `WRITER_SCRIPTED_PAUSE_WINDOW_MS=350`, forwards `SIGINT` and `SIGTERM`, and
+   `WRITER_SCRIPTED_PAUSE_WINDOW_MS=500`, forwards `SIGINT` and `SIGTERM`, and
    removes the folder when the service exits. Playwright waits for
    `/api/v1/health`, allowing 5 minutes for a first build. Tests exercising
    mid-stream cancellation or concurrent streaming opt into slower scripted

@@ -407,7 +407,7 @@ Playwright tests from [e2e/](./e2e/) in real browsers, as
 Each run starts the service (building `writer-server` once upfront with Cargo
 unless `WRITER_E2E_SERVER_BIN` supplies a pre-built executable binary) with
 `WRITER_PAIR_WRITER=scripted` (with fast scripted pacing and
-`WRITER_SCRIPTED_PAUSE_WINDOW_MS=350`) on loopback port 8898, with a new,
+`WRITER_SCRIPTED_PAUSE_WINDOW_MS=500`) on loopback port 8898, with a new,
 empty data folder, `writer-e2e-8898` in the system's temporary directory,
 that it removes afterward, and serves the built `dist/` bundle on port 5198
 via `vite preview` through [scripts/e2e-webapp.js](./scripts/e2e-webapp.js)
