@@ -28,5 +28,45 @@
       ],
       "note": "Tangled sentence with dangling participle obscures who moved which cars and in what order."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "clarity",
+        "text": "Five unattributed lines among three dispatchers lose speaker identity.",
+        "passages": [
+          {
+            "document": "cl-night-dispatch",
+            "quote": "\"Tell the crew to hold south of the culvert until the line crew tests the relay.\""
+          },
+          {
+            "document": "cl-night-dispatch",
+            "quote": "\"They already rolled past the whistle post five minutes ago.\""
+          },
+          {
+            "document": "cl-night-dispatch",
+            "quote": "\"Who cleared them past the yard board without checking the siding?\""
+          },
+          {
+            "document": "cl-night-dispatch",
+            "quote": "\"Nobody cleared them, the battery indicator flickered green"
+          },
+          {
+            "document": "cl-night-dispatch",
+            "quote": "\"Then call the section foreman right now before the snowplow reaches the junction.\""
+          }
+        ]
+      },
+      {
+        "kind": "clarity",
+        "text": "Tangled sentence with dangling participle obscures who moved which cars and in what order.",
+        "passages": [
+          {
+            "document": "cl-night-dispatch",
+            "quote": "Having cleared the frozen switch behind the freight locomotive while pushing the stalled flatcars ahead of the siding that the snowplow had already backed out of before the signal relay tripped, the brakeman lanterned the conductor onto the track beside the caboose that had not yet reached the yard limit."
+          }
+        ]
+      }
+    ]
+  }
 }

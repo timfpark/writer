@@ -35,8 +35,11 @@ synthetic cases and writes a summary of each run. People start with
 * Add a runtime as an adapter with the same methods as `OllamaRuntime`, and a
   fake-backed test. Read addresses and any credential from the environment
   and document them in [.env.example](./.env.example) with placeholders.
-* Keep a case's planted passages verbatim in its documents; the loader
-  rejects them otherwise. Do not tune prompts against `holdout` cases.
+* Keep a case's planted passages verbatim in its documents and attach a
+  verified synthetic `reference` solution to every committed case; the loader
+  rejects missing passages and `verify-cases` (plus `unittest`) proves every
+  reference achieves full recall, full anchor resolution, and zero false
+  alarms. Do not tune prompts against `holdout` cases.
 * Changing a prompt, case, or document changes its digest, so earlier
   summaries no longer compare directly. Rerun the configurations a decision
   cites before replacing its numbers.
@@ -68,6 +71,8 @@ python3 -m writer_evals continuity <config>... [--case <id>] [--split tune] [--t
 python3 -m writer_evals judge <judge-config> <results...> [--force]
 python3 -m writer_evals calibrate export <results...> [--sample 8]
 python3 -m writer_evals calibrate score ../.local/evals/calibration/<id>-blind.md
+python3 -m writer_evals inspect <results...> [--case <id>] [--failures-only] [--thinking] [--mode whole|chain|incremental]
+python3 -m writer_evals verify-cases [--case <id>] [--task <task>] [--split tune|holdout]
 python3 -m writer_evals report [--task <task>] [--split tune|holdout]
 ```
 

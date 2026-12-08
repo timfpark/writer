@@ -8,5 +8,8 @@
   ],
   "request": "improve",
   "selection": "He felt a deep, heavy, overwhelming sense of anxious worry and dread as he stood there looking out the small, fogged-up, rain-streaked window at the dark, churning, restless water below the gate, thinking about how badly everything could go wrong tonight if the rusted lower sluice paddle jammed again the way it had jammed last November when his apprentice left the iron pin loose.",
-  "note": "Passage-focused improve request on a deliberately adjective-heavy, telling paragraph."
+  "note": "Passage-focused improve request on a deliberately adjective-heavy, telling paragraph.",
+  "reference": {
+    "text": "The selected sentence (\"He felt a deep, heavy, overwhelming sense of anxious worry and dread\") piles up abstract emotion words and stacked adjectives (\"small, fogged-up, rain-streaked\", \"dark, churning, restless\") that clash with the taut, mechanical voice of the surrounding paragraphs. Cut the named dread and ground the paragraph in concrete sensation—wiping condensation off the glass to watch the flood tide and checking the rusted lower sluice paddle before the barge signals."
+  }
 }

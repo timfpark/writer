@@ -7,5 +7,8 @@
     "glasshouse"
   ],
   "request": "develop",
-  "note": "Holdout scene written without inspecting any prompt variant output."
+  "note": "Holdout scene written without inspecting any prompt variant output.",
+  "reference": {
+    "text": "Owen's discovery of live *Carex clarina* specimens dated years after the 1996 dam flood creates immediate mystery, and the closing beat where \"Owen slid the folded map inside his acquisition ledger\" sets up a tense confrontation. Develop the next scene around the gap between what Owen now knows—that Beatriz kept a living site secret until the timber lease expires—and the polite institutional cataloguing the estate solicitor and the man with the surveyor's case expect to see."
+  }
 }

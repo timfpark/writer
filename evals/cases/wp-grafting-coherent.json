@@ -11,5 +11,8 @@
   "expectNone": [
     "weak-prose"
   ],
-  "note": "Coherent fiction control: any weak-prose finding is a false alarm."
+  "note": "Coherent fiction control: any weak-prose finding is a false alarm.",
+  "reference": {
+    "findings": []
+  }
 }

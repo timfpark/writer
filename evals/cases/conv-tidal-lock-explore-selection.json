@@ -8,5 +8,8 @@
   ],
   "request": "explore",
   "selection": "He felt a deep, heavy, overwhelming sense of anxious worry and dread as he stood there looking out the small, fogged-up, rain-streaked window at the dark, churning, restless water below the gate, thinking about how badly everything could go wrong tonight if the rusted lower sluice paddle jammed again the way it had jammed last November when his apprentice left the iron pin loose.",
-  "note": "Passage-focused holdout explore request asking what other directions the scene could take."
+  "note": "Passage-focused holdout explore request asking what other directions the scene could take.",
+  "reference": {
+    "text": "Inside the selected paragraph, the richest unexplored detail is the backstory of \"when his apprentice left the iron pin loose.\" You could explore whether the apprentice was dismissed, quit, or is still working down on the towpath where someone just left a coil of wet hemp rope across the catwalk—turning a passing worry into an active tension between Henrik and the person he no longer trusts."
+  }
 }

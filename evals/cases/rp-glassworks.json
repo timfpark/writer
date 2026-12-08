@@ -27,5 +27,41 @@
       ],
       "note": "Four consecutive sentences starting with 'He <verb>'."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "repetition",
+        "text": "Close echo of 'heavy' four times in two sentences.",
+        "passages": [
+          {
+            "document": "rp-glassworks",
+            "quote": "Mateo gripped the heavy iron blowpipe with both palms as a heavy silence"
+          },
+          {
+            "document": "rp-glassworks",
+            "quote": "Beneath his heavy leather gloves, his forearms ached while he drew a heavy breath"
+          }
+        ]
+      },
+      {
+        "kind": "repetition",
+        "text": "Four consecutive sentences starting with 'He <verb>'.",
+        "passages": [
+          {
+            "document": "rp-glassworks",
+            "quote": "He lifted the glowing gather cleanly onto the oiled steel marver slab. He rolled the pipe briskly"
+          },
+          {
+            "document": "rp-glassworks",
+            "quote": "He turned the molten bubble back toward the furnace mouth"
+          },
+          {
+            "document": "rp-glassworks",
+            "quote": "He blew a steady pulse of air through the mouthpiece"
+          }
+        ]
+      }
+    ]
+  }
 }

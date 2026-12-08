@@ -14,7 +14,7 @@
       "passages": [
         "Owen felt a huge wave of pure sadness wash over him and tears rolled down his cheeks like waterfalls"
       ],
-      "note": "Flat telling and melodramatic clich\u00e9s about grief."
+      "note": "Flat telling and melodramatic clichés about grief."
     },
     {
       "id": "redundant-cliffs",
@@ -24,5 +24,29 @@
       ],
       "note": "Redundant synonym piles and bloated modifiers."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "weak-prose",
+        "text": "Flat telling and melodramatic clichés about grief.",
+        "passages": [
+          {
+            "document": "wp-slate-quarry",
+            "quote": "Owen felt a huge wave of pure sadness wash over him and tears rolled down his cheeks like waterfalls"
+          }
+        ]
+      },
+      {
+        "kind": "weak-prose",
+        "text": "Redundant synonym piles and bloated modifiers.",
+        "passages": [
+          {
+            "document": "wp-slate-quarry",
+            "quote": "the exceedingly tall, towering, gigantic grey cliffs rose dramatically upwards toward the dark, gloomy, foreboding overcast sky"
+          }
+        ]
+      }
+    ]
+  }
 }

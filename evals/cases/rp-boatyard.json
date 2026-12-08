@@ -27,5 +27,41 @@
       ],
       "note": "Four consecutive sentences starting with 'Caleb <verb>'."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "repetition",
+        "text": "Close echo of 'sharp' four times in two sentences.",
+        "passages": [
+          {
+            "document": "rp-boatyard",
+            "quote": "A sharp smell of pine tar rose from the iron kettle beside the cradle as the sharp tap"
+          },
+          {
+            "document": "rp-boatyard",
+            "quote": "a sharp wind cut off the harbor while a sharp ache settled"
+          }
+        ]
+      },
+      {
+        "kind": "repetition",
+        "text": "Four consecutive sentences starting with 'Caleb <verb>'.",
+        "passages": [
+          {
+            "document": "rp-boatyard",
+            "quote": "Caleb checked the bevel along the garboard seam with his thumb. Caleb pressed a tight loop"
+          },
+          {
+            "document": "rp-boatyard",
+            "quote": "Caleb wiped the excess putty cleanly off the cedar planking"
+          },
+          {
+            "document": "rp-boatyard",
+            "quote": "Caleb set the brass iron aside and reached for the long-handled pitch ladle"
+          }
+        ]
+      }
+    ]
+  }
 }

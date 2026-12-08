@@ -7,5 +7,8 @@
     "night-train"
   ],
   "request": "Does the dialogue carry enough unspoken tension, or am I spelling too much out?",
-  "note": "Holdout scene written without inspecting any prompt variant output."
+  "note": "Holdout scene written without inspecting any prompt variant output.",
+  "reference": {
+    "text": "The opening exchanges over the score and the Bergen hall carry sharp subtext, and the ending—\"Then drink your coffee while it's still hot\"—lands with real restraint. The one line that spells too much out is Bram's direct speech: \"I still resent how you went to the jury behind our backs during the Vienna finals, Nadia.\" Trim the explicit emotions (\"broke my trust\", \"angry about it for five years\") and let him test her through a smaller factual jab about Vienna so the injury surfaces through what they avoid saying."
+  }
 }

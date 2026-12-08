@@ -18,92 +18,296 @@
       "id": "ch1-spindle-point",
       "category": "place",
       "entity": "Spindle Point Lighthouse",
-      "aliases": ["Spindle Point", "Alder Port"],
+      "aliases": [
+        "Spindle Point",
+        "Alder Port"
+      ],
       "document": "lighthouse-ch1",
       "passage": "The white stone tower stood atop a basalt headland three miles south of Alder Port",
-      "terms": [["basalt headland", "alder port"], ["3 miles", "three miles", "south"]]
+      "terms": [
+        [
+          "basalt headland",
+          "alder port"
+        ],
+        [
+          "3 miles",
+          "three miles",
+          "south"
+        ]
+      ]
     },
     {
       "id": "ch1-owen-gallagher",
       "category": "character",
       "entity": "Owen Gallagher",
-      "aliases": ["Owen"],
+      "aliases": [
+        "Owen"
+      ],
       "document": "lighthouse-ch1",
       "passage": "At sixty-four, the retired marine surveyor had silver-white hair cropped short and a faded anchor tattoo on his right wrist",
-      "terms": [["64", "sixty-four"], ["tattoo", "silver-white"]]
+      "terms": [
+        [
+          "64",
+          "sixty-four"
+        ],
+        [
+          "tattoo",
+          "silver-white"
+        ]
+      ]
     },
     {
       "id": "ch1-beatrice-cho",
       "category": "character",
       "entity": "Beatrice Cho",
-      "aliases": ["Beatrice"],
+      "aliases": [
+        "Beatrice"
+      ],
       "document": "lighthouse-ch1",
       "passage": "Beatrice, thirty-nine, kept her black hair pinned in a low bun against the salt breeze",
-      "terms": [["39", "thirty-nine"], ["black hair", "oilskin", "historian"]]
+      "terms": [
+        [
+          "39",
+          "thirty-nine"
+        ],
+        [
+          "black hair",
+          "oilskin",
+          "historian"
+        ]
+      ]
     },
     {
       "id": "ch1-samir-tern",
       "category": "character",
       "entity": "Samir Haddad",
-      "aliases": ["Samir", "Tern"],
+      "aliases": [
+        "Samir",
+        "Tern"
+      ],
       "document": "lighthouse-ch1",
       "passage": "Samir Haddad eased the wooden motor launch *Tern* toward the concrete landing",
-      "terms": [["tern", "launch"]]
+      "terms": [
+        [
+          "tern",
+          "launch"
+        ]
+      ]
     },
     {
       "id": "ch1-tuesday-apr14",
       "category": "timeline",
       "entity": "Tuesday, April 14",
-      "aliases": ["April 14", "Tuesday morning", "Timeline"],
+      "aliases": [
+        "April 14",
+        "Tuesday morning",
+        "Timeline"
+      ],
       "document": "lighthouse-ch1",
       "passage": "Tuesday morning, April 14, brought a brisk spring swell off the bay",
-      "terms": [["tuesday", "april 14"]]
+      "terms": [
+        [
+          "tuesday",
+          "april 14"
+        ]
+      ]
     },
     {
       "id": "ch2-keepers-journal",
       "category": "object",
       "entity": "Keeper's Journal",
-      "aliases": ["1912-1928 Keeper's Journal", "Journal", "Cedar chest"],
+      "aliases": [
+        "1912-1928 Keeper's Journal",
+        "Journal",
+        "Cedar chest"
+      ],
       "document": "lighthouse-ch2",
       "passage": "the leather-bound Keeper's Journal covering 1912 through 1928, its spine reinforced with brass corners",
-      "terms": [["1912", "1928"], ["brass", "leather", "cedar"]]
+      "terms": [
+        [
+          "1912",
+          "1928"
+        ],
+        [
+          "brass",
+          "leather",
+          "cedar"
+        ]
+      ]
     },
     {
       "id": "ch2-fresnel-lens",
       "category": "object",
       "entity": "Third-order Fresnel lens",
-      "aliases": ["Fresnel lens", "1894 Fresnel lens"],
+      "aliases": [
+        "Fresnel lens",
+        "1894 Fresnel lens"
+      ],
       "document": "lighthouse-ch2",
       "passage": "Installed in 1894",
-      "terms": [["1894"], ["1968", "fresnel", "prism", "clockwork"]]
+      "terms": [
+        [
+          "1894"
+        ],
+        [
+          "1968",
+          "fresnel",
+          "prism",
+          "clockwork"
+        ]
+      ]
     },
     {
       "id": "ch2-tuesday-afternoon",
       "category": "timeline",
       "entity": "Tuesday afternoon, April 14",
-      "aliases": ["April 14", "Tuesday afternoon", "Timeline"],
+      "aliases": [
+        "April 14",
+        "Tuesday afternoon",
+        "Timeline"
+      ],
       "document": "lighthouse-ch2",
       "passage": "By one o'clock on Tuesday afternoon, April 14, the spring clouds had thinned",
-      "terms": [["tuesday", "april 14"]]
+      "terms": [
+        [
+          "tuesday",
+          "april 14"
+        ]
+      ]
     },
     {
       "id": "ch3-wednesday-apr15",
       "category": "timeline",
       "entity": "Wednesday, April 15",
-      "aliases": ["April 15", "Wednesday morning", "Timeline"],
+      "aliases": [
+        "April 15",
+        "Wednesday morning",
+        "Timeline"
+      ],
       "document": "lighthouse-ch3",
       "passage": "Wednesday morning, April 15, arrived wrapped in thick sea fog",
-      "terms": [["wednesday", "april 15"]]
+      "terms": [
+        [
+          "wednesday",
+          "april 15"
+        ]
+      ]
     },
     {
       "id": "ch4-thursday-apr16",
       "category": "timeline",
       "entity": "Thursday, April 16",
-      "aliases": ["April 16", "Thursday morning", "Timeline"],
+      "aliases": [
+        "April 16",
+        "Thursday morning",
+        "Timeline"
+      ],
       "document": "lighthouse-ch4",
       "passage": "The wind shifted northwest before dawn on Thursday, April 16, sweeping the sea fog cleanly off Spindle Point.",
-      "terms": [["thursday", "april 16"]]
+      "terms": [
+        [
+          "thursday",
+          "april 16"
+        ]
+      ]
     }
   ],
-  "note": "Four-chapter synthetic coherent holdout manuscript with consistent names, ages, appearance, places, objects, and April 14-16 timeline; any disconnect is a false alarm."
+  "note": "Four-chapter synthetic coherent holdout manuscript with consistent names, ages, appearance, places, objects, and April 14-16 timeline; any disconnect is a false alarm.",
+  "reference": {
+    "whole": {
+      "findings": []
+    },
+    "extract": {
+      "lighthouse-ch1": {
+        "entries": [
+          {
+            "category": "place",
+            "entity": "Spindle Point Lighthouse",
+            "fact": "White stone tower atop a basalt headland three miles south of Alder Port.",
+            "quote": "The white stone tower stood atop a basalt headland three miles south of Alder Port"
+          },
+          {
+            "category": "character",
+            "entity": "Owen Gallagher",
+            "fact": "Retired marine surveyor, sixty-four, with short silver-white hair and a faded anchor tattoo on his right wrist.",
+            "quote": "At sixty-four, the retired marine surveyor had silver-white hair cropped short and a faded anchor tattoo on his right wrist"
+          },
+          {
+            "category": "character",
+            "entity": "Beatrice Cho",
+            "fact": "Thirty-nine years old with black hair pinned in a low bun against the salt breeze.",
+            "quote": "Beatrice, thirty-nine, kept her black hair pinned in a low bun against the salt breeze"
+          },
+          {
+            "category": "character",
+            "entity": "Samir Haddad",
+            "fact": "Eased the wooden motor launch Tern toward the concrete landing.",
+            "quote": "Samir Haddad eased the wooden motor launch *Tern* toward the concrete landing"
+          },
+          {
+            "category": "timeline",
+            "entity": "Tuesday, April 14",
+            "fact": "Tuesday morning, April 14, brought a brisk spring swell off the bay.",
+            "quote": "Tuesday morning, April 14, brought a brisk spring swell off the bay"
+          }
+        ]
+      },
+      "lighthouse-ch2": {
+        "entries": [
+          {
+            "category": "object",
+            "entity": "Keeper's Journal",
+            "fact": "Leather-bound Keeper's Journal covering 1912 through 1928 with brass corners.",
+            "quote": "the leather-bound Keeper's Journal covering 1912 through 1928, its spine reinforced with brass corners"
+          },
+          {
+            "category": "object",
+            "entity": "Third-order Fresnel lens",
+            "fact": "Installed in 1894; turned on a weight-driven clockwork pedestal until electrification in 1968.",
+            "quote": "Installed in 1894,\" Owen said, running his gaze along the bevels without touching the glass. \"She turned on a weight-driven clockwork pedestal until electrification in 1968."
+          },
+          {
+            "category": "timeline",
+            "entity": "Tuesday afternoon, April 14",
+            "fact": "By one o'clock on Tuesday afternoon, April 14, the spring clouds had thinned.",
+            "quote": "By one o'clock on Tuesday afternoon, April 14, the spring clouds had thinned"
+          }
+        ]
+      },
+      "lighthouse-ch3": {
+        "entries": [
+          {
+            "category": "timeline",
+            "entity": "Wednesday, April 15",
+            "fact": "Wednesday morning, April 15, arrived wrapped in thick sea fog.",
+            "quote": "Wednesday morning, April 15, arrived wrapped in thick sea fog"
+          }
+        ]
+      },
+      "lighthouse-ch4": {
+        "entries": [
+          {
+            "category": "timeline",
+            "entity": "Thursday, April 16",
+            "fact": "Wind shifted northwest before dawn on Thursday, April 16, sweeping the sea fog off Spindle Point.",
+            "quote": "The wind shifted northwest before dawn on Thursday, April 16, sweeping the sea fog cleanly off Spindle Point."
+          }
+        ]
+      }
+    },
+    "check": {
+      "lighthouse-ch1": {
+        "findings": []
+      },
+      "lighthouse-ch2": {
+        "findings": []
+      },
+      "lighthouse-ch3": {
+        "findings": []
+      },
+      "lighthouse-ch4": {
+        "findings": []
+      }
+    }
+  }
 }

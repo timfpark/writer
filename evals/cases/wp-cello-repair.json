@@ -14,7 +14,7 @@
       "passages": [
         "Tessa was literally on pins and needles, her stomach tied in a million knots"
       ],
-      "note": "Dead clich\u00e9s telling nervousness."
+      "note": "Dead clichés telling nervousness."
     },
     {
       "id": "stacked-adverbs",
@@ -24,5 +24,29 @@
       ],
       "note": "Bloated stacked adverbs and vague filler."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "weak-prose",
+        "text": "Dead clichés telling nervousness.",
+        "passages": [
+          {
+            "document": "wp-cello-repair",
+            "quote": "Tessa was literally on pins and needles, her stomach tied in a million knots"
+          }
+        ]
+      },
+      {
+        "kind": "weak-prose",
+        "text": "Bloated stacked adverbs and vague filler.",
+        "passages": [
+          {
+            "document": "wp-cello-repair",
+            "quote": "Very carefully and extremely cautiously, she slowly moved the really small wooden tool gently and delicately"
+          }
+        ]
+      }
+    ]
+  }
 }

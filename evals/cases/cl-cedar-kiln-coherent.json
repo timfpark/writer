@@ -11,5 +11,8 @@
   "expectNone": [
     "clarity"
   ],
-  "note": "Unseen coherent fiction control: any clarity finding is a false alarm."
+  "note": "Unseen coherent fiction control: any clarity finding is a false alarm.",
+  "reference": {
+    "findings": []
+  }
 }

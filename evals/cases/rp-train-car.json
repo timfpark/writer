@@ -27,5 +27,41 @@
       ],
       "note": "Repeated conductor gesture 'rubbed the back of his neck' three times in close beats."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "repetition",
+        "text": "Close echo of 'dim' four times in two sentences.",
+        "passages": [
+          {
+            "document": "rp-train-car",
+            "quote": "Ingrid walked slowly down the dim corridor beneath a single dim yellow sconce"
+          },
+          {
+            "document": "rp-train-car",
+            "quote": "She caught her dim reflection in the frosted glass window while the dim fields"
+          }
+        ]
+      },
+      {
+        "kind": "repetition",
+        "text": "Repeated conductor gesture 'rubbed the back of his neck' three times in close beats.",
+        "passages": [
+          {
+            "document": "rp-train-car",
+            "quote": "He rubbed the back of his neck as the train leaned into a long curve"
+          },
+          {
+            "document": "rp-train-car",
+            "quote": "He rubbed the back of his neck and glanced down at his open silver pocket watch"
+          },
+          {
+            "document": "rp-train-car",
+            "quote": "He rubbed the back of his neck again before lifting his lantern"
+          }
+        ]
+      }
+    ]
+  }
 }

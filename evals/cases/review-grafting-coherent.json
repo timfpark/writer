@@ -9,5 +9,8 @@
   "expectNone": [
     "disconnect"
   ],
-  "note": "A coherent scene: any disconnect is a false alarm."
+  "note": "A coherent scene: any disconnect is a false alarm.",
+  "reference": {
+    "findings": []
+  }
 }

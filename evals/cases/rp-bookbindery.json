@@ -27,5 +27,41 @@
       ],
       "note": "Repeated gesture 'adjusted her brass spectacles' three times in close beats."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "repetition",
+        "text": "Close echo of 'pale' four times in two sentences.",
+        "passages": [
+          {
+            "document": "rp-bookbindery",
+            "quote": "Miriam waxed the pale linen thread against a cake of beeswax under the pale afternoon light"
+          },
+          {
+            "document": "rp-bookbindery",
+            "quote": "Along the pale paper edges of the first signature, her pale knuckles moved briskly"
+          }
+        ]
+      },
+      {
+        "kind": "repetition",
+        "text": "Repeated gesture 'adjusted her brass spectacles' three times in close beats.",
+        "passages": [
+          {
+            "document": "rp-bookbindery",
+            "quote": "Miriam adjusted her brass spectacles and inspected the kettle-stitch notches"
+          },
+          {
+            "document": "rp-bookbindery",
+            "quote": "Miriam adjusted her brass spectacles and set her bone folder flat"
+          },
+          {
+            "document": "rp-bookbindery",
+            "quote": "She adjusted her brass spectacles once more while counting the eight damp sheets"
+          }
+        ]
+      }
+    ]
+  }
 }

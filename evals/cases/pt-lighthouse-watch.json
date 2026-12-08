@@ -24,5 +24,29 @@
       ],
       "note": "Unintentional slip from past tense into present tense in narration."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "pov-tense",
+        "text": "Head-hop from Tomas's tight third-person limited POV into Vera's private thoughts.",
+        "passages": [
+          {
+            "document": "pt-lighthouse-watch",
+            "quote": "Behind him, Vera secretly wondered whether she had made a terrible mistake taking the winter post"
+          }
+        ]
+      },
+      {
+        "kind": "pov-tense",
+        "text": "Unintentional slip from past tense into present tense in narration.",
+        "passages": [
+          {
+            "document": "pt-lighthouse-watch",
+            "quote": "He climbs the iron stairs two at a time, checks the oil reservoir valve on the upper landing"
+          }
+        ]
+      }
+    ]
+  }
 }

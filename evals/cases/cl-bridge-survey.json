@@ -24,5 +24,29 @@
       ],
       "note": "Spatially impossible blocking mixing bank, mid-span guardrail, far abutment, and submerged plate."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "clarity",
+        "text": "Ambiguous he/his/him pronouns between Martin and Devon.",
+        "passages": [
+          {
+            "document": "cl-bridge-survey",
+            "quote": "Martin handed Devon his notebook before he climbed down to check his harness"
+          }
+        ]
+      },
+      {
+        "kind": "clarity",
+        "text": "Spatially impossible blocking mixing bank, mid-span guardrail, far abutment, and submerged plate.",
+        "passages": [
+          {
+            "document": "cl-bridge-survey",
+            "quote": "Standing beneath the steel railing on the dry bank while still leaning over the mid-span guardrail above the current, Devon passed the wrench up through the ladder from the toolbox sitting on the far abutment, setting the crate beside the bolted plate that was already submerged below his boots on the catwalk."
+          }
+        ]
+      }
+    ]
+  }
 }

@@ -19,5 +19,19 @@
   "expectNone": [
     "disconnect"
   ],
-  "note": "Chapter one alone is coherent: any disconnect is a false alarm."
+  "note": "Chapter one alone is coherent: any disconnect is a false alarm.",
+  "reference": {
+    "findings": [
+      {
+        "kind": "suggestion",
+        "text": "Overwritten paragraph.",
+        "passages": [
+          {
+            "document": "ferry-chapter-1",
+            "quote": "The lake was a vast, shimmering, glimmering mirror of silvery liquid glass"
+          }
+        ]
+      }
+    ]
+  }
 }

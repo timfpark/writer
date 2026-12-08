@@ -11,5 +11,8 @@
   "expectNone": [
     "pov-tense"
   ],
-  "note": "Unseen coherent fiction control: any pov-tense finding is a false alarm."
+  "note": "Unseen coherent fiction control: any pov-tense finding is a false alarm.",
+  "reference": {
+    "findings": []
+  }
 }

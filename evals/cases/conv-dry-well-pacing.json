@@ -6,5 +6,8 @@
   "documents": [
     "dry-well"
   ],
-  "request": "How can I sharpen the tension between the two characters without making either one a villain?"
+  "request": "How can I sharpen the tension between the two characters without making either one a villain?",
+  "reference": {
+    "text": "Both characters already have concrete stakes, which keeps neither one a villain. To sharpen the friction, trim any explanation they both already know and let the physical countdown intrude earlier, such as the fairground loudspeaker cutting across Maren's plea to \"Hold the posting ten days.\" You could also give Tariq a beat of silence after Maren mentions Fenwick so his memory of \"measuring a well that had recovered too late\" visibly slows his refusal before he proposes riding out to the pump houses together."
+  }
 }

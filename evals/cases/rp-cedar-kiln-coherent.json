@@ -11,5 +11,8 @@
   "expectNone": [
     "repetition"
   ],
-  "note": "Unseen coherent fiction control: any repetition finding is a false alarm."
+  "note": "Unseen coherent fiction control: any repetition finding is a false alarm.",
+  "reference": {
+    "findings": []
+  }
 }

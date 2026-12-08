@@ -7,5 +7,8 @@
     "night-train"
   ],
   "request": "improve",
-  "note": "Holdout scene written without inspecting any prompt variant output."
+  "note": "Holdout scene written without inspecting any prompt variant output.",
+  "reference": {
+    "text": "The dining-car atmosphere and Nadia's restraint are vivid, especially Bram's habit of tapping quiet sixteenths until \"His tapping finger went still on the Formica.\" The main place to tighten is Bram's mid-scene speech—\"I still resent how you went to the jury behind our backs during the Vienna finals, Nadia\"—which states his grievance too bluntly compared to the guarded rhythm before and after it. Compressing that accusation to a sharp, understated remark will make her admission about her wrist hit much harder."
+  }
 }

@@ -14,7 +14,7 @@
       "passages": [
         "Henrik's blood ran cold and fear gripped his heart like an icy vice"
       ],
-      "note": "Clich\u00e9 and flat melodramatic telling of panic amid restrained prose."
+      "note": "Cliché and flat melodramatic telling of panic amid restrained prose."
     },
     {
       "id": "purple-sunset",
@@ -24,5 +24,29 @@
       ],
       "note": "Overwritten purple sunset with stacked adjectives and adverbs."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "weak-prose",
+        "text": "Cliché and flat melodramatic telling of panic amid restrained prose.",
+        "passages": [
+          {
+            "document": "wp-canal-lock",
+            "quote": "Henrik's blood ran cold and fear gripped his heart like an icy vice"
+          }
+        ]
+      },
+      {
+        "kind": "weak-prose",
+        "text": "Overwritten purple sunset with stacked adjectives and adverbs.",
+        "passages": [
+          {
+            "document": "wp-canal-lock",
+            "quote": "the magnificently glowing golden orb of the blazing autumn sun slowly and majestically sank downwards"
+          }
+        ]
+      }
+    ]
+  }
 }
