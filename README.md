@@ -105,8 +105,11 @@ deliver the workspace, followed by the pair-writing agent.
   GitHub Copilot CLI and the GitHub CLI; pass `--skip-implement` to reuse an
   existing branch or worktree and start at code review.
 * [tools/start-server](./tools/start-server) runs the Rust `writer-server`
-  backend in release mode (default `WRITER_PORT=8889`, overridable via
-  `WRITER_PORT` or `--port`).
+  backend in release mode (default `WRITER_PORT=8889`,
+  `WRITER_STORAGE=sqlite`, and
+  `WRITER_DATA_DIR="$HOME/Library/Application Support/Writer-sqlite"`,
+  overridable via `WRITER_PORT` or `--port`, `WRITER_STORAGE`, and
+  `WRITER_DATA_DIR`).
 * [tools/start-webapp](./tools/start-webapp) installs dependencies with
   `npm ci` and runs the Vite development server (default port `5181` and
   `WRITER_SERVICE_PORT=8889`, overridable via `--port` / `WRITER_WEBAPP_PORT`
