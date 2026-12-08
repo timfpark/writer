@@ -1,5 +1,5 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
-import { expect, expectAccessible, test, trackCreated } from "./fixtures";
+import { expect, expectAccessible, test } from "./fixtures";
 
 // ADR 0007's breakpoints, 60 and 75 rem, in CSS pixels at the 16 px root.
 function navigatorDocked(viewport: ViewportSize | null): boolean {
@@ -78,7 +78,6 @@ async function createDocument(
     data: { documentId, parentId: null, beforeId: null, title, markdown },
   });
   expect(created.status()).toBe(201);
-  trackCreated(page, "document", documentId);
   return documentId;
 }
 
@@ -461,8 +460,8 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
     await route.continue({
       headers: {
         ...route.request().headers(),
-        "x-writer-scripted-first-token-ms": "30",
-        "x-writer-scripted-tokens-per-sec": "50",
+        "x-writer-scripted-first-token-ms": "100",
+        "x-writer-scripted-tokens-per-sec": "25",
       },
     });
   });
@@ -502,6 +501,11 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
     hasTouch,
   );
   await messageBox(page).fill("Background stream check");
+  // Wait for DELETE /stream to finish clearing the previous active stream
+  // before submitting the next message.
+  await expect(
+    assistantPane(page).getByRole("button", { name: "Send" }),
+  ).toBeEnabled();
   await messageBox(page).press("Enter");
   await expect(stopButton).toBeVisible();
   await expect(transcript(page)).toContainText("1.");

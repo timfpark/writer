@@ -1,5 +1,5 @@
 import { inCI, throttle } from "./environment.js";
-import { expect, test, trackCreated } from "./fixtures";
+import { expect, test } from "./fixtures";
 
 declare global {
   interface Window {
@@ -97,7 +97,6 @@ test("edits a 1 MiB document within the responsiveness targets", async ({
     data: { documentId, parentId: null, beforeId: null, title, markdown },
   });
   expect(created.status()).toBe(201);
-  trackCreated(page, "document", documentId);
 
   // Opening a small document first loads the editor's chunk, so the
   // measurement starts from the manuscript's content alone.
@@ -112,7 +111,6 @@ test("edits a 1 MiB document within the responsiveness targets", async ({
       markdown: "Calm water.\n",
     },
   });
-  trackCreated(page, "document", warmId);
   await page.goto(`/documents/${warmId}`);
   await expect(page.getByRole("textbox", { name: warmTitle })).toBeVisible();
 
