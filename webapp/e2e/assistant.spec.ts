@@ -1,5 +1,5 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
-import { expect, expectAccessible, test, trackCreated } from "./fixtures";
+import { expect, expectAccessible, test } from "./fixtures";
 
 // ADR 0007's breakpoints, 60 and 75 rem, in CSS pixels at the 16 px root.
 function navigatorDocked(viewport: ViewportSize | null): boolean {
@@ -78,7 +78,6 @@ async function createDocument(
     data: { documentId, parentId: null, beforeId: null, title, markdown },
   });
   expect(created.status()).toBe(201);
-  trackCreated(page, "document", documentId);
   return documentId;
 }
 

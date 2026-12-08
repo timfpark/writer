@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { expect, expectAccessible, test, trackCreated } from "./fixtures";
+import { expect, expectAccessible, test } from "./fixtures";
 
 function unique(label: string): string {
   return `${label} ${crypto.randomUUID().slice(0, 8)}`;
@@ -26,7 +26,6 @@ async function createDocument(
     },
   });
   expect(response.status()).toBe(201);
-  trackCreated(page, "document", id);
   return id;
 }
 

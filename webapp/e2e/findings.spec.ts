@@ -1,5 +1,5 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
-import { expect, expectAccessible, test, trackCreated } from "./fixtures";
+import { expect, expectAccessible, test } from "./fixtures";
 import { writeDocumentFile } from "./outside.js";
 
 function assistantDocked(viewport: ViewportSize | null): boolean {
@@ -87,7 +87,6 @@ async function createDocument(
     data: { documentId, parentId: null, beforeId: null, title, markdown },
   });
   expect(created.status()).toBe(201);
-  trackCreated(page, "document", documentId);
   return documentId;
 }
 
@@ -522,20 +521,28 @@ test("marks edited passages Passage changed until next pause review and deletes 
   const weakUnderline = editor
     .locator('.writer-finding-underline[data-finding-style="prose"]')
     .first();
-  await editor.focus();
-  await weakUnderline.evaluate((node) => {
-    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    const textNode = walker.nextNode();
-    if (!textNode || !textNode.textContent) {
-      throw new Error("expected text node inside finding underline");
-    }
-    const range = document.createRange();
-    range.setStart(textNode, Math.floor(textNode.textContent.length / 2));
-    range.collapse(true);
-    const sel = globalThis.getSelection();
-    sel?.removeAllRanges();
-    sel?.addRange(range);
-  });
+  if (assistantDocked(viewport) && !hasTouch) {
+    // Desktop keeps the assistant docked without stealing focus, so clicking
+    // the underline exercises real pointer caret placement inside a finding.
+    await weakUnderline.click();
+  } else {
+    // Overlaid/touch layouts open the assistant overlay on underline tap
+    // (covered by the underline-click test above), so place the caret directly.
+    await editor.focus();
+    await weakUnderline.evaluate((node) => {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      const textNode = walker.nextNode();
+      if (!textNode || !textNode.textContent) {
+        throw new Error("expected text node inside finding underline");
+      }
+      const range = document.createRange();
+      range.setStart(textNode, Math.floor(textNode.textContent.length / 2));
+      range.collapse(true);
+      const sel = globalThis.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    });
+  }
   await page.keyboard.type("X");
   await expect(underlines).toHaveCount(1);
 

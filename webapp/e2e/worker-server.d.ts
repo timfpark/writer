@@ -2,6 +2,8 @@ export interface WorkerServer {
   readonly servicePort: number;
   readonly webappPort: number;
   readonly baseURL: string;
+  outputCursor(): number;
+  outputSince(cursor: number): string;
   stop(): Promise<void>;
 }
 

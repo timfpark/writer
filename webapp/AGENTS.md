@@ -267,7 +267,7 @@ npm run budget                           # fail if dist/ exceeds ADR 0008's bund
 npm run e2e:browsers                     # exit 2 unless every Playwright browser launches
 npm run e2e                              # browser tests with per-worker services (8898+N), worker proxies (5199+N), and vite preview (5198)
 WRITER_E2E_TARGETS=webkit npm run e2e    # one target family (chromium, webkit, ipad-portrait, ipad-landscape, persistence, responsiveness)
-WRITER_E2E_WORKERS=4 npm run e2e         # override default worker count (capped at 8)
+WRITER_E2E_WORKERS=4 npm run e2e         # override Playwright worker count (default: up to 8)
 WRITER_E2E_SERVER_BIN=/path/to/writer-server npm run e2e  # reuse a pre-built writer-server binary without cargo build
 npm run e2e -- --project=webkit          # one project: chromium, webkit, ipad-portrait, ipad-landscape
 npm run e2e -- --project=responsiveness --no-deps  # ADR 0008's timing test alone

@@ -4,10 +4,8 @@
 // never share or keep a workspace. e2e/outside.js can edit a document's file
 // in that folder as another program would or send SIGHUP to restart
 // writer-server in place on the same data folder.
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
-  accessSync,
-  constants,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -15,9 +13,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
+import {
+  assertPortAvailable,
+  resolveOrBuildServerBinary,
+  serviceDir,
+} from "./e2e-server-utils.js";
 
 const rawPort = process.env.WRITER_PORT ?? "";
 const port = Number(rawPort);
@@ -28,7 +30,23 @@ if (!/^\d+$/.test(rawPort) || port < 1 || port > 65535) {
   process.exit(2);
 }
 
-const serviceDir = fileURLToPath(new URL("../../service/", import.meta.url));
+try {
+  await assertPortAvailable(port, "e2e-service: writer-server");
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
+
+let binaryPath;
+try {
+  binaryPath = resolveOrBuildServerBinary();
+} catch (error) {
+  console.error(
+    `e2e-service: ${error instanceof Error ? error.message : String(error)}`,
+  );
+  process.exit(2);
+}
+
 const dataDir = join(tmpdir(), `writer-e2e-${port}`);
 const stateFile = join(dataDir, ".e2e-service.json");
 const restartEnvFile = join(dataDir, ".e2e-restart-env.json");
@@ -38,40 +56,6 @@ mkdirSync(dataDir, { recursive: true });
 
 function removeDataDir() {
   rmSync(dataDir, { recursive: true, force: true });
-}
-
-const targetDir = process.env.CARGO_TARGET_DIR || join(serviceDir, "target");
-const binaryName =
-  process.platform === "win32" ? "writer-server.exe" : "writer-server";
-const configuredBinary = process.env.WRITER_E2E_SERVER_BIN?.trim();
-
-let binaryPath;
-if (configuredBinary) {
-  binaryPath = resolve(configuredBinary);
-  try {
-    accessSync(binaryPath, constants.X_OK);
-  } catch (error) {
-    console.error(
-      `e2e-service: WRITER_E2E_SERVER_BIN must point to an executable writer-server binary: ${binaryPath} (${error instanceof Error ? error.message : String(error)})`,
-    );
-    removeDataDir();
-    process.exit(2);
-  }
-} else {
-  binaryPath = join(targetDir, "debug", binaryName);
-  // Build once upfront so in-place restarts spawn the binary directly in ~20 ms.
-  const build = spawnSync(
-    "cargo",
-    ["build", "--locked", "--quiet", "-p", "writer-server"],
-    { cwd: serviceDir, stdio: "inherit" },
-  );
-  if (build.error || build.status !== 0) {
-    console.error(
-      `e2e-service: could not build writer-server in ${serviceDir} (${build.error?.message ?? `exit ${build.status}`})`,
-    );
-    removeDataDir();
-    process.exit(2);
-  }
 }
 
 const serviceEnv = {

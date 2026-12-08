@@ -7,30 +7,23 @@ import {
 } from "./ports";
 import { startWorkerServer, type WorkerServer } from "./worker-server.js";
 
-type CreatedKind = "thread" | "document" | "folder";
+const createdThreadsByPage = new WeakMap<Page, Set<string>>();
 
-interface CreatedItems {
-  thread: Set<string>;
-  document: Set<string>;
-  folder: Set<string>;
-}
-
-const createdByPage = new WeakMap<Page, CreatedItems>();
-
-function createdFor(page: Page): CreatedItems {
-  let items = createdByPage.get(page);
-  if (!items) {
-    items = { thread: new Set(), document: new Set(), folder: new Set() };
-    createdByPage.set(page, items);
+function createdThreadsFor(page: Page): Set<string> {
+  let threads = createdThreadsByPage.get(page);
+  if (!threads) {
+    threads = new Set();
+    createdThreadsByPage.set(page, threads);
   }
-  return items;
+  return threads;
 }
 
-// Records a document, folder, or thread created via page.request so the test's
-// teardown removes it from the worker's service. Items created through the
-// browser page are tracked automatically.
-export function trackCreated(page: Page, kind: CreatedKind, id: string) {
-  createdFor(page)[kind].add(id);
+// Records a thread created via page.request so the test's teardown removes it
+// from the worker's service. Threads created through the browser page are
+// tracked automatically, and all workspace folders and documents in the
+// worker's isolated service are swept after each test.
+export function trackCreatedThread(page: Page, id: string) {
+  createdThreadsFor(page).add(id);
 }
 
 function stringField(value: unknown, key: string): string | null {
@@ -111,9 +104,11 @@ export const test = base.extend<
     { auto: true },
   ],
   // Keeps each worker's isolated workspace small across tests so DOM size and
-  // axe-core scans stay fast and no test inherits leftover tree items.
+  // axe-core scans stay fast and no test inherits leftover tree items. Also
+  // attaches worker writer-server output when a test fails.
   cleanupCreated: [
-    async ({ page, servicePort }, use) => {
+    async ({ page, servicePort, workerServer }, use, testInfo) => {
+      const logCursor = workerServer.outputCursor();
       const pendingReads: Promise<void>[] = [];
       page.on("response", (res) => {
         if (
@@ -128,41 +123,51 @@ export const test = base.extend<
         } catch {
           return;
         }
+        if (pathname !== "/api/v1/threads") {
+          return;
+        }
         let postData: unknown;
         try {
           postData = res.request().postDataJSON();
         } catch {
           postData = null;
         }
-        if (pathname === "/api/v1/documents") {
-          const id = stringField(postData, "documentId");
-          if (id) trackCreated(page, "document", id);
-        } else if (pathname === "/api/v1/folders") {
-          const id = stringField(postData, "folderId");
-          if (id) trackCreated(page, "folder", id);
-        } else if (pathname === "/api/v1/threads") {
-          const reqId = stringField(postData, "threadId");
-          if (reqId) trackCreated(page, "thread", reqId);
-          // Idempotent findingId creation can return an existing thread id.
-          pendingReads.push(
-            res
-              .json()
-              .then((body: unknown) => {
-                const resId = stringField(body, "id");
-                if (resId) trackCreated(page, "thread", resId);
-              })
-              .catch(() => {}),
-          );
-        }
+        const reqId = stringField(postData, "threadId");
+        if (reqId) trackCreatedThread(page, reqId);
+        // Idempotent findingId creation can return an existing thread id.
+        pendingReads.push(
+          res
+            .json()
+            .then((body: unknown) => {
+              const resId = stringField(body, "id");
+              if (resId) trackCreatedThread(page, resId);
+            })
+            .catch(() => {}),
+        );
       });
 
       await use();
       await Promise.allSettled(pendingReads);
 
+      if (testInfo.status !== testInfo.expectedStatus) {
+        const serverOutput = workerServer.outputSince(logCursor).trim();
+        if (serverOutput.length > 0) {
+          await testInfo
+            .attach("writer-server-output", {
+              body: serverOutput,
+              contentType: "text/plain",
+            })
+            .catch(() => {});
+          console.error(
+            `\n[writer-server:${servicePort}] output during failed test "${testInfo.title}":\n${serverOutput}`,
+          );
+        }
+      }
+
       const serviceOrigin = `http://127.0.0.1:${servicePort}`;
-      const items = createdByPage.get(page);
-      if (items) {
-        for (const id of items.thread) {
+      const threads = createdThreadsByPage.get(page);
+      if (threads) {
+        for (const id of threads) {
           await fetch(`${serviceOrigin}/api/v1/threads/${id}`, {
             method: "DELETE",
           }).catch(() => {});

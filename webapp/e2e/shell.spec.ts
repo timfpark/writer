@@ -1,5 +1,5 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
-import { expect, expectAccessible, test, trackCreated } from "./fixtures";
+import { expect, expectAccessible, test } from "./fixtures";
 
 type PaneName = "Navigator" | "Assistant";
 
@@ -32,7 +32,7 @@ async function press(locator: Locator, hasTouch: boolean) {
   else await locator.click();
 }
 
-// Browser test runs share one service, so every title is unique to its test.
+// Each worker runs an isolated service; unique titles also keep failures clear.
 function unique(label: string): string {
   return `${label} ${crypto.randomUUID().slice(0, 8)}`;
 }
@@ -165,7 +165,6 @@ test("moves focus between the panes with F6 and back to the page as a pane close
     data: { documentId, parentId: null, beforeId: null, title },
   });
   expect(created.status()).toBe(201);
-  trackCreated(page, "document", documentId);
   await page.goto(`/documents/${documentId}`);
   const editor = page.getByRole("textbox", { name: title });
   await expect(editor).toBeVisible();

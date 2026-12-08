@@ -1,5 +1,5 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
-import { expect, expectAccessible, test, trackCreated } from "./fixtures";
+import { expect, expectAccessible, test } from "./fixtures";
 import { writeDocumentFile } from "./outside.js";
 
 // ADR 0007's navigator breakpoint, 60 rem, in CSS pixels at the 16 px root.
@@ -7,7 +7,7 @@ function docked(viewport: ViewportSize | null): boolean {
   return (viewport?.width ?? 0) >= 960;
 }
 
-// Browser test runs share one service, so every title is unique to its test.
+// Each worker runs an isolated service; unique titles also keep failures clear.
 function unique(label: string): string {
   return `${label} ${crypto.randomUUID().slice(0, 8)}`;
 }
@@ -50,7 +50,6 @@ async function createDocument(
     data: { documentId, parentId, beforeId: null, title, markdown },
   });
   expect(response.status()).toBe(201);
-  trackCreated(page, "document", documentId);
   return documentId;
 }
 
@@ -60,7 +59,6 @@ async function createFolder(page: Page, title: string): Promise<string> {
     data: { folderId, parentId: null, beforeId: null, title },
   });
   expect(response.status()).toBe(201);
-  trackCreated(page, "folder", folderId);
   return folderId;
 }
 

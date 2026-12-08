@@ -9,7 +9,7 @@ import {
   workers,
   type E2eTarget,
 } from "./e2e/environment.js";
-import { baseServicePort, previewPort } from "./e2e/ports";
+import { previewPort } from "./e2e/ports";
 
 const previewURL = `http://127.0.0.1:${previewPort}`;
 
@@ -100,7 +100,8 @@ export default defineConfig({
   retries: 0,
   reporter: "list",
   use: {
-    baseURL: previewURL,
+    // Each worker's baseURL comes from e2e/fixtures.ts so tests that bypass
+    // the fixture fail loudly instead of silently hitting the preview origin.
     // Token transitions would otherwise let the accessibility check measure
     // colors partway through a theme change.
     reducedMotion: "reduce",
@@ -112,7 +113,10 @@ export default defineConfig({
     url: previewURL,
     env: {
       WRITER_WEBAPP_PORT: String(previewPort),
-      WRITER_SERVICE_PORT: String(baseServicePort),
+      // Point the preview server's unused /api/ proxy at an unlistening
+      // privileged port so any request bypassing a worker proxy fails loudly
+      // instead of reaching worker 0 (8898) or a dev server (8888).
+      WRITER_SERVICE_PORT: "1",
     },
     timeout: 120_000,
     reuseExistingServer: false,

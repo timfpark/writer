@@ -55,6 +55,7 @@ browser tests in [ADR 0009](../docs/adrs/0009-browser-tests.md).
 | [e2e/](./e2e/)                                               | Playwright browser and accessibility tests against a running service        |
 | [playwright.config.ts](./playwright.config.ts)               | Browser test projects, ports, global setup, and `vite preview` server       |
 | [scripts/e2e-service.js](./scripts/e2e-service.js)           | Supervises one isolated worker `writer-server` on a fresh data folder       |
+| [scripts/e2e-server-utils.js](./scripts/e2e-server-utils.js) | Shared binary build/validation and loopback port checks for E2E servers     |
 | [scripts/e2e-webapp.js](./scripts/e2e-webapp.js)             | Builds `dist/` if missing or stale and serves it via `vite preview`         |
 | [e2e/global-setup.js](./e2e/global-setup.js)                 | Builds `writer-server` once before workers spawn and sweeps run leftovers   |
 | [e2e/worker-server.js](./e2e/worker-server.js)               | Starts and tears down each worker's service and loopback HTTP proxy         |
