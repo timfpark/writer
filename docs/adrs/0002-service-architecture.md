@@ -56,13 +56,22 @@ follow-up: it keeps the pair-writing agent inside `writer-agent` below
 embedded prompts with an optional directory override, SSE findings and event
 streams, and service-level evaluation through `evals/`.
 
+Amended on 2026-12-08: replaced the vertical downward-layer crate rule with
+the four-kind crate taxonomy (`contract`, `kit`, `implementation`, `binary`)
+applied strictly across both `[dependencies]` and `[dev-dependencies]`, with
+no exceptions or allowlists for new code.
+
 ## Decision summary
 
 * Build the HTTP service on axum 0.8 and Tokio 1's multithreaded runtime,
   binding `127.0.0.1:8888` by default with graceful shutdown and no CORS layer.
 * Organize `service/` as a Cargo workspace (Rust edition 2024, resolver 3,
-  `publish = false`) with downward-only dependencies: thin `writer-server`
-  executable to `writer-api` library to feature crates to pure domain crate.
+  `publish = false`) where every crate is one of four kinds (`contract`,
+  `kit`, `implementation`, or `binary`): kits have no internal dependencies,
+  contracts and implementations may depend only on contracts and kits (never
+  on other implementations), and only binaries depend on implementations and
+  hold wiring code only. Enforce across both `[dependencies]` and
+  `[dev-dependencies]`, with no exceptions or allowlists for new code.
 * Confine axum and Tower types to `writer-server` and `writer-api`, and utoipa
   types to `writer-api`.
 * Emit deterministic OpenAPI 3.1.0 JSON from `OpenApiRouter` to
@@ -216,23 +225,40 @@ The service foundation creates two crates:
 | `writer-server` | Executable | Reads configuration, initializes logging, binds the listener, serves the router, and shuts down gracefully. Holds no routes or rules.  | `writer-api`, Tokio, axum           |
 | `writer-api`    | Library    | Routes, handlers, transport types, mapping errors to HTTP responses, assembling the OpenAPI document, and the contract freshness test. | Lower internal crates, axum, utoipa |
 
-Later crates join below `writer-api` when a story delivers their behavior,
-never as placeholders. We expect a pure domain crate for text and business
-rules, a storage crate shaped by the storage ADR, and an agent crate for prompts
-and model provider calls. Their names and boundaries are settled by the
-stories that create them, within these rules:
+Later crates join when a story delivers their behavior, never as placeholders.
+Every crate in `service/crates/` belongs to exactly one of four kinds:
 
-* Dependencies point downward: `writer-server` → `writer-api` → feature crates
-  such as storage and agent → the domain crate. No crate depends on
-  `writer-server`, and a lower crate never depends on a higher one.
+| Kind             | Role                                                                                   | Allowed internal dependencies (`[dependencies]` and `[dev-dependencies]`) |
+|------------------|----------------------------------------------------------------------------------------|---------------------------------------------------------------------------|
+| `contract`       | Shared types, traits, error enums, and domain invariants                               | `contract`, `kit`                                                         |
+| `kit`            | Shared pure helpers with no internal workspace dependencies                            | None                                                                      |
+| `implementation` | Concrete backends, providers, coordinators, HTTP handlers, and other feature behavior  | `contract`, `kit`                                                         |
+| `binary`         | Executable entry points containing wiring code only (config, composition, lifecycle)   | `implementation`, `contract`, `kit`                                       |
+
+These rules govern crate boundaries across the workspace:
+
+* Implementations may depend on `contract` and `kit` crates, never on other
+  `implementation` crates or `binary` crates. When one implementation needs
+  something from another, that dependency goes through a `contract`.
+* Only `binary` crates may depend on `implementation` crates, and `binary`
+  crates contain wiring code only.
+* The dependency matrix applies strictly to both `[dependencies]` and
+  `[dev-dependencies]`. Cross-implementation integration tests live in a
+  wiring or integration test target rather than inside an implementation
+  crate's `dev-dependencies`, and conformance suites depend on their
+  `contract` rather than on a peer `implementation`.
+* New code gets no exceptions and no allowlists. Existing crates that predate
+  the 2026-12-08 amendment are audited and remediated through the
+  [backlog](../backlog/README.md); new work must not add or widen violations.
 * Only `writer-api` and `writer-server` depend on axum, and only `writer-api`
   depends on utoipa. Crates below the API expose no axum, Tower, or utoipa
   types.
 * Transport types that appear in the contract live in `writer-api` and map to
   and from domain types. An internal refactor cannot change the contract
   without the freshness test noticing.
-* Every crate sets `publish = false`. Cargo rejects dependency cycles; review
-  enforces direction, and [service/AGENTS.md](../../service/AGENTS.md) restates these rules.
+* Every crate sets `publish = false`. Cargo rejects dependency cycles;
+  [service/AGENTS.md](../../service/AGENTS.md) restates these rules for
+  contributors and coding agents.
 
 ### Contract production and freshness
 
