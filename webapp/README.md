@@ -55,6 +55,7 @@ browser tests in [ADR 0009](../docs/adrs/0009-browser-tests.md).
 | [e2e/](./e2e/)                                               | Playwright browser and accessibility tests against a running service        |
 | [playwright.config.ts](./playwright.config.ts)               | Browser test projects, ports, and the servers each run starts               |
 | [scripts/e2e-service.js](./scripts/e2e-service.js)           | Runs the service on a new data folder for a browser test run                |
+| [scripts/e2e-webapp.js](./scripts/e2e-webapp.js)             | Builds `dist/` if missing or stale and serves it via `vite preview`         |
 | [e2e/outside.js](./e2e/outside.js)                           | Finds and edits items' files in that data folder, as another program would  |
 | [e2e/environment.js](./e2e/environment.js)                   | Whether a browser test run is in CI                                         |
 | [scripts/e2e-browsers.js](./scripts/e2e-browsers.js)         | Exits 2 unless every browser the tests use launches                         |
@@ -405,14 +406,15 @@ Playwright tests from [e2e/](./e2e/) in real browsers, as
 
 Each run starts the service (building `writer-server` once upfront with Cargo
 unless `WRITER_E2E_SERVER_BIN` supplies a pre-built executable binary) with
-`WRITER_PAIR_WRITER=scripted` (with shortened scripted pacing) on loopback
-port 8898, with a new, empty data folder, `writer-e2e-8898` in the system's
-temporary directory, that it removes afterward, and this folder's development
-server on port 5198 in Vite's `e2e` mode, which serves packages' production
-exports as the build does, proxying to it. It needs neither `npm run dev` nor
-a running service, and leaves those on 8888 and 5180 alone; it fails if 8898
-or 5198 is taken. A test fails if the page requests any other origin, so runs
-need no network.
+`WRITER_PAIR_WRITER=scripted` (with fast scripted pacing and
+`WRITER_SCRIPTED_PAUSE_WINDOW_MS=500`) on loopback port 8898, with a new,
+empty data folder, `writer-e2e-8898` in the system's temporary directory,
+that it removes afterward, and serves the built `dist/` bundle on port 5198
+via `vite preview` through [scripts/e2e-webapp.js](./scripts/e2e-webapp.js)
+(rebuilding `dist/` automatically when missing or stale), proxying `/api/` to
+the service. It needs neither `npm run dev` nor a running service, and leaves
+those on 8888 and 5180 alone; it fails if 8898 or 5198 is taken. A test fails
+if the page requests any other origin, so runs need no network.
 
 Every test runs in four device families: Chromium and WebKit at a desktop
 size, and WebKit with touch on an iPad in portrait and landscape. Firefox is

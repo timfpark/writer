@@ -41,10 +41,12 @@ async function openAssistant(
   viewport: ViewportSize | null,
   hasTouch: boolean,
 ) {
-  const pane = assistantPane(page);
-  if (!(await pane.isVisible())) {
-    await press(assistantToggle(page), hasTouch);
+  const toggle = assistantToggle(page);
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") {
+    await press(toggle, hasTouch);
   }
+  const pane = assistantPane(page);
   await expect(pane).toBeVisible();
   if (!assistantDocked(viewport)) {
     await expect(page.getByRole("dialog", { name: "Assistant" })).toBeVisible();
@@ -88,6 +90,24 @@ async function createDocument(
   expect(created.status()).toBe(201);
   trackCreated(page, "document", documentId);
   return documentId;
+}
+
+async function activePauseWindowMs(page: Page): Promise<number> {
+  const res = await page.request.get("/api/v1/pair-writer");
+  expect(res.status()).toBe(200);
+  const body: unknown = await res.json();
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "power" in body &&
+    typeof body.power === "object" &&
+    body.power !== null &&
+    "pauseWindowMs" in body.power &&
+    typeof body.power.pauseWindowMs === "number"
+  ) {
+    return body.power.pauseWindowMs;
+  }
+  throw new Error("pair-writer response missing power.pauseWindowMs");
 }
 
 // Clean synthetic fiction prose (>160 words) used to keep test drafts past
@@ -152,16 +172,15 @@ test("shows all five pause agents across two scenes, highlights on select, opens
     await closeAssistant(page, viewport, hasTouch);
   }
 
-  // Edit all five target paragraphs continuously faster than 2.6 s -> zero reviews.
+  // Edit all five target paragraphs continuously faster than the pause window -> zero reviews.
   const paragraphs = editor.locator("p");
   for (let i = 0; i < 5; i += 1) {
     await moveCaretToEnd(paragraphs.nth(i), hasTouch);
-    await page.keyboard.type(" ", { delay: 20 });
-    await page.waitForTimeout(250);
+    await page.keyboard.type(" ");
   }
   expect(reviewRequests).toBe(0);
 
-  // Pause past 2.6 s -> 1 SSE review returns all 5 pause agents across 2 scenes!
+  // Pause past the pause window -> 1 SSE review returns all 5 pause agents across 2 scenes!
   const underlines = editor.locator(".writer-finding-underline");
   await expect(underlines).toHaveCount(5, { timeout: 12_000 });
   expect(reviewRequests).toBe(1);
@@ -247,11 +266,12 @@ test("shows all five pause agents across two scenes, highlights on select, opens
   // Reload the page and verify ZERO model review calls happen while the 3
   // surviving findings restore, the dismissed one stays dismissed, and the
   // externally edited one is dropped!
+  const pauseWindowMs = await activePauseWindowMs(page);
   const reviewsBeforeReload = reviewRequests;
   await page.reload();
   await expect(editor).toBeVisible();
   await expect(underlines).toHaveCount(3, { timeout: 10_000 });
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(pauseWindowMs + 150);
   expect(reviewRequests).toBe(reviewsBeforeReload);
 
   await openFindingsTab(page, viewport, hasTouch);
@@ -296,7 +316,7 @@ test("enforces single-scene density cap of 3, filters categories, and opens Find
   const paragraphs = editor.locator("p");
   for (let i = 0; i < 5; i += 1) {
     await moveCaretToEnd(paragraphs.nth(i), hasTouch);
-    await page.keyboard.type(" ", { delay: 20 });
+    await page.keyboard.type(" ");
   }
 
   // Single scene with 5 candidates is capped at ADR 0011's 3-per-scene cap.
@@ -397,8 +417,13 @@ test("holds underlines when typing elsewhere and cancels review when editing the
   expect(abortedCount).toBe(0);
 
   // Release review #1 while we keep typing in paragraph 2 -> underlines stay HELD.
+  const review1Response = page.waitForResponse(
+    (res) =>
+      res.request().method() === "POST" &&
+      res.url().includes(`/api/v1/documents/${documentId}/reviews`),
+  );
   resolvers.shift()?.();
-  await page.waitForTimeout(300);
+  await (await review1Response).finished();
   await page.keyboard.type(" Fog.");
   await expect(editor.locator(".writer-finding-underline")).toHaveCount(0);
 
@@ -407,8 +432,13 @@ test("holds underlines when typing elsewhere and cancels review when editing the
     timeout: 10_000,
   });
   await expect.poll(() => reviewStarts, { timeout: 10_000 }).toBe(2);
+  const review2Response = page.waitForResponse(
+    (res) =>
+      res.request().method() === "POST" &&
+      res.url().includes(`/api/v1/documents/${documentId}/reviews`),
+  );
   resolvers.shift()?.();
-  await page.waitForTimeout(200);
+  await (await review2Response).finished();
 
   // Case B: edit paragraph 1 again -> pause -> review #3 starts for paragraph 1.
   await moveCaretToEnd(paragraphs.nth(0), hasTouch);
@@ -602,8 +632,8 @@ test("navigates findings with F8 and Shift+F8, focuses actions with F6, and resu
   await expect(messageBox).toBeFocused();
   await expectAccessible(page);
 
-  await page.keyboard.type("She kept it hidden to protect her brother.");
-  await page.keyboard.press("Enter");
+  await messageBox.fill("She kept it hidden to protect her brother.");
+  await messageBox.press("Enter");
   await expect(
     assistantPane(page)
       .getByRole("log", { name: "Conversation" })
@@ -687,13 +717,14 @@ test("persists global Pause across reload with zero review requests while keepin
       timeout: 10_000,
     });
 
-    // Type into the document and wait past 2.6 s -> ZERO review requests leave.
+    // Type into the document and wait past the active pause window -> ZERO review requests leave.
+    const pauseWindowMs = await activePauseWindowMs(page);
     if (!assistantDocked(viewport)) {
       await closeAssistant(page, viewport, hasTouch);
     }
     await moveCaretToEnd(editor.locator("p").first(), hasTouch);
     await page.keyboard.type(" Very quiet.");
-    await page.waitForTimeout(3_100);
+    await page.waitForTimeout(pauseWindowMs + 350);
     expect(reviewRequests).toBe(0);
 
     // Chat still answers while background review is paused.
@@ -786,19 +817,19 @@ test("stops background review requests while a Chat reply streams and resumes on
   const box = assistantPane(page).getByRole("textbox", {
     name: "Message the assistant",
   });
-  await press(box, hasTouch);
-  await page.keyboard.type("How is the pacing here?");
-  await page.keyboard.press("Enter");
+  await box.fill("How is the pacing here?");
+  await box.press("Enter");
   await expect(
     assistantPane(page).getByRole("button", { name: "Stop" }),
   ).toBeVisible();
 
+  const pauseWindowMs = await activePauseWindowMs(page);
   if (!assistantDocked(viewport)) {
     await closeAssistant(page, viewport, hasTouch);
   }
   await moveCaretToEnd(editor.locator("p").first(), hasTouch);
   await page.keyboard.type(" Very cold wind.");
-  await page.waitForTimeout(3_100);
+  await page.waitForTimeout(pauseWindowMs + 350);
   expect(reviewRequests).toBe(0);
 
   chatResolvers.shift()?.();

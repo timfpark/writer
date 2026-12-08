@@ -1096,3 +1096,128 @@ fn graceful_shutdown_records_an_automatic_snapshot_of_uncommitted_work() {
     let (exit, stderr) = terminate(&mut restarted);
     assert_eq!(exit.code(), Some(0), "restarted stderr: {stderr}");
 }
+
+#[test]
+fn scripted_pause_window_override_applies_only_in_scripted_mode_and_preserves_defaults() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+
+    // 1. Default scripted AC mode keeps ADR 0011's real 2,600 ms AC pause window.
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .env("WRITER_SCRIPTED_POWER", "ac")
+        .env_remove("WRITER_SCRIPTED_PAUSE_WINDOW_MS")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("scripted ac server starts");
+    let mut ac_server = Server(child);
+    wait_for_health(&mut ac_server, port);
+    let ac_status = http_request(port, "GET", "/api/v1/pair-writer", None);
+    assert!(
+        ac_status.contains(r#""pauseWindowMs":2600"#),
+        "expected 2600 ms AC pause window, got: {ac_status}"
+    );
+    let (exit, stderr) = terminate(&mut ac_server);
+    assert_eq!(exit.code(), Some(0), "ac server stderr: {stderr}");
+
+    // 2. Default scripted battery mode keeps ADR 0011's real 12,000 ms battery pause window.
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .env("WRITER_SCRIPTED_POWER", "battery")
+        .env_remove("WRITER_SCRIPTED_PAUSE_WINDOW_MS")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("scripted battery server starts");
+    let mut batt_server = Server(child);
+    wait_for_health(&mut batt_server, port);
+    let batt_status = http_request(port, "GET", "/api/v1/pair-writer", None);
+    assert!(
+        batt_status.contains(r#""pauseWindowMs":12000"#),
+        "expected 12000 ms battery pause window, got: {batt_status}"
+    );
+    let (exit, stderr) = terminate(&mut batt_server);
+    assert_eq!(exit.code(), Some(0), "battery server stderr: {stderr}");
+
+    // 3. WRITER_SCRIPTED_PAUSE_WINDOW_MS shortens the pause window in scripted mode.
+    let port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .env("WRITER_SCRIPTED_PAUSE_WINDOW_MS", "350")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("scripted override server starts");
+    let mut fast_server = Server(child);
+    wait_for_health(&mut fast_server, port);
+    let fast_status = http_request(port, "GET", "/api/v1/pair-writer", None);
+    assert!(
+        fast_status.contains(r#""pauseWindowMs":350"#),
+        "expected 350 ms scripted pause window, got: {fast_status}"
+    );
+    let (exit, stderr) = terminate(&mut fast_server);
+    assert_eq!(exit.code(), Some(0), "fast server stderr: {stderr}");
+
+    // 4. Invalid WRITER_SCRIPTED_PAUSE_WINDOW_MS exits 2 naming the variable.
+    let invalid = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", unused_port().to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_PAIR_WRITER", "scripted")
+        .env("WRITER_SCRIPTED_PAUSE_WINDOW_MS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("invalid scripted pause server starts");
+    let mut invalid = Server(invalid);
+    let (exit, stderr) = invalid.wait();
+    assert_eq!(exit.code(), Some(2));
+    assert!(
+        stderr.contains("WRITER_SCRIPTED_PAUSE_WINDOW_MS"),
+        "{stderr}"
+    );
+
+    // 5. Real Ollama mode ignores WRITER_SCRIPTED_PAUSE_WINDOW_MS and keeps OS power defaults.
+    let port = unused_port();
+    let closed_ollama_port = unused_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_writer-server"))
+        .env("WRITER_PORT", port.to_string())
+        .env("WRITER_DATA_DIR", &data)
+        .env("WRITER_PAIR_WRITER", "ollama")
+        .env(
+            "OLLAMA_HOST",
+            format!("http://127.0.0.1:{closed_ollama_port}"),
+        )
+        .env("WRITER_SCRIPTED_PAUSE_WINDOW_MS", "350")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("ollama server starts");
+    let mut ollama_server = Server(child);
+    wait_for_health(&mut ollama_server, port);
+    let ollama_status = http_request(port, "GET", "/api/v1/pair-writer", None);
+    assert!(
+        !ollama_status.contains(r#""pauseWindowMs":350"#),
+        "ollama mode must ignore WRITER_SCRIPTED_PAUSE_WINDOW_MS: {ollama_status}"
+    );
+    assert!(
+        ollama_status.contains(r#""pauseWindowMs":2600"#)
+            || ollama_status.contains(r#""pauseWindowMs":12000"#),
+        "expected real OS pause window (2600 or 12000), got: {ollama_status}"
+    );
+    let (exit, stderr) = terminate(&mut ollama_server);
+    assert_eq!(exit.code(), Some(0), "ollama server stderr: {stderr}");
+}

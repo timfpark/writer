@@ -1,8 +1,8 @@
 ---
 title: "ADR 0009: Browser end-to-end and accessibility tests"
-description: Selects Playwright Test with axe-core for browser end-to-end and automated accessibility tests in webapp/e2e/, run on Chromium and WebKit on desktop and WebKit with touch at iPad sizes, against the development server and a real service on a fresh data folder, as a browser phase of tools/check with browsers pinned in the development container
+description: Selects Playwright Test with axe-core for browser end-to-end and automated accessibility tests in webapp/e2e/, run on Chromium and WebKit on desktop and WebKit with touch at iPad sizes, against the built webapp served with vite preview and a real service on a fresh data folder, as a browser phase of tools/check with browsers pinned in the development container
 author: Tim Park
-ms.date: 2026-11-20
+ms.date: 2026-12-08
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -67,6 +67,26 @@ Actions caches for the Cargo registry and npm, uploads the built
 against the downloaded binary and cached container layers. Both `check` and
 `browser` feed into `CI result`.
 
+Amended on 2026-12-08 to speed up individual browser test runtime without
+reducing coverage. Browser runs now serve the built production bundle in
+`webapp/dist/` through `vite preview` (configured with `preview.proxy` in
+`webapp/vite.config.ts` and started by `webapp/scripts/e2e-webapp.js`, which
+rebuilds `webapp/dist/` automatically when missing or stale) rather than
+running `vite dev --mode e2e`. Workspace cleanup now runs after each
+`navigator-*` project (`cleanup-navigator-*`) so later `navigator-*`,
+`history-*`, and `progress-*` projects start from a clean tree. In
+`webapp/scripts/e2e-service.js`, scripted mode defaults to minimal reply and
+review delays (`WRITER_SCRIPTED_FIRST_TOKEN_MS=5`,
+`WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS=5`,
+`WRITER_SCRIPTED_TOKENS_PER_SEC=0`, `WRITER_SCRIPTED_REVIEW_MS=5`) and sets
+the scripted-only `WRITER_SCRIPTED_PAUSE_WINDOW_MS=500` override (ignored in
+real Ollama mode, preserving ADR 0011's 2,600 ms AC and 12,000 ms battery
+pause windows). Tests that explicitly exercise mid-stream stop, collapse,
+thread switching, or concurrent streaming attach per-request scripted pacing
+headers (`x-writer-scripted-first-token-ms` and
+`x-writer-scripted-tokens-per-sec`), which `writer-api` honors only when
+`WRITER_PAIR_WRITER=scripted`.
+
 ## Decision summary
 
 * Write browser tests with Playwright Test, `@playwright/test` 1.65.1, in
@@ -80,10 +100,11 @@ against the downloaded binary and cached container layers. Both `check` and
   `responsiveness` in desktop Chromium after them locally, or in their own
   parallel matrix job in CI via `WRITER_E2E_TARGETS`.
 * Start a real service on a new, empty data folder in the system's temporary
-  directory, and the webapp's development server proxying to it, for each
-  run, on loopback ports 8898 and 5198. Remove the folder when the service
-  stops. Allow `WRITER_E2E_SERVER_BIN` to reuse a pre-built `writer-server`
-  binary without invoking Cargo.
+  directory, and `vite preview` serving the built `webapp/dist/` bundle and
+  proxying `/api/` to it, for each run, on loopback ports 8898 and 5198.
+  Remove the folder when the service stops. Build `webapp/dist/` automatically
+  before previewing when missing or stale, and allow `WRITER_E2E_SERVER_BIN`
+  to reuse a pre-built `writer-server` binary without invoking Cargo.
 * Fail any test whose page requests another origin, so runs need no network
   beyond loopback.
 * Run the tests in a `browser` phase of `tools/check`, after `webapp`, which
@@ -226,6 +247,7 @@ same version.
 | `webapp/e2e/fixtures.ts`          | The extended `test`, the same-origin guard, and `expectAccessible`             |
 | `webapp/playwright.config.ts`     | Projects, ports, reduced motion, traces, and the two servers each run starts   |
 | `webapp/scripts/e2e-service.js`   | Starts the service on a new data folder and removes the folder when it stops   |
+| `webapp/scripts/e2e-webapp.js`    | Builds `webapp/dist/` when missing or stale and serves it via `vite preview`   |
 | `webapp/scripts/e2e-browsers.js`  | Exits 2, naming the fix, unless every browser launches                         |
 | `webapp/test-results/`            | Traces and failure output, ignored by Git, Prettier, and Oxlint                |
 
@@ -265,28 +287,37 @@ Each run starts two servers, and stops both when it ends:
 
 1. The service, through `scripts/e2e-service.js`, which creates an empty data
    folder named after its port, `writer-e2e-8898`, in the system's temporary
-   directory, replacing any left by an interrupted run, runs
-   `cargo run --locked -p writer-server` in `service/` with `WRITER_PORT=8898`
-   and `WRITER_DATA_DIR` set to it, forwards `SIGINT` and `SIGTERM`, and
+   directory, replacing any left by an interrupted run, builds and spawns
+   `writer-server` (or reuses `WRITER_E2E_SERVER_BIN` when set) with
+   `WRITER_PORT=8898`, `WRITER_DATA_DIR` set to the folder,
+   `WRITER_PAIR_WRITER=scripted`, fast scripted pacing defaults, and
+   `WRITER_SCRIPTED_PAUSE_WINDOW_MS=500`, forwards `SIGINT` and `SIGTERM`, and
    removes the folder when the service exits. Playwright waits for
-   `/api/v1/health`, allowing 5 minutes for a first build.
-2. The development server, through `npm run dev -- --port 5198 --mode e2e`,
-   with `WRITER_SERVICE_PORT=8898`, so the browser reaches the service only
-   through the `/api/` proxy as it does in development. The `e2e` mode
-   resolves packages' `production` exports, as the build does, and keeps its
-   pre-bundled dependencies apart from the development server's.
+   `/api/v1/health`, allowing 5 minutes for a first build. Tests exercising
+   mid-stream cancellation or concurrent streaming opt into slower scripted
+   token delivery per request through `x-writer-scripted-first-token-ms` and
+   `x-writer-scripted-tokens-per-sec` headers (honored only in scripted mode).
+2. The built webapp bundle, through `scripts/e2e-webapp.js`, which builds
+   `webapp/dist/` when missing or older than webapp build inputs and serves
+   it via `vite preview` on `127.0.0.1:5198` with `WRITER_SERVICE_PORT=8898`,
+   so every browser test and the responsiveness check run against the shipped
+   production bundle while still reaching the service only through the
+   same-origin `/api/` proxy configured in `preview.proxy`.
 
 The ports differ from 8888 and 5180, so a run never collides with
 development servers, and neither is forwarded from the container. A port
 already in use fails the run rather than reusing another process. Tests share
 one service within a run, so each test creates only items with synthetic
-titles it owns and never depends on another test's data.
+titles it owns and never depends on another test's data. A cleanup setup
+project (`cleanup-navigator-*`) clears leftover tree items after each
+`navigator-*` project so later navigator, history, and progress projects start
+from an empty workspace.
 
 ### Network
 
 An automatic fixture aborts and records every request to an origin other than
-the development server's, and fails the test listing them. Runs therefore need
-no network beyond loopback, and the webapp's rule against requesting other
+the webapp server's, and fails the test listing them. Runs therefore need no
+network beyond loopback, and the webapp's rule against requesting other
 origins holds in real browsers.
 
 ### Accessibility checks

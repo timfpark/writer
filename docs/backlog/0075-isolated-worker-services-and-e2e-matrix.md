@@ -97,4 +97,4 @@ narrowing duplicate cross-engine `axe-core` scans is also warranted.
 
 ## Prerequisites
 
-* [Speed up browser test runtime and remove workspace bloat](./0074-faster-browser-test-runtime.md)
+None.

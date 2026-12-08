@@ -22,9 +22,10 @@ const timed = /responsiveness\.spec\.ts$/;
 const assistantTests = /assistant\.spec\.ts$/;
 const findingsTests = /findings\.spec\.ts$/;
 const referenceTests = /reference\.spec\.ts$/;
-// Tests that drag and delete live tree rows; they run together after the
-// per-test-cleanup specs finish so no sibling worker removes a row mid-drag
-// or mid-focus, followed by serialized history tests and workspace cleanup.
+// Tests that drag and delete live tree rows; they run one device family at a
+// time after the per-test-cleanup specs finish so no sibling worker removes a
+// row mid-drag or mid-focus, with workspace cleanup after each family before
+// the next navigator family or serialized history tests start.
 const navigatorTests = /navigator\.spec\.ts$/;
 // Tests that commit and restore the workspace; run serially so no sibling
 // worker mutates or gets overwritten by a workspace restore.
@@ -125,26 +126,38 @@ function buildProjects(targets: readonly E2eTarget[]): ProjectConfig[] {
     ...activeDevices.map((device) => device.name),
     ...(lastReference ? [lastReference] : []),
   ];
+  let lastNavigatorCleanup: string | undefined;
   for (const device of activeDevices) {
+    const navigatorName = `navigator-${device.name}`;
+    const cleanupName = `cleanup-${navigatorName}`;
     projects.push({
-      name: `navigator-${device.name}`,
+      name: navigatorName,
       use: device.use,
       testMatch: navigatorTests,
-      dependencies: navigatorDeps,
+      dependencies: lastNavigatorCleanup
+        ? [lastNavigatorCleanup]
+        : navigatorDeps,
     });
+    // Clean up navigator items after each device family so later navigator,
+    // history, and progress projects start from a lean workspace.
+    projects.push({
+      name: cleanupName,
+      testMatch: workspaceCleanup,
+      dependencies: [navigatorName],
+    });
+    lastNavigatorCleanup = cleanupName;
   }
 
   let lastHistory: string | undefined;
   for (const device of activeDevices) {
     const historyName = `history-${device.name}`;
+    const dependency = lastHistory ?? lastNavigatorCleanup;
     projects.push({
       name: historyName,
       use: device.use,
       testMatch: historyTests,
       fullyParallel: false,
-      dependencies: lastHistory
-        ? [lastHistory]
-        : activeDevices.map((entry) => `navigator-${entry.name}`),
+      ...(dependency ? { dependencies: [dependency] } : {}),
     });
     lastHistory = historyName;
   }
@@ -244,9 +257,13 @@ export default defineConfig({
       gracefulShutdown: { signal: "SIGTERM", timeout: 15_000 },
     },
     {
-      command: `npm run dev -- --port ${webappPort} --mode e2e`,
+      command: "node scripts/e2e-webapp.js",
       url: baseURL,
-      env: { WRITER_SERVICE_PORT: String(servicePort) },
+      env: {
+        WRITER_WEBAPP_PORT: String(webappPort),
+        WRITER_SERVICE_PORT: String(servicePort),
+      },
+      timeout: 120_000,
       reuseExistingServer: false,
       gracefulShutdown: { signal: "SIGTERM", timeout: 5_000 },
     },

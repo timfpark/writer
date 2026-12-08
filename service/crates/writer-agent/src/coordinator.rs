@@ -79,6 +79,16 @@ pub struct ScriptedChatHint {
     pub prompt_name: Option<String>,
 }
 
+/// Optional per-request streaming pacing override honored only by
+/// [`crate::ScriptedProvider`] (ignored by Ollama and unconfigured providers)
+/// so mid-stream stop and concurrent-streaming tests can keep one turn in
+/// flight without slowing the rest of the browser test suite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptedStreamOverride {
+    pub first_token_delay: Option<Duration>,
+    pub tokens_per_second: Option<u32>,
+}
+
 /// Low-level chat completion request sent by [`AgentCoordinator`] to a
 /// [`ModelProvider`].
 #[derive(Debug, Clone)]
@@ -87,6 +97,7 @@ pub struct ModelChatRequest {
     pub messages: Vec<PromptMessage>,
     pub num_ctx: u32,
     pub scripted_hint: Option<ScriptedChatHint>,
+    pub scripted_override: Option<ScriptedStreamOverride>,
 }
 
 /// Events emitted by a [`ModelProvider::stream_chat`] call.
@@ -499,6 +510,7 @@ pub struct StartThreadTurnRequest {
     pub selection: Option<String>,
     pub artifacts: Vec<LivingArtifactInput>,
     pub context_documents: Vec<StartTurnContextDocument>,
+    pub scripted_override: Option<ScriptedStreamOverride>,
 }
 
 /// One `+ Context` document submitted with a persisted turn.
@@ -958,6 +970,11 @@ impl AgentCoordinator {
         Self::new(Arc::new(UnconfiguredProvider), PromptRegistry::embedded())
     }
 
+    /// Returns `true` when backed by [`crate::ScriptedProvider`].
+    pub fn is_scripted(&self) -> bool {
+        self.provider.provider_name() == Some("scripted")
+    }
+
     /// Initializes Pause, per-mode [`ModelSettings`], per-mode [`PromptSettings`],
     /// and any persisted A/B trial from `AgentStore` settings on startup (ADR 0013 / ADR 0014).
     pub fn initialize_settings(&self, settings: &AgentSettings) {
@@ -1396,7 +1413,11 @@ impl AgentCoordinator {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             rate.is_battery_duty_limited(Instant::now())
         };
-        raw.evaluate_policy(pause.paused, pause.resume_anyway, duty_limited)
+        let mut status = raw.evaluate_policy(pause.paused, pause.resume_anyway, duty_limited);
+        if let Some(override_ms) = self.power_monitor.pause_window_override_ms() {
+            status.pause_window_ms = override_ms;
+        }
+        status
     }
 
     pub async fn status(&self) -> PairWriterStatus {
@@ -1683,6 +1704,7 @@ impl AgentCoordinator {
                     reading,
                     prompt_name: Some(prompt.name.clone()),
                 }),
+                scripted_override: None,
             })
             .await?;
 
@@ -4137,6 +4159,7 @@ async fn run_thread_turn_task(
                 reading: reading.clone(),
                 prompt_name: Some(prompt.name.clone()),
             }),
+            scripted_override: request.scripted_override,
         }),
         &mut ready_tx,
         &mut cancel_rx,
@@ -4434,6 +4457,7 @@ async fn run_one_ab_variant(
             reading: reading.clone(),
             prompt_name: Some(tpl.name.clone()),
         }),
+        scripted_override: None,
     });
 
     let stream_res = tokio::select! {
@@ -6582,6 +6606,7 @@ mod tests {
             selection: None,
             artifacts: vec![],
             context_documents: vec![],
+            scripted_override: None,
         };
 
         // Start a turn that blocks inside `provider.stream_chat`, then drop its future.

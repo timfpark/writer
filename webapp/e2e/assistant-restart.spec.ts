@@ -22,14 +22,14 @@ function messageBox(page: Page): Locator {
 }
 
 async function openAssistant(page: Page) {
-  const pane = assistantPane(page);
-  if (!(await pane.isVisible())) {
-    await page
-      .getByRole("banner")
-      .getByRole("button", { name: /^Assistant/ })
-      .click();
+  const toggle = page
+    .getByRole("banner")
+    .getByRole("button", { name: /^Assistant/ });
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") {
+    await toggle.click();
   }
-  await expect(pane).toBeVisible();
+  await expect(assistantPane(page)).toBeVisible();
 }
 
 test("persists threads, snapshots, revival, deletions, and exports across reload and service restart", async ({
@@ -125,9 +125,8 @@ test("persists threads, snapshots, revival, deletions, and exports across reload
   await contextDialog.getByRole("button", { name: new RegExp(titleB) }).click();
   await expect(contextDialog).toBeHidden();
 
-  await messageBox(page).click();
-  await page.keyboard.type("How does the opening set the harbor mood?");
-  await page.keyboard.press("Enter");
+  await messageBox(page).fill("How does the opening set the harbor mood?");
+  await messageBox(page).press("Enter");
   await expect(transcript(page).getByText("What it read")).toHaveCount(1, {
     timeout: 10_000,
   });
@@ -187,9 +186,10 @@ test("persists threads, snapshots, revival, deletions, and exports across reload
   await page.keyboard.press("Escape");
 
   // 3. Send Turn 2 against the edited draft -> adds Continuing divider.
-  await messageBox(page).click();
-  await page.keyboard.type("Does the revised iron lantern image work better?");
-  await page.keyboard.press("Enter");
+  await messageBox(page).fill(
+    "Does the revised iron lantern image work better?",
+  );
+  await messageBox(page).press("Enter");
   await expect(
     transcript(page).getByText("Continuing against the current draft"),
   ).toBeVisible({ timeout: 10_000 });
@@ -201,9 +201,8 @@ test("persists threads, snapshots, revival, deletions, and exports across reload
   await assistantPane(page)
     .getByRole("button", { name: "New", exact: true })
     .click();
-  await messageBox(page).click();
-  await page.keyboard.type("Disposable scratch chat");
-  await page.keyboard.press("Enter");
+  await messageBox(page).fill("Disposable scratch chat");
+  await messageBox(page).press("Enter");
   await expect(transcript(page).getByText("What it read")).toHaveCount(1, {
     timeout: 10_000,
   });
@@ -221,9 +220,8 @@ test("persists threads, snapshots, revival, deletions, and exports across reload
   await page.goto(`/documents/${docC}`);
   await expect(page.getByRole("textbox", { name: titleC })).toBeVisible();
   await openAssistant(page);
-  await messageBox(page).click();
-  await page.keyboard.type("Remember this ferry slip scene");
-  await page.keyboard.press("Enter");
+  await messageBox(page).fill("Remember this ferry slip scene");
+  await messageBox(page).press("Enter");
   await expect(transcript(page).getByText("What it read")).toHaveCount(1, {
     timeout: 10_000,
   });
@@ -452,6 +450,24 @@ test("paginates This document and All chats with real service cursors", async ({
   await expectAccessible(page);
 });
 
+async function readPauseWindowMs(page: Page): Promise<number> {
+  const res = await page.request.get("/api/v1/pair-writer");
+  expect(res.status()).toBe(200);
+  const body: unknown = await res.json();
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "power" in body &&
+    typeof body.power === "object" &&
+    body.power !== null &&
+    "pauseWindowMs" in body.power &&
+    typeof body.power.pauseWindowMs === "number"
+  ) {
+    return body.power.pauseWindowMs;
+  }
+  throw new Error("pair-writer response missing power.pauseWindowMs");
+}
+
 test("auto-pauses on low battery from the real service, sends no reviews while keeping Chat available, and resumes via Resume anyway", async ({
   page,
 }) => {
@@ -487,10 +503,26 @@ test("auto-pauses on low battery from the real service, sends no reviews while k
   trackCreated(page, "document", docId);
 
   try {
-    // Restart the real writer-server in low-battery mode (<= 20% battery).
+    // Verify the real production pause-window defaults from power.rs when no
+    // scripted pause-window override is set: 2,600 ms AC and 12,000 ms battery.
+    await restartService(servicePort, {
+      WRITER_SCRIPTED_POWER: "ac",
+      WRITER_SCRIPTED_PAUSE_WINDOW_MS: "",
+    });
+    expect(await readPauseWindowMs(page)).toBe(2_600);
+
+    await restartService(servicePort, {
+      WRITER_SCRIPTED_POWER: "low-battery",
+      WRITER_SCRIPTED_PAUSE_WINDOW_MS: "",
+    });
+    expect(await readPauseWindowMs(page)).toBe(12_000);
+
+    // Restart in low-battery mode using e2e-service.js's short scripted pause
+    // window so the browser auto-pause and Resume anyway flow runs quickly.
     await restartService(servicePort, {
       WRITER_SCRIPTED_POWER: "low-battery",
     });
+    const pauseWindowMs = await readPauseWindowMs(page);
 
     let reviewRequests = 0;
     page.on("request", (req) => {
@@ -516,18 +548,17 @@ test("auto-pauses on low battery from the real service, sends no reviews while k
     await expect(resumeAnyway).toBeVisible();
     await expectAccessible(page);
 
-    // Edit the document and wait past the 12 s battery pause window: zero reviews leave!
+    // Edit the document and wait past the active pause window: zero reviews leave!
     await editor.locator("p").first().click();
     await page.keyboard.press("End");
     await page.keyboard.type(" Still dark.");
-    await page.waitForTimeout(13_000);
+    await page.waitForTimeout(pauseWindowMs + 350);
     expect(reviewRequests).toBe(0);
 
     // Chat remains available while auto-paused on low battery.
     await assistantPane(page).getByRole("tab", { name: /^Chat/ }).click();
-    await messageBox(page).click();
-    await page.keyboard.type("How is the opening atmosphere?");
-    await page.keyboard.press("Enter");
+    await messageBox(page).fill("How is the opening atmosphere?");
+    await messageBox(page).press("Enter");
     await expect(transcript(page).getByText("What it read")).toBeVisible({
       timeout: 10_000,
     });
@@ -535,7 +566,7 @@ test("auto-pauses on low battery from the real service, sends no reviews while k
 
     // Activate Resume anyway from the keyboard -> status clears auto-pause,
     // keeps the battery indicator, persists resumeAnyway=true, and sends the
-    // queued review once the 12 s battery cadence elapses.
+    // queued review once the pause window elapses.
     await resumeAnyway.focus();
     await page.keyboard.press("Enter");
     await expect(
@@ -544,7 +575,7 @@ test("auto-pauses on low battery from the real service, sends no reviews while k
     await expect(assistantPane(page).getByText(/On battery/)).toBeVisible();
     await expectAccessible(page);
     await expect
-      .poll(() => reviewRequests, { timeout: 18_000 })
+      .poll(() => reviewRequests, { timeout: 10_000 })
       .toBeGreaterThanOrEqual(1);
   } finally {
     await page.request
@@ -624,9 +655,8 @@ test("switches conversation model at runtime, rejects unpulled tags, warns on me
     await expect(dialog).toBeHidden();
 
     // 4. Send a chat message immediately without restarting -> What it read records qwen3.8:27b-mlx.
-    await messageBox(page).click();
-    await page.keyboard.type("How is the rhythm of this opening sentence?");
-    await page.keyboard.press("Enter");
+    await messageBox(page).fill("How is the rhythm of this opening sentence?");
+    await messageBox(page).press("Enter");
     await expect(transcript(page).getByText("What it read")).toHaveCount(1, {
       timeout: 10_000,
     });
@@ -683,9 +713,8 @@ test("switches conversation model at runtime, rejects unpulled tags, warns on me
     await page.keyboard.press("Escape");
 
     // Send a second turn after restart -> still uses persisted qwen3.8:27b-mlx.
-    await messageBox(page).click();
-    await page.keyboard.type("Does the kettle image carry enough tension?");
-    await page.keyboard.press("Enter");
+    await messageBox(page).fill("Does the kettle image carry enough tension?");
+    await messageBox(page).press("Enter");
     await expect(transcript(page).getByText("What it read")).toHaveCount(2, {
       timeout: 10_000,
     });

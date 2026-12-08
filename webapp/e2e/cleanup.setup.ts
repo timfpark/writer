@@ -11,9 +11,9 @@ function isWorkspaceResponse(
   );
 }
 
-// Removes items left by the navigator and history projects so persistence and
-// responsiveness start from an empty workspace.
-test("cleans up navigator and history test items", async ({ request }) => {
+// Removes leftover workspace items after each navigator project and before
+// persistence and responsiveness so later projects start from a clean tree.
+test("cleans up leftover workspace items", async ({ request }) => {
   const response = await request.get("/api/v1/workspace");
   if (!response.ok()) return;
   const body: unknown = await response.json();

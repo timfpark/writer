@@ -223,8 +223,22 @@ test("edits a 1 MiB document within the responsiveness targets", async ({
   await page.unroute("**/api/v1/documents/*/reviews");
 
   // Also start a pair-writer reply so typing latency is measured while a reply
-  // streams from the real service, as ADR 0012 requires. Pause keystroke
-  // recording while submitting the chat prompt itself.
+  // streams from the real service, as ADR 0012 requires. Throttle just this
+  // scripted stream so tokens continue arriving across the typing burst, and
+  // pause keystroke recording while submitting the chat prompt itself.
+  await page.route("**/api/v1/threads/*/turns", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    await route.continue({
+      headers: {
+        ...route.request().headers(),
+        "x-writer-scripted-first-token-ms": "120",
+        "x-writer-scripted-tokens-per-sec": "40",
+      },
+    });
+  });
   await page.evaluate(() => {
     if (window.writerTiming) window.writerTiming.measuring = false;
   });
@@ -232,11 +246,8 @@ test("edits a 1 MiB document within the responsiveness targets", async ({
   const chatBox = assistant.getByRole("textbox", {
     name: "Message the assistant",
   });
-  await chatBox.click();
-  await page.keyboard.type(
-    "Give me some ideas about how I can improve this text",
-  );
-  await page.keyboard.press("Enter");
+  await chatBox.fill("Give me some ideas about how I can improve this text");
+  await chatBox.press("Enter");
   await expect(assistant.getByRole("button", { name: "Stop" })).toBeVisible();
   // Starting a long-titled chat thread must truncate inside the docked pane
   // rather than widening the shell past the viewport and reflowing the editor.

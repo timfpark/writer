@@ -66,6 +66,7 @@ const SCRIPTED_MS_PER_1000_WORDS_VAR: &str = "WRITER_SCRIPTED_MS_PER_1000_WORDS"
 const SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS_VAR: &str = "WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS";
 const SCRIPTED_TOKENS_PER_SEC_VAR: &str = "WRITER_SCRIPTED_TOKENS_PER_SEC";
 const SCRIPTED_REVIEW_MS_VAR: &str = "WRITER_SCRIPTED_REVIEW_MS";
+const SCRIPTED_PAUSE_WINDOW_MS_VAR: &str = "WRITER_SCRIPTED_PAUSE_WINDOW_MS";
 /// How long in-flight requests may run after a shutdown signal.
 const DRAIN_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -218,13 +219,13 @@ fn scripted_models_from_env(default: Vec<String>) -> Result<Vec<String>, String>
     }
 }
 
-fn optional_positive_u32_env(var: &str) -> Result<Option<u32>, String> {
-    let invalid = || format!("{var} must be a positive integer in GiB");
+fn optional_positive_u32_env(var: &str, unit: &str) -> Result<Option<u32>, String> {
+    let invalid = || format!("{var} must be a positive integer in {unit}");
     match std::env::var(var) {
         Err(std::env::VarError::NotPresent) => Ok(None),
         Ok(value) if value.trim().is_empty() => Ok(None),
         Ok(value) => match value.trim().parse::<u32>() {
-            Ok(gb) if gb > 0 => Ok(Some(gb)),
+            Ok(val) if val > 0 => Ok(Some(val)),
             _ => Err(invalid()),
         },
         Err(std::env::VarError::NotUnicode(_)) => Err(invalid()),
@@ -306,7 +307,7 @@ fn agent_from_env() -> Result<(Arc<AgentCoordinator>, AgentLogKind), String> {
         },
         "ollama" => {
             let host = ollama_host_from_env()?;
-            let host_memory_gb = optional_positive_u32_env(HOST_MEMORY_GB_VAR)?;
+            let host_memory_gb = optional_positive_u32_env(HOST_MEMORY_GB_VAR, "GiB")?;
             let model = model_from_env(CONVERSATION_MODEL_VAR, DEFAULT_CONVERSATION_MODEL)?;
             let pause_model = model_from_env(PAUSE_REVIEW_MODEL_VAR, DEFAULT_PAUSE_REVIEW_MODEL)?;
             let review_model = model_from_env(REVIEW_MODEL_VAR, DEFAULT_REVIEW_MODEL)?;
@@ -354,11 +355,16 @@ fn agent_from_env() -> Result<(Arc<AgentCoordinator>, AgentLogKind), String> {
                 available_models: scripted_models_from_env(defaults.available_models)?,
             };
             let power_reading = scripted_power_from_env()?;
-            let memory_gb = optional_positive_u32_env(SCRIPTED_MEMORY_GB_VAR)?;
+            let pause_window_ms =
+                optional_positive_u32_env(SCRIPTED_PAUSE_WINDOW_MS_VAR, "milliseconds")?;
+            let memory_gb = optional_positive_u32_env(SCRIPTED_MEMORY_GB_VAR, "GiB")?;
 
             AgentComponents {
                 provider: Arc::new(ScriptedProvider::new(config)),
-                power: Arc::new(FixedPowerMonitor::new(power_reading)),
+                power: Arc::new(
+                    FixedPowerMonitor::new(power_reading)
+                        .with_pause_window_override_ms(pause_window_ms),
+                ),
                 memory: Arc::new(FixedMemoryMonitor::new(memory_gb)),
                 log_kind: AgentLogKind::Scripted,
             }

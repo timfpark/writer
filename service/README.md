@@ -105,6 +105,7 @@ The service reads settings from its process environment and does not load
 | `WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS` | `450`                            | Delay in milliseconds before the first token on a follow-up turn.                                                          |
 | `WRITER_SCRIPTED_TOKENS_PER_SEC`          | `30`                             | Streaming rate in tokens per second (`0` streams without delay).                                                           |
 | `WRITER_SCRIPTED_REVIEW_MS`               | `1200`                           | Delay in milliseconds before a scripted background review returns findings.                                                |
+| `WRITER_SCRIPTED_PAUSE_WINDOW_MS`         | Unset                            | Optional positive pause-window override in ms for scripted mode only (unset keeps 2,600 ms AC and 12,000 ms battery).      |
 
 To run on another port, for example when another process already uses 8888:
 

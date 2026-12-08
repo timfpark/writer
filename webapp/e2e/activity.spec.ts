@@ -233,7 +233,7 @@ test("tracks typing vs paste, replacements, deletions, document switching, blur 
         parseSecondsFromExactLabel(
           (await docMeasure.getAttribute("title")) ?? "",
         ),
-      { timeout: 5_000 },
+      { timeout: 5_000, intervals: [100, 100, 100] },
     )
     .toBeGreaterThanOrEqual(1);
 
@@ -268,7 +268,7 @@ test("tracks typing vs paste, replacements, deletions, document switching, blur 
         parseSecondsFromExactLabel(
           (await docMeasure.getAttribute("title")) ?? "",
         ),
-      { timeout: 5_000 },
+      { timeout: 5_000, intervals: [100, 100, 100] },
     )
     .toBeGreaterThanOrEqual(1);
 

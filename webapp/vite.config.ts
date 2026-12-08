@@ -57,6 +57,11 @@ function emitFontLicenses(): Plugin {
 
 export default defineConfig(({ mode }) => {
   const extraAllowedHosts = allowedHosts(mode);
+  // The IPv4 literal matches the service's loopback bind; localhost can
+  // resolve to ::1 first. Paths are forwarded unchanged.
+  const apiProxy = {
+    "/api/": { target: `http://127.0.0.1:${servicePort(mode)}` },
+  };
   return {
     plugins: [
       patchCssModules({ generateSourceTypes: true }),
@@ -83,16 +88,6 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
-    // Browser test runs serve packages' production exports, as the build does,
-    // so the responsiveness test measures what ships rather than development
-    // builds with assertions, such as micromark's. Their pre-bundled
-    // dependencies are cached apart from the development server's.
-    ...(mode === "e2e"
-      ? {
-          resolve: { conditions: ["module", "browser", "production"] },
-          cacheDir: "node_modules/.vite-e2e",
-        }
-      : {}),
     server: {
       host: "127.0.0.1",
       port: 5180,
@@ -101,11 +96,18 @@ export default defineConfig(({ mode }) => {
       ...(extraAllowedHosts.length > 0
         ? { allowedHosts: extraAllowedHosts }
         : {}),
-      proxy: {
-        // The IPv4 literal matches the service's loopback bind; localhost can
-        // resolve to ::1 first. Paths are forwarded unchanged.
-        "/api/": { target: `http://127.0.0.1:${servicePort(mode)}` },
-      },
+      proxy: apiProxy,
+    },
+    // Browser tests serve the built production bundle via vite preview so every
+    // test runs against what ships without unbundled dev-server waterfalls.
+    preview: {
+      host: "127.0.0.1",
+      port: 5180,
+      strictPort: true,
+      ...(extraAllowedHosts.length > 0
+        ? { allowedHosts: extraAllowedHosts }
+        : {}),
+      proxy: apiProxy,
     },
     test: {
       // Playwright runs the browser tests in e2e/.

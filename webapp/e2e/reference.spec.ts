@@ -40,10 +40,12 @@ async function openAssistant(
   viewport: ViewportSize | null,
   hasTouch: boolean,
 ) {
-  const pane = assistantPane(page);
-  if (!(await pane.isVisible())) {
-    await press(assistantToggle(page), hasTouch);
+  const toggle = assistantToggle(page);
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") {
+    await press(toggle, hasTouch);
   }
+  const pane = assistantPane(page);
   await expect(pane).toBeVisible();
   if (!assistantDocked(viewport)) {
     await expect(page.getByRole("dialog", { name: "Assistant" })).toBeVisible();

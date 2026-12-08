@@ -43,7 +43,7 @@ const paneShortcuts: Record<PaneName, string> = {
 };
 
 // Loads the workspace and waits until the real service has answered through
-// the development server's proxy.
+// the webapp server's /api/ proxy.
 async function openWorkspace(page: Page) {
   const health = page.waitForResponse("**/api/v1/health");
   await page.goto("/");

@@ -150,10 +150,18 @@ People start with [README.md](./README.md), which maps the source folders.
 * Write browser tests to pass in every project: find elements by role and
   name, tap where `hasTouch` is set, and skip a layout or input a test does
   not apply to with a reason, using ADR 0007's breakpoints.
-* Browser tests share one service and data folder per run. Create the
-  synthetic items a test needs, with titles unique to it, and never assume an
-  empty workspace or another test's data. Find or edit an item's file outside
-  Writer only through [e2e/outside.js](./e2e/outside.js).
+* Browser tests share one service and data folder per run, serving the built
+  `dist/` bundle via `vite preview` ([scripts/e2e-webapp.js](./scripts/e2e-webapp.js),
+  which rebuilds `dist/` automatically if missing or stale) against
+  `scripts/e2e-service.js` with fast scripted defaults and
+  `WRITER_SCRIPTED_PAUSE_WINDOW_MS=500`. Create the synthetic items a test
+  needs, with titles unique to it, and never assume an empty workspace or
+  another test's data. Clean up navigator items via the `cleanup-navigator-*`
+  projects in [playwright.config.ts](./playwright.config.ts), and opt into
+  slower scripted streaming per request via `x-writer-scripted-first-token-ms`
+  and `x-writer-scripted-tokens-per-sec` headers only in tests explicitly
+  exercising mid-stream cancellation or concurrent streaming. Find or edit an
+  item's file outside Writer only through [e2e/outside.js](./e2e/outside.js).
 
 ### Toolchain and dependencies
 
@@ -245,9 +253,10 @@ npm run lint                             # Oxlint, type-aware, warnings denied
 npm run typecheck                        # CSS Module declarations, then tsc without emitting
 npm run test                             # Vitest once
 npm run build                            # production build in dist/
+npm run preview                          # serve built dist/ on 127.0.0.1:5180, proxying /api/ to 127.0.0.1:8888
 npm run budget                           # fail if dist/ exceeds ADR 0008's bundle budget
 npm run e2e:browsers                     # exit 2 unless every Playwright browser launches
-npm run e2e                              # browser tests against a service on 8898, served on 5198
+npm run e2e                              # browser tests against a service on 8898 and vite preview on 5198 (auto-builds dist/ if missing or stale)
 WRITER_E2E_TARGETS=webkit npm run e2e    # one target family (chromium, webkit, ipad-portrait, ipad-landscape, persistence, responsiveness)
 WRITER_E2E_SERVER_BIN=/path/to/writer-server npm run e2e  # reuse a pre-built writer-server binary without cargo build
 npm run e2e -- --project=webkit          # one project: chromium, webkit, ipad-portrait, ipad-landscape

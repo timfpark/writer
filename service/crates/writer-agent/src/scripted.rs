@@ -128,10 +128,14 @@ impl ScriptedConfig {
     }
 
     fn token_interval(&self) -> Duration {
-        if self.tokens_per_second == 0 {
+        Self::token_interval_for(self.tokens_per_second)
+    }
+
+    fn token_interval_for(tokens_per_second: u32) -> Duration {
+        if tokens_per_second == 0 {
             Duration::ZERO
         } else {
-            Duration::from_secs_f64(1.0 / f64::from(self.tokens_per_second))
+            Duration::from_secs_f64(1.0 / f64::from(tokens_per_second))
         }
     }
 }
@@ -261,8 +265,17 @@ impl ModelProvider for ScriptedProvider {
                         .to_owned(),
                 ),
             };
-            let first_wait = config.first_token_wait(total_words, is_followup);
-            let interval = config.token_interval();
+            let first_wait = request
+                .scripted_override
+                .and_then(|ov| ov.first_token_delay)
+                .unwrap_or_else(|| config.first_token_wait(total_words, is_followup));
+            let interval = request
+                .scripted_override
+                .and_then(|ov| ov.tokens_per_second)
+                .map_or_else(
+                    || config.token_interval(),
+                    ScriptedConfig::token_interval_for,
+                );
             let tokens = tokenize_for_stream(&reply_text);
             let fail_mid_stream = config.mode == ScriptedMode::FailMidStream;
 
@@ -928,6 +941,62 @@ mod tests {
         assert!(
             text.contains("\"Cold rain ticked against the glass\""),
             "reply: {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn per_request_scripted_override_throttles_without_changing_defaults() {
+        let base_config = fast_config(ScriptedMode::Ready);
+        let provider = ScriptedProvider::new(base_config.clone());
+        let mut throttled = provider
+            .stream_chat(ModelChatRequest {
+                model: None,
+                messages: vec![],
+                num_ctx: 4096,
+                scripted_hint: None,
+                scripted_override: Some(crate::ScriptedStreamOverride {
+                    first_token_delay: Some(Duration::from_millis(60)),
+                    tokens_per_second: Some(0),
+                }),
+            })
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let first = throttled.recv().await;
+        assert!(matches!(first, Some(ModelStreamEvent::Delta(_))));
+        assert!(
+            started.elapsed() >= Duration::from_millis(45),
+            "expected per-request first-token delay override, elapsed {:?}",
+            started.elapsed()
+        );
+        while throttled.recv().await.is_some() {}
+
+        // Provider defaults are untouched and subsequent default requests stay fast.
+        assert_eq!(
+            provider.config.first_token_delay,
+            base_config.first_token_delay
+        );
+        assert_eq!(
+            provider.config.tokens_per_second,
+            base_config.tokens_per_second
+        );
+        let mut unthrottled = provider
+            .stream_chat(ModelChatRequest {
+                model: None,
+                messages: vec![],
+                num_ctx: 4096,
+                scripted_hint: None,
+                scripted_override: None,
+            })
+            .await
+            .unwrap();
+        let default_started = std::time::Instant::now();
+        let first_default = unthrottled.recv().await;
+        assert!(matches!(first_default, Some(ModelStreamEvent::Delta(_))));
+        assert!(
+            default_started.elapsed() < Duration::from_millis(45),
+            "expected subsequent default request to stay unthrottled, elapsed {:?}",
+            default_started.elapsed()
         );
     }
 }

@@ -19,7 +19,8 @@ use tower::ServiceExt;
 use writer_agent::{
     AgentCoordinator, AgentFuture, DEFAULT_SCRIPTED_MODEL, ModelChatRequest, ModelProvider,
     ModelReplyStream, ModelStreamEvent, PairWriterStatus, PromptMessage, PromptRegistry,
-    ReplyError, ScriptedConfig, ScriptedMode, ScriptedProvider, UnconfiguredProvider,
+    ReplyError, ScriptedConfig, ScriptedMode, ScriptedProvider, ScriptedStreamOverride,
+    UnconfiguredProvider,
 };
 use writer_api::{
     AuditOutcome, ChatReplyDelta, Problem, ProblemCode, ReadSourceKind, TextSnapshot, Thread,
@@ -1066,4 +1067,204 @@ async fn failed_mid_stream_and_unconfigured_provider_preserve_privacy_and_persis
     assert_eq!(turns_after.items[0].status, TurnStatus::Failed);
 
     assert_no_marker_in_logs();
+}
+
+struct OverrideCapturingProvider {
+    provider_name: &'static str,
+    captured: Arc<Mutex<Vec<Option<ScriptedStreamOverride>>>>,
+}
+
+impl ModelProvider for OverrideCapturingProvider {
+    fn provider_name(&self) -> Option<&'static str> {
+        Some(self.provider_name)
+    }
+
+    fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
+        let name = self.provider_name.to_owned();
+        Box::pin(async move {
+            let mode = writer_agent::ModeReadiness {
+                ready: true,
+                model: Some("capture-model".to_owned()),
+                issue: None,
+                detail: None,
+            };
+            PairWriterStatus {
+                ready: true,
+                provider: Some(name),
+                model: Some("capture-model".to_owned()),
+                issue: None,
+                detail: None,
+                modes: writer_agent::PairWriterModes {
+                    conversation: mode.clone(),
+                    pause_review: mode.clone(),
+                    review: mode,
+                },
+                paused: false,
+                resume_anyway: false,
+                power: writer_agent::RawPowerReading::default()
+                    .evaluate_policy(false, false, false),
+            }
+        })
+    }
+
+    fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
+        Box::pin(async { Ok(vec!["capture-model".to_owned()]) })
+    }
+
+    fn complete_structured(
+        &self,
+        _request: writer_agent::ModelStructuredRequest,
+    ) -> AgentFuture<'_, Result<writer_agent::StructuredCompletion, ReplyError>> {
+        Box::pin(async {
+            Ok(writer_agent::StructuredCompletion {
+                content: "{\"findings\":[]}".to_owned(),
+                model: "capture-model".to_owned(),
+                metrics: None,
+            })
+        })
+    }
+
+    fn stream_chat(
+        &self,
+        request: ModelChatRequest,
+    ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
+        self.captured
+            .lock()
+            .unwrap()
+            .push(request.scripted_override);
+        Box::pin(async move {
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            tokio::spawn(async move {
+                let _ = tx
+                    .send(ModelStreamEvent::Delta("Captured reply.".to_owned()))
+                    .await;
+                let _ = tx
+                    .send(ModelStreamEvent::Done {
+                        model: "capture-model".to_owned(),
+                        metrics: None,
+                    })
+                    .await;
+            });
+            Ok(ModelReplyStream::from_receiver(rx))
+        })
+    }
+}
+
+#[tokio::test]
+async fn scripted_pacing_headers_apply_only_to_scripted_provider_and_cap_first_token_delay() {
+    // 1. Scripted provider receives parsed & capped headers, and None when omitted.
+    let scripted_dir = TempDir::new().unwrap();
+    let scripted_captured = Arc::new(Mutex::new(Vec::new()));
+    let scripted_router = open_router(
+        scripted_dir.path(),
+        Arc::new(OverrideCapturingProvider {
+            provider_name: "scripted",
+            captured: Arc::clone(&scripted_captured),
+        }),
+    )
+    .await;
+
+    let (status, _) = json_post(
+        &scripted_router,
+        "/api/v1/threads",
+        json!({
+            "threadId": thread_uuid(60),
+            "documentId": doc_uuid(60),
+            "documentTitle": "Harbor"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let req = Request::post(format!("/api/v1/threads/{}/turns", thread_uuid(60)))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-writer-scripted-first-token-ms", "25000")
+        .header("x-writer-scripted-tokens-per-sec", "50")
+        .body(Body::from(
+            json!({
+                "turnId": turn_uuid(60),
+                "message": "Check pacing",
+                "document": {
+                    "title": "Harbor",
+                    "content": "The tide rose over the pier.\n"
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = scripted_router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+
+    let (status, _) = json_post(
+        &scripted_router,
+        &format!("/api/v1/threads/{}/turns", thread_uuid(60)),
+        json!({
+            "turnId": turn_uuid(61),
+            "message": "Follow-up without headers",
+            "document": {
+                "title": "Harbor",
+                "content": "The tide rose over the pier.\n"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    assert_eq!(
+        *scripted_captured.lock().unwrap(),
+        vec![
+            Some(ScriptedStreamOverride {
+                first_token_delay: Some(Duration::from_millis(10_000)),
+                tokens_per_second: Some(50),
+            }),
+            None,
+        ]
+    );
+
+    // 2. Non-scripted (ollama) provider ignores per-request scripted pacing headers.
+    let ollama_dir = TempDir::new().unwrap();
+    let ollama_captured = Arc::new(Mutex::new(Vec::new()));
+    let ollama_router = open_router(
+        ollama_dir.path(),
+        Arc::new(OverrideCapturingProvider {
+            provider_name: "ollama",
+            captured: Arc::clone(&ollama_captured),
+        }),
+    )
+    .await;
+
+    let (status, _) = json_post(
+        &ollama_router,
+        "/api/v1/threads",
+        json!({
+            "threadId": thread_uuid(62),
+            "documentId": doc_uuid(62),
+            "documentTitle": "Harbor"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let req = Request::post(format!("/api/v1/threads/{}/turns", thread_uuid(62)))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-writer-scripted-first-token-ms", "120")
+        .header("x-writer-scripted-tokens-per-sec", "30")
+        .body(Body::from(
+            json!({
+                "turnId": turn_uuid(62),
+                "message": "Check ollama ignores headers",
+                "document": {
+                    "title": "Harbor",
+                    "content": "The tide rose over the pier.\n"
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = ollama_router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+
+    assert_eq!(*ollama_captured.lock().unwrap(), vec![None]);
 }
