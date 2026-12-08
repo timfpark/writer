@@ -12,5 +12,25 @@
     "story-notes",
     "timeline"
   ],
-  "note": "Technical nonfiction control for story notes, timeline, and continuity: all three must stay silent."
+  "note": "Technical nonfiction control for story notes, timeline, and continuity: all three must stay silent.",
+  "reference": {
+    "whole": {
+      "findings": []
+    },
+    "extract": {
+      "tech-storage-engine": {
+        "entries": []
+      }
+    },
+    "check": {
+      "tech-storage-engine": {
+        "findings": []
+      }
+    },
+    "timeline": {
+      "tech-storage-engine": {
+        "entries": []
+      }
+    }
+  }
 }

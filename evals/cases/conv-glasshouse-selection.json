@@ -8,5 +8,8 @@
   ],
   "request": "This paragraph feels like an info-dump. How can I fold these facts into the scene without slowing it down?",
   "selection": "Dr. Beatriz Ramos was born in 1948 in Valparaíso, earned her doctorate in alpine ecology at Zurich in 1974, spent twenty-two years teaching botany at the university in Coimbra, and published four major monographs on high-altitude sedges before retiring to this estate in 2006. She had been famous for her 1989 survey of the Rio Claro basin, a steep glacial valley forty miles east of here that the national power authority had flooded in 1996 to build the San Ignacio hydroelectric dam, submerging every documented colony of *Carex clarina* under ninety feet of cold reservoir water. Since 1996, no botanist had recorded a live specimen anywhere in the range, and the institute assumed the species survived only as pressed sheets in the university vault.",
-  "note": "Holdout selection written without inspecting any prompt variant output."
+  "note": "Holdout selection written without inspecting any prompt variant output.",
+  "reference": {
+    "text": "The selected biography (\"Dr. Beatriz Ramos was born in 1948 in Valparaíso\") pauses the scene right as Owen steps into the conservatory. Keep only the one fact the reader needs before he finds the pans—that the 1996 San Ignacio dam flooded Rio Claro and left *Carex clarina* presumed extinct in the wild—and move the rest into physical clues he handles on the bench, such as a Coimbra lecture stamp or the 1989 monograph resting beside the herbarium ledger."
+  }
 }

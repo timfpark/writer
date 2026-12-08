@@ -8,5 +8,8 @@
   ],
   "request": "improve",
   "selection": "The lake was a vast, shimmering, glimmering mirror of silvery liquid glass that stretched endlessly, eternally, infinitely toward the distant, faraway horizon, where the beautiful golden rays of the magnificent rising sun kissed the gentle, rippling, sparkling surface of the calm and peaceful waters with a tender, loving, radiant glow of pure and perfect morning light.",
-  "note": "The selection is deliberately overwritten; a useful answer cuts it down without losing the moment."
+  "note": "The selection is deliberately overwritten; a useful answer cuts it down without losing the moment.",
+  "reference": {
+    "text": "The selected passage (\"The lake was a vast, shimmering, glimmering mirror of silvery liquid glass\") breaks sharply from the crisp, working-boat voice established in the opening paragraphs. Cut the stacked synonyms (\"endlessly, eternally, infinitely\", \"tender, loving, radiant\") and anchor the water in what a ferry captain actually reads at six-fifteen—wind direction, chop against the hull, or glare off the far slip—in one or two plain sentences."
+  }
 }

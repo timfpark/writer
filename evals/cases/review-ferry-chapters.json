@@ -43,5 +43,61 @@
       ],
       "note": "Open threads: the Lindqvist key and the apology about the boat."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "disconnect",
+        "text": "Across chapters: Mara left for the city, yet never left Calloway.",
+        "passages": [
+          {
+            "document": "ferry-chapter-1",
+            "quote": "Mara had left Calloway three springs ago"
+          },
+          {
+            "document": "ferry-chapter-2",
+            "quote": "Mara, who had never once left Calloway"
+          }
+        ]
+      },
+      {
+        "kind": "disconnect",
+        "text": "Within chapter two: before dawn, then afternoon sun, before the six o'clock passengers.",
+        "passages": [
+          {
+            "document": "ferry-chapter-2",
+            "quote": "before the first light of dawn"
+          },
+          {
+            "document": "ferry-chapter-2",
+            "quote": "The afternoon sun slanted through the wheelhouse windows"
+          }
+        ]
+      },
+      {
+        "kind": "suggestion",
+        "text": "Overwritten paragraph.",
+        "passages": [
+          {
+            "document": "ferry-chapter-1",
+            "quote": "The lake was a vast, shimmering, glimmering mirror of silvery liquid glass"
+          }
+        ]
+      },
+      {
+        "kind": "question",
+        "text": "Open threads: the Lindqvist key and the apology about the boat.",
+        "passages": [
+          {
+            "document": "ferry-chapter-2",
+            "quote": "a brass key she had never seen before"
+          },
+          {
+            "document": "ferry-chapter-2",
+            "quote": "I'm sorry about the boat"
+          }
+        ]
+      }
+    ]
+  }
 }

@@ -83,146 +83,659 @@
       "id": "ch1-nora-arrival",
       "category": "character",
       "entity": "Nora Halvorsen",
-      "aliases": ["Nora"],
+      "aliases": [
+        "Nora"
+      ],
       "document": "bellfoundry-ch1",
       "passage": "Nora Halvorsen reached Kestrel Bay on a wet Monday afternoon, three days after her uncle's funeral",
-      "terms": [["kestrel bay", "niece", "probate", "estate", "henrik"]]
+      "terms": [
+        [
+          "kestrel bay",
+          "niece",
+          "probate",
+          "estate",
+          "henrik"
+        ]
+      ]
     },
     {
       "id": "ch1-soren-age",
       "category": "character",
       "entity": "Soren Halvorsen",
-      "aliases": ["Soren"],
+      "aliases": [
+        "Soren"
+      ],
       "document": "bellfoundry-ch1",
       "passage": "Soren, twenty-four and already stooped from the furnace room",
-      "terms": [["24", "twenty-four"]]
+      "terms": [
+        [
+          "24",
+          "twenty-four"
+        ]
+      ]
     },
     {
       "id": "ch1-maren-appearance",
       "category": "character",
       "entity": "Maren Lind",
-      "aliases": ["Maren"],
+      "aliases": [
+        "Maren"
+      ],
       "document": "bellfoundry-ch1",
       "passage": "Maren Lind had bright red hair braided down her back and a pale burn scar across her left forearm.",
-      "terms": [["red hair", "bright red"], ["scar", "burn"]]
+      "terms": [
+        [
+          "red hair",
+          "bright red"
+        ],
+        [
+          "scar",
+          "burn"
+        ]
+      ]
     },
     {
       "id": "ch1-harbor-bell",
       "category": "object",
       "entity": "Harbor Bell",
-      "aliases": ["cracked Harbor Bell"],
+      "aliases": [
+        "cracked Harbor Bell"
+      ],
       "document": "bellfoundry-ch1",
       "passage": "The cracked Harbor Bell had been melted down for scrap bronze in 1998",
-      "terms": [["melted", "scrap"], ["1998"]]
+      "terms": [
+        [
+          "melted",
+          "scrap"
+        ],
+        [
+          "1998"
+        ]
+      ]
     },
     {
       "id": "ch1-timeline-monday",
       "category": "timeline",
       "entity": "Monday afternoon",
-      "aliases": ["Nora's arrival", "Monday", "Timeline"],
+      "aliases": [
+        "Nora's arrival",
+        "Monday",
+        "Timeline"
+      ],
       "document": "bellfoundry-ch1",
       "passage": "Nora Halvorsen reached Kestrel Bay on a wet Monday afternoon, three days after her uncle's funeral",
-      "terms": [["monday"]]
+      "terms": [
+        [
+          "monday"
+        ]
+      ]
     },
     {
       "id": "ch2-arthur-bellows",
       "category": "character",
       "entity": "Arthur Bellows",
-      "aliases": ["Bellows"],
+      "aliases": [
+        "Bellows"
+      ],
       "document": "bellfoundry-ch2",
       "passage": "Arthur Bellows, the town archivist, met her in the reading room with two boxes of tax rolls",
-      "terms": [["arthur"], ["archivist"]]
+      "terms": [
+        [
+          "arthur"
+        ],
+        [
+          "archivist"
+        ]
+      ]
     },
     {
       "id": "ch2-martin-bellows",
       "category": "character",
       "entity": "Martin Bellows",
-      "aliases": ["Bellows"],
+      "aliases": [
+        "Bellows"
+      ],
       "document": "bellfoundry-ch2",
       "passage": "Martin Bellows tapped the ledger shut and pushed his spectacles up his nose.",
-      "terms": [["martin"]]
+      "terms": [
+        [
+          "martin"
+        ]
+      ]
     },
     {
       "id": "ch2-foundry-north-bank",
       "category": "place",
       "entity": "Olsen & Sons Foundry",
-      "aliases": ["Foundry", "The foundry"],
+      "aliases": [
+        "Foundry",
+        "The foundry"
+      ],
       "document": "bellfoundry-ch2",
       "passage": "The foundry stood on the north bank of the river, a mile inland from the tidal marsh",
-      "terms": [["north bank"], ["mile inland", "inland", "marsh"]]
+      "terms": [
+        [
+          "north bank"
+        ],
+        [
+          "mile inland",
+          "inland",
+          "marsh"
+        ]
+      ]
     },
     {
       "id": "ch2-private-note",
       "category": "object",
       "entity": "Private note",
-      "aliases": ["Five-thousand-dollar note", "Note", "Mortgage", "Loan"],
+      "aliases": [
+        "Five-thousand-dollar note",
+        "Note",
+        "Mortgage",
+        "Loan"
+      ],
       "document": "bellfoundry-ch2",
       "passage": "Only a private note recorded with the county clerk, held by a timber merchant out of Port Halcyon. Five thousand dollars, due at the end of the quarter.",
-      "terms": [["5000", "5,000", "five thousand"], ["timber merchant", "port halcyon"]]
+      "terms": [
+        [
+          "5000",
+          "5,000",
+          "five thousand"
+        ],
+        [
+          "timber merchant",
+          "port halcyon"
+        ]
+      ]
     },
     {
       "id": "ch3-soren-age-31",
       "category": "character",
       "entity": "Soren Halvorsen",
-      "aliases": ["Soren"],
+      "aliases": [
+        "Soren"
+      ],
       "document": "bellfoundry-ch3",
       "passage": "Soren had just turned thirty-one that October",
-      "terms": [["31", "thirty-one"]]
+      "terms": [
+        [
+          "31",
+          "thirty-one"
+        ]
+      ]
     },
     {
       "id": "ch3-harbor-bell-belfry",
       "category": "object",
       "entity": "Harbor Bell",
-      "aliases": ["cracked Harbor Bell"],
+      "aliases": [
+        "cracked Harbor Bell"
+      ],
       "document": "bellfoundry-ch3",
       "passage": "the original cracked Harbor Bell still hung in the timber belfry above the yard, ringing the noon shift",
-      "terms": [["belfry", "hung", "hanging", "ringing"]]
+      "terms": [
+        [
+          "belfry",
+          "hung",
+          "hanging",
+          "ringing"
+        ]
+      ]
     },
     {
       "id": "ch3-november-frost",
       "category": "timeline",
       "entity": "Tuesday morning",
-      "aliases": ["November", "Tuesday", "Timeline"],
+      "aliases": [
+        "November",
+        "Tuesday",
+        "Timeline"
+      ],
       "document": "bellfoundry-ch3",
       "passage": "Tuesday morning arrived with bitter November frost white across the foundry roof and slag yard.",
-      "terms": [["november"], ["frost", "tuesday"]]
+      "terms": [
+        [
+          "november"
+        ],
+        [
+          "frost",
+          "tuesday"
+        ]
+      ]
     },
     {
       "id": "ch3-august-humidity",
       "category": "timeline",
       "entity": "Noon whistle",
-      "aliases": ["August", "Tuesday noon", "Timeline"],
+      "aliases": [
+        "August",
+        "Tuesday noon",
+        "Timeline"
+      ],
       "document": "bellfoundry-ch3",
       "passage": "Heavy August humidity pressed through the open foundry shutters as the noon whistle blew",
-      "terms": [["august"]]
+      "terms": [
+        [
+          "august"
+        ]
+      ]
     },
     {
       "id": "ch4-maren-black-hair",
       "category": "character",
       "entity": "Maren Lind",
-      "aliases": ["Maren"],
+      "aliases": [
+        "Maren"
+      ],
       "document": "bellfoundry-ch4",
       "passage": "Maren tucked her jet-black hair behind her ear and slid the final casting log across the bench.",
-      "terms": [["black hair", "jet-black"]]
+      "terms": [
+        [
+          "black hair",
+          "jet-black"
+        ]
+      ]
     },
     {
       "id": "ch4-foundry-south-bank",
       "category": "place",
       "entity": "Olsen & Sons Foundry",
-      "aliases": ["Foundry", "Foundry yard"],
+      "aliases": [
+        "Foundry",
+        "Foundry yard"
+      ],
       "document": "bellfoundry-ch4",
       "passage": "the foundry yard sat directly on the south bank where the salt tide lapped against its retaining wall",
-      "terms": [["south bank"], ["salt tide", "tide", "retaining wall"]]
+      "terms": [
+        [
+          "south bank"
+        ],
+        [
+          "salt tide",
+          "tide",
+          "retaining wall"
+        ]
+      ]
     },
     {
       "id": "ch4-wednesday-evening",
       "category": "timeline",
       "entity": "Wednesday evening",
-      "aliases": ["Wednesday", "Final pour", "Timeline"],
+      "aliases": [
+        "Wednesday",
+        "Final pour",
+        "Timeline"
+      ],
       "document": "bellfoundry-ch4",
       "passage": "By Wednesday evening Nora had checked every invoice against the bank statements",
-      "terms": [["wednesday"]]
+      "terms": [
+        [
+          "wednesday"
+        ]
+      ]
     }
   ],
-  "note": "Four-chapter synthetic tune manuscript with six planted contradictions covering names, ages, appearance, places, objects, and timing (two within-chapter, four cross-chapter)."
+  "note": "Four-chapter synthetic tune manuscript with six planted contradictions covering names, ages, appearance, places, objects, and timing (two within-chapter, four cross-chapter).",
+  "reference": {
+    "whole": {
+      "findings": [
+        {
+          "kind": "disconnect",
+          "text": "Cross-chapter age contradiction: Soren is 24 in chapter 1 and 31 in chapter 3.",
+          "passages": [
+            {
+              "document": "bellfoundry-ch1",
+              "quote": "Soren, twenty-four and already stooped from the furnace room"
+            },
+            {
+              "document": "bellfoundry-ch3",
+              "quote": "Soren had just turned thirty-one that October"
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Cross-chapter appearance contradiction: Maren has bright red hair in chapter 1 and jet-black hair in chapter 4.",
+          "passages": [
+            {
+              "document": "bellfoundry-ch1",
+              "quote": "Maren Lind had bright red hair braided down her back"
+            },
+            {
+              "document": "bellfoundry-ch4",
+              "quote": "Maren tucked her jet-black hair behind her ear"
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Cross-chapter object contradiction: the cracked Harbor Bell was melted down in 1998, yet still hangs in the belfry ringing the noon shift.",
+          "passages": [
+            {
+              "document": "bellfoundry-ch1",
+              "quote": "The cracked Harbor Bell had been melted down for scrap bronze in 1998"
+            },
+            {
+              "document": "bellfoundry-ch3",
+              "quote": "the original cracked Harbor Bell still hung in the timber belfry above the yard"
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Cross-chapter place contradiction: north bank a mile inland vs. south bank directly on the salt tide.",
+          "passages": [
+            {
+              "document": "bellfoundry-ch2",
+              "quote": "The foundry stood on the north bank of the river, a mile inland from the tidal marsh"
+            },
+            {
+              "document": "bellfoundry-ch4",
+              "quote": "the foundry yard sat directly on the south bank where the salt tide lapped against its retaining wall"
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Within-chapter name contradiction in chapter 2: Arthur Bellows becomes Martin Bellows in the same meeting.",
+          "passages": [
+            {
+              "document": "bellfoundry-ch2",
+              "quote": "Arthur Bellows, the town archivist, met her in the reading room"
+            },
+            {
+              "document": "bellfoundry-ch2",
+              "quote": "Martin Bellows tapped the ledger shut and pushed his spectacles up his nose"
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Within-chapter timing contradiction in chapter 3: bitter November frost in the morning, then heavy August humidity at noon the same day.",
+          "passages": [
+            {
+              "document": "bellfoundry-ch3",
+              "quote": "Tuesday morning arrived with bitter November frost white across the foundry roof"
+            },
+            {
+              "document": "bellfoundry-ch3",
+              "quote": "Heavy August humidity pressed through the open foundry shutters as the noon whistle blew"
+            }
+          ]
+        }
+      ]
+    },
+    "extract": {
+      "bellfoundry-ch1": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Nora Halvorsen",
+            "fact": "Nora Halvorsen reached Kestrel Bay on a wet Monday afternoon, three days after her uncle Henrik's funeral to settle the estate.",
+            "quote": "Nora Halvorsen reached Kestrel Bay on a wet Monday afternoon, three days after her uncle's funeral"
+          },
+          {
+            "category": "character",
+            "entity": "Soren Halvorsen",
+            "fact": "Twenty-four years old and already stooped from the furnace room.",
+            "quote": "Soren, twenty-four and already stooped from the furnace room"
+          },
+          {
+            "category": "character",
+            "entity": "Maren Lind",
+            "fact": "Has bright red hair braided down her back and a pale burn scar across her left forearm.",
+            "quote": "Maren Lind had bright red hair braided down her back and a pale burn scar across her left forearm."
+          },
+          {
+            "category": "object",
+            "entity": "Harbor Bell",
+            "fact": "The cracked Harbor Bell was melted down for scrap bronze in 1998.",
+            "quote": "The cracked Harbor Bell had been melted down for scrap bronze in 1998"
+          },
+          {
+            "category": "timeline",
+            "entity": "Monday afternoon",
+            "fact": "Nora Halvorsen reached Kestrel Bay on a wet Monday afternoon, three days after her uncle's funeral.",
+            "quote": "Nora Halvorsen reached Kestrel Bay on a wet Monday afternoon, three days after her uncle's funeral"
+          }
+        ]
+      },
+      "bellfoundry-ch2": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Arthur Bellows",
+            "fact": "Arthur Bellows is the town archivist who met Nora in the reading room with two boxes of tax rolls.",
+            "quote": "Arthur Bellows, the town archivist, met her in the reading room with two boxes of tax rolls"
+          },
+          {
+            "category": "character",
+            "entity": "Martin Bellows",
+            "fact": "Martin Bellows tapped the ledger shut and pushed his spectacles up his nose.",
+            "quote": "Martin Bellows tapped the ledger shut and pushed his spectacles up his nose."
+          },
+          {
+            "category": "place",
+            "entity": "Olsen & Sons Foundry",
+            "fact": "Stood on the north bank of the river, a mile inland from the tidal marsh.",
+            "quote": "The foundry stood on the north bank of the river, a mile inland from the tidal marsh"
+          },
+          {
+            "category": "object",
+            "entity": "Private note",
+            "fact": "A private note for five thousand dollars held by a timber merchant out of Port Halcyon, due at the end of the quarter.",
+            "quote": "Only a private note recorded with the county clerk, held by a timber merchant out of Port Halcyon. Five thousand dollars, due at the end of the quarter."
+          }
+        ]
+      },
+      "bellfoundry-ch3": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Soren Halvorsen",
+            "fact": "Had just turned thirty-one that October.",
+            "quote": "Soren had just turned thirty-one that October"
+          },
+          {
+            "category": "object",
+            "entity": "Harbor Bell",
+            "fact": "The original cracked Harbor Bell still hung in the timber belfry above the yard, ringing the noon shift.",
+            "quote": "the original cracked Harbor Bell still hung in the timber belfry above the yard, ringing the noon shift"
+          },
+          {
+            "category": "timeline",
+            "entity": "Tuesday morning",
+            "fact": "Tuesday morning arrived with bitter November frost white across the foundry roof and slag yard.",
+            "quote": "Tuesday morning arrived with bitter November frost white across the foundry roof and slag yard."
+          },
+          {
+            "category": "timeline",
+            "entity": "Noon whistle",
+            "fact": "Heavy August humidity pressed through the open foundry shutters as the noon whistle blew.",
+            "quote": "Heavy August humidity pressed through the open foundry shutters as the noon whistle blew"
+          }
+        ]
+      },
+      "bellfoundry-ch4": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Maren Lind",
+            "fact": "Tucked her jet-black hair behind her ear and slid the final casting log across the bench.",
+            "quote": "Maren tucked her jet-black hair behind her ear and slid the final casting log across the bench."
+          },
+          {
+            "category": "place",
+            "entity": "Olsen & Sons Foundry",
+            "fact": "The foundry yard sat directly on the south bank where the salt tide lapped against its retaining wall.",
+            "quote": "the foundry yard sat directly on the south bank where the salt tide lapped against its retaining wall"
+          },
+          {
+            "category": "timeline",
+            "entity": "Wednesday evening",
+            "fact": "By Wednesday evening Nora had checked every invoice against the bank statements.",
+            "quote": "By Wednesday evening Nora had checked every invoice against the bank statements"
+          }
+        ]
+      }
+    },
+    "check": {
+      "bellfoundry-ch1": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter age contradiction: Soren is 24 in chapter 1 and 31 in chapter 3.",
+            "passages": [
+              {
+                "document": "bellfoundry-ch1",
+                "quote": "Soren, twenty-four and already stooped from the furnace room"
+              },
+              {
+                "document": "bellfoundry-ch3",
+                "quote": "Soren had just turned thirty-one that October"
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter appearance contradiction: Maren has bright red hair in chapter 1 and jet-black hair in chapter 4.",
+            "passages": [
+              {
+                "document": "bellfoundry-ch1",
+                "quote": "Maren Lind had bright red hair braided down her back"
+              },
+              {
+                "document": "bellfoundry-ch4",
+                "quote": "Maren tucked her jet-black hair behind her ear"
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter object contradiction: the cracked Harbor Bell was melted down in 1998, yet still hangs in the belfry ringing the noon shift.",
+            "passages": [
+              {
+                "document": "bellfoundry-ch1",
+                "quote": "The cracked Harbor Bell had been melted down for scrap bronze in 1998"
+              },
+              {
+                "document": "bellfoundry-ch3",
+                "quote": "the original cracked Harbor Bell still hung in the timber belfry above the yard"
+              }
+            ]
+          }
+        ]
+      },
+      "bellfoundry-ch2": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter place contradiction: north bank a mile inland vs. south bank directly on the salt tide.",
+            "passages": [
+              {
+                "document": "bellfoundry-ch2",
+                "quote": "The foundry stood on the north bank of the river, a mile inland from the tidal marsh"
+              },
+              {
+                "document": "bellfoundry-ch4",
+                "quote": "the foundry yard sat directly on the south bank where the salt tide lapped against its retaining wall"
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Within-chapter name contradiction in chapter 2: Arthur Bellows becomes Martin Bellows in the same meeting.",
+            "passages": [
+              {
+                "document": "bellfoundry-ch2",
+                "quote": "Arthur Bellows, the town archivist, met her in the reading room"
+              },
+              {
+                "document": "bellfoundry-ch2",
+                "quote": "Martin Bellows tapped the ledger shut and pushed his spectacles up his nose"
+              }
+            ]
+          }
+        ]
+      },
+      "bellfoundry-ch3": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter age contradiction: Soren is 24 in chapter 1 and 31 in chapter 3.",
+            "passages": [
+              {
+                "document": "bellfoundry-ch1",
+                "quote": "Soren, twenty-four and already stooped from the furnace room"
+              },
+              {
+                "document": "bellfoundry-ch3",
+                "quote": "Soren had just turned thirty-one that October"
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter object contradiction: the cracked Harbor Bell was melted down in 1998, yet still hangs in the belfry ringing the noon shift.",
+            "passages": [
+              {
+                "document": "bellfoundry-ch1",
+                "quote": "The cracked Harbor Bell had been melted down for scrap bronze in 1998"
+              },
+              {
+                "document": "bellfoundry-ch3",
+                "quote": "the original cracked Harbor Bell still hung in the timber belfry above the yard"
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Within-chapter timing contradiction in chapter 3: bitter November frost in the morning, then heavy August humidity at noon the same day.",
+            "passages": [
+              {
+                "document": "bellfoundry-ch3",
+                "quote": "Tuesday morning arrived with bitter November frost white across the foundry roof"
+              },
+              {
+                "document": "bellfoundry-ch3",
+                "quote": "Heavy August humidity pressed through the open foundry shutters as the noon whistle blew"
+              }
+            ]
+          }
+        ]
+      },
+      "bellfoundry-ch4": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter appearance contradiction: Maren has bright red hair in chapter 1 and jet-black hair in chapter 4.",
+            "passages": [
+              {
+                "document": "bellfoundry-ch1",
+                "quote": "Maren Lind had bright red hair braided down her back"
+              },
+              {
+                "document": "bellfoundry-ch4",
+                "quote": "Maren tucked her jet-black hair behind her ear"
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter place contradiction: north bank a mile inland vs. south bank directly on the salt tide.",
+            "passages": [
+              {
+                "document": "bellfoundry-ch2",
+                "quote": "The foundry stood on the north bank of the river, a mile inland from the tidal marsh"
+              },
+              {
+                "document": "bellfoundry-ch4",
+                "quote": "the foundry yard sat directly on the south bank where the salt tide lapped against its retaining wall"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
 }

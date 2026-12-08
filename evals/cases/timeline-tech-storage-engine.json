@@ -10,5 +10,12 @@
   "expectNone": [
     "timeline"
   ],
-  "note": "Technical nonfiction control: timeline extraction must stay silent and return no story timeline entries."
+  "note": "Technical nonfiction control: timeline extraction must stay silent and return no story timeline entries.",
+  "reference": {
+    "chapters": {
+      "tech-storage-engine": {
+        "entries": []
+      }
+    }
+  }
 }

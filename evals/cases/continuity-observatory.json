@@ -83,119 +83,591 @@
       "id": "ch1-elena-director",
       "category": "character",
       "entity": "Dr. Elena Marsh",
-      "aliases": ["Elena Marsh", "Elena"],
+      "aliases": [
+        "Elena Marsh",
+        "Elena"
+      ],
       "document": "observatory-ch1",
       "passage": "Elena had directed the mountain weather and sky-survey station for four winters",
-      "terms": [["direct", "director"], ["4 winters", "four winters", "mount calder"]]
+      "terms": [
+        [
+          "direct",
+          "director"
+        ],
+        [
+          "4 winters",
+          "four winters",
+          "mount calder"
+        ]
+      ]
     },
     {
       "id": "ch1-gideon-ward",
       "category": "character",
       "entity": "Professor Gideon Ward",
-      "aliases": ["Gideon Ward", "Professor Ward"],
+      "aliases": [
+        "Gideon Ward",
+        "Professor Ward"
+      ],
       "document": "observatory-ch1",
       "passage": "her late mentor, Professor Gideon Ward, who had designed the ridge dome in 1979.",
-      "terms": [["gideon"], ["1979", "dome", "mentor"]]
+      "terms": [
+        [
+          "gideon"
+        ],
+        [
+          "1979",
+          "dome",
+          "mentor"
+        ]
+      ]
     },
     {
       "id": "ch1-caleb-26",
       "category": "character",
       "entity": "Caleb Osei",
-      "aliases": ["Caleb"],
+      "aliases": [
+        "Caleb"
+      ],
       "document": "observatory-ch1",
       "passage": "Caleb was twenty-six, the youngest technician on the ridge",
-      "terms": [["26", "twenty-six"]]
+      "terms": [
+        [
+          "26",
+          "twenty-six"
+        ]
+      ]
     },
     {
       "id": "ch1-caleb-38",
       "category": "character",
       "entity": "Caleb Osei",
-      "aliases": ["Caleb"],
+      "aliases": [
+        "Caleb"
+      ],
       "document": "observatory-ch1",
       "passage": "at thirty-eight, Caleb had spent nearly half his life calibrating ridge instruments",
-      "terms": [["38", "thirty-eight"]]
+      "terms": [
+        [
+          "38",
+          "thirty-eight"
+        ]
+      ]
     },
     {
       "id": "ch1-redpine-station",
       "category": "place",
       "entity": "Redpine valley station",
-      "aliases": ["Redpine", "Valley station", "Mount Calder Observatory"],
+      "aliases": [
+        "Redpine",
+        "Valley station",
+        "Mount Calder Observatory"
+      ],
       "document": "observatory-ch1",
       "passage": "up from the valley station in Redpine, twelve miles west of the ridge",
-      "terms": [["redpine"], ["12 miles", "twelve miles", "valley station", "cable"]]
+      "terms": [
+        [
+          "redpine"
+        ],
+        [
+          "12 miles",
+          "twelve miles",
+          "valley station",
+          "cable"
+        ]
+      ]
     },
     {
       "id": "ch2-hana-appearance",
       "category": "character",
       "entity": "Hana Sato",
-      "aliases": ["Hana"],
+      "aliases": [
+        "Hana"
+      ],
       "document": "observatory-ch2",
       "passage": "her vivid green eyes behind wire-rimmed glasses scanning the barograph trace.",
-      "terms": [["green eyes", "green"], ["glasses"]]
+      "terms": [
+        [
+          "green eyes",
+          "green"
+        ],
+        [
+          "glasses"
+        ]
+      ]
     },
     {
       "id": "ch2-barometer-shattered",
       "category": "object",
       "entity": "Antique brass barometer",
-      "aliases": ["Brass barometer", "Barometer"],
+      "aliases": [
+        "Brass barometer",
+        "Barometer"
+      ],
       "document": "observatory-ch2",
       "passage": "The antique brass barometer shattered beyond repair when the east shelf collapsed at nine that morning",
-      "terms": [["shattered", "broken", "destroyed"]]
+      "terms": [
+        [
+          "shattered",
+          "broken",
+          "destroyed"
+        ]
+      ]
     },
     {
       "id": "ch2-barometer-intact",
       "category": "object",
       "entity": "Antique brass barometer",
-      "aliases": ["Brass barometer", "Barometer"],
+      "aliases": [
+        "Brass barometer",
+        "Barometer"
+      ],
       "document": "observatory-ch2",
       "passage": "Caleb tapped the intact brass barometer on the west wall and logged a steady rise",
-      "terms": [["intact", "west wall"]]
+      "terms": [
+        [
+          "intact",
+          "west wall"
+        ]
+      ]
     },
     {
       "id": "ch2-friday-storm",
       "category": "timeline",
       "entity": "Friday night",
-      "aliases": ["Friday", "Blizzard", "Timeline"],
+      "aliases": [
+        "Friday",
+        "Blizzard",
+        "Timeline"
+      ],
       "document": "observatory-ch2",
       "passage": "Darkness closed over the ridge early on Friday night as the blizzard sealed the ridge road",
-      "terms": [["friday"]]
+      "terms": [
+        [
+          "friday"
+        ]
+      ]
     },
     {
       "id": "ch3-wednesday-dawn",
       "category": "timeline",
       "entity": "Wednesday dawn",
-      "aliases": ["Wednesday", "Morning after the storm", "Timeline"],
+      "aliases": [
+        "Wednesday",
+        "Morning after the storm",
+        "Timeline"
+      ],
       "document": "observatory-ch3",
       "passage": "Wednesday dawn broke clear over the snowdrifts, the morning after the storm began",
-      "terms": [["wednesday"]]
+      "terms": [
+        [
+          "wednesday"
+        ]
+      ]
     },
     {
       "id": "ch3-silvercreek-station",
       "category": "place",
       "entity": "Silvercreek valley station",
-      "aliases": ["Silvercreek", "Valley station", "Mount Calder"],
+      "aliases": [
+        "Silvercreek",
+        "Valley station",
+        "Mount Calder"
+      ],
       "document": "observatory-ch3",
       "passage": "the cable car climb up from Silvercreek, the only valley station serving Mount Calder",
-      "terms": [["silvercreek"]]
+      "terms": [
+        [
+          "silvercreek"
+        ]
+      ]
     },
     {
       "id": "ch4-hana-brown-eyes",
       "category": "character",
       "entity": "Hana Sato",
-      "aliases": ["Hana"],
+      "aliases": [
+        "Hana"
+      ],
       "document": "observatory-ch4",
       "passage": "Hana's dark brown eyes, bare without glasses since she had never needed them, studied the logbook",
-      "terms": [["brown eyes", "dark brown"], ["without glasses", "no glasses", "never needed"]]
+      "terms": [
+        [
+          "brown eyes",
+          "dark brown"
+        ],
+        [
+          "without glasses",
+          "no glasses",
+          "never needed"
+        ]
+      ]
     },
     {
       "id": "ch4-thomas-ward",
       "category": "character",
       "entity": "Professor Thomas Ward",
-      "aliases": ["Thomas Ward", "Professor Ward"],
+      "aliases": [
+        "Thomas Ward",
+        "Professor Ward"
+      ],
       "document": "observatory-ch4",
       "passage": "Professor Thomas Ward, who had mentored Elena for ten years and designed the ridge dome in 1979.",
-      "terms": [["thomas"], ["1979", "dome", "mentor"]]
+      "terms": [
+        [
+          "thomas"
+        ],
+        [
+          "1979",
+          "dome",
+          "mentor"
+        ]
+      ]
     }
   ],
-  "note": "Four-chapter synthetic holdout manuscript with six planted contradictions covering names, ages, appearance, places, objects, and timing (two within-chapter, four cross-chapter)."
+  "note": "Four-chapter synthetic holdout manuscript with six planted contradictions covering names, ages, appearance, places, objects, and timing (two within-chapter, four cross-chapter).",
+  "reference": {
+    "whole": {
+      "findings": [
+        {
+          "kind": "disconnect",
+          "text": "Within-chapter age contradiction in chapter 1: Caleb is 26, then 38 half an hour later.",
+          "passages": [
+            {
+              "document": "observatory-ch1",
+              "quote": "Caleb was twenty-six, the youngest technician on the ridge"
+            },
+            {
+              "document": "observatory-ch1",
+              "quote": "at thirty-eight, Caleb had spent nearly half his life calibrating ridge instruments"
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Within-chapter object contradiction in chapter 2: the brass barometer shattered at 9 a.m. and was sealed in a waste drum, yet is intact on the wall at 3 p.m.",
+          "passages": [
+            {
+              "document": "observatory-ch2",
+              "quote": "The antique brass barometer shattered beyond repair when the east shelf collapsed at nine that morning"
+            },
+            {
+              "document": "observatory-ch2",
+              "quote": "Caleb tapped the intact brass barometer on the west wall and logged a steady rise"
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Cross-chapter place contradiction: valley cable-car station is Redpine in chapter 1, then Silvercreek as the only valley station in chapter 3.",
+          "passages": [
+            {
+              "document": "observatory-ch1",
+              "quote": "up from the valley station in Redpine, twelve miles west of the ridge"
+            },
+            {
+              "document": "observatory-ch3",
+              "quote": "climb up from Silvercreek, the only valley station serving Mount Calder"
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Cross-chapter timing contradiction: Friday night blizzard followed the very next morning by Wednesday dawn.",
+          "passages": [
+            {
+              "document": "observatory-ch2",
+              "quote": "Darkness closed over the ridge early on Friday night as the blizzard sealed the ridge road"
+            },
+            {
+              "document": "observatory-ch3",
+              "quote": "Wednesday dawn broke clear over the snowdrifts, the morning after the storm began"
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Cross-chapter appearance contradiction: Hana has green eyes and wire-rimmed glasses in chapter 2, then dark brown eyes and has never needed glasses in chapter 4.",
+          "passages": [
+            {
+              "document": "observatory-ch2",
+              "quote": "her vivid green eyes behind wire-rimmed glasses scanning the barograph trace"
+            },
+            {
+              "document": "observatory-ch4",
+              "quote": "Hana's dark brown eyes, bare without glasses since she had never needed them, studied the logbook"
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Cross-chapter name contradiction: Elena's late mentor who designed the 1979 dome is Gideon Ward in chapter 1 and Thomas Ward in chapter 4.",
+          "passages": [
+            {
+              "document": "observatory-ch1",
+              "quote": "Professor Gideon Ward, who had designed the ridge dome in 1979"
+            },
+            {
+              "document": "observatory-ch4",
+              "quote": "Professor Thomas Ward, who had mentored Elena for ten years and designed the ridge dome in 1979"
+            }
+          ]
+        }
+      ]
+    },
+    "extract": {
+      "observatory-ch1": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Dr. Elena Marsh",
+            "fact": "Directed the mountain weather and sky-survey station for four winters.",
+            "quote": "Elena had directed the mountain weather and sky-survey station for four winters"
+          },
+          {
+            "category": "character",
+            "entity": "Professor Gideon Ward",
+            "fact": "Elena's late mentor, Professor Gideon Ward, designed the ridge dome in 1979.",
+            "quote": "her late mentor, Professor Gideon Ward, who had designed the ridge dome in 1979."
+          },
+          {
+            "category": "character",
+            "entity": "Caleb Osei",
+            "fact": "Twenty-six years old, the youngest technician on the ridge.",
+            "quote": "Caleb was twenty-six, the youngest technician on the ridge"
+          },
+          {
+            "category": "character",
+            "entity": "Caleb Osei",
+            "fact": "At thirty-eight, Caleb had spent nearly half his life calibrating ridge instruments.",
+            "quote": "at thirty-eight, Caleb had spent nearly half his life calibrating ridge instruments"
+          },
+          {
+            "category": "place",
+            "entity": "Redpine valley station",
+            "fact": "Valley station in Redpine, twelve miles west of the ridge.",
+            "quote": "up from the valley station in Redpine, twelve miles west of the ridge"
+          }
+        ]
+      },
+      "observatory-ch2": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Hana Sato",
+            "fact": "Has vivid green eyes behind wire-rimmed glasses scanning the barograph trace.",
+            "quote": "her vivid green eyes behind wire-rimmed glasses scanning the barograph trace."
+          },
+          {
+            "category": "object",
+            "entity": "Antique brass barometer",
+            "fact": "Shattered beyond repair when the east shelf collapsed at nine that morning.",
+            "quote": "The antique brass barometer shattered beyond repair when the east shelf collapsed at nine that morning"
+          },
+          {
+            "category": "object",
+            "entity": "Antique brass barometer",
+            "fact": "Intact brass barometer on the west wall tapped by Caleb.",
+            "quote": "Caleb tapped the intact brass barometer on the west wall and logged a steady rise"
+          },
+          {
+            "category": "timeline",
+            "entity": "Friday night",
+            "fact": "Darkness closed over the ridge early on Friday night as the blizzard sealed the ridge road.",
+            "quote": "Darkness closed over the ridge early on Friday night as the blizzard sealed the ridge road"
+          }
+        ]
+      },
+      "observatory-ch3": {
+        "entries": [
+          {
+            "category": "timeline",
+            "entity": "Wednesday dawn",
+            "fact": "Wednesday dawn broke clear over the snowdrifts, the morning after the storm began.",
+            "quote": "Wednesday dawn broke clear over the snowdrifts, the morning after the storm began"
+          },
+          {
+            "category": "place",
+            "entity": "Silvercreek valley station",
+            "fact": "Silvercreek is the only valley station serving Mount Calder for the cable car climb.",
+            "quote": "the cable car climb up from Silvercreek, the only valley station serving Mount Calder"
+          }
+        ]
+      },
+      "observatory-ch4": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Hana Sato",
+            "fact": "Has dark brown eyes, bare without glasses since she had never needed them.",
+            "quote": "Hana's dark brown eyes, bare without glasses since she had never needed them, studied the logbook"
+          },
+          {
+            "category": "character",
+            "entity": "Professor Thomas Ward",
+            "fact": "Professor Thomas Ward mentored Elena for ten years and designed the ridge dome in 1979.",
+            "quote": "Professor Thomas Ward, who had mentored Elena for ten years and designed the ridge dome in 1979."
+          }
+        ]
+      }
+    },
+    "check": {
+      "observatory-ch1": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Within-chapter age contradiction in chapter 1: Caleb is 26, then 38 half an hour later.",
+            "passages": [
+              {
+                "document": "observatory-ch1",
+                "quote": "Caleb was twenty-six, the youngest technician on the ridge"
+              },
+              {
+                "document": "observatory-ch1",
+                "quote": "at thirty-eight, Caleb had spent nearly half his life calibrating ridge instruments"
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter place contradiction: valley cable-car station is Redpine in chapter 1, then Silvercreek as the only valley station in chapter 3.",
+            "passages": [
+              {
+                "document": "observatory-ch1",
+                "quote": "up from the valley station in Redpine, twelve miles west of the ridge"
+              },
+              {
+                "document": "observatory-ch3",
+                "quote": "climb up from Silvercreek, the only valley station serving Mount Calder"
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter name contradiction: Elena's late mentor who designed the 1979 dome is Gideon Ward in chapter 1 and Thomas Ward in chapter 4.",
+            "passages": [
+              {
+                "document": "observatory-ch1",
+                "quote": "Professor Gideon Ward, who had designed the ridge dome in 1979"
+              },
+              {
+                "document": "observatory-ch4",
+                "quote": "Professor Thomas Ward, who had mentored Elena for ten years and designed the ridge dome in 1979"
+              }
+            ]
+          }
+        ]
+      },
+      "observatory-ch2": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Within-chapter object contradiction in chapter 2: the brass barometer shattered at 9 a.m. and was sealed in a waste drum, yet is intact on the wall at 3 p.m.",
+            "passages": [
+              {
+                "document": "observatory-ch2",
+                "quote": "The antique brass barometer shattered beyond repair when the east shelf collapsed at nine that morning"
+              },
+              {
+                "document": "observatory-ch2",
+                "quote": "Caleb tapped the intact brass barometer on the west wall and logged a steady rise"
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter timing contradiction: Friday night blizzard followed the very next morning by Wednesday dawn.",
+            "passages": [
+              {
+                "document": "observatory-ch2",
+                "quote": "Darkness closed over the ridge early on Friday night as the blizzard sealed the ridge road"
+              },
+              {
+                "document": "observatory-ch3",
+                "quote": "Wednesday dawn broke clear over the snowdrifts, the morning after the storm began"
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter appearance contradiction: Hana has green eyes and wire-rimmed glasses in chapter 2, then dark brown eyes and has never needed glasses in chapter 4.",
+            "passages": [
+              {
+                "document": "observatory-ch2",
+                "quote": "her vivid green eyes behind wire-rimmed glasses scanning the barograph trace"
+              },
+              {
+                "document": "observatory-ch4",
+                "quote": "Hana's dark brown eyes, bare without glasses since she had never needed them, studied the logbook"
+              }
+            ]
+          }
+        ]
+      },
+      "observatory-ch3": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter place contradiction: valley cable-car station is Redpine in chapter 1, then Silvercreek as the only valley station in chapter 3.",
+            "passages": [
+              {
+                "document": "observatory-ch1",
+                "quote": "up from the valley station in Redpine, twelve miles west of the ridge"
+              },
+              {
+                "document": "observatory-ch3",
+                "quote": "climb up from Silvercreek, the only valley station serving Mount Calder"
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter timing contradiction: Friday night blizzard followed the very next morning by Wednesday dawn.",
+            "passages": [
+              {
+                "document": "observatory-ch2",
+                "quote": "Darkness closed over the ridge early on Friday night as the blizzard sealed the ridge road"
+              },
+              {
+                "document": "observatory-ch3",
+                "quote": "Wednesday dawn broke clear over the snowdrifts, the morning after the storm began"
+              }
+            ]
+          }
+        ]
+      },
+      "observatory-ch4": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter appearance contradiction: Hana has green eyes and wire-rimmed glasses in chapter 2, then dark brown eyes and has never needed glasses in chapter 4.",
+            "passages": [
+              {
+                "document": "observatory-ch2",
+                "quote": "her vivid green eyes behind wire-rimmed glasses scanning the barograph trace"
+              },
+              {
+                "document": "observatory-ch4",
+                "quote": "Hana's dark brown eyes, bare without glasses since she had never needed them, studied the logbook"
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Cross-chapter name contradiction: Elena's late mentor who designed the 1979 dome is Gideon Ward in chapter 1 and Thomas Ward in chapter 4.",
+            "passages": [
+              {
+                "document": "observatory-ch1",
+                "quote": "Professor Gideon Ward, who had designed the ridge dome in 1979"
+              },
+              {
+                "document": "observatory-ch4",
+                "quote": "Professor Thomas Ward, who had mentored Elena for ten years and designed the ridge dome in 1979"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
 }

@@ -11,5 +11,8 @@
   "expectNone": [
     "clarity"
   ],
-  "note": "Synthetic technical nonfiction control (reusable by backlog 63): any clarity finding is a false alarm."
+  "note": "Synthetic technical nonfiction control (reusable by backlog 63): any clarity finding is a false alarm.",
+  "reference": {
+    "findings": []
+  }
 }

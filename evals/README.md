@@ -67,21 +67,25 @@ python3 -m writer_evals judge judge-qwen3.8-flash-next results/2026-11-22-*.json
 python3 -m writer_evals judge judge-gpt-oss-120b results/2026-11-22-*.json
 python3 -m writer_evals calibrate export results/2026-12-*.json --sample 8
 python3 -m writer_evals calibrate score ../.local/evals/calibration/<id>-blind.md
+python3 -m writer_evals inspect results/2026-12-*.json --failures-only --case continuity-bellfoundry
+python3 -m writer_evals verify-cases
 python3 -m writer_evals report --split holdout
 python3 -m writer_evals report --task pause-agents --split holdout
 ```
 
-| Command      | What it does                                                                                                                       |
-|--------------|------------------------------------------------------------------------------------------------------------------------------------|
-| `list`       | Lists the configurations in [configs.json](./configs.json), prompts in [prompts/](./prompts/), and cases.                          |
-| `run`        | Unloads every model, times a load, runs the chosen cases, scores them, and writes one summary per config.                          |
-| `continuity` | Compares whole-manuscript review against chapter-by-chapter story-notes extraction, continuity checking, and incremental update.   |
-| `pair`       | Loads a conversation model and a reviewer together and times conversation replies while reviews run.                               |
-| `sustained`  | Reviews one case repeatedly, sampling power and thermal state, and battery level when unplugged.                                   |
-| `judge`      | Scores `run` and `continuity` outputs one criterion per call with concrete 1-5 anchors and an `unknown` escape hatch.              |
-| `calibrate`  | Exports a small blind spot-check sample to `.local/evals/calibration/` (`export`) and computes human-to-judge agreement (`score`). |
-| `rescore`    | Recomputes the automatic scores from raw output after the scoring rules or case expectations change.                               |
-| `report`     | Prints Markdown tables for ADRs and pull requests, including per-dimension judge scores, `unknown` counts, and judge agreement.    |
+| Command        | What it does                                                                                                                       |
+|----------------|------------------------------------------------------------------------------------------------------------------------------------|
+| `list`         | Lists the configurations in [configs.json](./configs.json), prompts in [prompts/](./prompts/), and cases.                          |
+| `run`          | Unloads every model, times a load, runs the chosen cases, scores them, and writes one summary per config.                          |
+| `continuity`   | Compares whole-manuscript review against chapter-by-chapter story-notes extraction, continuity checking, and incremental update.   |
+| `pair`         | Loads a conversation model and a reviewer together and times conversation replies while reviews run.                               |
+| `sustained`    | Reviews one case repeatedly, sampling power and thermal state, and battery level when unplugged.                                   |
+| `judge`        | Scores `run` and `continuity` outputs one criterion per call with concrete 1-5 anchors and an `unknown` escape hatch.              |
+| `calibrate`    | Exports a small blind spot-check sample to `.local/evals/calibration/` (`export`) and computes human-to-judge agreement (`score`). |
+| `inspect`      | Renders local raw transcripts alongside grader diagnostics (misses, false alarms, ungrounded quotes, judge rationales, thinking).  |
+| `verify-cases` | Verifies every case's synthetic `reference` solution against [scoring.py](./writer_evals/scoring.py) offline.                      |
+| `rescore`      | Recomputes the automatic scores from raw output after the scoring rules or case expectations change.                               |
+| `report`       | Prints Markdown tables for ADRs and pull requests, including per-dimension judge scores, `unknown` counts, and judge agreement.    |
 
 The commands exit 0 on success, 1 when a generation fails, and 2 on a usage
 error, an unknown configuration or case, or a model or runtime that is not
@@ -121,11 +125,43 @@ rather than documentation.
   one changed chapter against rebuilding the book's notes.
 
 The loader rejects a case whose passages do not appear in its documents.
+Every committed case also carries a synthetic `reference` solution (a grounded
+advice reply for conversation cases, structured findings for review and
+pause-agent cases, per-chapter timeline entries for timeline cases, and whole
+plus per-chapter extract and check outputs for continuity cases). Run
+`python3 -m writer_evals verify-cases` (also enforced in `unittest`) whenever
+adding or editing a case or scorer to prove that every reference solution
+parses cleanly, resolves every anchor, achieves 100% planted-issue and
+expected-note recall, and triggers zero false alarms.
+
 Tune prompts only against `tune` cases. `holdout` cases stay unseen during
 prompt work, so their scores show whether a change generalizes. Write only
 synthetic prose for cases, never a real manuscript. A local model may draft
 long filler, as it did for the `saltworks` manuscript, but plant the issues by
-hand and record that in the case's `note`.
+hand, audit and remove unplanned contradictions, and record that in the case's
+`note`.
+
+## Inspecting transcripts
+
+When a run misses planted issues, triggers false alarms, or drops judge
+scores, inspect the local raw transcripts beside the grader verdicts before
+changing prompts or scoring rules:
+
+```bash
+cd evals
+python3 -m writer_evals inspect results/<run-id>.json --failures-only
+python3 -m writer_evals inspect results/<run-id>.json --case review-harbor --thinking
+python3 -m writer_evals inspect results/<run-id>.json --mode chain --failures-only
+```
+
+`inspect` reads raw outputs and judge rationale files from `.local/evals/raw/`
+for both `run` and `continuity` summaries, rendering prompt and model
+metadata, missed planted issues with expected passages, false alarms,
+ungrounded quotes, per-chapter story-notes and timeline misses, judge
+rationales, and optional thinking traces (`--thinking`). Raw model output
+never leaves `.local/evals/raw/`. If the raw file is absent (for example on a
+different machine), `inspect` still renders summary diagnostics and notes the
+missing local path.
 
 ## Scoring
 

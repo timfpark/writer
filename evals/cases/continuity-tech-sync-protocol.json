@@ -12,5 +12,25 @@
     "story-notes",
     "timeline"
   ],
-  "note": "Holdout technical nonfiction control for story notes, timeline, and continuity: all three must stay silent."
+  "note": "Holdout technical nonfiction control for story notes, timeline, and continuity: all three must stay silent.",
+  "reference": {
+    "whole": {
+      "findings": []
+    },
+    "extract": {
+      "tech-sync-protocol": {
+        "entries": []
+      }
+    },
+    "check": {
+      "tech-sync-protocol": {
+        "findings": []
+      }
+    },
+    "timeline": {
+      "tech-sync-protocol": {
+        "entries": []
+      }
+    }
+  }
 }

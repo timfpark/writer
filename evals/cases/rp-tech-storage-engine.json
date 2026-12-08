@@ -11,5 +11,8 @@
   "expectNone": [
     "repetition"
   ],
-  "note": "Synthetic technical nonfiction control (reusable by backlog 63): any repetition finding is a false alarm."
+  "note": "Synthetic technical nonfiction control (reusable by backlog 63): any repetition finding is a false alarm.",
+  "reference": {
+    "findings": []
+  }
 }

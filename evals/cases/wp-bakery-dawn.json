@@ -22,7 +22,31 @@
       "passages": [
         "time stood still as a deafening silence fell over the room like a heavy wet blanket"
       ],
-      "note": "Stacked dead clich\u00e9s around the truck's arrival."
+      "note": "Stacked dead clichés around the truck's arrival."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "weak-prose",
+        "text": "Vague generic abstractions and filler adverbs.",
+        "passages": [
+          {
+            "document": "wp-bakery-dawn",
+            "quote": "It was a really very difficult and challenging situation that made everything seem quite hard"
+          }
+        ]
+      },
+      {
+        "kind": "weak-prose",
+        "text": "Stacked dead clichés around the truck's arrival.",
+        "passages": [
+          {
+            "document": "wp-bakery-dawn",
+            "quote": "time stood still as a deafening silence fell over the room like a heavy wet blanket"
+          }
+        ]
+      }
+    ]
+  }
 }

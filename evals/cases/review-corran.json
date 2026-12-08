@@ -16,5 +16,23 @@
       ],
       "note": "Lise is seven, then will be twelve in June."
     }
-  ]
+  ],
+  "reference": {
+    "findings": [
+      {
+        "kind": "disconnect",
+        "text": "Lise is seven, then will be twelve in June.",
+        "passages": [
+          {
+            "document": "corran-station",
+            "quote": "Lise, who was seven and asleep"
+          },
+          {
+            "document": "corran-station",
+            "quote": "who would be twelve in June"
+          }
+        ]
+      }
+    ]
+  }
 }

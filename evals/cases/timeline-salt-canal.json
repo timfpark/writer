@@ -12,74 +12,247 @@
       "id": "ch1-tuesday-oct14-open",
       "category": "timeline",
       "entity": "Tuesday, October 14",
-      "aliases": ["October 14", "Before six in the morning", "6:00 a.m."],
+      "aliases": [
+        "October 14",
+        "Before six in the morning",
+        "6:00 a.m."
+      ],
       "document": "salt-canal-ch1",
       "passage": "Tuesday, October 14, opened with a thin white rime over the planking of Lock Seven. Before six in the morning, Mara Vance unlatched the iron shutter",
-      "terms": [["tuesday", "october 14"], ["six", "6", "shutter", "lock seven", "tollhouse"]]
+      "terms": [
+        [
+          "tuesday",
+          "october 14"
+        ],
+        [
+          "six",
+          "6",
+          "shutter",
+          "lock seven",
+          "tollhouse"
+        ]
+      ]
     },
     {
       "id": "ch1-seven-thirty-mail",
       "category": "timeline",
       "entity": "Seven-thirty",
-      "aliases": ["7:30", "Tuesday morning"],
+      "aliases": [
+        "7:30",
+        "Tuesday morning"
+      ],
       "document": "salt-canal-ch1",
       "passage": "At seven-thirty, Jonas Bell climbed the stone steps carrying the canvas mail satchel from Port Alder.",
-      "terms": [["7:30", "seven-thirty", "seven thirty"], ["jonas", "mail"]]
+      "terms": [
+        [
+          "7:30",
+          "seven-thirty",
+          "seven thirty"
+        ],
+        [
+          "jonas",
+          "mail"
+        ]
+      ]
     },
     {
       "id": "ch1-eight-fifteen-kestrel",
       "category": "timeline",
       "entity": "Eight-fifteen",
-      "aliases": ["8:15", "Tuesday morning"],
+      "aliases": [
+        "8:15",
+        "Tuesday morning"
+      ],
       "document": "salt-canal-ch1",
       "passage": "Mara checked the brass wall clock and entered the *Kestrel* in ink at eight-fifteen.",
-      "terms": [["8:15", "eight-fifteen", "eight fifteen"], ["kestrel", "scow", "ledger"]]
+      "terms": [
+        [
+          "8:15",
+          "eight-fifteen",
+          "eight fifteen"
+        ],
+        [
+          "kestrel",
+          "scow",
+          "ledger"
+        ]
+      ]
     },
     {
       "id": "ch1-two-pm-letter",
       "category": "timeline",
       "entity": "Two in the afternoon",
-      "aliases": ["2:00", "2 p.m.", "past two"],
+      "aliases": [
+        "2:00",
+        "2 p.m.",
+        "past two"
+      ],
       "document": "salt-canal-ch1",
       "passage": "She returned to the tollhouse just past two in the afternoon to find a sealed letter from the canal board",
-      "terms": [["2", "two"], ["letter", "inspection", "canal board"]]
+      "terms": [
+        [
+          "2",
+          "two"
+        ],
+        [
+          "letter",
+          "inspection",
+          "canal board"
+        ]
+      ]
     },
     {
       "id": "ch1-dusk-five-fifteen",
       "category": "timeline",
       "entity": "Dusk at five-fifteen",
-      "aliases": ["5:15", "Dusk", "five-fifteen"],
+      "aliases": [
+        "5:15",
+        "Dusk",
+        "five-fifteen"
+      ],
       "document": "salt-canal-ch1",
       "passage": "Dusk settled early at five-fifteen, turning the canal water the color of slate.",
-      "terms": [["5:15", "five-fifteen", "five fifteen", "dusk"], ["lantern", "slate", "dusk", "canal"]]
+      "terms": [
+        [
+          "5:15",
+          "five-fifteen",
+          "five fifteen",
+          "dusk"
+        ],
+        [
+          "lantern",
+          "slate",
+          "dusk",
+          "canal"
+        ]
+      ]
     },
     {
       "id": "ch2-wednesday-oct15-greer",
       "category": "timeline",
       "entity": "Wednesday, October 15, six-thirty",
-      "aliases": ["Wednesday, October 15", "October 15", "6:30"],
+      "aliases": [
+        "Wednesday, October 15",
+        "October 15",
+        "6:30"
+      ],
       "document": "salt-canal-ch2",
       "passage": "Wednesday, October 15, broke clear and bitter cold across the flats. True to his letter, Inspector Thomas Greer arrived at six-thirty in the morning",
-      "terms": [["wednesday", "october 15"], ["greer", "inspector", "6:30", "six-thirty", "six thirty"]]
+      "terms": [
+        [
+          "wednesday",
+          "october 15"
+        ],
+        [
+          "greer",
+          "inspector",
+          "6:30",
+          "six-thirty",
+          "six thirty"
+        ]
+      ]
     },
     {
       "id": "ch2-eleven-thirty-jonas-cart",
       "category": "timeline",
       "entity": "Eleven-thirty",
-      "aliases": ["11:30", "Wednesday morning"],
+      "aliases": [
+        "11:30",
+        "Wednesday morning"
+      ],
       "document": "salt-canal-ch2",
       "passage": "At eleven-thirty, Jonas returned along the south towpath leading a mule cart loaded with replacement oak beams",
-      "terms": [["11:30", "eleven-thirty", "eleven thirty"], ["jonas", "beams", "cart", "ferry"]]
+      "terms": [
+        [
+          "11:30",
+          "eleven-thirty",
+          "eleven thirty"
+        ],
+        [
+          "jonas",
+          "beams",
+          "cart",
+          "ferry"
+        ]
+      ]
     },
     {
       "id": "ch2-three-thirty-signed",
       "category": "timeline",
       "entity": "Three-thirty",
-      "aliases": ["3:30", "Wednesday afternoon"],
+      "aliases": [
+        "3:30",
+        "Wednesday afternoon"
+      ],
       "document": "salt-canal-ch2",
       "passage": "By three-thirty, the inspector had signed the margin of the ledger and ridden east toward the mill bridge.",
-      "terms": [["3:30", "three-thirty", "three thirty"], ["signed", "greer", "inspector", "ledger", "ridden"]]
+      "terms": [
+        [
+          "3:30",
+          "three-thirty",
+          "three thirty"
+        ],
+        [
+          "signed",
+          "greer",
+          "inspector",
+          "ledger",
+          "ridden"
+        ]
+      ]
     }
   ],
-  "note": "Two-chapter fiction timeline extraction tuning case covering explicit calendar dates, times of day, and elapsed spans."
+  "note": "Two-chapter fiction timeline extraction tuning case covering explicit calendar dates, times of day, and elapsed spans.",
+  "reference": {
+    "chapters": {
+      "salt-canal-ch1": {
+        "entries": [
+          {
+            "when": "Tuesday, October 14, before six in the morning",
+            "event": "Mara Vance unlatched the iron shutter at Lock Seven.",
+            "quote": "Tuesday, October 14, opened with a thin white rime over the planking of Lock Seven. Before six in the morning, Mara Vance unlatched the iron shutter"
+          },
+          {
+            "when": "Tuesday, October 14, seven-thirty",
+            "event": "Jonas Bell climbed the stone steps carrying the canvas mail satchel from Port Alder.",
+            "quote": "At seven-thirty, Jonas Bell climbed the stone steps carrying the canvas mail satchel from Port Alder."
+          },
+          {
+            "when": "Tuesday, October 14, eight-fifteen",
+            "event": "Mara checked the brass wall clock and entered the Kestrel in ink.",
+            "quote": "Mara checked the brass wall clock and entered the *Kestrel* in ink at eight-fifteen."
+          },
+          {
+            "when": "Tuesday, October 14, past two in the afternoon",
+            "event": "Mara returned to the tollhouse to find a sealed letter from the canal board.",
+            "quote": "She returned to the tollhouse just past two in the afternoon to find a sealed letter from the canal board"
+          },
+          {
+            "when": "Tuesday, October 14, dusk at five-fifteen",
+            "event": "Dusk settled early at five-fifteen, turning the canal water the color of slate.",
+            "quote": "Dusk settled early at five-fifteen, turning the canal water the color of slate."
+          }
+        ]
+      },
+      "salt-canal-ch2": {
+        "entries": [
+          {
+            "when": "Wednesday, October 15, six-thirty in the morning",
+            "event": "Inspector Thomas Greer arrived across the cold flats.",
+            "quote": "Wednesday, October 15, broke clear and bitter cold across the flats. True to his letter, Inspector Thomas Greer arrived at six-thirty in the morning"
+          },
+          {
+            "when": "Wednesday, October 15, eleven-thirty",
+            "event": "Jonas returned along the south towpath leading a mule cart loaded with replacement oak beams.",
+            "quote": "At eleven-thirty, Jonas returned along the south towpath leading a mule cart loaded with replacement oak beams"
+          },
+          {
+            "when": "Wednesday, October 15, by three-thirty",
+            "event": "The inspector signed the margin of the ledger and rode east toward the mill bridge.",
+            "quote": "By three-thirty, the inspector had signed the margin of the ledger and ridden east toward the mill bridge."
+          }
+        ]
+      }
+    }
+  }
 }

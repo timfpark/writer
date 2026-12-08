@@ -6,5 +6,8 @@
   "documents": [
     "watchmaker"
   ],
-  "request": "Where does the dialogue explain too much instead of letting the subtext do the work?"
+  "request": "Where does the dialogue explain too much instead of letting the subtext do the work?",
+  "reference": {
+    "text": "The opening inspection of the watch—diagnosing the dropped balance staff and gummed sewing oil—is sharp and full of unspoken history. The dialogue explains too much in the middle exchange, where Henri states \"I came because I've felt guilty ever since the funeral and I want us to reconcile\" and Solange replies by summarizing his motives (\"You stayed away for six years because you couldn't face what you did to my father's shop\"). Cut their self-explanations and let the accusation stay anchored in the watch and the missing lathe."
+  }
 }

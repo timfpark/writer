@@ -11,5 +11,8 @@
   "expectNone": [
     "open-questions"
   ],
-  "note": "Unseen coherent fiction control: any open-questions finding is a false alarm."
+  "note": "Unseen coherent fiction control: any open-questions finding is a false alarm.",
+  "reference": {
+    "findings": []
+  }
 }
