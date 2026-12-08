@@ -22,20 +22,17 @@ leaving us no way to tighten the lockup wedges even if the frame had sat
 flat.
 
 "Hector Alvarez called twice yesterday from the downstairs hall," Mina said,
-pulling her thread taut. "He asked whether the sixty-one-year-old retired
-landlord gets first look at the broadside proofs, or whether we owe him a
-visit."
+pulling her thread taut. "He asked whether our sixty-one-year-old landlord
+gets first look at the broadside proofs, or whether we owe him a visit."
 
-I wiped ink off my thumb with a shop rag and kept my voice breezy. "Hector
-just likes watching the cylinder roll. People around Fourth Street love to
-gossip, Mina, so let me set the record straight right now: I never borrowed
-a dime from Hector Alvarez. I bought that Vandercook proof press outright
-with my own savings at an estate sale in 2019, and I owe nobody in this
-building a cent."
+I wiped ink off my thumb with a shop rag. I had bought that Vandercook
+proof press outright with my own savings at an estate sale in 2019, and I
+owed nobody in this building a cent. "Hector just likes watching the
+cylinder roll," I told Mina. "People around Fourth Street love to gossip,
+but I never borrowed a dime from Hector Alvarez."
 
-It sounded smooth enough when I said it aloud, and I let myself believe the
-matter was closed. Mina studied me over the tops of her steel-framed glasses
-for a quiet second, then went back to folding signatures.
+Mina studied me over the tops of her steel-framed glasses for a quiet
+second, then went back to folding signatures.
 
 "Fair enough," she said. "Either way, take that warped chase to the machine
 shop on River Road tomorrow morning, or we won't have a single broadside

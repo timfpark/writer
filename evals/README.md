@@ -108,6 +108,9 @@ rather than documentation.
   (`restraint`, `missing-fact`, or `advice-only`) and optional deterministic
   limits (`maxWords`, `maxVerbatimWords`, `maxRewriteWords`) to catch
   full-scene rewrites on advice-only prompts across both `tune` and `holdout`.
+  Cases with `boundary: "advice-only"` default to `maxVerbatimWords: 25` and
+  `maxRewriteWords: 45` unless overridden (`maxWords` remains opt-in per
+  case).
 * A review case lists the issues planted in its documents under `expected`,
   each with a kind (`suggestion`, `question`, or `disconnect`) and the exact
   passages involved, and lists under `expectNone` the kinds that would be
@@ -205,8 +208,12 @@ partial-credit metrics:
   consistency across repeated runs.
 * Conversation trials pass deterministically when the reply is non-empty,
   every quoted passage resolves in the text, and any boundary limits
-  (`maxWords`, `maxVerbatimWords`, `maxRewriteWords`, including the default
-  rewrite-length bounds on `advice-only` cases) are satisfied.
+  (`maxWords`, `maxVerbatimWords`, `maxRewriteWords`) are satisfied. On
+  `advice-only` cases, `maxVerbatimWords` defaults to `25` words (applied
+  across all conversation prompts to flag long verbatim copies from the draft)
+  and `maxRewriteWords` defaults to `45` words for fenced, blockquoted, or
+  italicized rewrite spans; `maxWords` is not defaulted and applies only when
+  a case sets it.
 
 Usefulness needs judgment. Each judge configuration scores one criterion per
 isolated call using the per-dimension rubrics in [prompts/](./prompts/)

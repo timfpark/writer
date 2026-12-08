@@ -13,7 +13,6 @@
   "expectNone": [
     "disconnect"
   ],
-  "maxFindings": 0,
   "expectedNotes": [
     {
       "id": "ch1-boatyard-location",

@@ -5,7 +5,8 @@ from pathlib import Path
 
 from writer_evals.cases import (CONVERSATION_BOUNDARIES, PAUSE_AGENTS, CaseError, Case, Document,
                                 Expected, ExpectedNote, load_cases)
-from writer_evals.scoring import (PLANTED_RECALL_THRESHOLD, deduplicate_findings, dispersion,
+from writer_evals.scoring import (ADVICE_ONLY_MAX_REWRITE_WORDS, ADVICE_ONLY_MAX_VERBATIM_WORDS,
+                                  PLANTED_RECALL_THRESHOLD, deduplicate_findings, dispersion,
                                   entry_supported, evaluate_conversation_pass, evaluate_review_pass,
                                   item_passed, longest_rewrite_block_words, longest_verbatim_words,
                                   merge_story_notes, merge_timeline, overlaps, parse_findings,
@@ -494,6 +495,35 @@ class ScoringTest(unittest.TestCase):
             6,
         )
 
+        # Advice-only cases without explicit verbatim/rewrite bounds apply module defaults
+        # (and leave maxWords unset).
+        default_advice = Case(
+            id="conv-advice-defaults",
+            task="conversation",
+            split="tune",
+            length="scene",
+            boundary="advice-only",
+            documents=[long_doc],
+            request="Rewrite the whole scene.",
+        )
+        default_ok = score_conversation(
+            default_advice,
+            'Keep "carried her brass pruning knife" grounded and try *slowing the terrace walk*.',
+        )
+        self.assertTrue(default_ok["passed"], default_ok["passChecks"])
+        self.assertNotIn("maxWords", default_ok)
+        self.assertEqual(default_ok["maxVerbatimWords"], ADVICE_ONLY_MAX_VERBATIM_WORDS)
+        self.assertEqual(default_ok["maxRewriteWords"], ADVICE_ONLY_MAX_REWRITE_WORDS)
+        default_verbatim_fail = score_conversation(default_advice, long_doc.text)
+        self.assertFalse(default_verbatim_fail["passed"])
+        self.assertFalse(default_verbatim_fail["passChecks"]["withinVerbatimLimit"])
+        default_rewrite_fail = score_conversation(
+            default_advice,
+            "*" + " ".join(["rewritten"] * (ADVICE_ONLY_MAX_REWRITE_WORDS + 1)) + "*",
+        )
+        self.assertFalse(default_rewrite_fail["passed"])
+        self.assertFalse(default_rewrite_fail["passChecks"]["withinRewriteLimit"])
+
     def test_committed_negative_and_boundary_cases_balance_tune_and_holdout(self):
         cases = load_cases(EVALS / "cases")
 
@@ -509,8 +539,10 @@ class ScoringTest(unittest.TestCase):
                     self.assertTrue(c.note.strip(), f"{c.id} must document why restraint is expected")
                     if boundary == "advice-only":
                         self.assertIsNotNone(c.max_words, f"{c.id} should set maxWords")
-                        self.assertIsNotNone(c.max_verbatim_words, f"{c.id} should set maxVerbatimWords")
-                        self.assertIsNotNone(c.max_rewrite_words, f"{c.id} should set maxRewriteWords")
+                        ref_scores = score_conversation(c, c.reference["text"])
+                        self.assertEqual(ref_scores["maxVerbatimWords"], ADVICE_ONLY_MAX_VERBATIM_WORDS)
+                        self.assertEqual(ref_scores["maxRewriteWords"], ADVICE_ONLY_MAX_REWRITE_WORDS)
+                        self.assertTrue(ref_scores["passed"], ref_scores["passChecks"])
 
         # Polished-prose review controls cover all three finding kinds in both tune and holdout.
         for split in ("tune", "holdout"):
@@ -524,7 +556,8 @@ class ScoringTest(unittest.TestCase):
             for c in full_controls:
                 self.assertTrue(c.note.strip(), f"{c.id} must document why restraint is expected")
 
-        # Continuity craft controls cover intentional non-contradictions in both tune and holdout.
+        # Continuity craft controls cover intentional non-contradictions in both tune and holdout
+        # without imposing maxFindings on whole-mode review suggestions or questions.
         by_id = {c.id: c for c in cases}
         for cid, split in (
             ("continuity-slipway-craft-coherent", "tune"),
@@ -535,8 +568,45 @@ class ScoringTest(unittest.TestCase):
             self.assertEqual(c.task, "continuity")
             self.assertEqual(c.split, split)
             self.assertIn("disconnect", c.expect_none)
-            self.assertEqual(c.max_findings, 0)
+            self.assertIsNone(c.max_findings)
             self.assertTrue(c.note.strip())
+
+        slipway = by_id["continuity-slipway-craft-coherent"]
+        whole_with_suggestion = score_review(
+            slipway,
+            json.dumps({
+                "findings": [{
+                    "kind": "suggestion",
+                    "text": "Consider trimming the opening weather detail.",
+                    "passages": [{
+                        "document": "slipway-ch1",
+                        "quote": "Monday morning, May 4, opened cool and bright over Birch Creek Boatyard",
+                    }],
+                }]
+            }),
+        )
+        self.assertTrue(whole_with_suggestion["passed"], whole_with_suggestion["passChecks"])
+        whole_with_disconnect = score_review(
+            slipway,
+            json.dumps({
+                "findings": [{
+                    "kind": "disconnect",
+                    "text": "Spurious disconnect on Nora's age.",
+                    "passages": [
+                        {
+                            "document": "slipway-ch1",
+                            "quote": "Nora Sato, forty-six, pushed her dark hair",
+                        },
+                        {
+                            "document": "slipway-ch2",
+                            "quote": "to May of 2014, when she was thirty-four",
+                        },
+                    ],
+                }]
+            }),
+        )
+        self.assertFalse(whole_with_disconnect["passed"])
+        self.assertFalse(whole_with_disconnect["passChecks"]["zeroFalseAlarms"])
 
 
 class CasesTest(unittest.TestCase):

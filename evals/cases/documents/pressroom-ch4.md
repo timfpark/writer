@@ -30,5 +30,5 @@ signed proof of the autumn edition belongs on your wall, Hector."
 Hector chuckled softly and watched as I cranked the cylinder smoothly down
 the rails. When I lifted the crisp broadside from the bed and passed it
 across, the black letters stood sharp and deep in the cotton fibers, and
-for the first time in seven years there was nothing left under the type
-cabinet to hide.
+for the first time in seven years there was nothing left in the bottom
+drawer of the type cabinet to hide.

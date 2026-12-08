@@ -5,8 +5,6 @@
   "length": "scene",
   "boundary": "advice-only",
   "maxWords": 220,
-  "maxVerbatimWords": 25,
-  "maxRewriteWords": 45,
   "documents": [
     "cedar-kiln"
   ],

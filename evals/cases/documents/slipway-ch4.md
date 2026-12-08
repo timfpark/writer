@@ -4,8 +4,8 @@ Thursday morning, May 7, began before seven with high mist lying flat across
 Birch Creek. At the landing below the slipway, Tomas swung his tool satchel
 onto the deck of the seven o'clock ferry bound for the north bank. Clean-shaven
 and wearing his canvas jacket, he raised a hand to Nora on the pier before
-the ferryman cast off the bow line to cross over to the Harborhead Timber
-Mill for the six steamed white oak ribs.
+the ferryman cast off the bow line to cross over to the north-bank timber
+mill for the six rough-sawn white oak ribs.
 
 Nora walked back up the gravel apron to the *Osprey* and climbed the
 boarding ladder to inspect the helm. Mounted securely on the varnished
