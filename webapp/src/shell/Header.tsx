@@ -9,6 +9,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  lazy,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -25,6 +27,7 @@ import { defaultLanguage } from "../api/languages";
 import { documentQueryOptions, workspaceQueryOptions } from "../api/queries";
 import { useWorkspaceChange, useWorkspaceTree } from "../api/workspaceChanges";
 import { useHasUnsettledSaves, useSaveStatus } from "../saving/saveManager";
+import type { ActivityTracker } from "../workspace/activity";
 import type {
   AssistantSignal,
   ConversationStore,
@@ -50,6 +53,7 @@ interface HeaderProps {
   assistant: PaneState;
   conversation: ConversationStore | null;
   findings: FindingsStore | null;
+  activity: ActivityTracker | null;
   showingHistory: boolean;
   onToggleHistory: () => void;
   showingProgress: boolean;
@@ -65,6 +69,7 @@ export function Header({
   assistant,
   conversation,
   findings,
+  activity,
   showingHistory,
   onToggleHistory,
   showingProgress,
@@ -83,7 +88,7 @@ export function Header({
       </div>
       <div className={styles.columns}>
         <div className={styles.startPane} />
-        <DocumentTitle />
+        <DocumentTitle activity={activity} />
         <div className={styles.endPane} />
       </div>
       <div className={styles.end}>
@@ -183,12 +188,18 @@ function HistoryToggle({
   );
 }
 
+const WritingMeasures = lazy(() =>
+  import("../workspace/assistantRuntime").then((module) => ({
+    default: module.WritingMeasures,
+  })),
+);
+
 // The id of the title, which names the writing surface.
 export const titleId = "document-title";
 
 // The title slot: the open document's title, edited in place, and its save
 // status, or Writer's name when no document is open.
-function DocumentTitle() {
+function DocumentTitle({ activity }: { activity: ActivityTracker | null }) {
   const { documentId } = useParams({ strict: false });
   const document = useQuery(documentQueryOptions(documentId ?? ""));
   const { items } = useWorkspaceTree();
@@ -209,16 +220,23 @@ function DocumentTitle() {
   return (
     <div className={styles.center}>
       <div className={styles.lead}>
-        <TitleField
-          key={documentId}
-          documentId={documentId}
-          title={title}
-          language={language}
-        />
-        <div className={styles.status}>
-          <DocumentSaveIndicator documentId={documentId} />
+        <div className={styles.titleRow}>
+          <TitleField
+            key={documentId}
+            documentId={documentId}
+            title={title}
+            language={language}
+          />
+          <div className={styles.status}>
+            <DocumentSaveIndicator documentId={documentId} />
+          </div>
+          <LanguagePicker documentId={documentId} language={language} />
         </div>
-        <LanguagePicker documentId={documentId} language={language} />
+        {activity ? (
+          <Suspense fallback={null}>
+            <WritingMeasures documentId={documentId} tracker={activity} />
+          </Suspense>
+        ) : null}
       </div>
     </div>
   );

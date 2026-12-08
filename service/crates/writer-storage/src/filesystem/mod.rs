@@ -3,6 +3,7 @@
 //! metadata in `.writer/` and agent conversations/snapshots in
 //! `.writer/agent/`.
 
+mod activity;
 mod agent;
 mod disk;
 #[cfg(test)]
@@ -23,13 +24,14 @@ use std::sync::Arc;
 
 use tokio::sync::{RwLock, Semaphore};
 use writer_domain::{
-    AbStats, AgentSettings, AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind,
-    ArtifactOverlays, ArtifactOverride, ArtifactSlice, ArtifactSuppression, AuditRecord,
-    BookScopeChange, CommitDocument, CommitId, CommitListQuery, CommitMessage, CommitRecord,
-    CommitStats, CreatedDismissal, CreatedThread, Dismissal, DismissalId, Document,
-    DocumentContent, DocumentFindings, Finding, FindingFallbackPrompts, FindingId, FindingsUpdate,
-    HistoryDump, Item, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem,
-    NewThread, NewTurn, OpenThreadState, Page, PageQuery, Placement, RestoreOutcome,
+    AbStats, ActivityDump, ActivityRecord, AgentSettings, AgentStateDump, ArtifactEntryId,
+    ArtifactEntryRef, ArtifactKind, ArtifactOverlays, ArtifactOverride, ArtifactSlice,
+    ArtifactSuppression, AuditRecord, BookScopeChange, CommitDocument, CommitId, CommitListQuery,
+    CommitMessage, CommitRecord, CommitStats, CreatedDismissal, CreatedThread, DailyActivity,
+    Dismissal, DismissalId, Document, DocumentContent, DocumentFindings, Finding,
+    FindingFallbackPrompts, FindingId, FindingsUpdate, HistoryDump, Item, ItemId, ItemKind,
+    Language, LocalDate, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread, NewTurn,
+    OpenThreadState, Page, PageQuery, Placement, RecordedActivity, RestoreOutcome,
     ReviewedPassageHash, Revision, SnapshotId, SuggestionOutcome, TextSnapshot, Thread, ThreadId,
     ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion, TurnId,
     WorkspaceHistoryStatus, WorkspaceImportItem, WorkspaceItem, book_root_map,
@@ -364,6 +366,22 @@ fn open_read_only_blocking(disk: Disk) -> Result<(State, AgentState), OpenError>
         Err(LoadError::Invalid) => return Err(OpenError::InvalidIndex { path: disk.index }),
     };
 
+    let activity_state = match activity::load(&disk.activity) {
+        Ok(loaded) => loaded,
+        Err(activity::LoadError::Io(error)) => return Err(failed(&disk.activity)(error)),
+        Err(activity::LoadError::Newer(format)) => {
+            return Err(OpenError::NewerIndex {
+                path: disk.activity,
+                format,
+            });
+        }
+        Err(activity::LoadError::Invalid) => {
+            return Err(OpenError::InvalidIndex {
+                path: disk.activity,
+            });
+        }
+    };
+
     let data = disk.data.clone();
     reconcile::reconcile(&disk.root, &mut index).map_err(|_| OpenError::Io {
         path: data.clone(),
@@ -374,6 +392,7 @@ fn open_read_only_blocking(disk: Disk) -> Result<(State, AgentState), OpenError>
     let state = State {
         disk,
         index,
+        activity: activity_state,
         pending: None,
         hash_cache: FileHashCache::default(),
         deleted: DeletedItems::default(),
@@ -429,10 +448,27 @@ fn open_blocking(disk: Disk) -> Result<(State, AgentState), OpenError> {
     disk::empty_dir(&disk.tmp).map_err(failed(&disk.data))?;
     disk::empty_dir(&disk.trash).map_err(failed(&disk.data))?;
 
+    let activity_state = match activity::load(&disk.activity) {
+        Ok(loaded) => loaded,
+        Err(activity::LoadError::Io(error)) => return Err(failed(&disk.activity)(error)),
+        Err(activity::LoadError::Newer(format)) => {
+            return Err(OpenError::NewerIndex {
+                path: disk.activity,
+                format,
+            });
+        }
+        Err(activity::LoadError::Invalid) => {
+            return Err(OpenError::InvalidIndex {
+                path: disk.activity,
+            });
+        }
+    };
+
     let agent_disk = disk.clone();
     let mut state = State {
         disk,
         index,
+        activity: activity_state,
         pending: None,
         hash_cache: FileHashCache::default(),
         deleted: recovered_deleted,
@@ -722,6 +758,43 @@ impl WorkspaceStore for FilesystemStore {
         Box::pin(async move {
             self.exclusive(Operation::ImportHistory, None, move |state| {
                 history::import_history(state, dump)
+            })
+            .await
+        })
+    }
+
+    fn record_activity(&self, record: ActivityRecord) -> StoreFuture<'_, RecordedActivity> {
+        Box::pin(async move {
+            let doc_id = record.document_id.clone();
+            self.exclusive(Operation::RecordActivity, Some(&doc_id), move |state| {
+                state.record_activity(record)
+            })
+            .await
+        })
+    }
+
+    fn daily_activity(&self, date: LocalDate) -> StoreFuture<'_, DailyActivity> {
+        Box::pin(async move {
+            self.shared(Operation::DailyActivity, None, move |state| {
+                state.daily_activity(&date)
+            })
+            .await
+        })
+    }
+
+    fn export_activity(&self) -> StoreFuture<'_, ActivityDump> {
+        Box::pin(async move {
+            self.shared(Operation::ExportActivity, None, |state| {
+                state.export_activity()
+            })
+            .await
+        })
+    }
+
+    fn import_activity(&self, dump: ActivityDump) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            self.exclusive(Operation::ImportActivity, None, move |state| {
+                state.import_activity(dump)
             })
             .await
         })

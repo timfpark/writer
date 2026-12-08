@@ -32,6 +32,9 @@ const historyTests = /history\.spec\.ts$/;
 // Tests that commit synthetic histories and inspect writing progress; run
 // serially in their own project chain so no sibling worker shares commits.
 const progressTests = /progress\.spec\.ts$/;
+// Tests that assert workspace-wide daily writing activity deltas; run serially
+// so no sibling worker writes words or active time during assertions.
+const activityTests = /activity\.spec\.ts$/;
 const workspaceCleanup = /cleanup\.setup\.ts$/;
 // Tests that restart the shared writer-server process in place, so they run
 // alone after the browser projects finish.
@@ -111,6 +114,7 @@ function buildProjects(targets: readonly E2eTarget[]): ProjectConfig[] {
         navigatorTests,
         historyTests,
         progressTests,
+        activityTests,
         workspaceCleanup,
         restart,
       ],
@@ -159,12 +163,26 @@ function buildProjects(targets: readonly E2eTarget[]): ProjectConfig[] {
     lastProgress = progressName;
   }
 
+  let lastActivity: string | undefined;
+  for (const device of activeDevices) {
+    const activityName = `activity-${device.name}`;
+    const dependency = lastActivity ?? lastProgress;
+    projects.push({
+      name: activityName,
+      use: device.use,
+      testMatch: activityTests,
+      fullyParallel: false,
+      ...(dependency ? { dependencies: [dependency] } : {}),
+    });
+    lastActivity = activityName;
+  }
+
   let lastBeforeTail: string | undefined;
-  if (lastProgress && (includePersistence || includeResponsiveness)) {
+  if (lastActivity && (includePersistence || includeResponsiveness)) {
     projects.push({
       name: "cleanup",
       testMatch: workspaceCleanup,
-      dependencies: [lastProgress],
+      dependencies: [lastActivity],
     });
     lastBeforeTail = "cleanup";
   }

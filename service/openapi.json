@@ -6,6 +6,159 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/v1/activity/daily": {
+      "get": {
+        "tags": [
+          "activity"
+        ],
+        "summary": "Read workspace-wide words written and active writing seconds for one local\ncalendar day.",
+        "operationId": "getDailyActivity",
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "description": "Local calendar date in `YYYY-MM-DD` format.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workspace-wide writing activity totals for the requested local calendar day.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DailyActivity"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The `date` query parameter is missing or not a valid `YYYY-MM-DD` calendar date.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/activity/records": {
+      "post": {
+        "tags": [
+          "activity"
+        ],
+        "summary": "Record one idempotent writing activity increment for a document and local\ncalendar day without altering document content, revision, or commit history.",
+        "operationId": "createActivityRecord",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateActivityRecordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "An identical activity record with this `activityId` was already recorded; nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityRecordResult"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Recorded the activity increment and returned the updated document and daily totals.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityRecordResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The `documentId` belongs to a folder, or `activityId` was already recorded with different values.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/artifacts": {
       "get": {
         "tags": [
@@ -4920,6 +5073,38 @@
           }
         }
       },
+      "ActivityRecordResult": {
+        "type": "object",
+        "description": "Authoritative document and daily totals after recording or replaying an\nactivity increment.",
+        "required": [
+          "activityId",
+          "documentId",
+          "localDate",
+          "documentActiveWritingSeconds",
+          "daily"
+        ],
+        "properties": {
+          "activityId": {
+            "type": "string"
+          },
+          "daily": {
+            "$ref": "#/components/schemas/DailyActivity",
+            "description": "Updated workspace-wide totals for `localDate`."
+          },
+          "documentActiveWritingSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cumulative lifetime active writing seconds for `documentId`.",
+            "minimum": 0
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "localDate": {
+            "type": "string"
+          }
+        }
+      },
       "ArtifactCitation": {
         "type": "object",
         "description": "One verbatim passage citation supporting a living-artifact entry.",
@@ -5670,6 +5855,44 @@
           }
         }
       },
+      "CreateActivityRecordRequest": {
+        "type": "object",
+        "description": "One validated, idempotent writing activity increment attributed to a single\ndocument and local calendar day.",
+        "required": [
+          "activityId",
+          "documentId",
+          "localDate",
+          "activeSeconds",
+          "wordsWritten"
+        ],
+        "properties": {
+          "activeSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Active writing seconds to credit (0 to 90000).",
+            "minimum": 0
+          },
+          "activityId": {
+            "type": "string",
+            "description": "Client-generated lowercase hyphenated UUID used to deduplicate retries."
+          },
+          "documentId": {
+            "type": "string",
+            "description": "The document's lowercase hyphenated UUID."
+          },
+          "localDate": {
+            "type": "string",
+            "description": "The writer's local calendar date (`YYYY-MM-DD`) when this activity occurred."
+          },
+          "wordsWritten": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Gross eligible prose words written to credit (0 to 100000).",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateCommitRequest": {
         "type": "object",
         "description": "Request body to record an explicit commit.",
@@ -5905,6 +6128,33 @@
         },
         "additionalProperties": false
       },
+      "DailyActivity": {
+        "type": "object",
+        "description": "Workspace-wide gross words written and active writing seconds for one local\ncalendar day.",
+        "required": [
+          "date",
+          "wordsWritten",
+          "activeWritingSeconds"
+        ],
+        "properties": {
+          "activeWritingSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cumulative active writing seconds across the workspace on `date`.",
+            "minimum": 0
+          },
+          "date": {
+            "type": "string",
+            "description": "Local calendar date in `YYYY-MM-DD` format."
+          },
+          "wordsWritten": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Gross prose words typed or dictated across the workspace on `date`.",
+            "minimum": 0
+          }
+        }
+      },
       "Dismissal": {
         "type": "object",
         "description": "Persisted dismissal suppressing one agent on one exact passage quote (ADR 0014).",
@@ -5960,9 +6210,16 @@
           "parentId",
           "title",
           "language",
-          "revision"
+          "revision",
+          "activeWritingSeconds"
         ],
         "properties": {
+          "activeWritingSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cumulative active writing time spent on this document across all days,\nin non-negative integer seconds.",
+            "minimum": 0
+          },
           "id": {
             "type": "string"
           },
@@ -8882,6 +9139,10 @@
     {
       "name": "progress",
       "description": "Writing progress over time for the workspace, folders, and documents"
+    },
+    {
+      "name": "activity",
+      "description": "Live writing activity reporting and daily summaries"
     },
     {
       "name": "pair-writer",

@@ -17,6 +17,7 @@ import { documentQueryOptions, healthQueryOptions } from "../api/queries";
 import { useQueryFailure } from "../api/useQueryFailure";
 import { useWorkspaceTree } from "../api/workspaceChanges";
 import { resolveBookRootId } from "../api/workspaceTree";
+import type { ActivityTracker } from "../workspace/activity";
 import type { ArtifactsStore } from "../workspace/artifacts";
 import type { AssistantTab } from "../workspace/AssistantPane";
 import type { AssistantRuntime } from "../workspace/assistantRuntime";
@@ -281,14 +282,18 @@ function ConversationSync({
   store,
   findingsStore,
   artifactsStore,
+  activityTracker,
   assistantOpen,
   activeTab,
+  overlayOpen,
 }: {
   store: ConversationStore;
   findingsStore: FindingsStore;
   artifactsStore: ArtifactsStore;
+  activityTracker: ActivityTracker;
   assistantOpen: boolean;
   activeTab: AssistantTab;
+  overlayOpen: boolean;
 }) {
   const { documentId } = useParams({ strict: false });
   const { items } = useWorkspaceTree();
@@ -305,7 +310,23 @@ function ConversationSync({
   useEffect(() => {
     store.setOpenDocument(documentId ?? null, openDocTitle);
     findingsStore.setOpenDocument(documentId ?? null, openDocTitle);
-  }, [store, findingsStore, documentId, openDocTitle]);
+    activityTracker.setOpenDocument(documentId ?? null);
+  }, [store, findingsStore, activityTracker, documentId, openDocTitle]);
+
+  useEffect(() => {
+    if (documentId && openDocQuery.data) {
+      activityTracker.syncDocumentServerSeconds(
+        documentId,
+        openDocQuery.data.activeWritingSeconds,
+      );
+    }
+  }, [activityTracker, documentId, openDocQuery.data]);
+
+  useEffect(() => {
+    if (overlayOpen) {
+      activityTracker.pause("switch");
+    }
+  }, [activityTracker, overlayOpen]);
 
   useEffect(() => {
     artifactsStore.setScope(documentId ?? null, bookRootId);
@@ -366,6 +387,7 @@ export function WorkspaceShell() {
   const conversation = runtime?.conversation ?? null;
   const findings = runtime?.findings ?? null;
   const artifacts = runtime?.artifacts ?? null;
+  const activity = runtime?.activity ?? null;
 
   useEffect(() => {
     if (!conversation || !findings) return undefined;
@@ -478,6 +500,7 @@ export function WorkspaceShell() {
           assistant={assistant}
           conversation={conversation}
           findings={findings}
+          activity={activity}
           showingHistory={showingHistory}
           onToggleHistory={() => {
             setShowingProgress(false);
@@ -535,14 +558,16 @@ export function WorkspaceShell() {
             ) : null}
           </Pane>
         </div>
-        {conversation && findings && artifacts ? (
+        {conversation && findings && artifacts && activity ? (
           <>
             <ConversationSync
               store={conversation}
               findingsStore={findings}
               artifactsStore={artifacts}
+              activityTracker={activity}
               assistantOpen={assistant.open}
               activeTab={assistantTab}
+              overlayOpen={showingHistory || showingProgress}
             />
             <AssistantAnnouncer
               store={conversation}

@@ -21,6 +21,7 @@ pub(crate) const TRASH_DIR: &str = "trash";
 pub(crate) const AGENT_DIR: &str = "agent";
 pub(crate) const HISTORY_DIR: &str = "history";
 const INDEX_FILE: &str = "workspace.json";
+const ACTIVITY_FILE: &str = "activity.json";
 const LOCK_FILE: &str = "lock";
 /// How many times a read starts again when the file changes during it.
 const STABLE_READ_ATTEMPTS: usize = 5;
@@ -36,6 +37,7 @@ pub(crate) struct Disk {
     pub agent: PathBuf,
     pub history: PathBuf,
     pub index: PathBuf,
+    pub activity: PathBuf,
     pub lock: PathBuf,
     #[cfg(test)]
     pub faults: std::sync::Arc<super::faults::Faults>,
@@ -51,6 +53,7 @@ impl Disk {
             agent: meta.join(AGENT_DIR),
             history: meta.join(HISTORY_DIR),
             index: meta.join(INDEX_FILE),
+            activity: meta.join(ACTIVITY_FILE),
             lock: meta.join(LOCK_FILE),
             meta,
             root,

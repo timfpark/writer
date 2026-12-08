@@ -105,13 +105,21 @@
   );
 
   display: flex;
-  align-items: center;
-  gap: var(--space-2);
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
   margin-inline: max(
       var(--text-start),
       var(--space-6) + max(0px, var(--start-reach) - var(--start-pane))
     )
     calc(var(--space-2) + max(0px, var(--end-reach) - var(--end-pane)));
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
 }
 
 .title {

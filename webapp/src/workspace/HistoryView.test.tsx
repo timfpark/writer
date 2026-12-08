@@ -584,6 +584,7 @@ describe("HistoryView", () => {
       title: "Harbor Chapter",
       language: "en",
       revision: "rev-current",
+      activeWritingSeconds: 0,
     });
 
     const commitsPanel = await screen.findByRole("region", { name: "Commits" });

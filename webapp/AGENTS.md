@@ -88,11 +88,11 @@ People start with [README.md](./README.md), which maps the source folders.
   [src/api/sse.ts](./src/api/sse.ts) behind the `Assistant` interface in
   [conversation.ts](./src/workspace/conversation.ts), never calling `fetch`
   directly in components.
-* Keep `ConversationStore`, `FindingsStore`, `ArtifactsStore`, and `EditorBridge` owned by
+* Keep `ConversationStore`, `FindingsStore`, `ArtifactsStore`, `ActivityTracker`, and `EditorBridge` owned by
   `WorkspaceShell`, never in the pane, because an overlaid pane unmounts while
-  it is closed and `useSyncExternalStore` keeps streamed token, review, and
+  it is closed and `useSyncExternalStore` keeps streamed token, review, activity, and
   artifact updates from re-rendering the editor. Load `ConversationStore`,
-  `FindingsStore`, `ArtifactsStore`, and `AssistantPane` together through the lazy
+  `FindingsStore`, `ArtifactsStore`, `ActivityTracker`, `WritingMeasures`, and `AssistantPane` together through the lazy
   [assistantRuntime.ts](./src/workspace/assistantRuntime.ts) chunk so they stay
   out of the eager shell bundle. Bridge the editor only through
   [editorBridge.ts](./src/workspace/editorBridge.ts), which imports nothing

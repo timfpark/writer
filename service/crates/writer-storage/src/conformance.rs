@@ -14,11 +14,12 @@ use std::future::Future;
 use std::sync::Arc;
 
 use writer_domain::{
-    CommitId, CommitKind, CommitListQuery, CommitMessage, Conflict, HistoryBlobDump,
-    HistoryCommitDump, HistoryDump, HistoryTree, HistoryTreeDump, HistoryTreeEntry, Item, ItemId,
-    ItemKind, Language, MAX_CONTENT_BYTES, MAX_DEPTH, Markdown, NewItem, Placement,
-    ProgressGroupBy, ProseCounts, Revision, Title, TreeHash, Violation, WorkspaceImportItem,
-    WorkspaceItem, compute_commit_stats, parse_utc_rfc3339_millis, resolve_progress_query,
+    ActivityId, ActivityRecord, CommitId, CommitKind, CommitListQuery, CommitMessage, Conflict,
+    HistoryBlobDump, HistoryCommitDump, HistoryDump, HistoryTree, HistoryTreeDump,
+    HistoryTreeEntry, Item, ItemId, ItemKind, Language, LocalDate, MAX_CONTENT_BYTES, MAX_DEPTH,
+    Markdown, NewItem, Placement, ProgressGroupBy, ProseCounts, Revision, Title, TreeHash,
+    Violation, WorkspaceImportItem, WorkspaceItem, compute_commit_stats, parse_utc_rfc3339_millis,
+    resolve_progress_query,
 };
 
 use crate::history::{
@@ -77,6 +78,8 @@ macro_rules! conformance_tests {
             sparse_commit_stats_record_exact_deltas_for_affected_items_and_ancestors,
             history_export_and_import_round_trip,
             progress_aggregates_ranges_timezones_folder_rollups_renames_moves_and_deletions,
+            activity_records_credit_documents_and_days_atomically_with_idempotent_retries,
+            activity_survives_rename_move_delete_recovery_restore_reopen_and_export_import,
         );
     };
     (@cases $harness:ty; $($case:ident),+ $(,)?) => {
@@ -2388,4 +2391,266 @@ pub async fn progress_aggregates_ranges_timezones_folder_rollups_renames_moves_a
     )
     .unwrap();
     assert_err!(store.progress(q_unknown).await, StoreError::NotFound);
+}
+
+fn activity_id(n: u32) -> ActivityId {
+    ActivityId::parse(&format!("a0f0a000-0000-4000-8000-{n:012x}")).expect("valid activity id")
+}
+
+fn local_date(raw: &str) -> LocalDate {
+    LocalDate::parse(raw).expect("valid local date")
+}
+
+pub async fn activity_records_credit_documents_and_days_atomically_with_idempotent_retries<
+    H: Harness,
+>() {
+    let harness = H::open().await;
+    let store = harness.store();
+
+    new_folder(&*store, 1, "Chapter Folder", at(None, None)).await;
+    let doc1 = new_document(&*store, 2, "Scene One", at(Some(&id(1)), None), "Draft.\n").await;
+    let doc2 = new_document(&*store, 3, "Scene Two", at(None, None), "Another.\n").await;
+
+    // New documents default to 0 active writing seconds, and empty days return 0.
+    match doc1 {
+        Item::Document(ref d) => assert_eq!(d.active_writing_seconds, 0),
+        _ => panic!("expected document"),
+    }
+    match doc2 {
+        Item::Document(ref d) => assert_eq!(d.active_writing_seconds, 0),
+        _ => panic!("expected document"),
+    }
+    let day1 = local_date("2026-12-06");
+    let day2 = local_date("2026-12-07");
+    let empty = store.daily_activity(day1.clone()).await.unwrap();
+    assert_eq!(empty.words_written, 0);
+    assert_eq!(empty.active_writing_seconds, 0);
+
+    // Commit so we can assert activity-only writes never dirty the workspace or alter revisions.
+    let c1 = store
+        .create_commit(Some(commit_msg("Baseline")))
+        .await
+        .unwrap();
+    let doc1_rev_before = revision(&*store, 2).await;
+
+    // Folder id is rejected with Conflict::OtherKind.
+    assert_err!(
+        store
+            .record_activity(ActivityRecord {
+                activity_id: activity_id(1),
+                document_id: id(1),
+                local_date: day1.clone(),
+                active_seconds: 10,
+                words_written: 5,
+            })
+            .await,
+        StoreError::Conflict(Conflict::OtherKind)
+    );
+
+    // Record activity on doc 1 for day 1.
+    let rec1 = ActivityRecord {
+        activity_id: activity_id(10),
+        document_id: id(2),
+        local_date: day1.clone(),
+        active_seconds: 45,
+        words_written: 30,
+    };
+    let applied = store.record_activity(rec1.clone()).await.unwrap();
+    assert!(applied.is_new);
+    assert_eq!(applied.document_active_writing_seconds, 45);
+    assert_eq!(applied.daily.words_written, 30);
+    assert_eq!(applied.daily.active_writing_seconds, 45);
+
+    // Exact replay is idempotent and does not double-credit.
+    let replayed = store.record_activity(rec1.clone()).await.unwrap();
+    assert!(!replayed.is_new);
+    assert_eq!(replayed.document_active_writing_seconds, 45);
+    assert_eq!(replayed.daily.words_written, 30);
+    assert_eq!(replayed.daily.active_writing_seconds, 45);
+
+    // Conflicting replay with same activityId fails with DuplicateActivity.
+    assert_err!(
+        store
+            .record_activity(ActivityRecord {
+                active_seconds: 99,
+                ..rec1.clone()
+            })
+            .await,
+        StoreError::Conflict(Conflict::DuplicateActivity)
+    );
+
+    // Record activity on doc 2 for day 1 (workspace daily sums both docs) and doc 1 for day 2
+    // (doc lifetime sums both days while daily totals stay separate).
+    let rec2 = store
+        .record_activity(ActivityRecord {
+            activity_id: activity_id(11),
+            document_id: id(3),
+            local_date: day1.clone(),
+            active_seconds: 20,
+            words_written: 0,
+        })
+        .await
+        .unwrap();
+    assert!(rec2.is_new);
+    assert_eq!(rec2.document_active_writing_seconds, 20);
+    assert_eq!(rec2.daily.words_written, 30);
+    assert_eq!(rec2.daily.active_writing_seconds, 65);
+
+    let rec3 = store
+        .record_activity(ActivityRecord {
+            activity_id: activity_id(12),
+            document_id: id(2),
+            local_date: day2.clone(),
+            active_seconds: 35,
+            words_written: 18,
+        })
+        .await
+        .unwrap();
+    assert!(rec3.is_new);
+    assert_eq!(rec3.document_active_writing_seconds, 80);
+    assert_eq!(rec3.daily.words_written, 18);
+    assert_eq!(rec3.daily.active_writing_seconds, 35);
+
+    // Activity-only writes never alter revision, hasUncommittedChanges, or commit history.
+    assert_eq!(revision(&*store, 2).await, doc1_rev_before);
+    let (_, status) = store.workspace_with_history().await.unwrap();
+    assert_eq!(status.head_commit_id, Some(c1.id));
+    assert!(!status.has_uncommitted_changes);
+
+    match store.item(id(2), ItemKind::Document).await.unwrap() {
+        Item::Document(d) => assert_eq!(d.active_writing_seconds, 80),
+        _ => panic!("expected document"),
+    }
+    match store.item(id(3), ItemKind::Document).await.unwrap() {
+        Item::Document(d) => assert_eq!(d.active_writing_seconds, 20),
+        _ => panic!("expected document"),
+    }
+    let summary_day1 = store.daily_activity(day1).await.unwrap();
+    assert_eq!(summary_day1.words_written, 30);
+    assert_eq!(summary_day1.active_writing_seconds, 65);
+    let summary_day2 = store.daily_activity(day2).await.unwrap();
+    assert_eq!(summary_day2.words_written, 18);
+    assert_eq!(summary_day2.active_writing_seconds, 35);
+}
+
+pub async fn activity_survives_rename_move_delete_recovery_restore_reopen_and_export_import<
+    H: Harness,
+>() {
+    let harness = H::open().await;
+    let store = harness.store();
+
+    new_folder(&*store, 1, "Part One", at(None, None)).await;
+    new_folder(&*store, 2, "Part Two", at(None, None)).await;
+    new_document(
+        &*store,
+        3,
+        "Chapter",
+        at(Some(&id(1)), None),
+        "Version 1.\n",
+    )
+    .await;
+    let c1 = store.create_commit(Some(commit_msg("V1"))).await.unwrap();
+
+    let day = local_date("2026-12-07");
+    store
+        .record_activity(ActivityRecord {
+            activity_id: activity_id(20),
+            document_id: id(3),
+            local_date: day.clone(),
+            active_seconds: 120,
+            words_written: 55,
+        })
+        .await
+        .unwrap();
+
+    // Rename, move, language update, and content edit all preserve activeWritingSeconds.
+    let renamed = store
+        .rename(id(3), ItemKind::Document, title("Chapter Renamed"))
+        .await
+        .unwrap();
+    match renamed {
+        Item::Document(d) => assert_eq!(d.active_writing_seconds, 120),
+        _ => panic!("expected document"),
+    }
+    let moved = store
+        .place(id(3), ItemKind::Document, at(Some(&id(2)), None))
+        .await
+        .unwrap();
+    match moved {
+        Item::Document(d) => assert_eq!(d.active_writing_seconds, 120),
+        _ => panic!("expected document"),
+    }
+    let lang = store.replace_language(id(3), Language::Es).await.unwrap();
+    assert_eq!(lang.active_writing_seconds, 120);
+    let rev = revision(&*store, 3).await;
+    let saved = store
+        .replace_content(id(3), markdown("Version 2.\n"), rev)
+        .await
+        .unwrap();
+    assert_eq!(saved.active_writing_seconds, 120);
+
+    // Deleting the document preserves daily credit; recovering it via restore restores its lifetime seconds.
+    store.delete(id(3), ItemKind::Document).await.unwrap();
+    let daily_after_delete = store.daily_activity(day.clone()).await.unwrap();
+    assert_eq!(daily_after_delete.words_written, 55);
+    assert_eq!(daily_after_delete.active_writing_seconds, 120);
+
+    // Whole-workspace restore to c1 recovers doc 3 without rolling back or duplicating activity.
+    store.restore_commit(c1.id.clone(), None).await.unwrap();
+    match store.item(id(3), ItemKind::Document).await.unwrap() {
+        Item::Document(d) => assert_eq!(d.active_writing_seconds, 120),
+        _ => panic!("expected document"),
+    }
+    let daily_after_restore = store.daily_activity(day.clone()).await.unwrap();
+    assert_eq!(daily_after_restore.words_written, 55);
+    assert_eq!(daily_after_restore.active_writing_seconds, 120);
+
+    // Reopen preserves everything including idempotency records.
+    drop(store);
+    let harness = harness.reopen().await;
+    let store = harness.store();
+    match store.item(id(3), ItemKind::Document).await.unwrap() {
+        Item::Document(d) => assert_eq!(d.active_writing_seconds, 120),
+        _ => panic!("expected document"),
+    }
+    let replayed = store
+        .record_activity(ActivityRecord {
+            activity_id: activity_id(20),
+            document_id: id(3),
+            local_date: day.clone(),
+            active_seconds: 120,
+            words_written: 55,
+        })
+        .await
+        .unwrap();
+    assert!(!replayed.is_new);
+
+    // Export / import into a fresh store preserves totals and deduplication.
+    let dump = store.export_activity().await.unwrap();
+    let other_harness = H::open().await;
+    let other = other_harness.store();
+    new_document(&*other, 3, "Chapter", at(None, None), "Version 1.\n").await;
+    other.import_activity(dump.clone()).await.unwrap();
+    assert_err!(
+        other.import_activity(dump).await,
+        StoreError::Conflict(Conflict::NonEmptyDestination)
+    );
+    match other.item(id(3), ItemKind::Document).await.unwrap() {
+        Item::Document(d) => assert_eq!(d.active_writing_seconds, 120),
+        _ => panic!("expected document"),
+    }
+    let other_daily = other.daily_activity(day.clone()).await.unwrap();
+    assert_eq!(other_daily.words_written, 55);
+    assert_eq!(other_daily.active_writing_seconds, 120);
+    let other_replay = other
+        .record_activity(ActivityRecord {
+            activity_id: activity_id(20),
+            document_id: id(3),
+            local_date: day,
+            active_seconds: 120,
+            words_written: 55,
+        })
+        .await
+        .unwrap();
+    assert!(!other_replay.is_new);
 }

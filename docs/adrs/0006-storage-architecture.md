@@ -2,7 +2,7 @@
 title: "ADR 0006: Storage interface, filesystem backend, and SQL path"
 description: Defines the asynchronous storage interface and the conformance suite every backend passes, specifies the filesystem backend that mirrors the workspace as directories and Markdown files with one workspace index, and sets the SQLx path to SQLite and PostgreSQL, configuration, the data location, and test isolation
 author: Tim Park
-ms.date: 2026-12-03
+ms.date: 2026-12-07
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -80,6 +80,17 @@ committed `migrations/sqlite-schema.sql`), added
 added `WRITER_STORAGE=filesystem|sqlite` to `writer-server`, and named the
 copy command `writer-server copy --from <backend> --from-dir <dir> --to
 <backend> --to-dir <dir> [--workspace-only]`.
+
+Amended on 2026-12-07 to persist live writing activity metadata on
+`WorkspaceStore` (`record_activity`, `daily_activity`, `export_activity`, and
+`import_activity`): `FilesystemStore` writes atomic `.writer/activity.json`
+files through `.writer/tmp/` while keeping format-1 `.writer/workspace.json`
+indexes and `.md` files untouched; `SqliteStore` adds forward-only migration
+`0003_activity.sql` (`activity_documents`, `activity_daily`, and
+`activity_records` without cascading deletes from `items`); both backends
+preserve activity across rename, move, deletion and recovery with the same
+identifier, restores, and `copy_workspace` (including `--workspace-only`),
+retaining deleted documents' activity in workspace daily totals.
 
 ## Decision summary
 

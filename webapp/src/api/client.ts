@@ -26,6 +26,11 @@ export type ProgressTotals = components["schemas"]["ProgressTotals"];
 export type ProgressBucket = components["schemas"]["ProgressBucket"];
 export type ItemStats = components["schemas"]["ItemStats"];
 export type ProgressReport = components["schemas"]["ProgressReport"];
+export type DailyActivity = components["schemas"]["DailyActivity"];
+export type CreateActivityRecordRequest =
+  components["schemas"]["CreateActivityRecordRequest"];
+export type ActivityRecordResult =
+  components["schemas"]["ActivityRecordResult"];
 export type PairWriterStatus = components["schemas"]["PairWriterStatus"];
 export type PairWriterIssue = components["schemas"]["PairWriterIssue"];
 export type ChatSelectionInput = components["schemas"]["ChatSelectionInput"];

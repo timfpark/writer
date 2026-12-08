@@ -60,6 +60,13 @@ export type FindingMapUpdate =
       status: "deleted";
     };
 
+export interface EditorActivityReport {
+  documentId: string;
+  totalDocumentWords: number;
+  isUserEdit: boolean;
+  eligibleWordsAdded: number;
+}
+
 export interface EditorTransactionReport {
   documentId: string;
   editedPassageIds: readonly string[];
@@ -131,6 +138,11 @@ export class EditorBridge {
   private readonly findingClickListeners = new Set<
     (documentId: string, findingId: string) => void
   >();
+  private readonly activityListeners = new Set<
+    (report: EditorActivityReport) => void
+  >();
+  private lastActivityWordCount: { documentId: string; words: number } | null =
+    null;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -157,6 +169,29 @@ export class EditorBridge {
     this.findingClickListeners.add(listener);
     return () => this.findingClickListeners.delete(listener);
   };
+
+  onActivity = (
+    listener: (report: EditorActivityReport) => void,
+  ): (() => void) => {
+    this.activityListeners.add(listener);
+    if (this.lastActivityWordCount) {
+      listener({
+        documentId: this.lastActivityWordCount.documentId,
+        totalDocumentWords: this.lastActivityWordCount.words,
+        isUserEdit: false,
+        eligibleWordsAdded: 0,
+      });
+    }
+    return () => this.activityListeners.delete(listener);
+  };
+
+  reportActivity(report: EditorActivityReport): void {
+    this.lastActivityWordCount = {
+      documentId: report.documentId,
+      words: report.totalDocumentWords,
+    };
+    for (const listener of this.activityListeners) listener(report);
+  }
 
   get summary(): EditorSummary | null {
     return this.currentSummary;

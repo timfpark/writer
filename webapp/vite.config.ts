@@ -97,6 +97,7 @@ export default defineConfig(({ mode }) => {
       host: "127.0.0.1",
       port: 5180,
       strictPort: true,
+      ...(mode === "test" ? { fs: { allow: [".", ".."] } } : {}),
       ...(extraAllowedHosts.length > 0
         ? { allowedHosts: extraAllowedHosts }
         : {}),

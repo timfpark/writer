@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use writer_domain::{
-    AgentSettings, AgentStateDump, BlobHash, DocumentContent, HistoryDump, ItemId, ItemKind,
-    TreeHash, WorkspaceImportItem,
+    ActivityDump, AgentSettings, AgentStateDump, BlobHash, DocumentContent, HistoryDump, Item,
+    ItemId, ItemKind, LocalDate, TreeHash, WorkspaceImportItem,
 };
 
 use crate::history::{
@@ -245,6 +245,57 @@ fn verify_history_integrity(dump: &HistoryDump) -> Result<(), CopyError> {
     Ok(())
 }
 
+fn canonicalize_activity_dump(dump: &mut ActivityDump) {
+    dump.documents
+        .sort_by(|a, b| a.document_id.cmp(&b.document_id));
+    dump.daily.sort_by(|a, b| a.date.cmp(&b.date));
+    dump.records
+        .sort_by(|a, b| a.activity_id.cmp(&b.activity_id));
+}
+
+fn verify_activity_integrity(dump: &ActivityDump) -> Result<(), CopyError> {
+    let mut doc_totals: BTreeMap<ItemId, u64> = BTreeMap::new();
+    let mut daily_totals: BTreeMap<LocalDate, (u64, u64)> = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for rec in &dump.records {
+        if !seen.insert(rec.activity_id.clone()) {
+            return Err(CopyError::VerificationFailed(
+                "activity dump contains duplicate activityId",
+            ));
+        }
+        let doc = doc_totals.entry(rec.document_id.clone()).or_insert(0);
+        *doc = doc.saturating_add(rec.active_seconds);
+        let day = daily_totals.entry(rec.local_date.clone()).or_insert((0, 0));
+        day.0 = day.0.saturating_add(rec.words_written);
+        day.1 = day.1.saturating_add(rec.active_seconds);
+    }
+    doc_totals.retain(|_, seconds| *seconds > 0);
+    daily_totals.retain(|_, (words, seconds)| *words > 0 || *seconds > 0);
+    let expected_docs: BTreeMap<ItemId, u64> = dump
+        .documents
+        .iter()
+        .filter(|d| d.active_writing_seconds > 0)
+        .map(|d| (d.document_id.clone(), d.active_writing_seconds))
+        .collect();
+    if doc_totals != expected_docs {
+        return Err(CopyError::VerificationFailed(
+            "activity document totals do not match activity records",
+        ));
+    }
+    let expected_daily: BTreeMap<LocalDate, (u64, u64)> = dump
+        .daily
+        .iter()
+        .filter(|d| d.words_written > 0 || d.active_writing_seconds > 0)
+        .map(|d| (d.date.clone(), (d.words_written, d.active_writing_seconds)))
+        .collect();
+    if daily_totals != expected_daily {
+        return Err(CopyError::VerificationFailed(
+            "activity daily totals do not match activity records",
+        ));
+    }
+    Ok(())
+}
+
 /// Copies the workspace tree, commit history, and (unless
 /// `options.workspace_only`) agent state from `source` into an empty `dest`,
 /// verifying the destination against the source without mutating `source`.
@@ -268,6 +319,13 @@ pub async fn copy_workspace(
         .await
         .map_err(CopyError::DestinationWrite)?;
     if existing_history.head.is_some() || !existing_history.commits.is_empty() {
+        return Err(CopyError::NonEmptyDestination);
+    }
+    let existing_activity = dest_workspace
+        .export_activity()
+        .await
+        .map_err(CopyError::DestinationWrite)?;
+    if !existing_activity.is_empty() {
         return Err(CopyError::NonEmptyDestination);
     }
     if !options.workspace_only {
@@ -318,13 +376,20 @@ pub async fn copy_workspace(
         }
     }
 
-    // 3. Export source history and verify all SHA-256 digests before writing.
+    // 3. Export source history and activity, and verify integrity before writing.
     let mut source_history = source_workspace
         .export_history()
         .await
         .map_err(CopyError::SourceRead)?;
     canonicalize_history_dump(&mut source_history);
     verify_history_integrity(&source_history)?;
+
+    let mut source_activity = source_workspace
+        .export_activity()
+        .await
+        .map_err(CopyError::SourceRead)?;
+    canonicalize_activity_dump(&mut source_activity);
+    verify_activity_integrity(&source_activity)?;
 
     // 4. Export source agent state (if requested) and verify its snapshot digests
     //    before writing anything to the destination.
@@ -355,6 +420,13 @@ pub async fn copy_workspace(
     if source_history.head.is_some() {
         dest_workspace
             .import_history(source_history.clone())
+            .await
+            .map_err(CopyError::DestinationWrite)?;
+    }
+
+    if !source_activity.is_empty() {
+        dest_workspace
+            .import_activity(source_activity.clone())
             .await
             .map_err(CopyError::DestinationWrite)?;
     }
@@ -411,6 +483,38 @@ pub async fn copy_workspace(
         return Err(CopyError::VerificationFailed(
             "destination history does not match source",
         ));
+    }
+
+    let mut actual_activity = dest_workspace
+        .export_activity()
+        .await
+        .map_err(CopyError::DestinationWrite)?;
+    canonicalize_activity_dump(&mut actual_activity);
+    verify_activity_integrity(&actual_activity)?;
+    if actual_activity != source_activity {
+        return Err(CopyError::VerificationFailed(
+            "destination activity metadata does not match source",
+        ));
+    }
+    let expected_doc_seconds: BTreeMap<ItemId, u64> = source_activity
+        .documents
+        .iter()
+        .map(|d| (d.document_id.clone(), d.active_writing_seconds))
+        .collect();
+    for doc_id in source_contents.keys() {
+        let item = dest_workspace
+            .item(doc_id.clone(), ItemKind::Document)
+            .await
+            .map_err(CopyError::DestinationWrite)?;
+        let expected_seconds = expected_doc_seconds.get(doc_id).copied().unwrap_or(0);
+        match item {
+            Item::Document(doc) if doc.active_writing_seconds == expected_seconds => {}
+            _ => {
+                return Err(CopyError::VerificationFailed(
+                    "destination document activeWritingSeconds does not match source",
+                ));
+            }
+        }
     }
 
     let mut report = CopyReport {

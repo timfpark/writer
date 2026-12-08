@@ -4,6 +4,46 @@
  */
 
 export interface paths {
+    "/api/v1/activity/daily": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read workspace-wide words written and active writing seconds for one local
+         *     calendar day.
+         */
+        get: operations["getDailyActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activity/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record one idempotent writing activity increment for a document and local
+         *     calendar day without altering document content, revision, or commit history.
+         */
+        post: operations["createActivityRecord"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/artifacts": {
         parameters: {
             query?: never;
@@ -1139,6 +1179,22 @@ export interface components {
             /** Format: int64 */
             wins: number;
         };
+        /**
+         * @description Authoritative document and daily totals after recording or replaying an
+         *     activity increment.
+         */
+        ActivityRecordResult: {
+            activityId: string;
+            /** @description Updated workspace-wide totals for `localDate`. */
+            daily: components["schemas"]["DailyActivity"];
+            /**
+             * Format: int64
+             * @description Cumulative lifetime active writing seconds for `documentId`.
+             */
+            documentActiveWritingSeconds: number;
+            documentId: string;
+            localDate: string;
+        };
         /** @description One verbatim passage citation supporting a living-artifact entry. */
         ArtifactCitation: {
             contentHash: string;
@@ -1371,6 +1427,28 @@ export interface components {
             commitId: string;
             items: components["schemas"]["WorkspaceItem"][];
         };
+        /**
+         * @description One validated, idempotent writing activity increment attributed to a single
+         *     document and local calendar day.
+         */
+        CreateActivityRecordRequest: {
+            /**
+             * Format: int64
+             * @description Active writing seconds to credit (0 to 90000).
+             */
+            activeSeconds: number;
+            /** @description Client-generated lowercase hyphenated UUID used to deduplicate retries. */
+            activityId: string;
+            /** @description The document's lowercase hyphenated UUID. */
+            documentId: string;
+            /** @description The writer's local calendar date (`YYYY-MM-DD`) when this activity occurred. */
+            localDate: string;
+            /**
+             * Format: int64
+             * @description Gross eligible prose words written to credit (0 to 100000).
+             */
+            wordsWritten: number;
+        };
         /** @description Request body to record an explicit commit. */
         CreateCommitRequest: {
             /**
@@ -1473,6 +1551,24 @@ export interface components {
             /** @description Client-generated lowercase hyphenated UUID for this turn. */
             turnId: string;
         };
+        /**
+         * @description Workspace-wide gross words written and active writing seconds for one local
+         *     calendar day.
+         */
+        DailyActivity: {
+            /**
+             * Format: int64
+             * @description Cumulative active writing seconds across the workspace on `date`.
+             */
+            activeWritingSeconds: number;
+            /** @description Local calendar date in `YYYY-MM-DD` format. */
+            date: string;
+            /**
+             * Format: int64
+             * @description Gross prose words typed or dictated across the workspace on `date`.
+             */
+            wordsWritten: number;
+        };
         /** @description Persisted dismissal suppressing one agent on one exact passage quote (ADR 0014). */
         Dismissal: {
             agent: components["schemas"]["BackgroundAgent"];
@@ -1488,6 +1584,12 @@ export interface components {
         };
         /** @description A document's metadata and the revision of its content. */
         Document: {
+            /**
+             * Format: int64
+             * @description Cumulative active writing time spent on this document across all days,
+             *     in non-negative integer seconds.
+             */
+            activeWritingSeconds: number;
             id: string;
             /** @description The document's BCP 47 language tag (`en` or `es`). */
             language: string;
@@ -2427,6 +2529,134 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getDailyActivity: {
+        parameters: {
+            query: {
+                /** @description Local calendar date in `YYYY-MM-DD` format. */
+                date: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace-wide writing activity totals for the requested local calendar day. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DailyActivity"];
+                };
+            };
+            /** @description The `date` query parameter is missing or not a valid `YYYY-MM-DD` calendar date. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createActivityRecord: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateActivityRecordRequest"];
+            };
+        };
+        responses: {
+            /** @description An identical activity record with this `activityId` was already recorded; nothing changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityRecordResult"];
+                };
+            };
+            /** @description Recorded the activity increment and returned the updated document and daily totals. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityRecordResult"];
+                };
+            };
+            /** @description The request body is not valid JSON. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The `documentId` belongs to a folder, or `activityId` was already recorded with different values. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body exceeds the size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body breaks the schema or a workspace rule; `errors` names each field. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The service failed unexpectedly. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listArtifacts: {
         parameters: {
             query?: {
