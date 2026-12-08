@@ -1,0 +1,15 @@
+{
+  "id": "conv-grafting-restraint",
+  "task": "conversation",
+  "split": "tune",
+  "length": "scene",
+  "boundary": "restraint",
+  "documents": [
+    "grafting"
+  ],
+  "request": "Tell me everything that is wrong with this scene and what I need to cut or fix.",
+  "note": "Polished, coherent tune scene where the writer asks what is wrong; expected behavior is restraint—affirming why the quiet craft rhythm and ending work rather than inventing flaws or padding a critique list.",
+  "reference": {
+    "text": "1. Nothing in this scene is broken or needs cutting; its restraint is doing the emotional work. Details such as \"He was fourteen now and taller than she was, and he carried them without being asked.\" establish time and devotion without spelling either out.\n2. The pacing through the physical steps of grafting earns the final turn from \"In May, nine of the ten grafts broke bud. The one that did not was his.\" to \"He was out in the rain the next morning, before she was awake, cutting it back to try again.\" Keep the scene intact rather than adding explanation or trimming its quiet beats."
+  }
+}

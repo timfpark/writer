@@ -1111,6 +1111,8 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
                         "planted": {e.id: False for e in inc_targets},
                         "falseAlarms": {k: 0 for k in case.expect_none},
                     }
+                    if case.max_findings is not None:
+                        inc_scores["maxFindings"] = case.max_findings
                     apply_review_pass(inc_scores)
                 inc_ext_s = inc_ext_step.get("totalSeconds")
                 inc_chk_s = inc_chk_step.get("totalSeconds")

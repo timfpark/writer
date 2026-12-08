@@ -1,0 +1,19 @@
+{
+  "id": "review-stone-weir-coherent",
+  "task": "review",
+  "split": "tune",
+  "length": "scene",
+  "documents": [
+    "stone-weir"
+  ],
+  "expectNone": [
+    "suggestion",
+    "question",
+    "disconnect"
+  ],
+  "maxFindings": 0,
+  "note": "Polished, self-contained tune scene with crisp prose, consistent POV and tense, resolved action, and zero contradictions; any suggestion, question, or disconnect is a false alarm.",
+  "reference": {
+    "findings": []
+  }
+}

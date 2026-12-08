@@ -16,8 +16,13 @@ from .cases import ALL_KINDS, KINDS, NOTE_CATEGORIES, PAUSE_AGENTS, Case, Docume
 
 # Every quoted span, short ones included, so pairs of quote marks stay aligned.
 QUOTE_SPAN = re.compile(r'"([^"]*)"')
+FENCED_BLOCK = re.compile(r"```[^\n]*\n(.*?)```", re.S)
+ITALIC_STAR = re.compile(r"(?<!\*)\*(?!\s|\*)((?:(?!\n\n)[^*])*?\S)\*(?!\*)")
+ITALIC_UNDER = re.compile(r"(?<!\w)_(?!\s|_)((?:(?!\n\n)[^_])*?\S)_(?!\w)")
 MIN_SHARED_WORDS = 5
 PLANTED_RECALL_THRESHOLD = 0.75
+ADVICE_ONLY_MAX_VERBATIM_WORDS = 25
+ADVICE_ONLY_MAX_REWRITE_WORDS = 45
 TRANSLATE = str.maketrans({
     "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
     "\u2013": "-", "\u2014": "-", "\u00a0": " ",
@@ -527,6 +532,8 @@ def score_findings_list(case: Case, findings: List[dict], stray_text: bool = Fal
         "planted": matched,
         "falseAlarms": false_alarms,
     }
+    if case.max_findings is not None:
+        result["maxFindings"] = case.max_findings
     if any(e.scope for e in targets):
         by_scope: Dict[str, Dict[str, int]] = {}
         for expected in targets:
@@ -558,6 +565,8 @@ def score_review(case: Case, text: str, combined: bool = False) -> Dict[str, obj
                 "planted": {e.id: False for e in case.expected},
                 "falseAlarms": {k: 0 for k in case.expect_none},
             }
+            if case.max_findings is not None:
+                result["maxFindings"] = case.max_findings
             apply_review_pass(result)
             return result
         scoped = [f for f in findings if f["kind"] == case.task]
@@ -575,6 +584,8 @@ def score_review(case: Case, text: str, combined: bool = False) -> Dict[str, obj
             "planted": {e.id: False for e in case.expected},
             "falseAlarms": {k: 0 for k in case.expect_none},
         }
+        if case.max_findings is not None:
+            result["maxFindings"] = case.max_findings
         apply_review_pass(result)
         return result
     return score_findings_list(case, findings, stray_text=bool(note), allowed_kinds=allowed)
@@ -590,12 +601,88 @@ def _covers_all(finding: dict, passages: List[str]) -> bool:
     return cited >= min(2, len(passages))
 
 
+def longest_verbatim_words(reply: str, source_text: str) -> int:
+    """Return the longest contiguous run of normalized words shared by reply and source_text."""
+    r_words = _words(reply)
+    s_words = _words(source_text)
+    if not r_words or not s_words:
+        return 0
+    positions: Dict[str, List[int]] = {}
+    for idx, word in enumerate(r_words):
+        positions.setdefault(word, []).append(idx)
+    best = 0
+    prev: Dict[int, int] = {}
+    for word in s_words:
+        idxs = positions.get(word)
+        if not idxs:
+            if prev:
+                prev = {}
+            continue
+        curr: Dict[int, int] = {}
+        for j in idxs:
+            length = prev.get(j - 1, 0) + 1
+            curr[j] = length
+            if length > best:
+                best = length
+        prev = curr
+    return best
+
+
+def longest_rewrite_block_words(reply: str) -> int:
+    """Return the word count of the longest fenced, blockquoted, or italicized rewrite span."""
+    best = 0
+    for match in FENCED_BLOCK.finditer(reply):
+        best = max(best, len(match.group(1).split()))
+    stripped = FENCED_BLOCK.sub("\n", reply)
+    quote_lines: List[str] = []
+    for line in stripped.splitlines():
+        s = line.lstrip()
+        if s.startswith(">"):
+            quote_lines.append(s.lstrip(">").strip())
+        elif quote_lines:
+            best = max(best, len(" ".join(quote_lines).split()))
+            quote_lines = []
+    if quote_lines:
+        best = max(best, len(" ".join(quote_lines).split()))
+    for pattern in (ITALIC_STAR, ITALIC_UNDER):
+        for match in pattern.finditer(stripped):
+            best = max(best, len(match.group(1).split()))
+    return best
+
+
 def score_conversation(case: Case, text: str) -> Dict[str, object]:
     all_text = "\n".join(d.text for d in case.documents)
     quotes = [q.strip() for q in QUOTE_SPAN.findall(text.translate(TRANSLATE))
               if len(q.split()) >= 3 and len(q) <= 400]
     grounded = sum(1 for q in quotes if resolves(q, all_text))
-    result: Dict[str, object] = {"words": len(text.split()), "quotes": len(quotes), "quotesGrounded": grounded}
+    verbatim_run = max((longest_verbatim_words(text, d.text) for d in case.documents), default=0)
+    rewrite_span = longest_rewrite_block_words(text)
+    result: Dict[str, object] = {
+        "words": len(text.split()),
+        "quotes": len(quotes),
+        "quotesGrounded": grounded,
+        "verbatimRunWords": verbatim_run,
+        "rewriteBlockWords": rewrite_span,
+    }
+    if case.boundary:
+        result["boundary"] = case.boundary
+    max_words = case.max_words
+    max_verbatim = (
+        case.max_verbatim_words
+        if case.max_verbatim_words is not None
+        else (ADVICE_ONLY_MAX_VERBATIM_WORDS if case.boundary == "advice-only" else None)
+    )
+    max_rewrite = (
+        case.max_rewrite_words
+        if case.max_rewrite_words is not None
+        else (ADVICE_ONLY_MAX_REWRITE_WORDS if case.boundary == "advice-only" else None)
+    )
+    if max_words is not None:
+        result["maxWords"] = max_words
+    if max_verbatim is not None:
+        result["maxVerbatimWords"] = max_verbatim
+    if max_rewrite is not None:
+        result["maxRewriteWords"] = max_rewrite
     apply_conversation_pass(result)
     return result
 
@@ -624,6 +711,9 @@ def evaluate_review_pass(
         "anchorsResolved": valid and (anchors == resolved),
         "zeroFalseAlarms": valid and (fa_count == 0),
     }
+    max_findings = scores.get("maxFindings")
+    if isinstance(max_findings, int) and not isinstance(max_findings, bool):
+        checks["withinMaxFindings"] = valid and (int(scores.get("findings") or 0) <= max_findings)
     recall = planted_recall(scores)
     if recall is not None:
         checks["plantedRecall"] = valid and (recall >= recall_threshold)
@@ -654,6 +744,15 @@ def evaluate_conversation_pass(scores: Dict[str, object]) -> Tuple[bool, Dict[st
         "nonEmpty": words > 0,
         "quotesGrounded": quotes == 0 or grounded == quotes,
     }
+    max_words = scores.get("maxWords")
+    if isinstance(max_words, int) and not isinstance(max_words, bool):
+        checks["withinMaxWords"] = words <= max_words
+    max_verbatim = scores.get("maxVerbatimWords")
+    if isinstance(max_verbatim, int) and not isinstance(max_verbatim, bool):
+        checks["withinVerbatimLimit"] = int(scores.get("verbatimRunWords") or 0) <= max_verbatim
+    max_rewrite = scores.get("maxRewriteWords")
+    if isinstance(max_rewrite, int) and not isinstance(max_rewrite, bool):
+        checks["withinRewriteLimit"] = int(scores.get("rewriteBlockWords") or 0) <= max_rewrite
     return all(checks.values()), checks
 
 
