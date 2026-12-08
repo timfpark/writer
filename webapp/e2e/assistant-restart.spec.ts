@@ -1,7 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, expectAccessible, test, trackCreated } from "./fixtures";
 import { readTextFile, restartService } from "./outside.js";
-import { servicePort } from "./ports";
 
 function unique(label: string): string {
   return `${label} ${crypto.randomUUID().slice(0, 8)}`;
@@ -34,6 +33,7 @@ async function openAssistant(page: Page) {
 
 test("persists threads, snapshots, revival, deletions, and exports across reload and service restart", async ({
   page,
+  servicePort,
 }) => {
   const originalTitleA = unique("Harbor Draft");
   const renamedTitleA = unique("Harbor Revised");
@@ -470,6 +470,7 @@ async function readPauseWindowMs(page: Page): Promise<number> {
 
 test("auto-pauses on low battery from the real service, sends no reviews while keeping Chat available, and resumes via Resume anyway", async ({
   page,
+  servicePort,
 }) => {
   test.setTimeout(90_000);
   const title = unique("Battery Draft");
@@ -589,6 +590,7 @@ test("auto-pauses on low battery from the real service, sends no reviews while k
 
 test("switches conversation model at runtime, rejects unpulled tags, warns on memory, and survives reload and restart", async ({
   page,
+  servicePort,
 }) => {
   test.setTimeout(90_000);
   const title = unique("Model Switch Draft");

@@ -38,13 +38,24 @@ function parseE2eTargets(raw) {
   return validE2eTargets.filter((target) => seen.has(target));
 }
 
+function parseWorkers(raw) {
+  if (!raw || raw.trim() === "") {
+    // Each worker runs its own isolated writer-server and loopback proxy, so
+    // workers no longer contend on a single write-locked service. Cap at 8 to
+    // stay comfortably inside the development container's 1 GiB /dev/shm and
+    // CI runner memory limits.
+    return Math.min(8, Math.max(1, Math.floor(availableParallelism() / 2)));
+  }
+  const value = Number(raw.trim());
+  if (!/^\d+$/.test(raw.trim()) || value < 1) {
+    throw new Error(
+      `WRITER_E2E_WORKERS must be a positive integer, got '${raw}'`,
+    );
+  }
+  return value;
+}
+
 export const inCI = Boolean(process.env.CI);
 export const throttle = Number(process.env.THROTTLE ?? (inCI ? 1 : 4));
-// Browser tests share one write-locked writer-server and one Vite dev server;
-// capping parallelism avoids lock contention on high-core hosts while matching
-// Playwright's half-CPU default on smaller CI runners.
-export const workers = Math.min(
-  4,
-  Math.max(1, Math.floor(availableParallelism() / 2)),
-);
+export const workers = parseWorkers(process.env.WRITER_E2E_WORKERS);
 export const e2eTargets = parseE2eTargets(process.env.WRITER_E2E_TARGETS);

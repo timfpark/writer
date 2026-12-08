@@ -53,11 +53,13 @@ browser tests in [ADR 0009](../docs/adrs/0009-browser-tests.md).
 | [scripts/bundle-budget.js](./scripts/bundle-budget.js)       | Fails when the built JavaScript exceeds ADR 0008's bundle budget            |
 | [vite.config.ts](./vite.config.ts)                           | Development server, `/api/` proxy, CSS Modules, font licenses, and Vitest   |
 | [e2e/](./e2e/)                                               | Playwright browser and accessibility tests against a running service        |
-| [playwright.config.ts](./playwright.config.ts)               | Browser test projects, ports, and the servers each run starts               |
-| [scripts/e2e-service.js](./scripts/e2e-service.js)           | Runs the service on a new data folder for a browser test run                |
+| [playwright.config.ts](./playwright.config.ts)               | Browser test projects, ports, global setup, and `vite preview` server       |
+| [scripts/e2e-service.js](./scripts/e2e-service.js)           | Supervises one isolated worker `writer-server` on a fresh data folder       |
 | [scripts/e2e-webapp.js](./scripts/e2e-webapp.js)             | Builds `dist/` if missing or stale and serves it via `vite preview`         |
-| [e2e/outside.js](./e2e/outside.js)                           | Finds and edits items' files in that data folder, as another program would  |
-| [e2e/environment.js](./e2e/environment.js)                   | Whether a browser test run is in CI                                         |
+| [e2e/global-setup.js](./e2e/global-setup.js)                 | Builds `writer-server` once before workers spawn and sweeps run leftovers   |
+| [e2e/worker-server.js](./e2e/worker-server.js)               | Starts and tears down each worker's service and loopback HTTP proxy         |
+| [e2e/outside.js](./e2e/outside.js)                           | Finds, edits, or restarts a worker's files and service outside Writer       |
+| [e2e/environment.js](./e2e/environment.js)                   | CI flag, throttling, worker count, and `WRITER_E2E_TARGETS` selection       |
 | [scripts/e2e-browsers.js](./scripts/e2e-browsers.js)         | Exits 2 unless every browser the tests use launches                         |
 
 The generated types are committed. Never edit them by hand; regenerate them
@@ -404,17 +406,23 @@ Playwright tests from [e2e/](./e2e/) in real browsers, as
 | `npm run e2e:browsers` | Chromium and WebKit launch; exits 2, naming the fix, if one cannot     |
 | `npm run e2e`          | Every browser test, with WCAG 2.2 AA checks by axe-core in both themes |
 
-Each run starts the service (building `writer-server` once upfront with Cargo
-unless `WRITER_E2E_SERVER_BIN` supplies a pre-built executable binary) with
-`WRITER_PAIR_WRITER=scripted` (with fast scripted pacing and
-`WRITER_SCRIPTED_PAUSE_WINDOW_MS=500`) on loopback port 8898, with a new,
-empty data folder, `writer-e2e-8898` in the system's temporary directory,
-that it removes afterward, and serves the built `dist/` bundle on port 5198
-via `vite preview` through [scripts/e2e-webapp.js](./scripts/e2e-webapp.js)
-(rebuilding `dist/` automatically when missing or stale), proxying `/api/` to
-the service. It needs neither `npm run dev` nor a running service, and leaves
-those on 8888 and 5180 alone; it fails if 8898 or 5198 is taken. A test fails
-if the page requests any other origin, so runs need no network.
+Each run builds `writer-server` once upfront in
+[e2e/global-setup.js](./e2e/global-setup.js) (unless `WRITER_E2E_SERVER_BIN`
+supplies a pre-built executable binary) and serves the built `dist/` bundle
+once on `127.0.0.1:5198` via `vite preview` through
+[scripts/e2e-webapp.js](./scripts/e2e-webapp.js) (rebuilding `dist/`
+automatically when missing or stale). Each Playwright worker `N` starts its
+own isolated `writer-server` with `WRITER_PAIR_WRITER=scripted` (with fast
+scripted pacing and `WRITER_SCRIPTED_PAUSE_WINDOW_MS=500`) on loopback port
+`8898 + N`, with its own empty temporary data folder `writer-e2e-<port>` that
+it removes on worker teardown, plus a worker-local loopback HTTP proxy on
+`5199 + N` that serves static assets from `5198` and proxies `/api/` to that
+worker's service. It needs neither `npm run dev` nor a running service, and
+leaves those on `8888` and `5180` alone; it fails if any assigned test port is
+taken. A test fails if the page requests any origin other than its worker
+proxy's origin, so runs need no network. Override the worker count (default
+`Math.min(8, Math.max(1, Math.floor(availableParallelism() / 2)))`) with
+`WRITER_E2E_WORKERS`.
 
 Every test runs in four device families: Chromium and WebKit at a desktop
 size, and WebKit with touch on an iPad in portrait and landscape. Firefox is

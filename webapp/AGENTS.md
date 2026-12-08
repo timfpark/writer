@@ -150,18 +150,27 @@ People start with [README.md](./README.md), which maps the source folders.
 * Write browser tests to pass in every project: find elements by role and
   name, tap where `hasTouch` is set, and skip a layout or input a test does
   not apply to with a reason, using ADR 0007's breakpoints.
-* Browser tests share one service and data folder per run, serving the built
-  `dist/` bundle via `vite preview` ([scripts/e2e-webapp.js](./scripts/e2e-webapp.js),
-  which rebuilds `dist/` automatically if missing or stale) against
-  `scripts/e2e-service.js` with fast scripted defaults and
-  `WRITER_SCRIPTED_PAUSE_WINDOW_MS=500`. Create the synthetic items a test
-  needs, with titles unique to it, and never assume an empty workspace or
-  another test's data. Clean up navigator items via the `cleanup-navigator-*`
-  projects in [playwright.config.ts](./playwright.config.ts), and opt into
-  slower scripted streaming per request via `x-writer-scripted-first-token-ms`
-  and `x-writer-scripted-tokens-per-sec` headers only in tests explicitly
-  exercising mid-stream cancellation or concurrent streaming. Find or edit an
-  item's file outside Writer only through [e2e/outside.js](./e2e/outside.js).
+* Browser tests share one static `vite preview` server on `127.0.0.1:5198`
+  ([scripts/e2e-webapp.js](./scripts/e2e-webapp.js), which rebuilds `dist/`
+  automatically if missing or stale), build `writer-server` once in
+  [e2e/global-setup.js](./e2e/global-setup.js) (or reuse
+  `WRITER_E2E_SERVER_BIN`), and start one isolated `writer-server` per
+  Playwright worker via [e2e/worker-server.js](./e2e/worker-server.js) and
+  [scripts/e2e-service.js](./scripts/e2e-service.js) on loopback port
+  `8898 + parallelIndex` with its own temporary `writer-e2e-<servicePort>`
+  data folder, fast scripted defaults, and
+  `WRITER_SCRIPTED_PAUSE_WINDOW_MS=500`. Each worker routes browser traffic
+  through its own loopback HTTP proxy on `5199 + parallelIndex` (preserving
+  the same-origin guard in [e2e/fixtures.ts](./e2e/fixtures.ts)), and
+  `cleanupCreated` clears tracked threads and leftover top-level workspace
+  items between tests in that worker. Create the synthetic items a test needs
+  with unique titles, never assume another test's data, and opt into slower
+  scripted streaming per request via `x-writer-scripted-first-token-ms` and
+  `x-writer-scripted-tokens-per-sec` headers only in tests explicitly
+  exercising mid-stream cancellation or concurrent streaming. Find, edit, or
+  restart the active worker's service only through
+  [e2e/outside.js](./e2e/outside.js) with the worker-scoped `servicePort`
+  fixture from [e2e/fixtures.ts](./e2e/fixtures.ts).
 
 ### Toolchain and dependencies
 
@@ -256,8 +265,9 @@ npm run build                            # production build in dist/
 npm run preview                          # serve built dist/ on 127.0.0.1:5180, proxying /api/ to 127.0.0.1:8888
 npm run budget                           # fail if dist/ exceeds ADR 0008's bundle budget
 npm run e2e:browsers                     # exit 2 unless every Playwright browser launches
-npm run e2e                              # browser tests against a service on 8898 and vite preview on 5198 (auto-builds dist/ if missing or stale)
+npm run e2e                              # browser tests with per-worker services (8898+N), worker proxies (5199+N), and vite preview (5198)
 WRITER_E2E_TARGETS=webkit npm run e2e    # one target family (chromium, webkit, ipad-portrait, ipad-landscape, persistence, responsiveness)
+WRITER_E2E_WORKERS=4 npm run e2e         # override default worker count (capped at 8)
 WRITER_E2E_SERVER_BIN=/path/to/writer-server npm run e2e  # reuse a pre-built writer-server binary without cargo build
 npm run e2e -- --project=webkit          # one project: chromium, webkit, ipad-portrait, ipad-landscape
 npm run e2e -- --project=responsiveness --no-deps  # ADR 0008's timing test alone

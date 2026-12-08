@@ -72,11 +72,9 @@ reducing coverage. Browser runs now serve the built production bundle in
 `webapp/dist/` through `vite preview` (configured with `preview.proxy` in
 `webapp/vite.config.ts` and started by `webapp/scripts/e2e-webapp.js`, which
 rebuilds `webapp/dist/` automatically when missing or stale) rather than
-running `vite dev --mode e2e`. Workspace cleanup now runs after each
-`navigator-*` project (`cleanup-navigator-*`) so later `navigator-*`,
-`history-*`, and `progress-*` projects start from a clean tree. In
-`webapp/scripts/e2e-service.js`, scripted mode defaults to minimal reply and
-review delays (`WRITER_SCRIPTED_FIRST_TOKEN_MS=5`,
+running `vite dev --mode e2e`. In `webapp/scripts/e2e-service.js`, scripted
+mode defaults to minimal reply and review delays
+(`WRITER_SCRIPTED_FIRST_TOKEN_MS=5`,
 `WRITER_SCRIPTED_FOLLOWUP_FIRST_TOKEN_MS=5`,
 `WRITER_SCRIPTED_TOKENS_PER_SEC=0`, `WRITER_SCRIPTED_REVIEW_MS=5`) and sets
 the scripted-only `WRITER_SCRIPTED_PAUSE_WINDOW_MS=500` override (ignored in
@@ -87,6 +85,45 @@ headers (`x-writer-scripted-first-token-ms` and
 `x-writer-scripted-tokens-per-sec`), which `writer-api` honors only when
 `WRITER_PAIR_WRITER=scripted`.
 
+Amended on 2026-12-08 to isolate every Playwright worker with its own
+`writer-server` process and temporary data directory, fulfilling the
+isolated-workspaces revisit trigger. `webapp/e2e/global-setup.js` builds
+`writer-server` once before workers spawn (unless `WRITER_E2E_SERVER_BIN`
+supplies a pre-built executable binary) and sets a per-run `WRITER_E2E_RUN_ID`
+so global teardown can sweep any orphaned process or temporary folder if a
+worker exits abnormally. A worker-scoped fixture in `webapp/e2e/fixtures.ts`
+(via `webapp/e2e/worker-server.js`) starts one `scripts/e2e-service.js`
+supervisor per worker on loopback port `8898 + parallelIndex` with data folder
+`writer-e2e-<servicePort>` and a worker-local loopback HTTP proxy on
+`5199 + parallelIndex` that forwards `/api/` to that worker's `writer-server`
+and static assets to the shared `vite preview` server on `5198`. Each worker
+sets Playwright's `baseURL` to its own proxy origin, preserving the
+same-origin guard in `fixtures.ts` and passing the worker's `servicePort`
+fixture to `e2e/outside.js`. Removing shared-service contention eliminates all
+intra-device serial project chains (`assistant-*`, `findings-*`,
+`reference-*`, `navigator-*`, `cleanup-navigator-*`, `history-*`,
+`progress-*`, `activity-*`, and `cleanup`) in `playwright.config.ts` so all
+four browser device families run every regular spec in full parallel, while
+`persistence` stays in its own `fullyParallel: false` project and
+`responsiveness` still waits for all other selected projects before running
+alone. `webapp/e2e/environment.js` raises the default worker cap from 4 to 8
+(`Math.min(8, Math.max(1, Math.floor(availableParallelism() / 2)))`,
+overridable with `WRITER_E2E_WORKERS`). Measured inside the development
+container on the same machine, full `npm run e2e` wall time dropped from
+553.87 s (item 74 baseline) to 188-227 s (3.1-3.8 minutes, about 59-66%
+faster), including the 33-41 s serial `responsiveness` check. Profiling
+`expectAccessible` across a complete passing run (190 passed, 15 skipped)
+showed 450.6 s of CPU time out of 1,346.3 s total test CPU time (33.5%) across
+253 calls (506 light and dark axe-core scans): 92.6 s in `chromium` (62 calls,
+1,494 ms/call), 147.3 s in `webkit` (62 calls, 2,375 ms/call), 98.2 s in
+`ipad-portrait` (60 calls, 1,636 ms/call), 105.2 s in `ipad-landscape`
+(59 calls, 1,784 ms/call), and 7.3 s in `persistence` (10 calls, 732 ms/call).
+Because `axe-core` is one-third of test CPU time rather than the dominant
+bottleneck (~56 s of local wall time across 8 workers) and dropping desktop
+`webkit` scans would save only ~18 s locally while giving up desktop Safari
+WCAG 2.2 AA contrast checks, full light and dark WCAG 2.2 AA coverage across
+all four device families and `persistence` is kept unchanged.
+
 ## Decision summary
 
 * Write browser tests with Playwright Test, `@playwright/test` 1.65.1, in
@@ -94,19 +131,25 @@ headers (`x-writer-scripted-first-token-ms` and
   `webapp/playwright.config.ts`, and run them with `npm run e2e`.
 * Check accessibility with axe-core through `@axe-core/playwright` 4.14.0,
   against WCAG 2.2 AA in the light and dark themes, on the page as rendered.
-* Run every test on four device families: Chromium and WebKit at a 1280 by 720
-  desktop size, and WebKit with touch at iPad sizes in portrait
-  (744 px wide) and landscape (1194 px wide). Run `persistence` and
-  `responsiveness` in desktop Chromium after them locally, or in their own
-  parallel matrix job in CI via `WRITER_E2E_TARGETS`.
-* Start a real service on a new, empty data folder in the system's temporary
-  directory, and `vite preview` serving the built `webapp/dist/` bundle and
-  proxying `/api/` to it, for each run, on loopback ports 8898 and 5198.
-  Remove the folder when the service stops. Build `webapp/dist/` automatically
-  before previewing when missing or stale, and allow `WRITER_E2E_SERVER_BIN`
-  to reuse a pre-built `writer-server` binary without invoking Cargo.
-* Fail any test whose page requests another origin, so runs need no network
-  beyond loopback.
+* Run every test on four device families in full parallel: Chromium and WebKit
+  at a 1280 by 720 desktop size, and WebKit with touch at iPad sizes in
+  portrait (744 px wide) and landscape (1194 px wide). Run `persistence` in
+  its own `fullyParallel: false` desktop Chromium project, and run
+  `responsiveness` alone in desktop Chromium after all other selected projects
+  finish (or run `persistence,responsiveness` together in their own parallel
+  matrix job in CI via `WRITER_E2E_TARGETS`).
+* Serve the built `webapp/dist/` bundle once per run through `vite preview` on
+  `127.0.0.1:5198` (rebuilding `webapp/dist/` automatically when missing or
+  stale), build `writer-server` once in global setup (or reuse
+  `WRITER_E2E_SERVER_BIN`), and start one isolated `writer-server` per
+  Playwright worker on `127.0.0.1:(8898 + parallelIndex)` with its own empty
+  temporary data folder `writer-e2e-<servicePort>` plus a worker-local
+  loopback HTTP proxy on `127.0.0.1:(5199 + parallelIndex)` routing `/api/` to
+  that worker's service and static assets to `5198`. Remove each worker's
+  process and data folder on worker teardown, with a run-scoped global
+  teardown sweep as a safety net.
+* Fail any test whose page requests an origin other than its worker proxy's
+  origin, so runs need no network beyond loopback.
 * Run the tests in a `browser` phase of `tools/check`, after `webapp`, which
   exits 2 when a browser cannot launch. Locally, zero-argument `tools/check`
   runs all seven phases; in CI, `Core checks` runs `tools/check --skip browser`
@@ -241,15 +284,17 @@ same version.
 
 ### Location and layout
 
-| Path                              | Holds                                                                          |
-|-----------------------------------|--------------------------------------------------------------------------------|
-| `webapp/e2e/*.spec.ts`            | Browser tests, one file per area of the workspace                              |
-| `webapp/e2e/fixtures.ts`          | The extended `test`, the same-origin guard, and `expectAccessible`             |
-| `webapp/playwright.config.ts`     | Projects, ports, reduced motion, traces, and the two servers each run starts   |
-| `webapp/scripts/e2e-service.js`   | Starts the service on a new data folder and removes the folder when it stops   |
-| `webapp/scripts/e2e-webapp.js`    | Builds `webapp/dist/` when missing or stale and serves it via `vite preview`   |
-| `webapp/scripts/e2e-browsers.js`  | Exits 2, naming the fix, unless every browser launches                         |
-| `webapp/test-results/`            | Traces and failure output, ignored by Git, Prettier, and Oxlint                |
+| Path                             | Holds                                                                            |
+|----------------------------------|----------------------------------------------------------------------------------|
+| `webapp/e2e/*.spec.ts`           | Browser tests, one file per area of the workspace                                |
+| `webapp/e2e/fixtures.ts`         | Extended `test`, worker-scoped `servicePort`, same-origin guard, and axe helper  |
+| `webapp/e2e/global-setup.js`     | Builds `writer-server` once before workers spawn and sweeps run-scoped leftovers |
+| `webapp/e2e/worker-server.js`    | Starts and tears down each worker's `writer-server` and loopback HTTP proxy      |
+| `webapp/playwright.config.ts`    | Projects, ports, reduced motion, traces, global setup, and `vite preview` server |
+| `webapp/scripts/e2e-service.js`  | Supervises one `writer-server` on a fresh data folder and removes it on stop     |
+| `webapp/scripts/e2e-webapp.js`   | Builds `webapp/dist/` when missing or stale and serves it via `vite preview`     |
+| `webapp/scripts/e2e-browsers.js` | Exits 2, naming the fix, unless every browser launches                           |
+| `webapp/test-results/`           | Traces and failure output, ignored by Git, Prettier, and Oxlint                  |
 
 Vitest runs only `src/**/*.test.{ts,tsx}`, so it never loads a browser test.
 `tsc`, Oxlint, and Prettier check `e2e/` and the configuration like any other
@@ -283,42 +328,55 @@ machine with nothing else.
 
 ### Servers and data
 
-Each run starts two servers, and stops both when it ends:
+Each run shares one static preview server and gives every Playwright worker
+its own isolated service and loopback proxy:
 
-1. The service, through `scripts/e2e-service.js`, which creates an empty data
-   folder named after its port, `writer-e2e-8898`, in the system's temporary
-   directory, replacing any left by an interrupted run, builds and spawns
-   `writer-server` (or reuses `WRITER_E2E_SERVER_BIN` when set) with
-   `WRITER_PORT=8898`, `WRITER_DATA_DIR` set to the folder,
-   `WRITER_PAIR_WRITER=scripted`, fast scripted pacing defaults, and
-   `WRITER_SCRIPTED_PAUSE_WINDOW_MS=500`, forwards `SIGINT` and `SIGTERM`, and
-   removes the folder when the service exits. Playwright waits for
-   `/api/v1/health`, allowing 5 minutes for a first build. Tests exercising
-   mid-stream cancellation or concurrent streaming opt into slower scripted
-   token delivery per request through `x-writer-scripted-first-token-ms` and
-   `x-writer-scripted-tokens-per-sec` headers (honored only in scripted mode).
-2. The built webapp bundle, through `scripts/e2e-webapp.js`, which builds
-   `webapp/dist/` when missing or older than webapp build inputs and serves
-   it via `vite preview` on `127.0.0.1:5198` with `WRITER_SERVICE_PORT=8898`,
-   so every browser test and the responsiveness check run against the shipped
-   production bundle while still reaching the service only through the
-   same-origin `/api/` proxy configured in `preview.proxy`.
+1. Global setup (`e2e/global-setup.js`) runs once before any worker spawns,
+   building `writer-server` with Cargo (or validating `WRITER_E2E_SERVER_BIN`
+   when supplied) and exporting a unique `WRITER_E2E_RUN_ID`. Its teardown
+   callback sweeps any `writer-e2e-*` directory or process tagged with that
+   run ID if a worker terminated abnormally.
+2. The built webapp bundle is served once per run through
+   `scripts/e2e-webapp.js`, which builds `webapp/dist/` when missing or older
+   than webapp build inputs and serves it via `vite preview` on
+   `127.0.0.1:5198`, so every browser test and the responsiveness check run
+   against the shipped production bundle.
+3. Each Playwright worker `N` (`workerInfo.parallelIndex`) starts a
+   worker-scoped `workerServer` fixture (`e2e/worker-server.js`):
+   * Spawns `scripts/e2e-service.js` with `WRITER_PORT = 8898 + N`, creating
+     an empty temporary data folder `writer-e2e-<servicePort>` in `tmpdir()`,
+     running `writer-server` with `WRITER_PAIR_WRITER=scripted`, fast scripted
+     pacing defaults, and `WRITER_SCRIPTED_PAUSE_WINDOW_MS=500`, supporting
+     in-place `SIGHUP` restarts through `e2e/outside.js`, and removing the
+     folder when the service stops.
+   * Starts a lightweight worker-local loopback HTTP proxy on
+     `127.0.0.1:(5199 + N)` that routes `/api/` requests to
+     `127.0.0.1:(8898 + N)` (streaming SSE responses immediately and closing
+     idle upstream sockets so restarts and teardown never stall) and proxies
+     static asset and SPA routes to `127.0.0.1:5198`.
+   * Overrides Playwright's `baseURL` to `http://127.0.0.1:(5199 + N)` and
+     exposes the worker's `servicePort` fixture to tests calling
+     `e2e/outside.js`.
 
-The ports differ from 8888 and 5180, so a run never collides with
-development servers, and neither is forwarded from the container. A port
-already in use fails the run rather than reusing another process. Tests share
-one service within a run, so each test creates only items with synthetic
-titles it owns and never depends on another test's data. A cleanup setup
-project (`cleanup-navigator-*`) clears leftover tree items after each
-`navigator-*` project so later navigator, history, and progress projects start
-from an empty workspace.
+Tests exercising mid-stream cancellation or concurrent streaming opt into
+slower scripted token delivery per request through
+`x-writer-scripted-first-token-ms` and `x-writer-scripted-tokens-per-sec`
+headers (honored only in scripted mode).
+
+All test ports (`5198`, `5199 + N`, and `8898 + N`) differ from development
+ports `5180` and `8888`, so runs never collide with development servers, and
+none is forwarded from the container. A port already in use fails the run
+rather than reusing another process. Between tests in the same worker, the
+automatic `cleanupCreated` fixture deletes tracked threads and removes any
+remaining top-level workspace items in that worker's isolated service so every
+test starts from a lean tree without needing serial cleanup projects.
 
 ### Network
 
 An automatic fixture aborts and records every request to an origin other than
-the webapp server's, and fails the test listing them. Runs therefore need no
-network beyond loopback, and the webapp's rule against requesting other
-origins holds in real browsers.
+that worker proxy's `baseURL` origin (`http://127.0.0.1:(5199 + N)`), and
+fails the test listing them. Runs therefore need no network beyond loopback,
+and the webapp's rule against requesting other origins holds in real browsers.
 
 ### Accessibility checks
 
@@ -329,6 +387,15 @@ Tests call it in each distinct state they reach, such as with panes collapsed
 or a pane open over the writing region. Vitest's token contrast test stays:
 it checks the stricter writing-surface targets that axe-core's AA rules do
 not.
+
+Post-isolation profiling in the development container confirmed that keeping
+full light and dark scans across all four device families and `persistence`
+accounts for 33.5% of total test CPU time (450.6 s of 1,346.3 s across 253
+calls / 506 scans, adding ~56 s of local wall time across 8 workers). Because
+per-worker isolation already reduces full `npm run e2e` wall time by 59-66%
+(553.87 s down to 188-227 s) and narrowing scans across engines would save
+under 20 s locally at the cost of desktop Safari contrast coverage, no
+deduplication or engine-scoping reduction is applied.
 
 ### Gate
 
@@ -404,8 +471,10 @@ Trade-offs and risks:
   devices remain unverified until a hosting decision serves Writer to them.
 * `@playwright/test` and the container feature pin one version in two places.
   An upgrade to one alone makes `tools/check` exit 2 until the other matches.
-* Tests share one service per run, so a test that assumed an empty workspace
-  would depend on test order.
+* Running one `writer-server` per worker multiplies loopback port usage
+  (`8898 + N` and `5199 + N`) and concurrent filesystem writes; `environment.js`
+  caps default workers at 8 (`Math.min(8, Math.max(1, Math.floor(availableParallelism() / 2)))`)
+  to stay within container `/dev/shm` and CI runner limits.
 * axe-core finds only what automated rules can. Backlog 26 added browser
   tests of keyboard-only paths, and screen reader checks stay manual, as the
   webapp README's screen reader check records.
@@ -413,14 +482,12 @@ Trade-offs and risks:
 ## Revisit triggers
 
 * A full CI run regularly exceeds ten minutes again despite parallel browser
-  matrix jobs: further shard individual browser families or isolate workers
-  with per-worker services.
+  matrix jobs and per-worker services: shard individual browser families or
+  revisit `expectAccessible` deduplication using updated timings.
 * A component needs a real browser but not the service, such as the editor's
   input handling: add Vitest browser mode for those component tests.
 * Writer is served to an iPad or another device: add tests on real devices or
   a device cloud.
-* Tests need isolated workspaces: start a service per worker, each on its own
-  port and data folder.
 * Playwright stops publishing builds for the container's Debian release:
   revisit the base image or the browser source.
 

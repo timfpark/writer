@@ -1,7 +1,6 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
 import { expect, expectAccessible, test, trackCreated } from "./fixtures";
 import { writeDocumentFile } from "./outside.js";
-import { servicePort } from "./ports";
 
 // ADR 0007's navigator breakpoint, 60 rem, in CSS pixels at the 16 px root.
 function docked(viewport: ViewportSize | null): boolean {
@@ -388,6 +387,8 @@ test("creates, edits, and removes a link from the keyboard", async ({
     .getByRole("textbox", { name: "Address" })
     .fill("https://example.com/map");
   await edit.getByRole("textbox", { name: "Address" }).press("Enter");
+  await expect(edit).toBeHidden();
+  await expect(editor).toBeFocused();
   await page.keyboard.press("ControlOrMeta+s");
   await expect
     .poll(() => storedContent(page, documentId), { intervals: [50, 100, 150] })
@@ -641,6 +642,7 @@ test("keeps text through an unreachable service and a reload, then saves it", as
 test("keeps both versions when the file changes outside Writer", async ({
   page,
   hasTouch,
+  servicePort,
 }) => {
   // A folder of its own, so no other test's item lands beside the copy.
   const title = unique("Tide");

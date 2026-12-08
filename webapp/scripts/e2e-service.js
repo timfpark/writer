@@ -1,9 +1,9 @@
-// Runs the service for one browser test run, which playwright.config.ts starts
-// with WRITER_PORT set. Each run gets a new, empty data folder, removed when
-// the service stops, so runs never share or keep a workspace. The folder is
-// named after the port, so e2e/outside.js can edit a document's file the way
-// another program would or send SIGHUP to restart writer-server in place on
-// the same data folder.
+// Runs one isolated writer-server instance for a Playwright worker (or
+// standalone run) with WRITER_PORT set. Each instance gets a new, empty data
+// folder named after its port, removed when the service stops, so workers
+// never share or keep a workspace. e2e/outside.js can edit a document's file
+// in that folder as another program would or send SIGHUP to restart
+// writer-server in place on the same data folder.
 import { spawn, spawnSync } from "node:child_process";
 import {
   accessSync,
@@ -19,10 +19,20 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+const rawPort = process.env.WRITER_PORT ?? "";
+const port = Number(rawPort);
+if (!/^\d+$/.test(rawPort) || port < 1 || port > 65535) {
+  console.error(
+    `e2e-service: WRITER_PORT must be a port from 1 to 65535, got '${rawPort}'`,
+  );
+  process.exit(2);
+}
+
 const serviceDir = fileURLToPath(new URL("../../service/", import.meta.url));
-const dataDir = join(tmpdir(), `writer-e2e-${process.env.WRITER_PORT}`);
+const dataDir = join(tmpdir(), `writer-e2e-${port}`);
 const stateFile = join(dataDir, ".e2e-service.json");
 const restartEnvFile = join(dataDir, ".e2e-restart-env.json");
+const runId = process.env.WRITER_E2E_RUN_ID?.trim() || null;
 rmSync(dataDir, { recursive: true, force: true });
 mkdirSync(dataDir, { recursive: true });
 
@@ -122,6 +132,7 @@ function startChild() {
       supervisorPid: process.pid,
       servicePid: current.pid,
       generation,
+      runId,
     }),
   );
 
@@ -140,7 +151,7 @@ function startChild() {
       return;
     }
     removeDataDir();
-    process.exit(code ?? 1);
+    process.exit(shuttingDown ? 0 : (code ?? 1));
   });
 }
 
@@ -152,9 +163,21 @@ process.on("SIGHUP", () => {
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
+    if (shuttingDown) return;
     shuttingDown = true;
-    if (child) child.kill(signal);
-    else {
+    if (child) {
+      const target = child;
+      target.kill(signal);
+      setTimeout(() => {
+        try {
+          target.kill("SIGKILL");
+        } catch {
+          // Child already exited.
+        }
+        removeDataDir();
+        process.exit(0);
+      }, 5_000).unref();
+    } else {
       removeDataDir();
       process.exit(0);
     }
