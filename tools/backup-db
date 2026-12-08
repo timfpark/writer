@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Create a dated, self-contained online backup of Writer's SQLite database.
+
+Uses SQLite's online backup API via Python's standard-library sqlite3 module,
+so the backup is safe to run while writer-server is running in WAL mode.
+
+Exit codes: 0 backup created and verified, 1 database or I/O error,
+2 usage or prerequisite error.
+"""
+
+from __future__ import annotations
+
+import datetime
+import errno
+import os
+import sqlite3
+import sys
+import tempfile
+import urllib.parse
+from pathlib import Path
+
+DATABASE_FILE = "writer.db"
+BACKUP_PAGES_PER_STEP = 100
+BACKUP_STEP_SLEEP_SECONDS = 0.05
+BUSY_TIMEOUT_SECONDS = 30.0
+
+
+def usage(prog: str) -> str:
+    return f"""Usage: {prog} [-d DIR | --data-dir DIR] [-o DIR | --output-dir DIR]
+
+Create a dated, verified online backup of Writer's SQLite database.
+Safe to run while writer-server is running in WAL mode.
+
+Options:
+  -d, --data-dir DIR    Writer data directory containing writer.db
+                        (overrides WRITER_DATA_DIR;
+                        default: $HOME/Library/Application Support/Writer-sqlite)
+  -o, --output-dir DIR  Directory where the dated backup file is written
+                        (overrides WRITER_BACKUP_DIR;
+                        default: <data-dir>/backups)
+  -h, --help            Show this help message and exit
+
+Environment:
+  WRITER_DATA_DIR       Default data directory when --data-dir is not given
+                        (default: $HOME/Library/Application Support/Writer-sqlite)
+  WRITER_BACKUP_DIR     Default backup directory when --output-dir is not given
+                        (default: <data-dir>/backups)
+
+Output:
+  Writes a self-contained SQLite file named
+  writer-backup-YYYY-MM-DD-HHMMSS.db and prints its path to stdout.
+
+Exit codes: 0 backup created, 1 database or I/O error, 2 usage or prerequisite error.
+"""
+
+
+def parse_args(argv: list[str], prog: str) -> tuple[str | None, str | None, bool]:
+    data_dir: str | None = None
+    output_dir: str | None = None
+    idx = 0
+    while idx < len(argv):
+        arg = argv[idx]
+        if arg in ("-h", "--help"):
+            return None, None, True
+        if arg in ("-d", "--data-dir"):
+            if idx + 1 >= len(argv):
+                print(f"backup-db: missing value for {arg}", file=sys.stderr)
+                print(usage(prog), end="", file=sys.stderr)
+                sys.exit(2)
+            data_dir = argv[idx + 1]
+            idx += 2
+        elif arg.startswith("--data-dir="):
+            data_dir = arg.split("=", 1)[1]
+            idx += 1
+        elif arg in ("-o", "--output-dir"):
+            if idx + 1 >= len(argv):
+                print(f"backup-db: missing value for {arg}", file=sys.stderr)
+                print(usage(prog), end="", file=sys.stderr)
+                sys.exit(2)
+            output_dir = argv[idx + 1]
+            idx += 2
+        elif arg.startswith("--output-dir="):
+            output_dir = arg.split("=", 1)[1]
+            idx += 1
+        else:
+            print(f"backup-db: unexpected argument: {arg}", file=sys.stderr)
+            print(usage(prog), end="", file=sys.stderr)
+            sys.exit(2)
+    return data_dir, output_dir, False
+
+
+def resolve_data_dir(cli_value: str | None) -> Path:
+    if cli_value is not None:
+        if not cli_value:
+            print("backup-db: invalid --data-dir: must be a non-empty path", file=sys.stderr)
+            sys.exit(2)
+        return Path(cli_value).expanduser().resolve()
+
+    if "WRITER_DATA_DIR" in os.environ:
+        env_value = os.environ["WRITER_DATA_DIR"]
+        if not env_value:
+            print("backup-db: invalid WRITER_DATA_DIR: must be a non-empty path", file=sys.stderr)
+            sys.exit(2)
+        return Path(env_value).expanduser().resolve()
+
+    home = os.environ.get("HOME", "")
+    if not home:
+        print(
+            "backup-db: prerequisite missing: HOME must be set when WRITER_DATA_DIR is unset",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    return (Path(home) / "Library" / "Application Support" / "Writer-sqlite").resolve()
+
+
+def resolve_output_dir(cli_value: str | None, data_dir: Path) -> Path:
+    if cli_value is not None:
+        if not cli_value:
+            print("backup-db: invalid --output-dir: must be a non-empty path", file=sys.stderr)
+            sys.exit(2)
+        return Path(cli_value).expanduser().resolve()
+
+    if "WRITER_BACKUP_DIR" in os.environ:
+        env_value = os.environ["WRITER_BACKUP_DIR"]
+        if not env_value:
+            print(
+                "backup-db: invalid WRITER_BACKUP_DIR: must be a non-empty path",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        return Path(env_value).expanduser().resolve()
+
+    return data_dir / "backups"
+
+
+def remove_sqlite_artifacts(path: Path) -> None:
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        candidate = Path(f"{path}{suffix}")
+        try:
+            candidate.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def finalize_backup(tmp_path: Path, output_dir: Path, stamp: str) -> Path:
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(f"{tmp_path}{suffix}")
+        try:
+            sidecar.unlink()
+        except FileNotFoundError:
+            pass
+
+    counter = 1
+    while True:
+        name = (
+            f"writer-backup-{stamp}.db"
+            if counter == 1
+            else f"writer-backup-{stamp}-{counter}.db"
+        )
+        target = output_dir / name
+        try:
+            os.link(tmp_path, target)
+            tmp_path.unlink()
+            return target
+        except FileExistsError:
+            counter += 1
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EXDEV, errno.EOPNOTSUPP):
+                raise
+            # Fallback for filesystems that do not support hard links (e.g. exFAT).
+            if target.exists():
+                counter += 1
+                continue
+            os.replace(tmp_path, target)
+            return target
+
+
+def backup_database(source_db: Path, output_dir: Path) -> Path:
+    if not source_db.is_file():
+        print(f"backup-db: missing SQLite database: {source_db}", file=sys.stderr)
+        sys.exit(1)
+
+    if output_dir.exists() and not output_dir.is_dir():
+        print(
+            f"backup-db: output directory path is not a directory: {output_dir}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(
+            f"backup-db: cannot create output directory {output_dir}: {exc}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    fd, tmp_name = tempfile.mkstemp(
+        dir=output_dir,
+        prefix=".writer-backup-",
+        suffix=".tmp",
+    )
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+
+    src: sqlite3.Connection | None = None
+    dst: sqlite3.Connection | None = None
+    try:
+        source_uri = f"file:{urllib.parse.quote(str(source_db), safe='/')}?mode=ro"
+        src = sqlite3.connect(source_uri, uri=True, timeout=BUSY_TIMEOUT_SECONDS)
+        dst = sqlite3.connect(tmp_path)
+
+        src.backup(
+            dst,
+            pages=BACKUP_PAGES_PER_STEP,
+            sleep=BACKUP_STEP_SLEEP_SECONDS,
+        )
+        # Convert the copied WAL header back to DELETE journal mode so the
+        # backup is a single self-contained file with no -wal/-shm sidecars.
+        dst.execute("PRAGMA journal_mode=DELETE").fetchall()
+        check_rows = dst.execute("PRAGMA quick_check").fetchall()
+        if check_rows != [("ok",)]:
+            details = "; ".join(row[0] for row in check_rows)
+            raise sqlite3.DatabaseError(f"integrity check failed: {details}")
+
+        dst.close()
+        dst = None
+        src.close()
+        src = None
+
+        return finalize_backup(tmp_path, output_dir, stamp)
+    except (sqlite3.Error, OSError) as exc:
+        if dst is not None:
+            dst.close()
+        if src is not None:
+            src.close()
+        remove_sqlite_artifacts(tmp_path)
+        print(
+            f"backup-db: failed to back up {source_db}: {exc}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    prog = Path(sys.argv[0]).name or "backup-db"
+
+    cli_data_dir, cli_output_dir, show_help = parse_args(args, prog)
+    if show_help:
+        print(usage(prog), end="")
+        return 0
+
+    data_dir = resolve_data_dir(cli_data_dir)
+    output_dir = resolve_output_dir(cli_output_dir, data_dir)
+    target = backup_database(data_dir / DATABASE_FILE, output_dir)
+    print(target)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
