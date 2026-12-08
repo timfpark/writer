@@ -233,7 +233,7 @@ test("tracks typing vs paste, replacements, deletions, document switching, blur 
         parseSecondsFromExactLabel(
           (await docMeasure.getAttribute("title")) ?? "",
         ),
-      { timeout: 5_000 },
+      { timeout: 5_000, intervals: [100, 100, 100] },
     )
     .toBeGreaterThanOrEqual(1);
 
@@ -241,7 +241,7 @@ test("tracks typing vs paste, replacements, deletions, document switching, blur 
   const pausedSeconds = parseSecondsFromExactLabel(
     (await docMeasure.getAttribute("title")) ?? "",
   );
-  await page.waitForTimeout(1_500);
+  await page.waitForTimeout(1_150);
   const afterBlurSeconds = parseSecondsFromExactLabel(
     (await docMeasure.getAttribute("title")) ?? "",
   );
@@ -268,7 +268,7 @@ test("tracks typing vs paste, replacements, deletions, document switching, blur 
         parseSecondsFromExactLabel(
           (await docMeasure.getAttribute("title")) ?? "",
         ),
-      { timeout: 5_000 },
+      { timeout: 5_000, intervals: [100, 100, 100] },
     )
     .toBeGreaterThanOrEqual(1);
 

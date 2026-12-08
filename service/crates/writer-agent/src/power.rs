@@ -164,23 +164,38 @@ pub struct PowerPolicyStatus {
 /// Reads host OS power state for [`crate::AgentCoordinator`].
 pub trait PowerMonitor: Send + Sync {
     fn read(&self) -> AgentFuture<'_, RawPowerReading>;
+
+    /// Optional scripted-only pause-window override in milliseconds.
+    /// Production OS monitors always return `None`, preserving ADR 0011's
+    /// 2,600 ms AC and 12,000 ms battery pause windows.
+    fn pause_window_override_ms(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Deterministic in-memory power monitor for scripted mode and tests.
 #[derive(Debug, Clone)]
 pub struct FixedPowerMonitor {
     reading: Arc<RwLock<RawPowerReading>>,
+    pause_window_override_ms: Option<u32>,
 }
 
 impl FixedPowerMonitor {
     pub fn new(reading: RawPowerReading) -> Self {
         Self {
             reading: Arc::new(RwLock::new(reading)),
+            pause_window_override_ms: None,
         }
     }
 
     pub fn ac() -> Self {
         Self::new(RawPowerReading::default())
+    }
+
+    /// Configures a scripted-only pause-window override in milliseconds.
+    pub fn with_pause_window_override_ms(mut self, pause_window_ms: Option<u32>) -> Self {
+        self.pause_window_override_ms = pause_window_ms;
+        self
     }
 
     pub fn set(&self, reading: RawPowerReading) {
@@ -199,6 +214,10 @@ impl PowerMonitor for FixedPowerMonitor {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Box::pin(async move { reading })
+    }
+
+    fn pause_window_override_ms(&self) -> Option<u32> {
+        self.pause_window_override_ms
     }
 }
 
@@ -498,5 +517,17 @@ mod tests {
         );
         assert!(RawPowerReading::parse_override("battery:101").is_err());
         assert!(RawPowerReading::parse_override("bogus").is_err());
+    }
+
+    #[test]
+    fn pause_window_override_applies_only_to_fixed_monitor() {
+        let default_fixed = FixedPowerMonitor::ac();
+        assert_eq!(default_fixed.pause_window_override_ms(), None);
+
+        let fast_fixed = FixedPowerMonitor::ac().with_pause_window_override_ms(Some(350));
+        assert_eq!(fast_fixed.pause_window_override_ms(), Some(350));
+
+        let os = OsPowerMonitor::new();
+        assert_eq!(os.pause_window_override_ms(), None);
     }
 }

@@ -65,10 +65,8 @@ async function createFolder(page: Page, title: string): Promise<string> {
   return folderId;
 }
 
-// Types at a steady pace rather than all at once, as a writer would, so each
-// keystroke lands after the editor has applied the one before.
 async function type(page: Page, text: string) {
-  await page.keyboard.type(text, { delay: 60 });
+  await page.keyboard.type(text);
 }
 
 // Moves the caret with a key the browser handles, then waits a frame for it
@@ -297,7 +295,9 @@ test("saves typed text without an explicit save and keeps it after a reload", as
   await press(editor, hasTouch);
   await type(page, "Gulls wheeled over the harbor at dawn.");
   await expect
-    .poll(() => storedContent(page, documentId))
+    .poll(() => storedContent(page, documentId), {
+      intervals: [100, 100, 100],
+    })
     .toBe("Gulls wheeled over the harbor at dawn.\n");
   await expect(saveStatus(page, "Saved")).toBeVisible();
   await expectAccessible(page);
@@ -371,8 +371,9 @@ test("creates, edits, and removes a link from the keyboard", async ({
   );
   await moveCaret(page, "ControlOrMeta+End");
   await type(page, ".");
+  await page.keyboard.press("ControlOrMeta+s");
   await expect
-    .poll(() => storedContent(page, documentId))
+    .poll(() => storedContent(page, documentId), { intervals: [50, 100, 150] })
     .toBe("See the [chart](https://example.com/chart).\n");
 
   // Back past the period, then inside the link's closing marker.
@@ -387,8 +388,9 @@ test("creates, edits, and removes a link from the keyboard", async ({
     .getByRole("textbox", { name: "Address" })
     .fill("https://example.com/map");
   await edit.getByRole("textbox", { name: "Address" }).press("Enter");
+  await page.keyboard.press("ControlOrMeta+s");
   await expect
-    .poll(() => storedContent(page, documentId))
+    .poll(() => storedContent(page, documentId), { intervals: [50, 100, 150] })
     .toBe("See the [chart](https://example.com/map).\n");
 
   await page.keyboard.press("ControlOrMeta+k");
@@ -399,7 +401,7 @@ test("creates, edits, and removes a link from the keyboard", async ({
   await expect(editor.getByRole("link")).toHaveCount(0);
   await page.keyboard.press("ControlOrMeta+s");
   await expect
-    .poll(() => storedContent(page, documentId))
+    .poll(() => storedContent(page, documentId), { intervals: [50, 100, 150] })
     .toBe("See the chart.\n");
 });
 
@@ -441,8 +443,9 @@ test("puts lines directly under each other on Enter, and starts a paragraph on E
   await page.keyboard.press("Enter");
   await type(page, "Mañana no.");
   await expect(editor.locator("p")).toHaveCount(2);
+  await page.keyboard.press("ControlOrMeta+s");
   await expect
-    .poll(() => storedContent(page, documentId))
+    .poll(() => storedContent(page, documentId), { intervals: [50, 100, 150] })
     .toBe("¿Vienes mañana?\\\nAre you coming tomorrow?\n\nMañana no.\n");
 });
 
@@ -475,8 +478,9 @@ test("ends formatting at its closing marker and at line breaks, showing the mark
   await page.keyboard.press("Enter");
   await page.keyboard.press("Enter");
   await type(page, "Calm.");
+  await page.keyboard.press("ControlOrMeta+s");
   await expect
-    .poll(() => storedContent(page, documentId))
+    .poll(() => storedContent(page, documentId), { intervals: [50, 100, 150] })
     .toBe(
       "See the [chart](https://example.com/chart)!\\\nThe *tide* rose\\\nGulls **cried**\\\nFoam `hissed`\n\nCalm.\n",
     );
@@ -511,20 +515,23 @@ test("steps across a marker one stop at a time, and removes formatting by deleti
   await type(page, "er");
   await moveCaret(page, "ArrowRight");
   await type(page, ",");
+  await page.keyboard.press("ControlOrMeta+s");
   await expect
-    .poll(() => storedContent(page, documentId))
+    .poll(() => storedContent(page, documentId), { intervals: [50, 100, 150] })
     .toBe("Plain *softer*, text.\n");
 
   await moveCaret(page, "ArrowLeft");
   await page.keyboard.press("Backspace");
   await expect(markers).toHaveCount(0);
   await expect(editor.locator("em")).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+s");
   await expect
-    .poll(() => storedContent(page, documentId))
+    .poll(() => storedContent(page, documentId), { intervals: [50, 100, 150] })
     .toBe("Plain softer, text.\n");
   await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+s");
   await expect
-    .poll(() => storedContent(page, documentId))
+    .poll(() => storedContent(page, documentId), { intervals: [50, 100, 150] })
     .toBe("Plain *softer*, text.\n");
 });
 

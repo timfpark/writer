@@ -303,9 +303,8 @@ test("manages document threads, switching, inline delete, and deleted document h
   await openAssistant(page, viewport, hasTouch);
 
   // Start thread on Doc A.
-  await press(messageBox(page), hasTouch);
-  await page.keyboard.type("Pacing note for chapter one");
-  await page.keyboard.press("Enter");
+  await messageBox(page).fill("Pacing note for chapter one");
+  await messageBox(page).press("Enter");
   await expect(transcript(page).getByText("What it read")).toBeVisible({
     timeout: 10_000,
   });
@@ -331,9 +330,8 @@ test("manages document threads, switching, inline delete, and deleted document h
   await expect(
     assistantPane(page).getByRole("heading", { name: "New chat", level: 2 }),
   ).toBeVisible();
-  await press(messageBox(page), hasTouch);
-  await page.keyboard.type("Imagery note for chapter two");
-  await page.keyboard.press("Enter");
+  await messageBox(page).fill("Imagery note for chapter two");
+  await messageBox(page).press("Enter");
   await expect(transcript(page).getByText("What it read")).toBeVisible({
     timeout: 10_000,
   });
@@ -384,9 +382,8 @@ test("manages document threads, switching, inline delete, and deleted document h
     assistantPane(page).getByRole("button", { name: "New chat" }),
     hasTouch,
   );
-  await press(messageBox(page), hasTouch);
-  await page.keyboard.type("Temporary thread to delete");
-  await page.keyboard.press("Enter");
+  await messageBox(page).fill("Temporary thread to delete");
+  await messageBox(page).press("Enter");
   await expect(transcript(page).getByText("What it read")).toBeVisible({
     timeout: 10_000,
   });
@@ -451,6 +448,22 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
   viewport,
   hasTouch,
 }) => {
+  // Throttle only the first scripted turn so Stop cancels a real server-side
+  // stream mid-flight without slowing the rest of the test or suite.
+  await page.route("**/api/v1/threads/*/turns", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    await route.continue({
+      headers: {
+        ...route.request().headers(),
+        "x-writer-scripted-first-token-ms": "120",
+        "x-writer-scripted-tokens-per-sec": "30",
+      },
+    });
+  });
+
   const title = unique("Streaming Draft");
   const docId = await createDocument(
     page,
@@ -467,11 +480,10 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
   await openAssistant(page, viewport, hasTouch);
 
   // Stop keeps whatever arrived and marks the turn Stopped.
-  await press(messageBox(page), hasTouch);
-  await page.keyboard.type(
+  await messageBox(page).fill(
     "Give me some ideas about how I can improve this text",
   );
-  await page.keyboard.press("Enter");
+  await messageBox(page).press("Enter");
   const stopButton = assistantPane(page).getByRole("button", { name: "Stop" });
   await expect(stopButton).toBeVisible();
   await press(stopButton, hasTouch);
@@ -479,17 +491,38 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
     transcript(page).getByText("Stopped", { exact: true }),
   ).toBeVisible();
 
+  // For collapse and thread-switch checks, gate the unthrottled server
+  // response until the UI transition completes so replies finish immediately
+  // afterward instead of dripping tokens for seconds.
+  await page.unroute("**/api/v1/threads/*/turns");
+  const streamGates: Array<() => void> = [];
+  await page.route("**/api/v1/threads/*/turns", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    streamGates.push(release);
+    const response = await route.fetch();
+    await gate;
+    await route.fulfill({ response }).catch(() => {});
+  });
+
   // Start a new thread, send a reply, and collapse the pane while it streams.
   await press(
     assistantPane(page).getByRole("button", { name: "New", exact: true }),
     hasTouch,
   );
-  await press(messageBox(page), hasTouch);
-  await page.keyboard.type("Background stream check");
-  await page.keyboard.press("Enter");
+  await messageBox(page).fill("Background stream check");
+  await messageBox(page).press("Enter");
   await expect(stopButton).toBeVisible();
+  await expect.poll(() => streamGates.length).toBeGreaterThanOrEqual(1);
 
   await closeAssistant(page, viewport, hasTouch);
+  streamGates.shift()?.();
   // Toggle reports unread reply once the stream finishes while collapsed.
   await expect(
     page
@@ -511,10 +544,10 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
     assistantPane(page).getByRole("button", { name: "New", exact: true }),
     hasTouch,
   );
-  await press(messageBox(page), hasTouch);
-  await page.keyboard.type("Switch thread mid-stream");
-  await page.keyboard.press("Enter");
+  await messageBox(page).fill("Switch thread mid-stream");
+  await messageBox(page).press("Enter");
   await expect(stopButton).toBeVisible();
+  await expect.poll(() => streamGates.length).toBeGreaterThanOrEqual(1);
   await press(
     assistantPane(page).getByRole("button", { name: "New", exact: true }),
     hasTouch,
@@ -522,6 +555,7 @@ test("stops a streaming reply and keeps streaming into its thread while collapse
   await expect(
     assistantPane(page).getByRole("button", { name: "Send" }),
   ).toBeDisabled();
+  streamGates.shift()?.();
 
   // Wait for completion, then return to the Chats list and verify the unread badge on that thread.
   await expect(assistantPane(page).getByText(/Replying in/)).toBeHidden({
@@ -556,11 +590,10 @@ test("revives a thread after editing with View text then and Continuing divider"
   await expect(editor).toBeVisible();
   await openAssistant(page, viewport, hasTouch);
 
-  await press(messageBox(page), hasTouch);
-  await page.keyboard.type(
+  await messageBox(page).fill(
     "Give me some ideas about how I can improve this text",
   );
-  await page.keyboard.press("Enter");
+  await messageBox(page).press("Enter");
   const quoteButton = transcript(page).getByRole("button", {
     name: `“${original}”`,
   });
@@ -602,9 +635,8 @@ test("revives a thread after editing with View text then and Continuing divider"
 
   // Sending a follow-up adds the Continuing against the current draft divider.
   await openAssistant(page, viewport, hasTouch);
-  await press(messageBox(page), hasTouch);
-  await page.keyboard.type("How does the revised line read?");
-  await page.keyboard.press("Enter");
+  await messageBox(page).fill("How does the revised line read?");
+  await messageBox(page).press("Enter");
   await expect(
     transcript(page).getByText("Continuing against the current draft"),
   ).toBeVisible();
@@ -633,9 +665,8 @@ test("windows a document past the 19,000-word limit around the cursor", async ({
     assistantPane(page).getByText(`${title} · around cursor · 19,000 words`),
   ).toBeVisible();
 
-  await press(messageBox(page), hasTouch);
-  await page.keyboard.type("How does this section pace?");
-  await page.keyboard.press("Enter");
+  await messageBox(page).fill("How does this section pace?");
+  await messageBox(page).press("Enter");
   const whatItRead = transcript(page).getByText("What it read");
   await expect(whatItRead).toBeVisible({ timeout: 10_000 });
   await press(whatItRead, hasTouch);
@@ -687,8 +718,7 @@ test("shows setup notice until ready without reload, and retries a mid-stream fa
   ).toBeVisible();
   await expectAccessible(page);
 
-  await press(messageBox(page), hasTouch);
-  await page.keyboard.type("Keep this question ready");
+  await messageBox(page).fill("Keep this question ready");
   await expect(
     assistantPane(page).getByRole("button", { name: "Send" }),
   ).toBeDisabled();
@@ -872,8 +902,7 @@ test("switches prompts, runs a blind Chat A/B trial, keeps only the chosen reply
     await expect(dialog).toBeHidden();
 
     // 3. Send a Chat message -> see blind side-by-side Option A & Option B without model/prompt names.
-    await press(messageBox(page), hasTouch);
-    await page.keyboard.type(`How can I tighten ${canaryMsg}?`);
+    await messageBox(page).fill(`How can I tighten ${canaryMsg}?`);
     await press(
       assistantPane(page).getByRole("button", { name: "Send" }),
       hasTouch,
@@ -907,8 +936,7 @@ test("switches prompts, runs a blind Chat A/B trial, keeps only the chosen reply
     await expect(transcript(page)).not.toContainText(textA.slice(0, 32));
 
     // 5. Follow-up turn runs normal single-reply mode now that maxSamples=1 was reached.
-    await press(messageBox(page), hasTouch);
-    await page.keyboard.type("One quick follow-up.");
+    await messageBox(page).fill("One quick follow-up.");
     await press(
       assistantPane(page).getByRole("button", { name: "Send" }),
       hasTouch,

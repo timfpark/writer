@@ -46,7 +46,7 @@ pub use coordinator::{
     DEFAULT_CHAPTER_SETTLE_DELAY, DocumentReviewDoneStatus, DocumentReviewEvent,
     DocumentReviewPassageInput, DocumentReviewStream, FindingsRepository, LiveFindingAnchor,
     LiveReviewFinding, ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent,
-    ModelStructuredRequest, PauseState, RepositoryError, ScriptedChatHint,
+    ModelStructuredRequest, PauseState, RepositoryError, ScriptedChatHint, ScriptedStreamOverride,
     StartDocumentReviewRequest, StartThreadTurnRequest, StartTurnContextDocument,
     StructuredCompletion, ThreadTurnEvent, ThreadTurnStarted, ThreadTurnStream,
     WorkspaceAgentEvent, WorkspaceEventStream,

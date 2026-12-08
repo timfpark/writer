@@ -21,8 +21,8 @@ usage() {
     '           runtimes; needs no model runtime, proxy, model, or network access' \
     '  webapp   install, generated client freshness, formatting, lint, types, tests,' \
     '           build, and bundle budget of webapp/' \
-    '  browser  Playwright browser and accessibility tests of webapp/e2e/, driving' \
-    '           the development server against a real service' \
+    '  browser  Playwright browser and accessibility tests of webapp/e2e/, serving' \
+    '           the built webapp bundle via vite preview against a real service' \
     '' \
     'Options:' \
     '  --phase <names>  run only the named phase(s); repeatable or comma-separated' \

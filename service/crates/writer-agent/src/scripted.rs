@@ -128,10 +128,14 @@ impl ScriptedConfig {
     }
 
     fn token_interval(&self) -> Duration {
-        if self.tokens_per_second == 0 {
+        Self::token_interval_for(self.tokens_per_second)
+    }
+
+    fn token_interval_for(tokens_per_second: u32) -> Duration {
+        if tokens_per_second == 0 {
             Duration::ZERO
         } else {
-            Duration::from_secs_f64(1.0 / f64::from(self.tokens_per_second))
+            Duration::from_secs_f64(1.0 / f64::from(tokens_per_second))
         }
     }
 }
@@ -261,8 +265,17 @@ impl ModelProvider for ScriptedProvider {
                         .to_owned(),
                 ),
             };
-            let first_wait = config.first_token_wait(total_words, is_followup);
-            let interval = config.token_interval();
+            let first_wait = request
+                .scripted_override
+                .and_then(|ov| ov.first_token_delay)
+                .unwrap_or_else(|| config.first_token_wait(total_words, is_followup));
+            let interval = request
+                .scripted_override
+                .and_then(|ov| ov.tokens_per_second)
+                .map_or_else(
+                    || config.token_interval(),
+                    ScriptedConfig::token_interval_for,
+                );
             let tokens = tokenize_for_stream(&reply_text);
             let fail_mid_stream = config.mode == ScriptedMode::FailMidStream;
 
@@ -928,6 +941,32 @@ mod tests {
         assert!(
             text.contains("\"Cold rain ticked against the glass\""),
             "reply: {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn per_request_scripted_override_throttles_without_changing_defaults() {
+        let provider = ScriptedProvider::new(fast_config(ScriptedMode::Ready));
+        let mut stream = provider
+            .stream_chat(ModelChatRequest {
+                model: None,
+                messages: vec![],
+                num_ctx: 4096,
+                scripted_hint: None,
+                scripted_override: Some(crate::ScriptedStreamOverride {
+                    first_token_delay: Some(Duration::from_millis(40)),
+                    tokens_per_second: Some(0),
+                }),
+            })
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let first = stream.recv().await;
+        assert!(matches!(first, Some(ModelStreamEvent::Delta(_))));
+        assert!(
+            started.elapsed() >= Duration::from_millis(30),
+            "expected per-request first-token delay override, elapsed {:?}",
+            started.elapsed()
         );
     }
 }
