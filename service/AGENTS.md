@@ -21,13 +21,32 @@ start with [README.md](./README.md).
 | [writer-storage](./crates/writer-storage/)         | `WorkspaceStore` (including history and `import_workspace`), `AgentStore`, `copy_workspace`, `StoreError`, revisions/digests, conformance suites, and filesystem backend    | `writer-domain`, Tokio, serde, `sha2`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing`      |
 | [writer-domain](./crates/writer-domain/)           | Workspace, conversation, and history domain types, opaque cursors, stripped-Markdown UAX #29 word counting and Myers diffing, limits, and `Tree` checks; no I/O             | `pulldown-cmark`, `similar`, `unicode-segmentation`; nothing internal, no runtime or framework                |
 
-* Dependencies point downward: `writer-server` to `writer-api` to feature
-  crates such as `writer-storage` or agent to `writer-domain`, with
-  `writer-storage-sql` depending on `writer-storage` and `writer-domain`.
-  `writer-server` also depends on `writer-storage` and `writer-storage-sql`
-  to open the configured backend (`WRITER_STORAGE=filesystem|sqlite`) and run
-  the `copy` command. Nothing depends on `writer-server`, and a lower crate
-  never depends on a higher one.
+### Crate layering rules
+
+Every crate under `service/crates/` must be one of four kinds:
+
+| Kind             | Role                                                                                  | Allowed internal dependencies (`[dependencies]` and `[dev-dependencies]`) |
+|------------------|---------------------------------------------------------------------------------------|---------------------------------------------------------------------------|
+| `contract`       | Types, traits, error enums, and domain invariants                                     | `contract`, `kit`                                                         |
+| `kit`            | Shared pure helpers with no internal workspace dependencies                           | None                                                                      |
+| `implementation` | Concrete backends, providers, coordinators, HTTP handlers, and other feature behavior | `contract`, `kit`                                                         |
+| `binary`         | Executables containing wiring code only (configuration, composition, lifecycle)       | `implementation`, `contract`, `kit`                                       |
+
+* Implementations may depend on `contract` and `kit` crates, never on other
+  `implementation` crates or `binary` crates. When one implementation needs
+  something from another, that dependency goes through a `contract`.
+* Only `binary` crates may depend on `implementation` crates, and `binary`
+  crates contain wiring code only.
+* Enforce this dependency matrix strictly across both `[dependencies]` and
+  `[dev-dependencies]`. Do not add an `implementation` crate to another
+  `implementation` crate's `[dev-dependencies]`; keep unit tests on contract
+  fakes, place conformance suites with their `contract`, and put
+  cross-implementation integration tests in a wiring or integration test
+  target.
+* New code gets no exceptions and no allowlists. Existing crates that predate
+  this rule are audited and remediated through the
+  [backlog](../docs/backlog/README.md); never add new violations or expand
+  existing ones.
 * Only `writer-api` and `writer-server` use axum or Tower types, and only
   `writer-api` uses utoipa. Lower crates expose none of them.
 * Add a crate under `crates/` only with the behavior that needs it, named as

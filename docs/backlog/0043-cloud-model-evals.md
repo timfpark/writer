@@ -2,7 +2,7 @@
 title: Measure cloud models for pair writing
 description: Measure inexpensive and frontier cloud models deployed in Azure AI Foundry, through the local proxy, against the chosen local models on the same synthetic cases, for quality, latency, and price per task.
 author: Tim Park
-ms.date: 2026-11-25
+ms.date: 2026-12-08
 ms.topic: reference
 subsystems:
   - evals
@@ -38,7 +38,13 @@ proxy that [ADR 0016](../adrs/0016-cloud-model-proxy.md) chooses and
 harness calls the proxy and never holds Azure credentials.
 
 Cloud prices and models change faster than local ones, so the measurement
-must rerun cheaply and record the prices it used.
+must rerun cheaply and record the prices it used. Because several existing
+holdout tasks are already near saturation for local models, this story runs
+after backlog 67,
+[backlog 69](./0069-balanced-negative-eval-cases.md), and
+[backlog 68](./0068-capability-regression-eval-suites.md) so the comparison
+uses cleaned ground truth, balanced negative and restraint cases, and harder
+capability cases where cloud and local models can meaningfully separate.
 
 ## Scope
 
@@ -86,4 +92,5 @@ must rerun cheaply and record the prices it used.
 
 ## Prerequisites
 
-None.
+* [Add balanced negative and boundary cases for conversation and review](./0069-balanced-negative-eval-cases.md)
+* [Separate capability and regression suites with baseline diffing](./0068-capability-regression-eval-suites.md)
