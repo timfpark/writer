@@ -5,6 +5,11 @@ function unique(label: string): string {
   return `${label} ${crypto.randomUUID().slice(0, 8)}`;
 }
 
+async function press(locator: Locator, hasTouch: boolean) {
+  if (hasTouch) await locator.tap();
+  else await locator.click();
+}
+
 async function createDocument(
   page: Page,
   title: string,
@@ -152,6 +157,7 @@ test("hides measures when no document is open and renders readable, non-overlapp
 
 test("tracks typing vs paste, replacements, deletions, document switching, blur pausing, and reload persistence", async ({
   page,
+  hasTouch,
 }) => {
   const titleA = unique("Activity Doc A");
   const titleB = unique("Activity Doc B");
@@ -167,7 +173,7 @@ test("tracks typing vs paste, replacements, deletions, document switching, blur 
   const baseline = await getDailyTotals(page, todayDate);
 
   // Type "hello" one character at a time -> counts once (1 word, not 5).
-  await editorA.click();
+  await press(editorA, hasTouch);
   await page.keyboard.type("hello");
   await expect(docMeasure).toContainText("Document: 1 word /");
   await expect
@@ -175,8 +181,14 @@ test("tracks typing vs paste, replacements, deletions, document switching, blur 
     .toBe(baseline.wordsWritten + 1);
 
   // Replace "hello" with "goodbye" -> counts one additional word (+2 total).
-  await page.keyboard.press("ControlOrMeta+a");
+  // Select with Shift+ArrowLeft rather than ControlOrMeta+a: under Linux iPad
+  // emulation, Tiptap's macKeymap binds Ctrl-a to selectTextblockStart while
+  // prosemirror-keymap still sees a Linux navigator.platform.
+  for (let i = 0; i < "hello".length; i += 1) {
+    await page.keyboard.press("Shift+ArrowLeft");
+  }
   await page.keyboard.type("goodbye");
+  await expect(editorA).toHaveText("goodbye");
   await expect(docMeasure).toContainText("Document: 1 word /");
   await expect
     .poll(async () => parseWordCount((await todayMeasure.textContent()) ?? ""))
@@ -243,7 +255,7 @@ test("tracks typing vs paste, replacements, deletions, document switching, blur 
     .toBe(baseline.wordsWritten + 3);
 
   // Type one word in Doc B, wait >= 1s, then reload and verify durable persistence.
-  await editorB.click();
+  await press(editorB, hasTouch);
   await page.keyboard.press("End");
   await page.keyboard.type(" three");
   await expect(docMeasure).toContainText("Document: 3 words /");
@@ -303,6 +315,7 @@ test("tracks typing vs paste, replacements, deletions, document switching, blur 
 
 test("stops crediting active time at the 15-second idle cutoff without backfilling later edits", async ({
   page,
+  hasTouch,
 }) => {
   await page.clock.install();
 
@@ -312,7 +325,7 @@ test("stops crediting active time at the 15-second idle cutoff without backfilli
   const docMeasure = page.locator('[data-measure="document"]');
   await expect(docMeasure).toContainText("Document: 0 words / 0m");
 
-  await editor.click();
+  await press(editor, hasTouch);
   await page.keyboard.type("start");
   await expect(docMeasure).toContainText("Document: 1 word /");
 
