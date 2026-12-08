@@ -17,6 +17,7 @@ class StartScriptsTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve() / "repo"
         self.bin = Path(self._tmp.name).resolve() / "bin"
+        self.home = Path(self._tmp.name).resolve() / "home"
         self.bin.mkdir()
 
         for name in SYSTEM_TOOLS:
@@ -55,6 +56,8 @@ entry = {{
     "cwd": os.getcwd(),
     "args": sys.argv[1:],
     "WRITER_PORT": os.environ.get("WRITER_PORT"),
+    "WRITER_STORAGE": os.environ.get("WRITER_STORAGE"),
+    "WRITER_DATA_DIR": os.environ.get("WRITER_DATA_DIR"),
     "WRITER_PAIR_WRITER": os.environ.get("WRITER_PAIR_WRITER"),
 }}
 with open({str(log)!r}, "a", encoding="utf-8") as fh:
@@ -107,9 +110,13 @@ sys.exit(1)
         return log
 
     def run_script(self, name, *args, cwd=None, env_override=None):
-        env = {"PATH": str(self.bin)}
+        env = {"PATH": str(self.bin), "HOME": str(self.home)}
         if env_override:
-            env.update(env_override)
+            for key, value in env_override.items():
+                if value is None:
+                    env.pop(key, None)
+                else:
+                    env[key] = value
         return subprocess.run(
             [str(self.root / "tools" / name), *args],
             cwd=cwd or self.root,
@@ -124,9 +131,11 @@ sys.exit(1)
     def test_start_server_help_usage_and_port_validation(self):
         self.add_cargo_stub()
 
-        help_res = self.run_script("start-server", "--help")
+        help_res = self.run_script("start-server", "--help", env_override={"HOME": None})
         self.assertEqual(help_res.returncode, 0, help_res.stderr)
         self.assertIn("Usage:", help_res.stdout)
+        self.assertIn("WRITER_STORAGE", help_res.stdout)
+        self.assertIn("$HOME/Library/Application Support/Writer-sqlite", help_res.stdout)
 
         bad_arg = self.run_script("start-server", "--bogus")
         self.assertEqual(bad_arg.returncode, 2)
@@ -151,6 +160,10 @@ sys.exit(1)
         self.assertIn("cargo", missing_cargo.stderr)
 
         self.add_cargo_stub()
+        missing_home = self.run_script("start-server", env_override={"HOME": None})
+        self.assertEqual(missing_home.returncode, 2)
+        self.assertIn("HOME", missing_home.stderr)
+
         (self.root / "service/Cargo.toml").unlink()
         missing_manifest = self.run_script("start-server")
         self.assertEqual(missing_manifest.returncode, 1)
@@ -159,6 +172,7 @@ sys.exit(1)
     def test_start_server_defaults_and_port_overrides(self):
         cargo_log = self.add_cargo_stub()
         expected_service = str((self.root / "service").resolve())
+        default_data_dir = f"{self.home}/Library/Application Support/Writer-sqlite"
 
         res_default = self.run_script(
             "start-server",
@@ -167,14 +181,22 @@ sys.exit(1)
         )
         self.assertEqual(res_default.returncode, 0, res_default.stderr)
 
-        res_env = self.run_script("start-server", env_override={"WRITER_PORT": "9000"})
+        res_env = self.run_script(
+            "start-server",
+            env_override={
+                "WRITER_PORT": "9000",
+                "WRITER_STORAGE": "filesystem",
+                "WRITER_DATA_DIR": "/tmp/custom-writer",
+                "HOME": None,
+            },
+        )
         self.assertEqual(res_env.returncode, 0, res_env.stderr)
 
         res_flag = self.run_script(
             "start-server",
             "--port",
             "9001",
-            env_override={"WRITER_PORT": "invalid"},
+            env_override={"WRITER_PORT": "invalid", "WRITER_STORAGE": ""},
         )
         self.assertEqual(res_flag.returncode, 0, res_flag.stderr)
 
@@ -189,24 +211,32 @@ sys.exit(1)
                     "cwd": expected_service,
                     "args": ["run", "-p", "writer-server", "--release"],
                     "WRITER_PORT": "8889",
+                    "WRITER_STORAGE": "sqlite",
+                    "WRITER_DATA_DIR": default_data_dir,
                     "WRITER_PAIR_WRITER": "scripted",
                 },
                 {
                     "cwd": expected_service,
                     "args": ["run", "-p", "writer-server", "--release"],
                     "WRITER_PORT": "9000",
+                    "WRITER_STORAGE": "filesystem",
+                    "WRITER_DATA_DIR": "/tmp/custom-writer",
                     "WRITER_PAIR_WRITER": None,
                 },
                 {
                     "cwd": expected_service,
                     "args": ["run", "-p", "writer-server", "--release"],
                     "WRITER_PORT": "9001",
+                    "WRITER_STORAGE": "sqlite",
+                    "WRITER_DATA_DIR": default_data_dir,
                     "WRITER_PAIR_WRITER": None,
                 },
                 {
                     "cwd": expected_service,
                     "args": ["run", "-p", "writer-server", "--release"],
                     "WRITER_PORT": "9002",
+                    "WRITER_STORAGE": "sqlite",
+                    "WRITER_DATA_DIR": default_data_dir,
                     "WRITER_PAIR_WRITER": None,
                 },
             ],

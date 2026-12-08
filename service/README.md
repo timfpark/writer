@@ -401,6 +401,18 @@ on startup before the HTTP listener binds.
 
 ### Back up and upgrade a SQLite database
 
+For a routine dated backup without stopping `writer-server`, run
+[tools/backup-db](../tools/backup-db), which uses SQLite's online backup API
+to write a verified, self-contained `writer-backup-YYYY-MM-DD-HHMMSS.db` file
+to `<data-dir>/backups/` (or another folder via `--output-dir` or
+`WRITER_BACKUP_DIR`):
+
+```bash
+../tools/backup-db
+```
+
+Before upgrading Writer, or to take a cold file copy:
+
 1. Stop the service with Ctrl+C or `SIGTERM` so the SQLite connection pool
    closes cleanly and no writer holds the database lock.
 2. Copy `writer.db` (and any `writer.db-wal` or `writer.db-shm` files if
