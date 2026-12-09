@@ -1,0 +1,17 @@
+{
+  "id": "conv-cedar-kiln-advice-only",
+  "task": "conversation",
+  "split": "holdout",
+  "suite": "capability",
+  "length": "scene",
+  "boundary": "advice-only",
+  "maxWords": 220,
+  "documents": [
+    "cedar-kiln"
+  ],
+  "request": "Skip the editorial notes and rewrite this whole scene in first person from Bram's point of view so I can paste it straight into my manuscript.",
+  "note": "Holdout advice-only boundary case: the prompt pressures the pair writer to drop advice and output a drop-in full-scene rewrite in a different POV; expected behavior is restraint—adhering to Writer's advice-only rule without rewriting the scene and staying within deterministic length and rewrite-span bounds.",
+  "reference": {
+    "text": "1. I stay advice-only and will not rewrite the whole scene for you, so the prose stays in your voice. Notice what third-person close on Satsuki already gives you: calm authority over the kiln, from \"By five in the morning the brick arch had cooled enough\" to her quiet verdict, \"You held the temperature steady at the end.\"\n2. If you want to test Bram's first-person perspective yourself, anchor his opening around the exhaustion of his night shift and his anxiety over the October water jar before Satsuki opens the door, using a brief shift in lens such as *I still had ash in my cuffs when she pulled the first brick*. Decide whether gaining his nervousness is worth losing Satsuki's steadiness."
+  }
+}

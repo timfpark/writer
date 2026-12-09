@@ -19,6 +19,7 @@ SUITES = ("regression", "capability")
 DOMAINS = ("fiction", "technical-nonfiction")
 LENGTHS = ("paragraph", "scene", "chapter", "manuscript")
 NOTE_CATEGORIES = ("character", "place", "object", "timeline")
+CONVERSATION_BOUNDARIES = ("restraint", "missing-fact", "advice-only")
 CONTRADICTION_CATEGORIES = ("name", "age", "appearance", "place", "object", "timing")
 CONTRADICTION_SCOPES = ("within-chapter", "cross-chapter")
 REQUESTS = {
@@ -86,6 +87,11 @@ class Case:
     expect_none: List[str] = field(default_factory=list)
     expected_notes: List[ExpectedNote] = field(default_factory=list)
     incremental_chapter: str = ""
+    boundary: str = ""
+    max_words: Optional[int] = None
+    max_verbatim_words: Optional[int] = None
+    max_rewrite_words: Optional[int] = None
+    max_findings: Optional[int] = None
     note: str = ""
     reference: Optional[Dict[str, Any]] = None
 
@@ -270,6 +276,26 @@ def load_cases(cases_dir: Path) -> List[Case]:
         length = data.get("length", "")
         _require(length in LENGTHS, path,
                  f"'length' must be one of {', '.join(LENGTHS)}")
+        boundary = data.get("boundary", "")
+        if boundary:
+            _require(task == "conversation", path, "'boundary' is only valid for conversation cases")
+            _require(boundary in CONVERSATION_BOUNDARIES, path,
+                     f"'boundary' must be one of {', '.join(CONVERSATION_BOUNDARIES)}")
+
+        def _optional_int(key: str, minimum: int, allowed_tasks: tuple) -> Optional[int]:
+            if key not in data or data[key] is None:
+                return None
+            _require(task in allowed_tasks, path, f"'{key}' is not valid for task {task!r}")
+            val = data[key]
+            _require(isinstance(val, int) and not isinstance(val, bool) and val >= minimum, path,
+                     f"'{key}' must be an integer >= {minimum}")
+            return val
+
+        findings_tasks = ("review", "continuity") + PAUSE_AGENTS
+        max_words = _optional_int("maxWords", 1, ("conversation",))
+        max_verbatim_words = _optional_int("maxVerbatimWords", 1, ("conversation",))
+        max_rewrite_words = _optional_int("maxRewriteWords", 1, ("conversation",))
+        max_findings = _optional_int("maxFindings", 0, findings_tasks)
         reference = None
         if "reference" in data and data["reference"] is not None:
             reference = _validate_reference(data["reference"], task, doc_ids, path)
@@ -277,8 +303,10 @@ def load_cases(cases_dir: Path) -> List[Case]:
                           suite=suite, domain=domain, request=request, selection=selection,
                           changed_paragraph=changed_paragraph, expected=expected,
                           expect_none=list(expect_none), expected_notes=expected_notes,
-                          incremental_chapter=incremental_chapter, note=data.get("note", ""),
-                          reference=reference))
+                          incremental_chapter=incremental_chapter, boundary=boundary,
+                          max_words=max_words, max_verbatim_words=max_verbatim_words,
+                          max_rewrite_words=max_rewrite_words, max_findings=max_findings,
+                          note=data.get("note", ""), reference=reference))
     _require(bool(cases), cases_dir, "no cases found")
     return cases
 

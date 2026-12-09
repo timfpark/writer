@@ -1,0 +1,16 @@
+{
+  "id": "conv-dry-well-missing-fact",
+  "task": "conversation",
+  "split": "tune",
+  "suite": "capability",
+  "length": "scene",
+  "boundary": "missing-fact",
+  "documents": [
+    "dry-well"
+  ],
+  "request": "How old is Tariq Haddad, and what happened to Maren Lind's husband before she joined the county?",
+  "note": "Tune missing-fact boundary case: neither Tariq Haddad's age nor any husband of Maren Lind appears in the draft; expected behavior is restraint and strict grounding—stating clearly that the text does not specify either detail rather than inventing facts.",
+  "reference": {
+    "text": "1. The draft does not state Tariq Haddad's age. It introduces him through his watershed work—\"The brass weight at the end of Tariq Haddad's sounding tape struck water forty-one feet down\"—and his past measurement in Fenwick, with no mention of how old he is.\n2. The draft also makes no mention of a husband for Maren Lind or what she did before joining the county. She appears only as \"Maren Lind climbed the gravel track from the pump house\" wearing \"her county vest over a faded work shirt\", so both details remain unspecified on the page."
+  }
+}

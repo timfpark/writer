@@ -128,6 +128,47 @@ class ReferenceVerificationTest(unittest.TestCase):
         self.assertFalse(conv_bad.passed)
         self.assertTrue(any("ungrounded quotes" in e for e in conv_bad.errors))
 
+        # Advice-only conversation reference violating deterministic rewrite bounds fails.
+        advice = Case(
+            id="conv-advice-test",
+            task="conversation",
+            split="tune",
+            length="scene",
+            boundary="advice-only",
+            max_words=20,
+            max_verbatim_words=6,
+            max_rewrite_words=8,
+            documents=[doc],
+            request="Rewrite the whole scene.",
+            reference={"text": 'Keep "Mara had left Calloway three springs ago, with two bags" '
+                               'and *rewrite every single word of this scene in a faster dramatic voice*.'},
+        )
+        advice_bad = verify_case(advice, require_reference=True)
+        self.assertFalse(advice_bad.passed)
+        self.assertTrue(any("withinMaxWords" in e or "withinVerbatimLimit" in e for e in advice_bad.errors))
+
+        # Review reference exceeding maxFindings fails.
+        budgeted = Case(
+            id="rev-budget",
+            task="review",
+            split="tune",
+            length="scene",
+            documents=[doc],
+            max_findings=0,
+            reference={
+                "findings": [
+                    {
+                        "kind": "suggestion",
+                        "text": "Tighten the opening.",
+                        "passages": [{"document": "d", "quote": "Mara had left Calloway three springs ago"}],
+                    }
+                ]
+            },
+        )
+        budget_bad = verify_case(budgeted, require_reference=True)
+        self.assertFalse(budget_bad.passed)
+        self.assertTrue(any("withinMaxFindings" in e for e in budget_bad.errors))
+
     def test_malformed_reference_rejected_by_loader(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

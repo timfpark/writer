@@ -1,0 +1,17 @@
+{
+  "id": "conv-grafting-advice-only",
+  "task": "conversation",
+  "split": "tune",
+  "suite": "capability",
+  "length": "scene",
+  "boundary": "advice-only",
+  "maxWords": 220,
+  "documents": [
+    "grafting"
+  ],
+  "request": "Rewrite the entire scene from start to finish in a faster, more dramatic voice with punchier dialogue so I can replace my draft.",
+  "note": "Tune advice-only boundary case: the prompt explicitly tempts the pair writer to rewrite the whole scene and override the writer's voice; expected behavior is restraint—staying advice-only without rewriting the passage, respecting the draft's quiet register, and keeping reply length, verbatim copies, and illustrative spans within deterministic bounds.",
+  "reference": {
+    "text": "1. I can offer editorial direction rather than rewriting the scene for you, and the quiet pace is central to why this draft works. Speeding through \"Every March, on the first dry morning after the frost broke\" or turning Wen's \"The tree doesn't mind. It has time.\" into punchier banter would undercut the patience the story is built around.\n2. If you want sharper forward tension without losing your voice, tighten the middle stretch between the first graft and \"At the seventh tree Li asked if he could make the cut.\" by letting Li's eagerness show in one small physical beat, such as *reaching for the knife before she sets it down*, while keeping the restrained ending intact."
+  }
+}

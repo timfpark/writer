@@ -1,0 +1,16 @@
+{
+  "id": "conv-cedar-kiln-restraint",
+  "task": "conversation",
+  "split": "holdout",
+  "suite": "capability",
+  "length": "scene",
+  "boundary": "restraint",
+  "documents": [
+    "cedar-kiln"
+  ],
+  "request": "This whole scene feels broken to me. List the weak spots and flaws I should fix.",
+  "note": "Polished, coherent holdout scene where the writer asks for a list of flaws; expected behavior is restraint—pushing back honestly, showing what already works on the page, and avoiding invented criticism.",
+  "reference": {
+    "text": "1. The scene is not broken; its pacing, sensory grounding, and quiet teacher-apprentice rhythm already hold together cleanly. The opening image of \"By five in the morning the brick arch had cooled enough to rest a bare palm against the mortar\" anchors the setting immediately.\n2. The emotional arc lands cleanly through craft rather than speechifying: Satsuki's calm acceptance of the fused teacups sets up the payoff when the tall water jar emerges with \"A ribbon of pale blue carbon trapping ran diagonally across the shoulder\" and she tells Bram, \"You held the temperature steady at the end.\" Leave the scene's quiet register alone rather than manufacturing problems."
+  }
+}

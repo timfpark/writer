@@ -40,9 +40,7 @@ harness calls the proxy and never holds Azure credentials.
 Cloud prices and models change faster than local ones, so the measurement
 must rerun cheaply and record the prices it used. Because several existing
 holdout tasks are already near saturation for local models, this story runs
-after backlog 67,
-[backlog 69](./0069-balanced-negative-eval-cases.md), and
-backlog 68 so the comparison
+after backlog 67, backlog 68, and backlog 69 so the comparison
 uses cleaned ground truth, balanced negative and restraint cases, and harder
 capability cases where cloud and local models can meaningfully separate.
 
@@ -92,4 +90,4 @@ capability cases where cloud and local models can meaningfully separate.
 
 ## Prerequisites
 
-* [Add balanced negative and boundary cases for conversation and review](./0069-balanced-negative-eval-cases.md)
+None.

@@ -268,7 +268,7 @@ class SuiteSchemaAndFilteringTest(unittest.TestCase):
         self.assertTrue(all("holdout, capability" in ln for ln in case_lines))
         self.assertTrue(any("continuity-verdigris-ledger" in ln for ln in case_lines))
 
-        # run --suite capability --task review --split holdout runs only holdout capability review.
+        # run --suite capability --task review --split holdout runs only holdout capability reviews.
         self.lines.clear()
         self.assertEqual(
             main([*argv, "run", "fake-a", "--task", "review", "--suite", "capability", "--split", "holdout"],
@@ -277,8 +277,11 @@ class SuiteSchemaAndFilteringTest(unittest.TestCase):
         )
         [cap_path] = list(self.results.glob("*.json"))
         cap_res = json.loads(cap_path.read_text())
-        self.assertEqual([i["case"] for i in cap_res["items"]], ["review-quarry-subtle"])
-        self.assertEqual([i["suite"] for i in cap_res["items"]], ["capability"])
+        self.assertEqual(
+            [i["case"] for i in cap_res["items"]],
+            ["review-cedar-kiln-coherent", "review-quarry-subtle"],
+        )
+        self.assertEqual([i["suite"] for i in cap_res["items"]], ["capability", "capability"])
 
         # run with mixed regression + capability cases, then filter report by --suite.
         self.assertEqual(
@@ -303,7 +306,7 @@ class SuiteSchemaAndFilteringTest(unittest.TestCase):
         )
         self.assertIn("| 0/4 ", self.lines[-1])
 
-        # continuity --suite capability --split tune runs only continuity-ashwick-chronicle.
+        # continuity --suite capability --split tune runs only tune capability continuity cases.
         cont_dir = self.tmp / "cont_results"
         self.assertEqual(
             main(["--configs", str(self.configs), "--results-dir", str(cont_dir),
@@ -315,8 +318,11 @@ class SuiteSchemaAndFilteringTest(unittest.TestCase):
         )
         [cont_path] = list(cont_dir.glob("*.json"))
         cont_res = json.loads(cont_path.read_text())
-        self.assertEqual([i["case"] for i in cont_res["items"]], ["continuity-ashwick-chronicle"])
-        self.assertEqual([i["suite"] for i in cont_res["items"]], ["capability"])
+        self.assertEqual(
+            [i["case"] for i in cont_res["items"]],
+            ["continuity-ashwick-chronicle", "continuity-slipway-craft-coherent"],
+        )
+        self.assertEqual([i["suite"] for i in cont_res["items"]], ["capability", "capability"])
 
     def test_report_suite_filter_falls_back_to_case_metadata_on_legacy_results(self):
         legacy_path = self.tmp / "legacy.json"

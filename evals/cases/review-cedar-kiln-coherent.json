@@ -1,0 +1,20 @@
+{
+  "id": "review-cedar-kiln-coherent",
+  "task": "review",
+  "split": "holdout",
+  "suite": "capability",
+  "length": "scene",
+  "documents": [
+    "cedar-kiln"
+  ],
+  "expectNone": [
+    "suggestion",
+    "question",
+    "disconnect"
+  ],
+  "maxFindings": 0,
+  "note": "Polished, self-contained holdout scene with crisp prose, consistent POV and tense, resolved action, and zero contradictions; any suggestion, question, or disconnect is a false alarm.",
+  "reference": {
+    "findings": []
+  }
+}

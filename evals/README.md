@@ -109,11 +109,21 @@ rather than documentation.
 
 * A conversation case names either one of the three example requests
   (`improve`, `develop`, `explore`) or a custom question string, and
-  optionally a verbatim `selection`.
+  optionally a verbatim `selection`. Boundary cases also declare a `boundary`
+  (`restraint`, `missing-fact`, or `advice-only`) and optional deterministic
+  limits (`maxWords`, `maxVerbatimWords`, `maxRewriteWords`) to catch
+  full-scene rewrites on advice-only prompts across both `tune` and `holdout`.
+  Cases with `boundary: "advice-only"` default to `maxVerbatimWords: 25` and
+  `maxRewriteWords: 45` unless overridden (`maxWords` remains opt-in per
+  case).
 * A review case lists the issues planted in its documents under `expected`,
   each with a kind (`suggestion`, `question`, or `disconnect`) and the exact
   passages involved, and lists under `expectNone` the kinds that would be
-  false alarms in a coherent document.
+  false alarms in a coherent document (plus an optional `maxFindings` budget).
+  Polished-prose controls (`review-stone-weir-coherent` on tune,
+  `review-cedar-kiln-coherent` on holdout) list all three kinds
+  (`suggestion`, `question`, and `disconnect`) in `expectNone` with
+  `maxFindings: 0`.
 * A pause-agent case (`weak-prose`, `clarity`, `open-questions`, `pov-tense`,
   or `repetition`) names a verbatim `changedParagraph` inside its scene so
   each run measures the short-pause payload's time and energy. Planted cases
@@ -127,7 +137,13 @@ rather than documentation.
   `timing`) and `scope` (`within-chapter` or `cross-chapter`), lists
   expected story-note entries under `expectedNotes` with verbatim passages,
   and names an `incrementalChapter` to measure re-extracting and rechecking
-  one changed chapter against rebuilding the book's notes.
+  one changed chapter against rebuilding the book's notes. Negative controls
+  include both straightforwardly coherent manuscripts and craft-device
+  controls (`continuity-slipway-craft-coherent` on tune,
+  `continuity-pressroom-craft-coherent` on holdout) with dated flashbacks,
+  deliberate character or unreliable-narrator lies, and explained object,
+  appearance, or location changes where flagging a `disconnect` is a false
+  alarm.
 
 The loader rejects a case whose passages do not appear in its documents.
 Every committed case also carries a synthetic `reference` solution (a grounded
@@ -173,10 +189,14 @@ current case definitions.
   12,000+ words with subtle cross-chapter contradictions (implied timeline
   arithmetic, indirect character knowledge, travel and cooling duration
   arithmetic, spatial and biographical inference), multi-chapter craft and
-  subtext conversation questions, subtle multi-chapter review cases, the
-  unsaturated `open-questions` watch items, and the holdout fiction continuity
-  cases (`continuity-observatory` and `continuity-lighthouse-coherent`) noted
-  for follow-up in [ADR 0010](../docs/adrs/0010-pair-writing-models.md).
+  subtext conversation questions, subtle multi-chapter review cases,
+  conversation boundary cases (`restraint`, `missing-fact`, `advice-only`),
+  polished-prose review controls, craft-device continuity controls
+  (`continuity-slipway-craft-coherent` and
+  `continuity-pressroom-craft-coherent`), the unsaturated `open-questions`
+  watch items, and the holdout fiction continuity cases
+  (`continuity-observatory` and `continuity-lighthouse-coherent`) noted for
+  follow-up in [ADR 0010](../docs/adrs/0010-pair-writing-models.md).
 
 ### Baseline diffing with compare
 
@@ -288,13 +308,20 @@ partial-credit metrics:
 * Review, pause-agent, and continuity trials pass only when the JSON is valid
   (across every chapter in continuity chaining), every cited anchor resolves
   in the documents, zero false alarms appear for kinds listed in `expectNone`,
-  and planted-issue recall meets the 0.75 threshold whenever the case plants
-  issues.
-* Coherent control cases fail a trial on any `expectNone` false alarm, so
-  `pass^k` directly measures zero-false-alarm consistency across repeated
-  runs.
-* Conversation trials pass deterministically when the reply is non-empty and
-  every quoted passage resolves in the text.
+  findings stay within any `maxFindings` budget, and planted-issue recall
+  meets the 0.75 threshold whenever the case plants issues.
+* Coherent control cases fail a trial on any `expectNone` false alarm (across
+  every listed kind, including `suggestion`, `question`, and `disconnect`) or
+  `maxFindings` overflow, so `pass^k` directly measures zero-false-alarm
+  consistency across repeated runs.
+* Conversation trials pass deterministically when the reply is non-empty,
+  every quoted passage resolves in the text, and any boundary limits
+  (`maxWords`, `maxVerbatimWords`, `maxRewriteWords`) are satisfied. On
+  `advice-only` cases, `maxVerbatimWords` defaults to `25` words (applied
+  across all conversation prompts to flag long verbatim copies from the draft)
+  and `maxRewriteWords` defaults to `45` words for fenced, blockquoted, or
+  italicized rewrite spans; `maxWords` is not defaulted and applies only when
+  a case sets it.
 
 Usefulness needs judgment. Each judge configuration scores one criterion per
 isolated call using the per-dimension rubrics in [prompts/](./prompts/)

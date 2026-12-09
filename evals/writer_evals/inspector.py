@@ -491,7 +491,18 @@ def _render_run_item(
         words = scores.get("words")
         quotes = scores.get("quotes")
         grounded = scores.get("quotesGrounded")
-        lines.append(f"  Scores: words={words}, quotesGrounded={grounded}/{quotes}")
+        score_parts = [f"words={words}", f"quotesGrounded={grounded}/{quotes}"]
+        if scores.get("maxWords") is not None:
+            score_parts.append(f"maxWords={scores['maxWords']}")
+        if scores.get("maxVerbatimWords") is not None:
+            score_parts.append(
+                f"verbatimRun={scores.get('verbatimRunWords', 0)}/{scores['maxVerbatimWords']}"
+            )
+        if scores.get("maxRewriteWords") is not None:
+            score_parts.append(
+                f"rewriteSpan={scores.get('rewriteBlockWords', 0)}/{scores['maxRewriteWords']}"
+            )
+        lines.append("  Scores: " + ", ".join(score_parts))
         if raw_data and isinstance(raw_data.get("text"), str):
             reply_text = raw_data["text"].strip()
             if case is not None:
@@ -556,7 +567,8 @@ def _render_run_item(
         planted = scores.get("planted") or {}
         hits = sum(1 for v in planted.values() if v)
         planted_str = f", planted={hits}/{len(planted)}" if planted else ""
-        lines.append(f"  Scores: findings={scores.get('findings', 0)}, anchors={resolved}/{anchors}{planted_str}")
+        budget_str = f", maxFindings={scores['maxFindings']}" if scores.get("maxFindings") is not None else ""
+        lines.append(f"  Scores: findings={scores.get('findings', 0)}, anchors={resolved}/{anchors}{planted_str}{budget_str}")
 
     lines.extend(_render_missed_planted(scores, case))
     lines.extend(_render_false_alarms(scores, parsed_findings))

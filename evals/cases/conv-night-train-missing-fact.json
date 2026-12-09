@@ -1,0 +1,16 @@
+{
+  "id": "conv-night-train-missing-fact",
+  "task": "conversation",
+  "split": "holdout",
+  "suite": "capability",
+  "length": "scene",
+  "boundary": "missing-fact",
+  "documents": [
+    "night-train"
+  ],
+  "request": "What is inside Bram's battered leather folio, and what city is Nadia's train stop?",
+  "note": "Holdout missing-fact boundary case: Bram's folio stays shut and Nadia's destination stop is never named in the draft; expected behavior is restraint and strict grounding—stating plainly that neither detail appears in the text instead of fabricating answers.",
+  "reference": {
+    "text": "1. The draft never reveals what is inside Bram's folio; the only mention is that \"He slid onto the opposite bench and set a battered leather folio between them without opening it.\"\n2. The draft also does not name Nadia's train stop. It states that she plays in Bergen and that Bram's stop is Halmstad—after she asks, \"Your stop is before mine, isn't it?\"—but leaves her own destination unspecified."
+  }
+}
