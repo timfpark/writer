@@ -2,6 +2,7 @@
   "id": "review-cedar-kiln-coherent",
   "task": "review",
   "split": "holdout",
+  "suite": "capability",
   "length": "scene",
   "documents": [
     "cedar-kiln"

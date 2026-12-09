@@ -9,6 +9,8 @@ from typing import List, Optional
 
 from . import cases as cases_mod
 from .calibration import CalibrationError, export_spot_check, score_spot_check
+from .compare import (CONTINUITY_PHASES, CompareError, CompareThresholds, compare_results,
+                      format_comparison, resolve_baseline)
 from .inspector import CONTINUITY_MODES, InspectError, inspect_results
 from .judge import judge_results, rescore
 from .prompts import PromptError, load_templates
@@ -30,18 +32,23 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--service-url", default=None, help="Writer service address (default: WRITER_SERVICE_URL or http://127.0.0.1:8888)")
     p.add_argument("--proxy-url", default=None, help="Local cloud model proxy address (default: WRITER_PROXY_URL or http://127.0.0.1:4100)")
     p.add_argument("--configs", type=Path, default=EVALS / "configs.json")
+    p.add_argument("--baselines", type=Path, default=EVALS / "baselines.json")
     p.add_argument("--cases-dir", type=Path, default=EVALS / "cases")
     p.add_argument("--prompts-dir", type=Path, default=EVALS / "prompts")
     p.add_argument("--results-dir", type=Path, default=EVALS / "results")
     p.add_argument("--raw-dir", type=Path, default=REPO / ".local" / "evals" / "raw")
     sub = p.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("list", help="list configurations and cases")
+    ls = sub.add_parser("list", help="list configurations and cases")
+    ls.add_argument("--suite", choices=cases_mod.SUITES)
+    ls.add_argument("--split", choices=cases_mod.SPLITS)
+    ls.add_argument("--task", choices=cases_mod.TASKS + ("pause-agents",))
     run = sub.add_parser("run", help="run configurations over cases")
     run.add_argument("config", nargs="+")
     run.add_argument("--case", action="append", dest="case_ids")
     run.add_argument("--task", choices=cases_mod.RUN_TASKS + ("pause-agents",))
     run.add_argument("--split", choices=cases_mod.SPLITS)
+    run.add_argument("--suite", choices=cases_mod.SUITES)
     run.add_argument("--prompt", action="append", dest="prompts",
                      help="override a task prompt (NAME when running one task, or TASK=NAME)")
     run.add_argument("--think", choices=("lowest", "highest", "true", "false"), default=None,
@@ -57,6 +64,7 @@ def _parser() -> argparse.ArgumentParser:
     cont.add_argument("config", nargs="+")
     cont.add_argument("--case", action="append", dest="case_ids")
     cont.add_argument("--split", choices=cases_mod.SPLITS)
+    cont.add_argument("--suite", choices=cases_mod.SUITES)
     cont.add_argument("--extract-prompt", dest="extract_prompt",
                       help="override the story-notes extraction prompt")
     cont.add_argument("--timeline-prompt", dest="timeline_prompt",
@@ -99,7 +107,43 @@ def _parser() -> argparse.ArgumentParser:
     rep = sub.add_parser("report", help="summarize result files as Markdown tables")
     rep.add_argument("results", nargs="*", type=Path)
     rep.add_argument("--split", choices=cases_mod.SPLITS)
+    rep.add_argument("--suite", choices=cases_mod.SUITES)
     rep.add_argument("--task", choices=cases_mod.TASKS + ("pause-agents",))
+
+    cmp_p = sub.add_parser("compare", help="diff a candidate result summary against a baseline and flag regressions")
+    cmp_p.add_argument("baseline", help="baseline result JSON path or named baseline from baselines.json")
+    cmp_p.add_argument("candidate", type=Path, help="candidate result JSON path")
+    cmp_p.add_argument("--split", choices=cases_mod.SPLITS)
+    cmp_p.add_argument("--suite", choices=cases_mod.SUITES)
+    cmp_p.add_argument("--task", choices=cases_mod.TASKS + ("pause-agents",))
+    cmp_p.add_argument("--mode", choices=CONTINUITY_PHASES, default=None,
+                       help="filter continuity comparison to one phase (whole, chain, or incremental)")
+    cmp_p.add_argument("--max-pass-rate-drop", type=float, default=None,
+                       help="maximum allowed pass-rate drop (0..1, default: 0.05)")
+    cmp_p.add_argument("--max-pass-pow-k-drop", type=float, default=None,
+                       help="maximum allowed pass^k drop (0..1, default: 0.05)")
+    cmp_p.add_argument("--max-case-pass-to-fail", type=int, default=None,
+                       help="maximum allowed baseline-passing cases flipping to fail (default: 0)")
+    cmp_p.add_argument("--max-recall-drop", type=float, default=None,
+                       help="maximum allowed planted-recall drop (0..1, default: 0.05)")
+    cmp_p.add_argument("--max-false-alarm-increase", type=float, default=None,
+                       help="maximum allowed false-alarm increase (default: 0)")
+    cmp_p.add_argument("--max-anchor-drop", type=float, default=None,
+                       help="maximum allowed quote-anchoring drop (0..1, default: 0.02)")
+    cmp_p.add_argument("--max-grounded-drop", type=float, default=None,
+                       help="maximum allowed conversation quote-grounding drop (0..1, default: 0.02)")
+    cmp_p.add_argument("--max-judge-drop", type=float, default=None,
+                       help="maximum allowed judge-mean drop on the 1..5 scale (default: 0.2)")
+    cmp_p.add_argument("--max-latency-ratio", type=float, default=None,
+                       help="maximum allowed candidate/baseline latency ratio (default: 1.25)")
+    cmp_p.add_argument("--max-token-ratio", type=float, default=None,
+                       help="maximum allowed candidate/baseline token ratio (default: 1.25)")
+    cmp_p.add_argument("--allow-partial", action="store_true",
+                       help="allow comparing when the candidate omits some baseline cases")
+    cmp_p.add_argument("--allow-unjudged", action="store_true",
+                       help="skip the judge-score gate when comparing an unjudged candidate against a judged baseline")
+    cmp_p.add_argument("--json", action="store_true", dest="as_json",
+                       help="emit machine-readable JSON instead of Markdown tables")
 
     insp = sub.add_parser("inspect", help="render local raw transcripts and grader diagnostics for result files")
     insp.add_argument("results", nargs="+", type=Path)
@@ -117,6 +161,7 @@ def _parser() -> argparse.ArgumentParser:
                      help="verify only the named case id(s)")
     ver.add_argument("--task", choices=cases_mod.TASKS + ("pause-agents",))
     ver.add_argument("--split", choices=cases_mod.SPLITS)
+    ver.add_argument("--suite", choices=cases_mod.SUITES)
 
     cal = sub.add_parser("calibrate", help="export blind spot-check samples and compute human-to-judge agreement")
     cal_sub = cal.add_subparsers(dest="cal_command", required=True)
@@ -206,26 +251,88 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
             raise ConfigError(f"unknown config '{name}'; see: python3 -m writer_evals list")
         return configs[name]
 
+    case_suites = {c.id: c.suite for c in all_cases}
+
     if args.command == "list":
         for c in configs.values():
             prompts = ", ".join(f"{t}={c.task(t)['prompt']}" for t in CONFIG_TASKS)
             out(f"config {c.name}: {c.model} ({prompts})")
         for t in templates.values():
             out(f"prompt {t.name}: {t.digest}")
-        for c in all_cases:
-            out(f"case {c.id}: {c.task}, {c.length}, {c.words} words, {c.split}")
+        listed = cases_mod.select(all_cases, task=args.task, split=args.split, suite=args.suite)
+        for c in listed:
+            out(f"case {c.id}: {c.task}, {c.length}, {c.words} words, {c.split}, {c.suite}")
         return 0
     if args.command == "report":
         paths = args.results or sorted(args.results_dir.glob("*.json"))
         if not paths:
             err("writer_evals: no result files")
             return 2
-        text = report(paths, split=args.split, task=args.task).rstrip("\n")
+        text = report(
+            paths, split=args.split, task=args.task, suite=args.suite, case_suites=case_suites
+        ).rstrip("\n")
         if not text:
             err("writer_evals: no matching results")
             return 2
         out(text)
         return 0
+    if args.command == "compare":
+        try:
+            baseline_path, baseline_entry, default_th = resolve_baseline(args.baseline, args.baselines)
+            merged_th: dict = {}
+            if isinstance(default_th, dict):
+                merged_th.update(default_th)
+            if isinstance(baseline_entry, dict) and isinstance(baseline_entry.get("thresholds"), dict):
+                merged_th.update(baseline_entry["thresholds"])
+            thresholds = CompareThresholds.from_dict(merged_th)
+            cli_overrides = {
+                "max_pass_rate_drop": args.max_pass_rate_drop,
+                "max_pass_pow_k_drop": args.max_pass_pow_k_drop,
+                "max_case_pass_to_fail": args.max_case_pass_to_fail,
+                "max_recall_drop": args.max_recall_drop,
+                "max_false_alarm_increase": args.max_false_alarm_increase,
+                "max_anchor_drop": args.max_anchor_drop,
+                "max_grounded_drop": args.max_grounded_drop,
+                "max_judge_drop": args.max_judge_drop,
+                "max_latency_ratio": args.max_latency_ratio,
+                "max_token_ratio": args.max_token_ratio,
+            }
+            for field_name, val in cli_overrides.items():
+                if val is not None:
+                    setattr(thresholds, field_name, val)
+            eff_suite = args.suite or (
+                baseline_entry.get("suite") if isinstance(baseline_entry, dict) else None
+            )
+            eff_split = args.split or (
+                baseline_entry.get("split") if isinstance(baseline_entry, dict) else None
+            )
+            eff_task = args.task or (
+                baseline_entry.get("task") if isinstance(baseline_entry, dict) else None
+            )
+            eff_mode = args.mode or (
+                baseline_entry.get("mode") if isinstance(baseline_entry, dict) else None
+            )
+            comparison = compare_results(
+                baseline_path,
+                args.candidate,
+                split=eff_split,
+                suite=eff_suite,
+                task=eff_task,
+                mode=eff_mode,
+                case_suites=case_suites,
+                thresholds=thresholds,
+                allow_partial=args.allow_partial,
+                allow_unjudged=args.allow_unjudged,
+            )
+        except CompareError as error:
+            err(f"writer_evals: {error}")
+            return 2
+        if args.as_json:
+            import json
+            out(json.dumps(comparison, indent=2))
+        else:
+            out(format_comparison(comparison).rstrip("\n"))
+        return 0 if comparison["passed"] else 1
     if args.command == "rescore":
         env = Environment(runtime=None, templates=templates,
                           cases_digest=cases_mod.tree_digest(args.cases_dir), results_dir=args.results_dir,
@@ -250,7 +357,7 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
         return 0
     if args.command == "verify-cases":
         try:
-            chosen = cases_mod.select(all_cases, args.case_ids, args.task, args.split)
+            chosen = cases_mod.select(all_cases, args.case_ids, args.task, args.split, args.suite)
         except cases_mod.CaseError as error:
             err(f"writer_evals: {error}")
             return 2
@@ -295,7 +402,7 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
 
     try:
         if args.command == "run":
-            chosen = cases_mod.select(all_cases, args.case_ids, args.task, args.split)
+            chosen = cases_mod.select(all_cases, args.case_ids, args.task, args.split, args.suite)
             if not args.case_ids and not args.task:
                 chosen = [c for c in chosen if c.task in cases_mod.BASE_RUN_TASKS]
             if not chosen:
@@ -308,7 +415,7 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
                 cfg = config(name).with_prompts(overrides, think_override=think_override)
                 out(f"wrote {run_config(make_env(cfg.runtime), cfg, chosen, trials=args.trials, seed_step=args.seed_step, seed_offsets=seed_offsets)}")
         elif args.command == "continuity":
-            chosen = cases_mod.select(all_cases, args.case_ids, "continuity", args.split)
+            chosen = cases_mod.select(all_cases, args.case_ids, "continuity", args.split, args.suite)
             if not chosen:
                 err("writer_evals: no continuity cases match")
                 return 2

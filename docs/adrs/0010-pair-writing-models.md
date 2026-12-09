@@ -136,7 +136,7 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding the
   fiction and dropped to 16/20 tune recall, confirming `gemma4:31b-mlx` for
   short pauses. `Open questions` holdout recall (2/4 on combined, 3/4 on
   separate) stays an explicit watch item for backlog 65 and
-  [backlog 68](../backlog/0068-capability-regression-eval-suites.md).
+  backlog 68.
 * On 32 GB machines, run Gemma 4 31B's MLX build alone for both modes
   (about 18 GB). Run Gemma 4 12B (`gemma4:12b-it-q4_K_M`, about 14 GB) on
   24 GB machines and Qwen 3.5 9B (`qwen3.5:9b-q4_K_M`, about 9 GB) on 16 GB
@@ -857,7 +857,7 @@ budgets in backlog 35 to finish inside 20 s):
   sweep should include negative worked examples for `Open questions` and
   tighter restraint wording so closed scenes stay quiet.
 * Ceiling and case-design notes for
-  [backlog 68](../backlog/0068-capability-regression-eval-suites.md) and
+  backlog 68 and
   backlog 35: the first-pass planted issues are deliberately clear-cut (for
   example, stacked filler adjectives in `wp-bakery-dawn`), pushing JSON
   validity, anchoring, and technical nonfiction silence near ceiling and
@@ -974,7 +974,7 @@ Decision from the sweep:
   (2/4 on the combined pass vs. 3/4 on the separate pass) remains the main
   quality gap to re-measure under backlog 65's
   multi-trial runs and
-  [backlog 68](../backlog/0068-capability-regression-eval-suites.md)'s
+  backlog 68's
   harder capability cases.
 
 ### Per-dimension judge calibration (2026-12-03)
@@ -1184,7 +1184,7 @@ Decision from the sweep:
   `muse-glimmer-30b-mlx` while holding 1 holdout coherent false alarm, and
   from 5/6 to 4/6 on `gemma4-31b-mlx` while cutting holdout coherent false
   alarms from 3 to 1), which remains a candidate to revisit under
-  [backlog 68](../backlog/0068-capability-regression-eval-suites.md).
+  backlog 68.
 
 ### Two models together
 

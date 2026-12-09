@@ -2,6 +2,7 @@
   "id": "wp-tech-storage-engine",
   "task": "weak-prose",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "domain": "technical-nonfiction",
   "documents": [

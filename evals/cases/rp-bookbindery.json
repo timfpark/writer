@@ -2,6 +2,7 @@
   "id": "rp-bookbindery",
   "task": "repetition",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "rp-bookbindery"

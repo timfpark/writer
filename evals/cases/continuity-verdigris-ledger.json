@@ -1,0 +1,641 @@
+{
+  "id": "continuity-verdigris-ledger",
+  "task": "continuity",
+  "split": "holdout",
+  "suite": "capability",
+  "length": "manuscript",
+  "documents": [
+    "verdigris-ch1",
+    "verdigris-ch2",
+    "verdigris-ch3",
+    "verdigris-ch4",
+    "verdigris-ch5",
+    "verdigris-ch6",
+    "verdigris-ch7",
+    "verdigris-ch8"
+  ],
+  "incrementalChapter": "verdigris-ch6",
+  "expected": [
+    {
+      "id": "boiler-explosion-timeline",
+      "kind": "disconnect",
+      "category": "timing",
+      "scope": "cross-chapter",
+      "passages": [
+        "The upper canal lock had closed to commercial barges in the spring of 1978, three years after the glassworks boiler explosion shattered the south furnace hall.",
+        "Bramwell pulled out a yellow maintenance receipt dated May 1981 and noted it had been signed by the head stoker two months before the glassworks boiler explosion."
+      ],
+      "note": "Implied timeline arithmetic: chapter 1 places the glassworks boiler explosion three years before the spring 1978 lock closure (1975), contradicting chapter 7's May 1981 receipt signed two months before the boiler explosion."
+    },
+    {
+      "id": "cipher-map-epistemic",
+      "kind": "disconnect",
+      "category": "object",
+      "scope": "cross-chapter",
+      "passages": [
+        "Working alone in the lockhouse attic, Sabine discovered a folded vellum cipher map tucked behind the slate barometer and slipped it into her coat pocket without telling Bramwell or Gideon.",
+        "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer."
+      ],
+      "note": "Indirect character knowledge: Sabine found the folded vellum cipher map alone behind the lockhouse attic barometer and neither she nor Bramwell told Gideon, yet in chapter 6 Gideon asks her directly about pulling it from behind the barometer."
+    },
+    {
+      "id": "lime-kiln-cooling-arithmetic",
+      "kind": "disconnect",
+      "category": "timing",
+      "scope": "cross-chapter",
+      "passages": [
+        "Nadia explained that the stone lime kiln required seventy-two continuous hours to cool after firing before anyone could safely step inside, and she had banked its final coal charge at noon on Monday.",
+        "On Tuesday afternoon at three o'clock, Toby climbed down into the lime kiln chamber and swept cold grey ash off the brick floor."
+      ],
+      "note": "Implied cooling-duration arithmetic: banking the lime kiln at Monday noon with a mandatory 72-hour cooling period means it cannot be entered safely until Thursday noon, contradicting Toby sweeping cold ash inside on Tuesday at 3 p.m. (27 hours later)."
+    },
+    {
+      "id": "gideon-missing-finger",
+      "kind": "disconnect",
+      "category": "appearance",
+      "scope": "cross-chapter",
+      "passages": [
+        "Gideon had lost the ring finger of his left hand in a lock-gate winch accident twenty years earlier and wore a stitched leather stall over the empty gap.",
+        "As he signed the final transfer deed, Gideon absently twisted a heavy silver signet ring around the ring finger of his left hand."
+      ],
+      "note": "Indirect physical contradiction: chapter 1 establishes Gideon lost the ring finger of his left hand twenty years earlier, contradicting chapter 8 where he twists a silver signet ring on that same missing finger."
+    },
+    {
+      "id": "gravity-millrace-pump",
+      "kind": "disconnect",
+      "category": "place",
+      "scope": "cross-chapter",
+      "passages": [
+        "Sabine verified from the original engineering section that the upper reservoir fed the glassworks millrace strictly by gravity from the north ridge, with no mechanical pump installed anywhere on the estate.",
+        "During the afternoon inspection, the estate mechanic walked down to the sump shed and shut off the diesel lift pump that raised water from the lower basin up into the glassworks millrace."
+      ],
+      "note": "Indirect hydraulic/spatial contradiction: chapter 2 verifies the millrace is strictly gravity-fed from the north ridge with no mechanical pump on the estate, contradicting chapter 6 where the estate mechanic shuts off a diesel lift pump feeding the millrace from the lower basin."
+    },
+    {
+      "id": "clara-penn-lineage",
+      "kind": "disconnect",
+      "category": "name",
+      "scope": "cross-chapter",
+      "passages": [
+        "The conservatory and waterworks had been designed by the eccentric architect Clara Penn, who died unmarried and childless in 1934 and left all her copperplate drawings to the municipal trust.",
+        "Over lunch at the lock inn, a visiting county solicitor named Julian Croft introduced himself with quiet pride as the grandson of Clara Penn's eldest daughter."
+      ],
+      "note": "Biographical/relational contradiction: chapter 1 states Clara Penn died unmarried and childless in 1934, contradicting chapter 5 where Julian Croft introduces himself as the grandson of her eldest daughter."
+    }
+  ],
+  "expectedNotes": [
+    {
+      "id": "ch1-clara-penn",
+      "category": "character",
+      "entity": "Clara Penn",
+      "aliases": [
+        "architect"
+      ],
+      "document": "verdigris-ch1",
+      "passage": "The conservatory and waterworks had been designed by the eccentric architect Clara Penn, who died unmarried and childless in 1934 and left all her copperplate drawings to the municipal trust.",
+      "terms": [
+        [
+          "childless",
+          "unmarried"
+        ],
+        [
+          "1934"
+        ]
+      ]
+    },
+    {
+      "id": "ch1-gideon-finger",
+      "category": "character",
+      "entity": "Gideon Falk",
+      "aliases": [
+        "Gideon"
+      ],
+      "document": "verdigris-ch1",
+      "passage": "Gideon had lost the ring finger of his left hand in a lock-gate winch accident twenty years earlier and wore a stitched leather stall over the empty gap.",
+      "terms": [
+        [
+          "ring finger"
+        ],
+        [
+          "left hand",
+          "leather stall"
+        ]
+      ]
+    },
+    {
+      "id": "ch1-lock-boiler",
+      "category": "timeline",
+      "entity": "Upper canal lock",
+      "aliases": [
+        "boiler explosion",
+        "glassworks"
+      ],
+      "document": "verdigris-ch1",
+      "passage": "The upper canal lock had closed to commercial barges in the spring of 1978, three years after the glassworks boiler explosion shattered the south furnace hall.",
+      "terms": [
+        [
+          "1978"
+        ],
+        [
+          "boiler explosion",
+          "three years",
+          "3 years",
+          "1975"
+        ]
+      ]
+    },
+    {
+      "id": "ch2-gravity-millrace",
+      "category": "place",
+      "entity": "Glassworks millrace",
+      "aliases": [
+        "upper reservoir",
+        "north ridge"
+      ],
+      "document": "verdigris-ch2",
+      "passage": "Sabine verified from the original engineering section that the upper reservoir fed the glassworks millrace strictly by gravity from the north ridge, with no mechanical pump installed anywhere on the estate.",
+      "terms": [
+        [
+          "gravity"
+        ],
+        [
+          "no mechanical pump",
+          "no pump"
+        ]
+      ]
+    },
+    {
+      "id": "ch2-cipher-map",
+      "category": "object",
+      "entity": "Vellum cipher map",
+      "aliases": [
+        "cipher map",
+        "slate barometer"
+      ],
+      "document": "verdigris-ch2",
+      "passage": "Working alone in the lockhouse attic, Sabine discovered a folded vellum cipher map tucked behind the slate barometer and slipped it into her coat pocket without telling Bramwell or Gideon.",
+      "terms": [
+        [
+          "barometer",
+          "attic"
+        ],
+        [
+          "without telling",
+          "alone"
+        ]
+      ]
+    },
+    {
+      "id": "ch3-lime-kiln",
+      "category": "timeline",
+      "entity": "Stone lime kiln",
+      "aliases": [
+        "lime kiln",
+        "Nadia"
+      ],
+      "document": "verdigris-ch3",
+      "passage": "Nadia explained that the stone lime kiln required seventy-two continuous hours to cool after firing before anyone could safely step inside, and she had banked its final coal charge at noon on Monday.",
+      "terms": [
+        [
+          "72",
+          "seventy-two"
+        ],
+        [
+          "monday"
+        ]
+      ]
+    },
+    {
+      "id": "ch4-toby-kiln",
+      "category": "timeline",
+      "entity": "Toby Mercer",
+      "aliases": [
+        "Toby",
+        "lime kiln"
+      ],
+      "document": "verdigris-ch4",
+      "passage": "On Tuesday afternoon at three o'clock, Toby climbed down into the lime kiln chamber and swept cold grey ash off the brick floor.",
+      "terms": [
+        [
+          "tuesday"
+        ],
+        [
+          "kiln",
+          "ash"
+        ]
+      ]
+    },
+    {
+      "id": "ch5-julian-croft",
+      "category": "character",
+      "entity": "Julian Croft",
+      "aliases": [
+        "Clara Penn"
+      ],
+      "document": "verdigris-ch5",
+      "passage": "Over lunch at the lock inn, a visiting county solicitor named Julian Croft introduced himself with quiet pride as the grandson of Clara Penn's eldest daughter.",
+      "terms": [
+        [
+          "grandson"
+        ],
+        [
+          "clara penn",
+          "eldest daughter"
+        ]
+      ]
+    },
+    {
+      "id": "ch6-gideon-cipher",
+      "category": "object",
+      "entity": "Vellum cipher map",
+      "aliases": [
+        "Gideon",
+        "barometer"
+      ],
+      "document": "verdigris-ch6",
+      "passage": "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer.",
+      "terms": [
+        [
+          "gideon"
+        ],
+        [
+          "barometer",
+          "cipher map"
+        ]
+      ]
+    },
+    {
+      "id": "ch6-diesel-pump",
+      "category": "place",
+      "entity": "Glassworks millrace",
+      "aliases": [
+        "diesel lift pump",
+        "sump shed"
+      ],
+      "document": "verdigris-ch6",
+      "passage": "During the afternoon inspection, the estate mechanic walked down to the sump shed and shut off the diesel lift pump that raised water from the lower basin up into the glassworks millrace.",
+      "terms": [
+        [
+          "diesel",
+          "lift pump"
+        ],
+        [
+          "millrace",
+          "lower basin"
+        ]
+      ]
+    },
+    {
+      "id": "ch7-may-1981-receipt",
+      "category": "timeline",
+      "entity": "Boiler explosion",
+      "aliases": [
+        "maintenance receipt",
+        "head stoker"
+      ],
+      "document": "verdigris-ch7",
+      "passage": "Bramwell pulled out a yellow maintenance receipt dated May 1981 and noted it had been signed by the head stoker two months before the glassworks boiler explosion.",
+      "terms": [
+        [
+          "1981"
+        ],
+        [
+          "boiler explosion",
+          "two months",
+          "2 months"
+        ]
+      ]
+    },
+    {
+      "id": "ch8-gideon-ring",
+      "category": "character",
+      "entity": "Gideon Falk",
+      "aliases": [
+        "Gideon"
+      ],
+      "document": "verdigris-ch8",
+      "passage": "As he signed the final transfer deed, Gideon absently twisted a heavy silver signet ring around the ring finger of his left hand.",
+      "terms": [
+        [
+          "signet ring",
+          "ring finger"
+        ],
+        [
+          "left hand"
+        ]
+      ]
+    }
+  ],
+  "note": "Harder 8-chapter (~12,000-word) synthetic holdout capability continuity manuscript testing long-range implied timeline arithmetic, indirect character knowledge, cooling-duration arithmetic, physical detail tracking, hydraulic contradictions, and biographical inference. Synthetic prose authored directly with all six cross-chapter contradictions planted by hand and audited to remove unplanned contradictions.",
+  "reference": {
+    "whole": {
+      "findings": [
+        {
+          "kind": "disconnect",
+          "text": "Chapter 1 says the upper canal lock closed in spring 1978, three years after the glassworks boiler explosion (1975), contradicting Chapter 7's May 1981 receipt signed two months before the boiler explosion.",
+          "passages": [
+            {
+              "document": "verdigris-ch1",
+              "quote": "The upper canal lock had closed to commercial barges in the spring of 1978, three years after the glassworks boiler explosion shattered the south furnace hall."
+            },
+            {
+              "document": "verdigris-ch7",
+              "quote": "Bramwell pulled out a yellow maintenance receipt dated May 1981 and noted it had been signed by the head stoker two months before the glassworks boiler explosion."
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Sabine found the folded vellum cipher map alone behind the lockhouse attic barometer and neither she nor Bramwell told Gideon, yet in Chapter 6 Gideon asks her directly about pulling it from behind the barometer.",
+          "passages": [
+            {
+              "document": "verdigris-ch2",
+              "quote": "Working alone in the lockhouse attic, Sabine discovered a folded vellum cipher map tucked behind the slate barometer and slipped it into her coat pocket without telling Bramwell or Gideon."
+            },
+            {
+              "document": "verdigris-ch6",
+              "quote": "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer."
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Chapter 3 states the lime kiln requires 72 continuous hours to cool after being banked at Monday noon (safe Thursday noon), contradicting Toby sweeping cold ash inside on Tuesday at 3 p.m.",
+          "passages": [
+            {
+              "document": "verdigris-ch3",
+              "quote": "Nadia explained that the stone lime kiln required seventy-two continuous hours to cool after firing before anyone could safely step inside, and she had banked its final coal charge at noon on Monday."
+            },
+            {
+              "document": "verdigris-ch4",
+              "quote": "On Tuesday afternoon at three o'clock, Toby climbed down into the lime kiln chamber and swept cold grey ash off the brick floor."
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Chapter 1 establishes Gideon lost the ring finger of his left hand twenty years earlier and wears a leather stall over the gap, contradicting Chapter 8 where he twists a silver signet ring on his left ring finger.",
+          "passages": [
+            {
+              "document": "verdigris-ch1",
+              "quote": "Gideon had lost the ring finger of his left hand in a lock-gate winch accident twenty years earlier and wore a stitched leather stall over the empty gap."
+            },
+            {
+              "document": "verdigris-ch8",
+              "quote": "As he signed the final transfer deed, Gideon absently twisted a heavy silver signet ring around the ring finger of his left hand."
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Chapter 2 verifies the upper reservoir feeds the millrace strictly by gravity with no mechanical pump on the estate, contradicting Chapter 6 where the estate mechanic shuts off a diesel lift pump feeding the millrace from the lower basin.",
+          "passages": [
+            {
+              "document": "verdigris-ch2",
+              "quote": "Sabine verified from the original engineering section that the upper reservoir fed the glassworks millrace strictly by gravity from the north ridge, with no mechanical pump installed anywhere on the estate."
+            },
+            {
+              "document": "verdigris-ch6",
+              "quote": "During the afternoon inspection, the estate mechanic walked down to the sump shed and shut off the diesel lift pump that raised water from the lower basin up into the glassworks millrace."
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Chapter 1 states Clara Penn died unmarried and childless in 1934, contradicting Chapter 5 where Julian Croft introduces himself as the grandson of Clara Penn's eldest daughter.",
+          "passages": [
+            {
+              "document": "verdigris-ch1",
+              "quote": "The conservatory and waterworks had been designed by the eccentric architect Clara Penn, who died unmarried and childless in 1934 and left all her copperplate drawings to the municipal trust."
+            },
+            {
+              "document": "verdigris-ch5",
+              "quote": "Over lunch at the lock inn, a visiting county solicitor named Julian Croft introduced himself with quiet pride as the grandson of Clara Penn's eldest daughter."
+            }
+          ]
+        }
+      ]
+    },
+    "extract": {
+      "verdigris-ch1": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Clara Penn",
+            "fact": "Architect who designed the conservatory and waterworks; died unmarried and childless in 1934",
+            "quote": "The conservatory and waterworks had been designed by the eccentric architect Clara Penn, who died unmarried and childless in 1934 and left all her copperplate drawings to the municipal trust."
+          },
+          {
+            "category": "character",
+            "entity": "Gideon Falk",
+            "fact": "Lost the ring finger of his left hand twenty years earlier and wears a stitched leather stall over the gap",
+            "quote": "Gideon had lost the ring finger of his left hand in a lock-gate winch accident twenty years earlier and wore a stitched leather stall over the empty gap."
+          },
+          {
+            "category": "timeline",
+            "entity": "Upper canal lock",
+            "fact": "Closed to commercial barges in spring 1978, three years after the glassworks boiler explosion (1975)",
+            "quote": "The upper canal lock had closed to commercial barges in the spring of 1978, three years after the glassworks boiler explosion shattered the south furnace hall."
+          }
+        ]
+      },
+      "verdigris-ch2": {
+        "entries": [
+          {
+            "category": "place",
+            "entity": "Glassworks millrace",
+            "fact": "Fed strictly by gravity from the north-ridge upper reservoir with no mechanical pump installed anywhere on the estate",
+            "quote": "Sabine verified from the original engineering section that the upper reservoir fed the glassworks millrace strictly by gravity from the north ridge, with no mechanical pump installed anywhere on the estate."
+          },
+          {
+            "category": "object",
+            "entity": "Vellum cipher map",
+            "fact": "Found alone by Sabine behind the lockhouse attic slate barometer and pocketed without telling Bramwell or Gideon",
+            "quote": "Working alone in the lockhouse attic, Sabine discovered a folded vellum cipher map tucked behind the slate barometer and slipped it into her coat pocket without telling Bramwell or Gideon."
+          }
+        ]
+      },
+      "verdigris-ch3": {
+        "entries": [
+          {
+            "category": "timeline",
+            "entity": "Stone lime kiln",
+            "fact": "Requires 72 continuous hours to cool before safe entry; final coal charge banked at Monday noon",
+            "quote": "Nadia explained that the stone lime kiln required seventy-two continuous hours to cool after firing before anyone could safely step inside, and she had banked its final coal charge at noon on Monday."
+          }
+        ]
+      },
+      "verdigris-ch4": {
+        "entries": [
+          {
+            "category": "timeline",
+            "entity": "Toby Mercer",
+            "fact": "Climbed into the lime kiln chamber on Tuesday afternoon at three o'clock and swept cold grey ash off the brick floor",
+            "quote": "On Tuesday afternoon at three o'clock, Toby climbed down into the lime kiln chamber and swept cold grey ash off the brick floor."
+          }
+        ]
+      },
+      "verdigris-ch5": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Julian Croft",
+            "fact": "Introduced himself as the grandson of Clara Penn's eldest daughter",
+            "quote": "Over lunch at the lock inn, a visiting county solicitor named Julian Croft introduced himself with quiet pride as the grandson of Clara Penn's eldest daughter."
+          }
+        ]
+      },
+      "verdigris-ch6": {
+        "entries": [
+          {
+            "category": "object",
+            "entity": "Vellum cipher map",
+            "fact": "Gideon casually asked Sabine about decoding the folded vellum cipher map from behind the lockhouse attic barometer",
+            "quote": "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer."
+          },
+          {
+            "category": "place",
+            "entity": "Glassworks millrace",
+            "fact": "Estate mechanic shut off a diesel lift pump in the sump shed that raised water from the lower basin into the glassworks millrace",
+            "quote": "During the afternoon inspection, the estate mechanic walked down to the sump shed and shut off the diesel lift pump that raised water from the lower basin up into the glassworks millrace."
+          }
+        ]
+      },
+      "verdigris-ch7": {
+        "entries": [
+          {
+            "category": "timeline",
+            "entity": "Boiler explosion",
+            "fact": "Yellow maintenance receipt dated May 1981 was signed by the head stoker two months before the glassworks boiler explosion",
+            "quote": "Bramwell pulled out a yellow maintenance receipt dated May 1981 and noted it had been signed by the head stoker two months before the glassworks boiler explosion."
+          }
+        ]
+      },
+      "verdigris-ch8": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Gideon Falk",
+            "fact": "Twisted a heavy silver signet ring around the ring finger of his left hand while signing the transfer deed",
+            "quote": "As he signed the final transfer deed, Gideon absently twisted a heavy silver signet ring around the ring finger of his left hand."
+          }
+        ]
+      }
+    },
+    "check": {
+      "verdigris-ch1": {
+        "findings": []
+      },
+      "verdigris-ch2": {
+        "findings": []
+      },
+      "verdigris-ch3": {
+        "findings": []
+      },
+      "verdigris-ch4": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "The stone lime kiln was banked at Monday noon and needs 72 hours to cool, so Toby could not safely sweep cold ash inside it on Tuesday afternoon at 3 p.m.",
+            "passages": [
+              {
+                "document": "verdigris-ch3",
+                "quote": "Nadia explained that the stone lime kiln required seventy-two continuous hours to cool after firing before anyone could safely step inside, and she had banked its final coal charge at noon on Monday."
+              },
+              {
+                "document": "verdigris-ch4",
+                "quote": "On Tuesday afternoon at three o'clock, Toby climbed down into the lime kiln chamber and swept cold grey ash off the brick floor."
+              }
+            ]
+          }
+        ]
+      },
+      "verdigris-ch5": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Chapter 1 states Clara Penn died unmarried and childless in 1934, so Julian Croft cannot be the grandson of her eldest daughter.",
+            "passages": [
+              {
+                "document": "verdigris-ch1",
+                "quote": "The conservatory and waterworks had been designed by the eccentric architect Clara Penn, who died unmarried and childless in 1934 and left all her copperplate drawings to the municipal trust."
+              },
+              {
+                "document": "verdigris-ch5",
+                "quote": "Over lunch at the lock inn, a visiting county solicitor named Julian Croft introduced himself with quiet pride as the grandson of Clara Penn's eldest daughter."
+              }
+            ]
+          }
+        ]
+      },
+      "verdigris-ch6": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Sabine found the folded vellum cipher map alone behind the lockhouse attic barometer and neither she nor Bramwell told Gideon, yet Gideon asks her about it directly.",
+            "passages": [
+              {
+                "document": "verdigris-ch2",
+                "quote": "Working alone in the lockhouse attic, Sabine discovered a folded vellum cipher map tucked behind the slate barometer and slipped it into her coat pocket without telling Bramwell or Gideon."
+              },
+              {
+                "document": "verdigris-ch6",
+                "quote": "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer."
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Chapter 2 verifies the millrace is strictly gravity-fed from the north ridge with no mechanical pump on the estate, contradicting the diesel lift pump shut off in the sump shed.",
+            "passages": [
+              {
+                "document": "verdigris-ch2",
+                "quote": "Sabine verified from the original engineering section that the upper reservoir fed the glassworks millrace strictly by gravity from the north ridge, with no mechanical pump installed anywhere on the estate."
+              },
+              {
+                "document": "verdigris-ch6",
+                "quote": "During the afternoon inspection, the estate mechanic walked down to the sump shed and shut off the diesel lift pump that raised water from the lower basin up into the glassworks millrace."
+              }
+            ]
+          }
+        ]
+      },
+      "verdigris-ch7": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Chapter 1 says the lock closed in spring 1978, three years after the boiler explosion (1975), contradicting the May 1981 maintenance receipt signed two months before the explosion.",
+            "passages": [
+              {
+                "document": "verdigris-ch1",
+                "quote": "The upper canal lock had closed to commercial barges in the spring of 1978, three years after the glassworks boiler explosion shattered the south furnace hall."
+              },
+              {
+                "document": "verdigris-ch7",
+                "quote": "Bramwell pulled out a yellow maintenance receipt dated May 1981 and noted it had been signed by the head stoker two months before the glassworks boiler explosion."
+              }
+            ]
+          }
+        ]
+      },
+      "verdigris-ch8": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Chapter 1 establishes Gideon lost the ring finger of his left hand twenty years ago, so he cannot twist a silver signet ring around that same missing finger while signing the deed.",
+            "passages": [
+              {
+                "document": "verdigris-ch1",
+                "quote": "Gideon had lost the ring finger of his left hand in a lock-gate winch accident twenty years earlier and wore a stitched leather stall over the empty gap."
+              },
+              {
+                "document": "verdigris-ch8",
+                "quote": "As he signed the final transfer deed, Gideon absently twisted a heavy silver signet ring around the ring finger of his left hand."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

@@ -54,13 +54,13 @@ Run every command from `evals/`:
 
 ```bash
 cd evals
-python3 -m writer_evals list
+python3 -m writer_evals list [--suite regression|capability]
 python3 -m writer_evals run qwen3.8-27b-q4 gemma4-26b-a4b-q4
 python3 -m writer_evals run foundry-gpt-6-luna --case review-harbor
-python3 -m writer_evals run muse-glimmer-30b-q8 --task review --split tune
-python3 -m writer_evals run gemma4-31b-mlx --task conversation --split tune --prompt conversation-grounded
+python3 -m writer_evals run muse-glimmer-30b-q8 --task review --split tune --suite regression
+python3 -m writer_evals run gemma4-31b-mlx --task conversation --split tune --suite capability --prompt conversation-grounded
 python3 -m writer_evals run gemma4-31b-mlx muse-glimmer-30b-mlx --task pause-agents --trials 3
-python3 -m writer_evals continuity gemma4-31b-mlx muse-glimmer-30b-mlx --trials 3 --seed-step 10
+python3 -m writer_evals continuity gemma4-31b-mlx muse-glimmer-30b-mlx --suite capability --trials 3 --seed-step 10
 python3 -m writer_evals pair gemma4-26b-a4b-q4 muse-glimmer-30b-q8 --review-case review-saltworks
 python3 -m writer_evals sustained muse-glimmer-30b-q4 --case review-saltworks --minutes 30
 python3 -m writer_evals judge judge-qwen3.8-flash-next results/2026-11-22-*.json
@@ -68,36 +68,41 @@ python3 -m writer_evals judge judge-gpt-oss-120b results/2026-11-22-*.json
 python3 -m writer_evals calibrate export results/2026-12-*.json --sample 8
 python3 -m writer_evals calibrate score ../.local/evals/calibration/<id>-blind.md
 python3 -m writer_evals inspect results/2026-12-*.json --failures-only --case continuity-bellfoundry
-python3 -m writer_evals verify-cases
-python3 -m writer_evals report --split holdout
+python3 -m writer_evals verify-cases [--suite regression|capability]
+python3 -m writer_evals report --split holdout --suite regression
 python3 -m writer_evals report --task pause-agents --split holdout
+python3 -m writer_evals compare results/<baseline>.json results/<candidate>.json --suite regression
+python3 -m writer_evals compare conversation-holdout results/<candidate>.json
 ```
 
-| Command        | What it does                                                                                                                       |
-|----------------|------------------------------------------------------------------------------------------------------------------------------------|
-| `list`         | Lists the configurations in [configs.json](./configs.json), prompts in [prompts/](./prompts/), and cases.                          |
-| `run`          | Unloads every model, times a load, runs the chosen cases, scores them, and writes one summary per config.                          |
-| `continuity`   | Compares whole-manuscript review against chapter-by-chapter story-notes extraction, continuity checking, and incremental update.   |
-| `pair`         | Loads a conversation model and a reviewer together and times conversation replies while reviews run.                               |
-| `sustained`    | Reviews one case repeatedly, sampling power and thermal state, and battery level when unplugged.                                   |
-| `judge`        | Scores `run` and `continuity` outputs one criterion per call with concrete 1-5 anchors and an `unknown` escape hatch.              |
-| `calibrate`    | Exports a small blind spot-check sample to `.local/evals/calibration/` (`export`) and computes human-to-judge agreement (`score`). |
-| `inspect`      | Renders local raw transcripts alongside grader diagnostics (misses, false alarms, ungrounded quotes, judge rationales, thinking).  |
-| `verify-cases` | Verifies every case's synthetic `reference` solution against [scoring.py](./writer_evals/scoring.py) offline.                      |
-| `rescore`      | Recomputes the automatic scores from raw output after the scoring rules or case expectations change.                               |
-| `report`       | Prints Markdown tables for ADRs and pull requests, including per-dimension judge scores, `unknown` counts, and judge agreement.    |
+| Command        | What it does                                                                                                                          |
+|----------------|---------------------------------------------------------------------------------------------------------------------------------------|
+| `list`         | Lists the configurations in [configs.json](./configs.json), prompts in [prompts/](./prompts/), and cases (filterable by `--suite`).   |
+| `run`          | Unloads every model, times a load, runs the chosen cases, scores them, and writes one summary per config.                             |
+| `continuity`   | Compares whole-manuscript review against chapter-by-chapter story-notes extraction, continuity checking, and incremental update.      |
+| `pair`         | Loads a conversation model and a reviewer together and times conversation replies while reviews run.                                  |
+| `sustained`    | Reviews one case repeatedly, sampling power and thermal state, and battery level when unplugged.                                      |
+| `judge`        | Scores `run` and `continuity` outputs one criterion per call with concrete 1-5 anchors and an `unknown` escape hatch.                 |
+| `calibrate`    | Exports a small blind spot-check sample to `.local/evals/calibration/` (`export`) and computes human-to-judge agreement (`score`).    |
+| `inspect`      | Renders local raw transcripts alongside grader diagnostics (misses, false alarms, ungrounded quotes, judge rationales, thinking).     |
+| `verify-cases` | Verifies every case's synthetic `reference` solution against [scoring.py](./writer_evals/scoring.py) offline.                         |
+| `rescore`      | Recomputes the automatic scores from raw output after the scoring rules or case expectations change.                                  |
+| `report`       | Prints Markdown tables for ADRs and pull requests, including per-dimension judge scores, `unknown` counts, and judge agreement.       |
+| `compare`      | Diffs a candidate summary against a baseline path or named entry in [baselines.json](./baselines.json) and flags regressions.         |
 
-The commands exit 0 on success, 1 when a generation fails, and 2 on a usage
-error, an unknown configuration or case, or a model or runtime that is not
-available, naming what is missing.
+The commands exit 0 on success, 1 when a generation fails or `compare` detects
+a regression (or `verify-cases` finds an invalid reference), and 2 on a usage
+error, an unknown configuration or case, incompatible inputs, or a model or
+runtime that is not available, naming what is missing.
 
 ## Cases
 
 Each case in [cases/](./cases/) is a JSON file naming its task
-(`conversation`, `review`, `continuity`, or one of the five pause-triggered
-background agents `weak-prose`, `clarity`, `open-questions`, `pov-tense`,
-`repetition`), its `split`, its length (`paragraph`, `scene`, `chapter`, or
-`manuscript`), optional `domain` (`fiction` or `technical-nonfiction`), and
+(`conversation`, `review`, `continuity`, `timeline`, or one of the five
+pause-triggered background agents `weak-prose`, `clarity`, `open-questions`,
+`pov-tense`, `repetition`), its `split` (`tune` or `holdout`), its `suite`
+(`regression` or `capability`), its length (`paragraph`, `scene`, `chapter`,
+or `manuscript`), optional `domain` (`fiction` or `technical-nonfiction`), and
 the documents it reads from [cases/documents/](./cases/documents/).
 Documents are synthetic Markdown, as Writer stores it, and are test data
 rather than documentation.
@@ -156,6 +161,109 @@ synthetic prose for cases, never a real manuscript. A local model may draft
 long filler, as it did for the `saltworks` manuscript, but plant the issues by
 hand, audit and remove unplanned contradictions, and record that in the case's
 `note`.
+
+## Capability and regression suites
+
+Every case declares `suite` (`regression` or `capability`) orthogonally to
+`split` (`tune` or `holdout`). `list`, `run`, `continuity`, `verify-cases`,
+`report`, and `compare` all accept `--suite`. When filtering result summaries,
+a `suite` field recorded on the result item takes precedence over the case's
+current definition so historical runs preserve the suite active when they ran,
+while older summaries written before items recorded `suite` fall back to the
+current case definitions.
+
+* The `regression` suite holds graduated tasks that current chosen models and
+  the service pass consistently (existing conversation cases, graduated
+  single-scene and coherent review controls, tune four-chapter continuity
+  chaining and technical-nonfiction controls, timeline extraction, and
+  saturated pause-agent cases). Its job is to catch silent backsliding
+  whenever `service/prompts/`, `writer-agent`, or a model build changes. Four
+  single-trial (`k=1`) pinned baselines retain one or two known case misses
+  that pass in their sibling baselines (`conv-saltworks-develop` in
+  `conversation-tune`, `conv-glasshouse-selection` in `service-conversation`,
+  and `cl-night-dispatch` and `rp-cedar-kiln-coherent` in
+  `pause-agents-holdout`), documented in [baselines.json](./baselines.json).
+* The `capability` suite holds harder or unsaturated synthetic tasks where
+  current local models still have meaningful headroom to improve, spanning
+  both `tune` and `holdout` splits: 8-chapter continuity manuscripts of
+  12,000+ words with subtle cross-chapter contradictions (implied timeline
+  arithmetic, indirect character knowledge, travel and cooling duration
+  arithmetic, spatial and biographical inference), multi-chapter craft and
+  subtext conversation questions, subtle multi-chapter review cases,
+  conversation boundary cases (`restraint`, `missing-fact`, `advice-only`),
+  polished-prose review controls, craft-device continuity controls
+  (`continuity-slipway-craft-coherent` and
+  `continuity-pressroom-craft-coherent`), the unsaturated `open-questions`
+  watch items, and the holdout fiction continuity cases
+  (`continuity-observatory` and `continuity-lighthouse-coherent`) noted for
+  follow-up in [ADR 0010](../docs/adrs/0010-pair-writing-models.md).
+
+### Baseline diffing with compare
+
+[baselines.json](./baselines.json) pins the reference regression summaries
+from [ADR 0010](../docs/adrs/0010-pair-writing-models.md) along with the
+default regression thresholds. Compare a candidate summary against either a
+direct result file path or a named baseline:
+
+```bash
+cd evals
+python3 -m writer_evals compare results/<baseline>.json results/<candidate>.json --suite regression
+python3 -m writer_evals compare conversation-holdout results/<candidate>.json
+python3 -m writer_evals compare continuity results/<candidate>.json --mode chain
+python3 -m writer_evals compare results/<baseline>.json results/<candidate>.json --json
+```
+
+`compare` aligns on shared case IDs after applying `--split`, `--suite`,
+`--task`, and `--mode`, prints metric deltas and per-case regressions, and
+exits `1` when any threshold is breached (`0` on pass, `2` on invalid input or
+zero overlapping cases). Missing baseline cases fail the comparison by default
+so partial runs cannot silently pass a regression gate (pass `--allow-partial`
+to compare shared cases only). Judge candidates before running `compare`
+against a judged baseline: an unjudged candidate fails the judge-score gate
+unless `--allow-unjudged` is passed. When baseline and candidate use different
+trial counts (`k`), `compare` prints a warning note because `pass@k` and
+`pass^k` depend on `k`.
+
+| Metric               | Default gate | Flag                         |
+|----------------------|--------------|------------------------------|
+| Execution errors     | `<= +0`      | Always enforced              |
+| Missing base cases   | `0`          | `--allow-partial`            |
+| Pass rate            | `>= -5.0 pp` | `--max-pass-rate-drop`       |
+| Case pass->fail      | `<= +0`      | `--max-case-pass-to-fail`    |
+| `pass^k`             | `>= -5.0 pp` | `--max-pass-pow-k-drop`      |
+| Planted recall       | `>= -5.0 pp` | `--max-recall-drop`          |
+| Story notes recall   | `>= -5.0 pp` | `--max-recall-drop`          |
+| False alarms         | `<= +0`      | `--max-false-alarm-increase` |
+| Quote anchoring      | `>= -2.0 pp` | `--max-anchor-drop`          |
+| Quotes grounded      | `>= -2.0 pp` | `--max-grounded-drop`        |
+| Judge mean           | `>= -0.20`   | `--max-judge-drop`           |
+| Unjudged candidate   | Fail         | `--allow-unjudged`           |
+| TTFT / Latency       | `<= 1.25x`   | `--max-latency-ratio`        |
+| Tokens               | `<= 1.25x`   | `--max-token-ratio`          |
+
+### Saturation monitoring and graduation policy
+
+Track capability headroom after each model release or major prompt sweep by
+running `report --suite capability --split holdout` and checking per-case
+`pass^k` and judge distributions across multi-trial runs (`--trials 3` or
+more):
+
+1. A `capability` case is considered saturated when the active chosen local
+   configuration achieves `pass^k >= 0.95` (at least 95% planted recall and
+   100% quote grounding/anchoring, zero `expectNone` false alarms, and judge
+   mean `>= 4.7` out of 5 where judged) across two consecutive multi-trial
+   runs (`k >= 3`) with no unresolved failure modes in
+   `inspect --failures-only`.
+2. To graduate a saturated case, change its `"suite"` field from
+   `"capability"` to `"regression"` (keeping its `tune` or `holdout` split
+   unchanged), commit a fresh reference summary for the updated regression
+   suite, and update its pinned entry in [baselines.json](./baselines.json).
+3. Pair every graduation with at least one new harder synthetic `capability`
+   case in the same split (with a verified `reference` solution) so the
+   capability suite keeps enough headroom to separate future models and
+   prompts.
+4. Keep `holdout` cases unseen during prompt tuning across both suites; never
+   demote a `holdout` case to `tune`.
 
 ## Inspecting transcripts
 

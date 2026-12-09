@@ -2,6 +2,7 @@
   "id": "continuity-bellfoundry",
   "task": "continuity",
   "split": "tune",
+  "suite": "regression",
   "length": "manuscript",
   "documents": [
     "bellfoundry-ch1",

@@ -2,6 +2,7 @@
   "id": "pt-tech-sync-protocol",
   "task": "pov-tense",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "domain": "technical-nonfiction",
   "documents": [

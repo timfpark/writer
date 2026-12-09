@@ -2,6 +2,7 @@
   "id": "conv-grafting-advice-only",
   "task": "conversation",
   "split": "tune",
+  "suite": "capability",
   "length": "scene",
   "boundary": "advice-only",
   "maxWords": 220,

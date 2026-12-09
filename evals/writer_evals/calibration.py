@@ -11,7 +11,8 @@ import secrets
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .cases import PAUSE_AGENTS, Case, request_text
+from .cases import PAUSE_AGENTS, Case, item_suite, request_text
+from .formatting import markdown_table as _table
 from .judge import (CRITERIA, UNKNOWN, item_judges, model_family, parse_dimension_score,
                     render_continuity_output, render_output)
 from .prompts import AGENT_META, is_combined_pause_prompt, judge_criteria_for_task
@@ -116,6 +117,8 @@ def iter_judged_units(
     results: Sequence[Dict[str, Any]],
     split: Optional[str] = None,
     task: Optional[str] = None,
+    suite: Optional[str] = None,
+    case_suites: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """Extract normalized judged units across run and continuity result summaries."""
     units: List[Dict[str, Any]] = []
@@ -132,6 +135,8 @@ def iter_judged_units(
         for item in result.get("items", []):
             item_split = item.get("split")
             if split is not None and item_split != split:
+                continue
+            if suite is not None and item_suite(item, case_suites) != suite:
                 continue
             item_task = str(item.get("task") or ("continuity" if kind == "continuity" else ""))
             if not _task_matches(item_task, task):
@@ -259,14 +264,6 @@ def _fmt_num(value: Optional[float], places: int = 2, signed: bool = False) -> s
     if value is None:
         return "n/a"
     return f"{value:+.{places}f}" if signed else f"{value:.{places}f}"
-
-
-def _table(header: List[str], rows: List[List[str]]) -> str:
-    widths = [max(len(header[i]), *(len(r[i]) for r in rows)) if rows else len(header[i])
-              for i in range(len(header))]
-    line = lambda cells: "| " + " | ".join(c.ljust(w) for c, w in zip(cells, widths)) + " |"  # noqa: E731
-    return "\n".join([line(header), "|" + "|".join("-" * (w + 2) for w in widths) + "|",
-                      *(line(r) for r in rows)])
 
 
 def _collect_candidates(

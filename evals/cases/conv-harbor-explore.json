@@ -2,6 +2,7 @@
   "id": "conv-harbor-explore",
   "task": "conversation",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "harbor-light"

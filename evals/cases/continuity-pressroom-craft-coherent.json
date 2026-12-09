@@ -2,6 +2,7 @@
   "id": "continuity-pressroom-craft-coherent",
   "task": "continuity",
   "split": "holdout",
+  "suite": "capability",
   "length": "manuscript",
   "documents": [
     "pressroom-ch1",

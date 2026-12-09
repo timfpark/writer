@@ -2,6 +2,7 @@
   "id": "rp-train-car",
   "task": "repetition",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "rp-train-car"

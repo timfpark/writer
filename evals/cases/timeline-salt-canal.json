@@ -2,6 +2,7 @@
   "id": "timeline-salt-canal",
   "task": "timeline",
   "split": "tune",
+  "suite": "regression",
   "length": "chapter",
   "documents": [
     "salt-canal-ch1",

@@ -981,6 +981,8 @@ def summarize_case_trials(
             "split": first.get("split"),
             "trials": len(group),
         }
+        if first.get("suite"):
+            entry["suite"] = first["suite"]
         if first.get("domain") and first.get("domain") != "fiction":
             entry["domain"] = first["domain"]
 
@@ -1055,3 +1057,16 @@ def summarize_case_trials(
             entry["judgeMean"] = judge_disp
         summaries.append(entry)
     return summaries
+
+
+def result_trials(result: Dict[str, object], items: List[Dict[str, object]]) -> int:
+    """Return the effective per-case trial count for a result summary."""
+    declared = result.get("trials")
+    if isinstance(declared, int) and not isinstance(declared, bool) and declared >= 1:
+        return declared
+    counts: Dict[str, int] = {}
+    for item in items:
+        cid = str(item.get("case") or "")
+        if cid:
+            counts[cid] = counts.get(cid, 0) + 1
+    return max(counts.values()) if counts else 1

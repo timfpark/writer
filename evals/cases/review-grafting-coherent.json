@@ -2,6 +2,7 @@
   "id": "review-grafting-coherent",
   "task": "review",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "grafting"

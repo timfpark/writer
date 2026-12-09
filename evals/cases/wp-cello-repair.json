@@ -2,6 +2,7 @@
   "id": "wp-cello-repair",
   "task": "weak-prose",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "wp-cello-repair"

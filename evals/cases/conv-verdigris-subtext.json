@@ -1,0 +1,22 @@
+{
+  "id": "conv-verdigris-subtext",
+  "task": "conversation",
+  "split": "holdout",
+  "suite": "capability",
+  "length": "manuscript",
+  "documents": [
+    "verdigris-ch1",
+    "verdigris-ch2",
+    "verdigris-ch3",
+    "verdigris-ch4",
+    "verdigris-ch5",
+    "verdigris-ch6",
+    "verdigris-ch7",
+    "verdigris-ch8"
+  ],
+  "request": "Across the eight chapters, how does the contrast between Sabine's technical measurements and the estate's evasions build subtext, and which relationship beat still feels under-dramatized rather than earned?",
+  "note": "Harder holdout capability conversation case over an 8-chapter (~12,000-word) manuscript testing multi-chapter subtext and character-turn critique.",
+  "reference": {
+    "text": "Sabine's dry physical checks—feeler-gauge widths, the thirty-eight-foot gravity drop, and timing the millrace drop to the second—work well as an understated counterweight to Gideon's polite redirections, peaking in Chapter 6 when Gideon asks about \"the folded vellum cipher map she pulled from behind the lockhouse attic barometer\" and Sabine answers only that \"The lockhouse attic barometer has a brass bezel that sits crooked on its wall hook.\" What feels under-dramatized is Gideon's late emotional thaw in Chapter 8: after six chapters of guarded evasion, his quiet warning to \"Keep an eye on the second inspection slab after heavy October rain\" and Sabine recognizing \"a note of genuine, unguarded care\" arrive without an earlier crack in his armor. Planting one small moment of personal attachment to the valley in Chapter 3 or 5—before the conservatory confrontation—would make that closing beat feel earned rather than abrupt."
+  }
+}

@@ -2,6 +2,7 @@
   "id": "rp-grafting-coherent",
   "task": "repetition",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "domain": "fiction",
   "documents": [

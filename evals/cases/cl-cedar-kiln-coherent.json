@@ -2,6 +2,7 @@
   "id": "cl-cedar-kiln-coherent",
   "task": "clarity",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "domain": "fiction",
   "documents": [

@@ -2,6 +2,7 @@
   "id": "wp-bakery-dawn",
   "task": "weak-prose",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "wp-bakery-dawn"

@@ -2,6 +2,7 @@
   "id": "pt-greenhouse-frost",
   "task": "pov-tense",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "pt-greenhouse-frost"

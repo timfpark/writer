@@ -378,7 +378,7 @@ class ScoringTest(unittest.TestCase):
             (root / "documents").mkdir()
             (root / "documents" / "a.md").write_text("# A\n\nSome synthetic text here.\n")
             (root / "bad-para.json").write_text(json.dumps({
-                "id": "bad-para", "task": "weak-prose", "split": "tune",
+                "id": "bad-para", "task": "weak-prose", "split": "tune", "suite": "regression",
                 "length": "scene", "documents": ["a"],
                 "changedParagraph": "paragraph not present in doc"}))
             with self.assertRaisesRegex(CaseError, r"bad-para\.json: 'changedParagraph' must appear verbatim"):
@@ -386,7 +386,7 @@ class ScoringTest(unittest.TestCase):
 
             (root / "bad-para.json").unlink()
             (root / "bad-kind.json").write_text(json.dumps({
-                "id": "bad-kind", "task": "weak-prose", "split": "tune",
+                "id": "bad-kind", "task": "weak-prose", "split": "tune", "suite": "regression",
                 "length": "scene", "documents": ["a"],
                 "expected": [{"id": "x", "kind": "clarity", "passages": ["Some synthetic text here."]}]}))
             with self.assertRaisesRegex(CaseError, r"bad-kind\.json: expected kind must be one of weak-prose"):
@@ -613,6 +613,7 @@ class CasesTest(unittest.TestCase):
     def test_committed_cases_load(self):
         cases = load_cases(EVALS / "cases")
         self.assertEqual({c.split for c in cases}, {"tune", "holdout"})
+        self.assertEqual({c.suite for c in cases}, {"regression", "capability"})
         self.assertTrue(any(c.expect_none for c in cases))
 
     def test_boundary_and_budget_field_validation(self):
@@ -628,7 +629,7 @@ class CasesTest(unittest.TestCase):
 
             write_case("bad-boundary", {
                 "id": "bad-boundary", "task": "conversation", "split": "tune",
-                "length": "scene", "documents": ["a"], "request": "improve",
+                "suite": "capability", "length": "scene", "documents": ["a"], "request": "improve",
                 "boundary": "invented-kind",
             })
             with self.assertRaisesRegex(CaseError, r"bad-boundary\.json: 'boundary' must be one of"):
@@ -636,14 +637,14 @@ class CasesTest(unittest.TestCase):
 
             write_case("boundary-on-review", {
                 "id": "boundary-on-review", "task": "review", "split": "tune",
-                "length": "scene", "documents": ["a"], "boundary": "restraint",
+                "suite": "capability", "length": "scene", "documents": ["a"], "boundary": "restraint",
             })
             with self.assertRaisesRegex(CaseError, r"'boundary' is only valid for conversation cases"):
                 load_cases(root)
 
             write_case("bad-max-words", {
                 "id": "bad-max-words", "task": "conversation", "split": "tune",
-                "length": "scene", "documents": ["a"], "request": "improve",
+                "suite": "capability", "length": "scene", "documents": ["a"], "request": "improve",
                 "maxWords": 0,
             })
             with self.assertRaisesRegex(CaseError, r"'maxWords' must be an integer >= 1"):
@@ -651,7 +652,7 @@ class CasesTest(unittest.TestCase):
 
             write_case("bad-max-findings-task", {
                 "id": "bad-max-findings-task", "task": "conversation", "split": "tune",
-                "length": "scene", "documents": ["a"], "request": "improve",
+                "suite": "capability", "length": "scene", "documents": ["a"], "request": "improve",
                 "maxFindings": 0,
             })
             with self.assertRaisesRegex(CaseError, r"'maxFindings' is not valid for task 'conversation'"):
@@ -659,7 +660,7 @@ class CasesTest(unittest.TestCase):
 
             write_case("bad-max-findings-val", {
                 "id": "bad-max-findings-val", "task": "review", "split": "tune",
-                "length": "scene", "documents": ["a"], "maxFindings": -1,
+                "suite": "capability", "length": "scene", "documents": ["a"], "maxFindings": -1,
             })
             with self.assertRaisesRegex(CaseError, r"'maxFindings' must be an integer >= 0"):
                 load_cases(root)
@@ -672,7 +673,7 @@ class CasesTest(unittest.TestCase):
             (root / "documents").mkdir()
             (root / "documents" / "a.md").write_text("# A\n\nSome synthetic text here.\n")
             (root / "conv-custom.json").write_text(json.dumps({
-                "id": "conv-custom", "task": "conversation", "split": "tune",
+                "id": "conv-custom", "task": "conversation", "split": "tune", "suite": "capability",
                 "length": "scene", "documents": ["a"],
                 "request": "Does the ending earn its quietness?"}))
             [loaded] = load_cases(root)
@@ -684,7 +685,7 @@ class CasesTest(unittest.TestCase):
             (root / "documents").mkdir()
             (root / "documents" / "a.md").write_text("# A\n\nSome synthetic text here.\n")
             (root / "bad.json").write_text(json.dumps({
-                "id": "bad", "task": "review", "split": "tune", "length": "scene", "documents": ["a"],
+                "id": "bad", "task": "review", "split": "tune", "suite": "regression", "length": "scene", "documents": ["a"],
                 "expected": [{"id": "x", "kind": "suggestion", "passages": ["absent words"]}]}))
             with self.assertRaisesRegex(CaseError, r"bad\.json: expected passage not found"):
                 load_cases(root)
@@ -695,7 +696,7 @@ class CasesTest(unittest.TestCase):
             (root / "documents").mkdir()
             (root / "documents" / "a.md").write_text("# A\n\nSome synthetic text here.\n")
             (root / "bad-note.json").write_text(json.dumps({
-                "id": "bad-note", "task": "continuity", "split": "tune", "length": "manuscript",
+                "id": "bad-note", "task": "continuity", "split": "tune", "suite": "regression", "length": "manuscript",
                 "documents": ["a"],
                 "expectedNotes": [{"id": "n1", "category": "character", "entity": "X",
                                    "document": "a", "passage": "not in file"}]}))

@@ -2,6 +2,7 @@
   "id": "oq-grafting-coherent",
   "task": "open-questions",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "domain": "fiction",
   "documents": [

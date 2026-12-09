@@ -2,6 +2,7 @@
   "id": "timeline-cliff-signal",
   "task": "timeline",
   "split": "holdout",
+  "suite": "regression",
   "length": "chapter",
   "documents": [
     "cliff-signal-ch1",

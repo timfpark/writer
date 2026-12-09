@@ -2,6 +2,7 @@
   "id": "conv-saltworks-develop",
   "task": "conversation",
   "split": "tune",
+  "suite": "regression",
   "length": "manuscript",
   "documents": [
     "saltworks"

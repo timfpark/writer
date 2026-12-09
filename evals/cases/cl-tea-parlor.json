@@ -2,6 +2,7 @@
   "id": "cl-tea-parlor",
   "task": "clarity",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "cl-tea-parlor"
