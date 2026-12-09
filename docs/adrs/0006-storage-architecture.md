@@ -2,7 +2,7 @@
 title: "ADR 0006: Storage interface, filesystem backend, and SQL path"
 description: Defines the asynchronous storage interface and the conformance suite every backend passes, specifies the filesystem backend that mirrors the workspace as directories and Markdown files with one workspace index, and sets the SQLx path to SQLite and PostgreSQL, configuration, the data location, and test isolation
 author: Tim Park
-ms.date: 2026-12-07
+ms.date: 2026-12-09
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -93,6 +93,19 @@ indexes and `.md` files untouched; `SqliteStore` adds forward-only migration
 preserve activity across rename, move, deletion and recovery with the same
 identifier, restores, and `copy_workspace` (including `--workspace-only`),
 retaining deleted documents' activity in workspace daily totals.
+
+Amended on 2026-12-09 by backlog 80 under
+[ADR 0002](./0002-service-architecture.md)'s four-kind crate taxonomy:
+`FilesystemStore`, `OpenError`, the `.writer/` persistence modules, and their
+filesystem-only dependencies (`tempfile`, `unicase`, `unicode-normalization`,
+`uuid`, `tracing`) moved to the `implementation` crate
+[writer-storage-fs](../../service/crates/writer-storage-fs/); shared SHA-256
+hex formatting helpers moved to the `kit` crate
+[writer-kit](../../service/crates/writer-kit/); and
+[writer-storage](../../service/crates/writer-storage/) is now a pure `contract`
+crate holding `WorkspaceStore`, `AgentStore`, `StoreError`, shared digest and
+canonical-history helpers, `copy_workspace`, feature-gated `conformance`
+suites, and feature-gated `test-support` in-memory contract fakes.
 
 ## Decision summary
 
@@ -317,10 +330,11 @@ resolves to the existing file.
 
 ### Storage crates
 
-| Crate                | Kind    | Responsibility                                                                                         | May depend on                                                                                                          |
-|----------------------|---------|--------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------|
-| `writer-storage`     | Library | `WorkspaceStore`, `StoreError`, revision derivation, the conformance suite, and the filesystem backend | `writer-domain`, Tokio, serde, `serde_json`, `sha2`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing` |
-| `writer-storage-sql` | Library | The SQLite (and PostgreSQL, planned) backends, their schemas, and their migrations                     | `writer-storage`, `writer-domain`, SQLx                                                                                |
+| Crate                | Kind           | Responsibility                                                                                                                                | May depend on                                                                                                                    |
+|----------------------|----------------|-----------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------|
+| `writer-storage`     | Contract       | `WorkspaceStore`, `AgentStore`, `StoreError`, revision/snapshot/quote/history helpers, `copy_workspace`, `conformance` suites, `test-support` | `writer-domain`, `writer-kit`, serde, `serde_json` (plus optional Tokio under `conformance`)                                     |
+| `writer-storage-fs`  | Implementation | The filesystem backend (`FilesystemStore`, `OpenError`), `.writer/` atomic persistence, fault tests, and `tests/kill.rs`                      | `writer-storage`, `writer-domain`, Tokio, serde, `serde_json`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing` |
+| `writer-storage-sql` | Implementation | The SQLite (and PostgreSQL, planned) backends, their schemas, and their migrations                                                            | `writer-storage`, `writer-domain`, SQLx, Tokio, serde, `serde_json`, `tracing`                                                   |
 
 Backlog 18, the workspace storage story, built `writer-storage`; the story
 that delivers the second backend creates `writer-storage-sql`. The

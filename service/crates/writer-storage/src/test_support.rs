@@ -13,28 +13,32 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use writer_domain::{
-    AbStats, ActivityDump, ActivityId, ActivityRecord, AgentSettings, AgentStateDump,
-    ArtifactEntryId, ArtifactEntryRef, ArtifactKind, ArtifactOverlays, ArtifactOverride,
-    ArtifactSlice, ArtifactSuppression, AuditOutcome, AuditRecord, BlobHash, BookArtifactsDump,
-    BookScopeChange, CommitCursor, CommitDocument, CommitId, CommitKind, CommitListQuery,
-    CommitMessage, CommitRecord, CommitStats, Conflict, CreateCheck, CreatedDismissal,
-    CreatedThread, DailyActivity, DailyActivityDump, Dismissal, DismissalId, Document,
-    DocumentActivityDump, DocumentContent, DocumentFindings, DocumentFindingsDump, Finding,
-    FindingFallbackPrompts, FindingId, FindingWithAudit, FindingsUpdate, Folder, HistoryBlobDump,
+    AbLatencyTotals, AbMatchupStats, AbOutcome, AbStats, AbTrialEndedReason, AbTrialMode,
+    AbVariant, AbVariantStats, ActivityDump, ActivityId, ActivityRecord, AgentSettings,
+    AgentStateDump, ArtifactEntryId, ArtifactEntryRef, ArtifactKind, ArtifactOverlays,
+    ArtifactOverride, ArtifactSlice, ArtifactSuppression, AuditOutcome, AuditRecord,
+    BackgroundAgent, BlobHash, BookArtifactsDump, BookScopeChange, CommitCursor, CommitDelta,
+    CommitDocument, CommitId, CommitKind, CommitListQuery, CommitMessage, CommitRecord,
+    CommitStats, Conflict, CreateCheck, CreatedDismissal, CreatedThread, DailyActivity,
+    DailyActivityDump, Dismissal, DismissalId, Document, DocumentActivityDump, DocumentContent,
+    DocumentFindings, DocumentFindingsDump, Finding, FindingFallbackPrompts, FindingId,
+    FindingOutcomeStats, FindingWithAudit, FindingsUpdate, Folder, HistoryBlobDump,
     HistoryCommitDump, HistoryDump, HistoryTree, HistoryTreeDump, Item, ItemId, ItemKind, Language,
-    LocalDate, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread, NewTurn, Node,
-    OpenThreadState, Page, PageQuery, Placement, ProgressCommitInput, ProgressItemMeta,
-    ProgressQuery, ProgressReport, ProseCounts, RecordedActivity, RestoreOutcome,
-    ReviewedPassageHash, Revision, SnapshotId, SuggestionOutcome, TextSnapshot, Thread,
-    ThreadCursor, ThreadDump, ThreadId, ThreadListQuery, ThreadSummary, Title, Tree, TreeHash,
-    Turn, TurnAudit, TurnCompletion, TurnCursor, TurnId, TurnStatus, TurnWithAudit,
-    WorkspaceHistoryStatus, WorkspaceImportItem, WorkspaceItem, build_progress_report,
-    compute_commit_stats, count_words, next_commit_timestamp, parse_utc_rfc3339_millis,
-    resolve_page_limit, utc_rfc3339_now,
+    LocalDate, MAX_DEPTH, MAX_ITEMS, MAX_PROGRESS_COMMITS, Markdown, NewAbOutcome, NewDismissal,
+    NewItem, NewThread, NewTurn, Node, OpenThreadState, OpenThreadStatus, Page, PageQuery,
+    Placement, Position, ProgressCommitInput, ProgressGroupBy, ProgressItemMeta, ProgressQuery,
+    ProgressQueryError, ProgressReport, ProseCounts, RecordedActivity, RestoreOutcome,
+    ReviewedPassageHash, Revision, SnapshotId, SuggestionOutcome, SuggestionOutcomeStats,
+    SuppressedCitation, TextSnapshot, Thread, ThreadCursor, ThreadDump, ThreadId, ThreadListQuery,
+    ThreadSummary, Title, Tree, TreeHash, Turn, TurnAudit, TurnCompletion, TurnCursor, TurnId,
+    TurnStatus, TurnWithAudit, Violation, WorkspaceHistoryStatus, WorkspaceImportItem,
+    WorkspaceItem, build_progress_report, compute_commit_stats, count_words, next_commit_timestamp,
+    parse_utc_rfc3339_millis, resolve_page_limit,
 };
 
 use crate::history::{
-    blob_hash_of, build_tree_objects, canonical_commit_json, commit_id_of, flatten_commit_tree,
+    FlattenedCommitItem, blob_hash_of, build_tree_objects, canonical_commit_json,
+    collect_tree_membership, commit_id_of, find_item_title_in_tree, flatten_commit_tree,
     parse_canonical_tree_json,
 };
 use crate::{
@@ -156,14 +160,14 @@ impl WorkspaceState {
     }
 
     fn history_status(&self) -> WorkspaceHistoryStatus {
-        let latest_manual_commit_id = self
+        let latest_manual = self
             .commits
             .iter()
             .rev()
-            .find(|c| c.record.kind == CommitKind::Commit)
-            .map(|c| c.record.id.clone());
-        let has_uncommitted_changes = match self.commits.last() {
-            Some(head) => self.current_root_tree_hash() != head.record.tree_hash,
+            .find(|c| c.record.kind == CommitKind::Commit);
+        let latest_manual_commit_id = latest_manual.map(|c| c.record.id.clone());
+        let has_uncommitted_changes = match latest_manual {
+            Some(manual) => self.current_root_tree_hash() != manual.record.tree_hash,
             None => !self.tree.is_empty(),
         };
         WorkspaceHistoryStatus {
@@ -182,7 +186,13 @@ impl WorkspaceState {
         let (root_hash, built_trees) = build_tree_objects(&self.tree, &doc_blobs);
 
         if let Some(head) = self.commits.last() {
-            if head.record.tree_hash == root_hash {
+            let no_op = match kind {
+                CommitKind::Snapshot => head.record.tree_hash == root_hash,
+                CommitKind::Commit => {
+                    head.record.kind == CommitKind::Commit && head.record.tree_hash == root_hash
+                }
+            };
+            if no_op {
                 return Err(StoreError::Conflict(Conflict::NothingToCommit));
             }
         } else if self.tree.is_empty() {
@@ -814,62 +824,215 @@ impl WorkspaceStore for FakeWorkspaceStore {
         Box::pin(async move {
             run_controls(&self.controls, Operation::GetProgress).await?;
             let state = self.state.lock().unwrap();
-            let inputs: Vec<ProgressCommitInput> = state
-                .commits
-                .iter()
-                .filter_map(|c| {
-                    let ms = parse_utc_rfc3339_millis(&c.record.created_at)?;
-                    if ms < query.from_ms || ms > query.to_ms {
-                        return None;
+            let working_items = state.tree.items();
+            let working_map: BTreeMap<ItemId, WorkspaceItem> = working_items
+                .into_iter()
+                .map(|i| (i.id.clone(), i))
+                .collect();
+
+            let mut load_tree = |hash: &TreeHash| {
+                state
+                    .trees
+                    .get(hash)
+                    .map(|(_, t)| t.clone())
+                    .ok_or(StoreError::NotFound)
+            };
+
+            let mut before_indices = Vec::new();
+            let mut in_range_indices = Vec::new();
+            let mut after_indices = Vec::new();
+            let mut timestamps = Vec::with_capacity(state.commits.len());
+            for (idx, commit) in state.commits.iter().enumerate() {
+                let ts_ms = parse_utc_rfc3339_millis(&commit.record.created_at).unwrap_or(0);
+                timestamps.push(ts_ms);
+                if ts_ms < query.from_ms {
+                    before_indices.push(idx);
+                } else if ts_ms <= query.to_ms {
+                    in_range_indices.push(idx);
+                } else {
+                    after_indices.push(idx);
+                }
+            }
+
+            let mut baseline = ProseCounts::default();
+            let mut commits_in_range = Vec::new();
+            let mut last_commit_for_item: BTreeMap<ItemId, (TreeHash, Option<TreeHash>)> =
+                BTreeMap::new();
+
+            if let Some(ref target_id) = query.item_id {
+                let mut item_seen_in_history = false;
+                for &idx in before_indices.iter().rev() {
+                    if let Some(target_entry) = state.commits[idx]
+                        .stats
+                        .items
+                        .iter()
+                        .find(|e| &e.item_id == target_id)
+                    {
+                        item_seen_in_history = true;
+                        baseline = ProseCounts {
+                            words: target_entry.word_count,
+                            chars: target_entry.char_count,
+                        };
+                        break;
                     }
-                    let scoped_items = match &query.item_id {
-                        None => c.stats.items.clone(),
-                        Some(target) => c
+                }
+                for &idx in &in_range_indices {
+                    let c = &state.commits[idx];
+                    let parent_tree_hash = if idx > 0 {
+                        Some(state.commits[idx - 1].record.tree_hash.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(target_entry) =
+                        c.stats.items.iter().find(|e| &e.item_id == target_id)
+                    {
+                        item_seen_in_history = true;
+                        if query.group_by == ProgressGroupBy::Commit
+                            && commits_in_range.len() >= MAX_PROGRESS_COMMITS
+                        {
+                            return Err(StoreError::InvalidProgressQuery(
+                                ProgressQueryError::RangeTooLarge,
+                            ));
+                        }
+                        let scoped_items = match target_entry.kind {
+                            ItemKind::Document => vec![target_entry.clone()],
+                            ItemKind::Folder => {
+                                let (all_c, desc_c) = collect_tree_membership(
+                                    &c.record.tree_hash,
+                                    target_id,
+                                    &mut load_tree,
+                                )?;
+                                let desc_p = match parent_tree_hash.as_ref() {
+                                    Some(ph) => {
+                                        collect_tree_membership(ph, target_id, &mut load_tree)?.1
+                                    }
+                                    None => BTreeSet::new(),
+                                };
+                                c.stats
+                                    .items
+                                    .iter()
+                                    .filter(|entry| {
+                                        &entry.item_id != target_id
+                                            && (desc_c.contains(&entry.item_id)
+                                                || (!all_c.contains(&entry.item_id)
+                                                    && desc_p.contains(&entry.item_id)))
+                                    })
+                                    .cloned()
+                                    .collect()
+                            }
+                        };
+                        for entry in &scoped_items {
+                            last_commit_for_item.insert(
+                                entry.item_id.clone(),
+                                (c.record.tree_hash.clone(), parent_tree_hash.clone()),
+                            );
+                        }
+                        commits_in_range.push(ProgressCommitInput {
+                            commit_id: c.record.id.clone(),
+                            kind: c.record.kind,
+                            message: c.record.message.clone(),
+                            created_at: c.record.created_at.clone(),
+                            created_at_ms: timestamps[idx],
+                            delta: CommitDelta {
+                                words_added: target_entry.words_added,
+                                words_removed: target_entry.words_removed,
+                                chars_added: target_entry.chars_added,
+                                chars_removed: target_entry.chars_removed,
+                                total_words: target_entry.word_count,
+                                total_chars: target_entry.char_count,
+                            },
+                            scoped_items,
+                        });
+                    }
+                }
+                if !working_map.contains_key(target_id) && !item_seen_in_history {
+                    for &idx in &after_indices {
+                        if state.commits[idx]
                             .stats
                             .items
                             .iter()
-                            .filter(|i| &i.item_id == target)
-                            .cloned()
-                            .collect(),
+                            .any(|e| &e.item_id == target_id)
+                        {
+                            item_seen_in_history = true;
+                            break;
+                        }
+                    }
+                    if !item_seen_in_history {
+                        return Err(StoreError::NotFound);
+                    }
+                }
+            } else {
+                if let Some(&idx) = before_indices.last() {
+                    let c = &state.commits[idx];
+                    baseline = ProseCounts {
+                        words: c.record.stats.total_words,
+                        chars: c.record.stats.total_chars,
                     };
-                    Some(ProgressCommitInput {
+                }
+                for &idx in &in_range_indices {
+                    let c = &state.commits[idx];
+                    let parent_tree_hash = if idx > 0 {
+                        Some(state.commits[idx - 1].record.tree_hash.clone())
+                    } else {
+                        None
+                    };
+                    if query.group_by == ProgressGroupBy::Commit
+                        && commits_in_range.len() >= MAX_PROGRESS_COMMITS
+                    {
+                        return Err(StoreError::InvalidProgressQuery(
+                            ProgressQueryError::RangeTooLarge,
+                        ));
+                    }
+                    for entry in &c.stats.items {
+                        last_commit_for_item.insert(
+                            entry.item_id.clone(),
+                            (c.record.tree_hash.clone(), parent_tree_hash.clone()),
+                        );
+                    }
+                    commits_in_range.push(ProgressCommitInput {
                         commit_id: c.record.id.clone(),
                         kind: c.record.kind,
                         message: c.record.message.clone(),
                         created_at: c.record.created_at.clone(),
-                        created_at_ms: ms,
+                        created_at_ms: timestamps[idx],
                         delta: c.record.stats,
-                        scoped_items,
-                    })
-                })
-                .collect();
-            let current_items = state.tree.items();
-            let item_meta: BTreeMap<ItemId, ProgressItemMeta> = current_items
-                .iter()
-                .map(|i| {
-                    (
-                        i.id.clone(),
+                        scoped_items: c.stats.items.clone(),
+                    });
+                }
+            }
+
+            let mut item_meta: BTreeMap<ItemId, ProgressItemMeta> = BTreeMap::new();
+            for (item_id, (tree_hash, parent_tree_hash)) in last_commit_for_item {
+                if let Some(working) = working_map.get(&item_id) {
+                    item_meta.insert(
+                        item_id,
                         ProgressItemMeta {
-                            title: i.title.clone(),
-                            parent_id: i.parent_id.clone(),
+                            title: working.title.clone(),
+                            parent_id: working.parent_id.clone(),
                             deleted: false,
                         },
-                    )
-                })
-                .collect();
-            let baseline = state
-                .commits
-                .iter()
-                .rev()
-                .find(|c| {
-                    parse_utc_rfc3339_millis(&c.record.created_at)
-                        .is_some_and(|ms| ms < query.from_ms)
-                })
-                .map_or(ProseCounts::default(), |c| ProseCounts {
-                    words: c.record.stats.total_words,
-                    chars: c.record.stats.total_chars,
-                });
-            let report = build_progress_report(&query, baseline, inputs, &item_meta)?;
+                    );
+                } else {
+                    let mut found = find_item_title_in_tree(&tree_hash, &item_id, &mut load_tree)?;
+                    if found.is_none()
+                        && let Some(ref ph) = parent_tree_hash
+                    {
+                        found = find_item_title_in_tree(ph, &item_id, &mut load_tree)?;
+                    }
+                    if let Some(title) = found {
+                        item_meta.insert(
+                            item_id,
+                            ProgressItemMeta {
+                                title,
+                                parent_id: None,
+                                deleted: true,
+                            },
+                        );
+                    }
+                }
+            }
+
+            let report = build_progress_report(&query, baseline, commits_in_range, &item_meta)?;
             Ok(report)
         })
     }
@@ -889,12 +1052,6 @@ impl WorkspaceStore for FakeWorkspaceStore {
                 .map(|c| c.record.tree_hash.clone())
                 .ok_or(StoreError::NotFound)?;
 
-            let safety_snapshot_id = match state.record_commit(CommitKind::Snapshot, None) {
-                Ok(snap) => Some(snap.id),
-                Err(StoreError::Conflict(Conflict::NothingToCommit)) => None,
-                Err(err) => return Err(err),
-            };
-
             let flat = flatten_commit_tree(&target_tree_hash, |h| {
                 state
                     .trees
@@ -905,6 +1062,11 @@ impl WorkspaceStore for FakeWorkspaceStore {
 
             match item_id {
                 None => {
+                    let safety_snapshot_id = match state.record_commit(CommitKind::Snapshot, None) {
+                        Ok(snap) => Some(snap.id),
+                        Err(StoreError::Conflict(Conflict::NothingToCommit)) => None,
+                        Err(err) => return Err(err),
+                    };
                     let mut new_tree = Tree::new();
                     let mut new_contents = BTreeMap::new();
                     for entry in flat {
@@ -955,58 +1117,207 @@ impl WorkspaceStore for FakeWorkspaceStore {
                     })
                 }
                 Some(target_id) => {
-                    let entry = flat
-                        .into_iter()
+                    let target_item = flat
+                        .iter()
                         .find(|i| i.id == target_id)
-                        .ok_or(StoreError::NotFound)?;
-                    if entry.kind == ItemKind::Folder {
-                        return Err(StoreError::Conflict(Conflict::RestoreTargetConflict));
-                    }
-                    let md = entry
-                        .blob
-                        .as_ref()
-                        .and_then(|b| state.blobs.get(b))
-                        .cloned()
-                        .unwrap_or_default();
-                    if let Some(existing) = state.tree.get_mut(&target_id) {
-                        if existing.kind != ItemKind::Document {
-                            return Err(StoreError::Conflict(Conflict::RestoreTargetConflict));
+                        .ok_or(StoreError::NotFound)?
+                        .clone();
+                    let existing_doc = state.tree.find(&target_id, ItemKind::Document).is_ok();
+                    let existing_folder = state.tree.find(&target_id, ItemKind::Folder).is_ok();
+
+                    match (target_item.kind, existing_doc, existing_folder) {
+                        (ItemKind::Document, true, false) => {
+                            let safety_snapshot_id =
+                                match state.record_commit(CommitKind::Snapshot, None) {
+                                    Ok(snap) => Some(snap.id),
+                                    Err(StoreError::Conflict(Conflict::NothingToCommit)) => None,
+                                    Err(err) => return Err(err),
+                                };
+                            let md = target_item
+                                .blob
+                                .as_ref()
+                                .and_then(|b| state.blobs.get(b))
+                                .cloned()
+                                .unwrap_or_default();
+                            if let Some(existing) = state.tree.get_mut(&target_id) {
+                                existing.language = Some(target_item.language.unwrap_or_default());
+                            }
+                            state.contents.insert(target_id.clone(), md);
+                            Ok(RestoreOutcome {
+                                restored_commit_id: commit_id,
+                                safety_snapshot_id,
+                                restored_item_id: Some(target_id),
+                            })
                         }
-                        existing.title = entry.title;
-                        existing.language = entry.language;
-                        state.contents.insert(target_id.clone(), md);
-                    } else {
-                        let parent_id = entry
-                            .parent_id
-                            .filter(|pid| state.tree.find(pid, ItemKind::Folder).is_ok());
-                        let placement = Placement {
-                            parent_id,
-                            before_id: None,
-                        };
-                        let new_item = NewItem::document(
-                            entry.id.clone(),
-                            entry.title,
-                            placement,
-                            md.clone(),
-                            entry.language.unwrap_or_default(),
-                        );
-                        if let CreateCheck::Insert(pos) = state.tree.check_create(&new_item)? {
-                            let node = Node::new(
-                                entry.id.clone(),
-                                ItemKind::Document,
-                                new_item.title().clone(),
-                                (),
-                            )
-                            .with_language(new_item.language());
-                            let _ = state.tree.insert(&pos, node);
-                            state.contents.insert(entry.id, md);
+                        (ItemKind::Folder, _, true)
+                        | (ItemKind::Document, _, true)
+                        | (ItemKind::Folder, true, false) => {
+                            Err(StoreError::Conflict(Conflict::RestoreTargetConflict))
+                        }
+                        (ItemKind::Document, false, false) => {
+                            let dest_parent = target_item
+                                .parent_id
+                                .as_ref()
+                                .filter(|pid| state.tree.find(pid, ItemKind::Folder).is_ok())
+                                .cloned();
+                            let parent_depth = dest_parent
+                                .as_ref()
+                                .and_then(|pid| state.tree.lineage(pid).map(|l| l.len()))
+                                .unwrap_or(0);
+                            if state.tree.len() + 1 > MAX_ITEMS {
+                                return Err(StoreError::Invalid(Violation::ItemLimit));
+                            }
+                            if parent_depth + 1 > MAX_DEPTH {
+                                return Err(StoreError::Invalid(Violation::DepthLimit));
+                            }
+                            let safety_snapshot_id =
+                                match state.record_commit(CommitKind::Snapshot, None) {
+                                    Ok(snap) => Some(snap.id),
+                                    Err(StoreError::Conflict(Conflict::NothingToCommit)) => None,
+                                    Err(err) => return Err(err),
+                                };
+                            let md = target_item
+                                .blob
+                                .as_ref()
+                                .and_then(|b| state.blobs.get(b))
+                                .cloned()
+                                .unwrap_or_default();
+                            let new_item = NewItem::document(
+                                target_item.id.clone(),
+                                target_item.title,
+                                Placement {
+                                    parent_id: dest_parent,
+                                    before_id: None,
+                                },
+                                md.clone(),
+                                target_item.language.unwrap_or_default(),
+                            );
+                            if let CreateCheck::Insert(pos) = state.tree.check_create(&new_item)? {
+                                let node = Node::new(
+                                    target_item.id.clone(),
+                                    ItemKind::Document,
+                                    new_item.title().clone(),
+                                    (),
+                                )
+                                .with_language(new_item.language());
+                                let _ = state.tree.insert(&pos, node);
+                                state.contents.insert(target_item.id, md);
+                            }
+                            Ok(RestoreOutcome {
+                                restored_commit_id: commit_id,
+                                safety_snapshot_id,
+                                restored_item_id: Some(target_id),
+                            })
+                        }
+                        (ItemKind::Folder, false, false) => {
+                            fn build_subtree(
+                                root_item: &FlattenedCommitItem,
+                                by_parent: &BTreeMap<Option<ItemId>, Vec<&FlattenedCommitItem>>,
+                                existing: &Tree<()>,
+                                blobs: &BTreeMap<BlobHash, Markdown>,
+                                out_docs: &mut Vec<(ItemId, Markdown)>,
+                            ) -> Node<()> {
+                                let mut node = Node::new(
+                                    root_item.id.clone(),
+                                    root_item.kind,
+                                    root_item.title.clone(),
+                                    (),
+                                );
+                                if let Some(lang) = root_item.language {
+                                    node = node.with_language(lang);
+                                }
+                                if root_item.kind == ItemKind::Document {
+                                    let md = root_item
+                                        .blob
+                                        .as_ref()
+                                        .and_then(|b| blobs.get(b))
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    out_docs.push((root_item.id.clone(), md));
+                                } else if let Some(children) =
+                                    by_parent.get(&Some(root_item.id.clone()))
+                                {
+                                    for child in children {
+                                        if existing.find(&child.id, ItemKind::Folder).is_ok()
+                                            || existing.find(&child.id, ItemKind::Document).is_ok()
+                                        {
+                                            continue;
+                                        }
+                                        node.children.push(build_subtree(
+                                            child, by_parent, existing, blobs, out_docs,
+                                        ));
+                                    }
+                                }
+                                node
+                            }
+                            fn subtree_height(nodes: &[Node<()>]) -> usize {
+                                nodes
+                                    .iter()
+                                    .map(|n| 1 + subtree_height(&n.children))
+                                    .max()
+                                    .unwrap_or(0)
+                            }
+
+                            let mut by_parent: BTreeMap<Option<ItemId>, Vec<&FlattenedCommitItem>> =
+                                BTreeMap::new();
+                            for item in &flat {
+                                by_parent
+                                    .entry(item.parent_id.clone())
+                                    .or_default()
+                                    .push(item);
+                            }
+                            let mut recovered_docs = Vec::new();
+                            let subtree = build_subtree(
+                                &target_item,
+                                &by_parent,
+                                &state.tree,
+                                &state.blobs,
+                                &mut recovered_docs,
+                            );
+                            let recovery_count = subtree.count();
+                            let recovery_height = 1 + subtree_height(&subtree.children);
+
+                            let dest_parent = target_item
+                                .parent_id
+                                .as_ref()
+                                .filter(|pid| state.tree.find(pid, ItemKind::Folder).is_ok())
+                                .cloned();
+                            let parent_depth = dest_parent
+                                .as_ref()
+                                .and_then(|pid| state.tree.lineage(pid).map(|l| l.len()))
+                                .unwrap_or(0);
+                            if state.tree.len() + recovery_count > MAX_ITEMS {
+                                return Err(StoreError::Invalid(Violation::ItemLimit));
+                            }
+                            if parent_depth + recovery_height > MAX_DEPTH {
+                                return Err(StoreError::Invalid(Violation::DepthLimit));
+                            }
+                            let safety_snapshot_id =
+                                match state.record_commit(CommitKind::Snapshot, None) {
+                                    Ok(snap) => Some(snap.id),
+                                    Err(StoreError::Conflict(Conflict::NothingToCommit)) => None,
+                                    Err(err) => return Err(err),
+                                };
+                            let dest_len = state
+                                .tree
+                                .children(dest_parent.as_ref())
+                                .ok_or(StoreError::NotFound)?
+                                .len();
+                            let pos = Position {
+                                parent_id: dest_parent,
+                                index: dest_len,
+                            };
+                            let _ = state.tree.insert(&pos, subtree);
+                            for (doc_id, md) in recovered_docs {
+                                state.contents.insert(doc_id, md);
+                            }
+                            Ok(RestoreOutcome {
+                                restored_commit_id: commit_id,
+                                safety_snapshot_id,
+                                restored_item_id: Some(target_id),
+                            })
                         }
                     }
-                    Ok(RestoreOutcome {
-                        restored_commit_id: commit_id,
-                        safety_snapshot_id,
-                        restored_item_id: Some(target_id),
-                    })
                 }
             }
         })
@@ -1097,6 +1408,11 @@ impl WorkspaceStore for FakeWorkspaceStore {
         Box::pin(async move {
             run_controls(&self.controls, Operation::RecordActivity).await?;
             let mut state = self.state.lock().unwrap();
+            if let Some(node) = state.tree.get(&record.document_id)
+                && node.kind == ItemKind::Folder
+            {
+                return Err(StoreError::Conflict(Conflict::OtherKind));
+            }
             if let Some(existing) = state.activity_records.get(&record.activity_id) {
                 if existing != &record {
                     return Err(StoreError::Conflict(Conflict::DuplicateActivity));
@@ -1118,7 +1434,6 @@ impl WorkspaceStore for FakeWorkspaceStore {
                     daily,
                 });
             }
-            let _ = state.tree.find(&record.document_id, ItemKind::Document)?;
             let doc_secs = state
                 .doc_activity_seconds
                 .entry(record.document_id.clone())
@@ -1238,25 +1553,288 @@ struct AgentState {
     artifact_overrides: BTreeMap<ArtifactEntryId, ArtifactOverride>,
     artifact_suppressions: BTreeMap<ArtifactEntryId, ArtifactSuppression>,
     open_thread_states: BTreeMap<ArtifactEntryId, OpenThreadState>,
+    last_ts: Option<String>,
 }
 
 impl AgentState {
+    fn next_timestamp(&mut self) -> String {
+        let ts = next_commit_timestamp(self.last_ts.as_deref());
+        self.last_ts = Some(ts.clone());
+        ts
+    }
+
     fn put_snapshot_inner(&mut self, content: Markdown) -> TextSnapshot {
         let bytes = content.as_str().as_bytes();
         let snapshot_id = snapshot_id_of(bytes);
         let byte_length = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         let word_count = u32::try_from(count_words(content.as_str())).unwrap_or(u32::MAX);
-        self.snapshots
-            .entry(snapshot_id.clone())
-            .or_insert_with(|| TextSnapshot {
-                snapshot_id,
-                content,
-                word_count,
-                byte_length,
-                created_at: utc_rfc3339_now(),
-            })
-            .clone()
+        if let Some(existing) = self.snapshots.get(&snapshot_id) {
+            return existing.clone();
+        }
+        let created_at = self.next_timestamp();
+        let snap = TextSnapshot {
+            snapshot_id: snapshot_id.clone(),
+            content,
+            word_count,
+            byte_length,
+            created_at,
+        };
+        self.snapshots.insert(snapshot_id, snap.clone());
+        snap
     }
+
+    fn collect_thread_snapshot_ids(
+        thread: &Thread,
+        turns: &[TurnWithAudit],
+        out: &mut BTreeSet<SnapshotId>,
+    ) {
+        if let Some(ref s) = thread.last_turn_document_snapshot_id {
+            out.insert(s.clone());
+        }
+        if let Some(ref s) = thread.last_turn_draft_snapshot_id {
+            out.insert(s.clone());
+        }
+        if let Some(ref pinned) = thread.pinned_finding {
+            for passage in &pinned.passages {
+                if let Some(ref s) = passage.snapshot_id {
+                    out.insert(s.clone());
+                }
+            }
+        }
+        for entry in turns {
+            out.insert(entry.turn.draft_snapshot_id.clone());
+            for doc in &entry.turn.added_documents {
+                out.insert(doc.snapshot_id.clone());
+            }
+            for src in &entry.turn.what_it_read.sources {
+                if let Some(ref s) = src.snapshot_id {
+                    out.insert(s.clone());
+                }
+            }
+            for src in &entry.audit.what_it_read.sources {
+                if let Some(ref s) = src.snapshot_id {
+                    out.insert(s.clone());
+                }
+            }
+        }
+    }
+
+    fn collect_finding_snapshot_ids(finding: &FindingWithAudit, out: &mut BTreeSet<SnapshotId>) {
+        for passage in &finding.finding.passages {
+            out.insert(passage.snapshot_id.clone());
+        }
+        for src in &finding.finding.what_it_read.sources {
+            if let Some(ref s) = src.snapshot_id {
+                out.insert(s.clone());
+            }
+        }
+        for src in &finding.audit.what_it_read.sources {
+            if let Some(ref s) = src.snapshot_id {
+                out.insert(s.clone());
+            }
+        }
+    }
+
+    fn gc_unreferenced_snapshots(&mut self, candidates: &BTreeSet<SnapshotId>) {
+        if candidates.is_empty() {
+            return;
+        }
+        let mut live = BTreeSet::new();
+        for (tid, thread) in &self.threads {
+            let turns = self.turns.get(tid).map(Vec::as_slice).unwrap_or(&[]);
+            Self::collect_thread_snapshot_ids(thread, turns, &mut live);
+        }
+        for list in self.findings.values() {
+            for f in list {
+                Self::collect_finding_snapshot_ids(f, &mut live);
+            }
+        }
+        for snap_id in candidates {
+            if !live.contains(snap_id) {
+                self.snapshots.remove(snap_id);
+            }
+        }
+    }
+}
+
+fn update_finding_outcome_stats(
+    outcomes: &mut Vec<FindingOutcomeStats>,
+    mode: AbTrialMode,
+    agent: BackgroundAgent,
+    variant: &AbVariant,
+    acted_delta: u64,
+    dismissed_delta: u64,
+    now: &str,
+) {
+    if let Some(existing) = outcomes
+        .iter_mut()
+        .find(|o| o.mode == mode && o.agent == agent && o.variant == *variant)
+    {
+        existing.acted = existing.acted.saturating_add(acted_delta);
+        existing.dismissed = existing.dismissed.saturating_add(dismissed_delta);
+        existing.last_recorded_at = now.to_owned();
+        return;
+    }
+    outcomes.push(FindingOutcomeStats {
+        mode,
+        agent,
+        variant: variant.clone(),
+        acted: acted_delta,
+        dismissed: dismissed_delta,
+        first_recorded_at: now.to_owned(),
+        last_recorded_at: now.to_owned(),
+    });
+    outcomes.sort_by(|a, b| {
+        a.mode
+            .cmp(&b.mode)
+            .then_with(|| a.agent.cmp(&b.agent))
+            .then_with(|| a.variant.cmp(&b.variant))
+    });
+}
+
+fn update_suggestion_outcome_stats(
+    outcomes: &mut Vec<SuggestionOutcomeStats>,
+    mode: AbTrialMode,
+    variant: &AbVariant,
+    previous: Option<SuggestionOutcome>,
+    next: SuggestionOutcome,
+    now: &str,
+) {
+    if let Some(existing) = outcomes
+        .iter_mut()
+        .find(|o| o.mode == mode && o.variant == *variant)
+    {
+        if let Some(prev) = previous {
+            match prev {
+                SuggestionOutcome::Kept => existing.kept = existing.kept.saturating_sub(1),
+                SuggestionOutcome::Edited => existing.edited = existing.edited.saturating_sub(1),
+                SuggestionOutcome::Discarded => {
+                    existing.discarded = existing.discarded.saturating_sub(1);
+                }
+            }
+        }
+        match next {
+            SuggestionOutcome::Kept => existing.kept = existing.kept.saturating_add(1),
+            SuggestionOutcome::Edited => existing.edited = existing.edited.saturating_add(1),
+            SuggestionOutcome::Discarded => {
+                existing.discarded = existing.discarded.saturating_add(1);
+            }
+        }
+        existing.last_recorded_at = now.to_owned();
+        return;
+    }
+    let (kept, edited, discarded) = match next {
+        SuggestionOutcome::Kept => (1, 0, 0),
+        SuggestionOutcome::Edited => (0, 1, 0),
+        SuggestionOutcome::Discarded => (0, 0, 1),
+    };
+    outcomes.push(SuggestionOutcomeStats {
+        mode,
+        variant: variant.clone(),
+        kept,
+        edited,
+        discarded,
+        first_recorded_at: now.to_owned(),
+        last_recorded_at: now.to_owned(),
+    });
+    outcomes.sort_by(|a, b| a.mode.cmp(&b.mode).then_with(|| a.variant.cmp(&b.variant)));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_variant_stats(
+    variants: &mut Vec<AbVariantStats>,
+    mode: AbTrialMode,
+    variant: &AbVariant,
+    wins: u64,
+    losses: u64,
+    ties: u64,
+    first_token_ms: Option<u64>,
+    total_ms: Option<u64>,
+) {
+    if let Some(existing) = variants
+        .iter_mut()
+        .find(|v| v.mode == mode && v.variant == *variant)
+    {
+        existing.wins = existing.wins.saturating_add(wins);
+        existing.losses = existing.losses.saturating_add(losses);
+        existing.ties = existing.ties.saturating_add(ties);
+        existing.samples = existing.samples.saturating_add(1);
+        existing.first_token_ms.record(first_token_ms);
+        existing.total_ms.record(total_ms);
+        return;
+    }
+    let mut ft = AbLatencyTotals::default();
+    ft.record(first_token_ms);
+    let mut tot = AbLatencyTotals::default();
+    tot.record(total_ms);
+    variants.push(AbVariantStats {
+        mode,
+        variant: variant.clone(),
+        wins,
+        losses,
+        ties,
+        samples: 1,
+        first_token_ms: ft,
+        total_ms: tot,
+    });
+    variants.sort_by(|a, b| a.mode.cmp(&b.mode).then_with(|| a.variant.cmp(&b.variant)));
+}
+
+fn update_matchup_stats(matchups: &mut Vec<AbMatchupStats>, input: &NewAbOutcome, now: &str) {
+    let (base_w, chal_w, ties) = match input.outcome {
+        AbOutcome::Baseline => (1, 0, 0),
+        AbOutcome::Challenger => (0, 1, 0),
+        AbOutcome::Tie => (0, 0, 1),
+    };
+    if let Some(existing) = matchups.iter_mut().find(|m| {
+        m.mode == input.mode && m.baseline == input.baseline && m.challenger == input.challenger
+    }) {
+        existing.baseline_wins = existing.baseline_wins.saturating_add(base_w);
+        existing.challenger_wins = existing.challenger_wins.saturating_add(chal_w);
+        existing.ties = existing.ties.saturating_add(ties);
+        existing.samples = existing.samples.saturating_add(1);
+        existing
+            .baseline_first_token_ms
+            .record(input.baseline_first_token_ms);
+        existing.baseline_total_ms.record(input.baseline_total_ms);
+        existing
+            .challenger_first_token_ms
+            .record(input.challenger_first_token_ms);
+        existing
+            .challenger_total_ms
+            .record(input.challenger_total_ms);
+        existing.last_recorded_at = now.to_owned();
+        return;
+    }
+    let mut b_ft = AbLatencyTotals::default();
+    b_ft.record(input.baseline_first_token_ms);
+    let mut b_tot = AbLatencyTotals::default();
+    b_tot.record(input.baseline_total_ms);
+    let mut c_ft = AbLatencyTotals::default();
+    c_ft.record(input.challenger_first_token_ms);
+    let mut c_tot = AbLatencyTotals::default();
+    c_tot.record(input.challenger_total_ms);
+    matchups.push(AbMatchupStats {
+        mode: input.mode,
+        baseline: input.baseline.clone(),
+        challenger: input.challenger.clone(),
+        baseline_wins: base_w,
+        challenger_wins: chal_w,
+        ties,
+        samples: 1,
+        baseline_first_token_ms: b_ft,
+        baseline_total_ms: b_tot,
+        challenger_first_token_ms: c_ft,
+        challenger_total_ms: c_tot,
+        first_recorded_at: now.to_owned(),
+        last_recorded_at: now.to_owned(),
+    });
+    matchups.sort_by(|a, b| {
+        a.mode
+            .cmp(&b.mode)
+            .then_with(|| a.baseline.cmp(&b.baseline))
+            .then_with(|| a.challenger.cmp(&b.challenger))
+    });
 }
 
 /// Lightweight in-memory [`AgentStore`] fake for unit tests.
@@ -1578,7 +2156,7 @@ impl AgentStore for FakeAgentStore {
             {
                 return Ok(CreatedThread::Existing(existing.clone()));
             }
-            let now = utc_rfc3339_now();
+            let now = state.next_timestamp();
             let thread = Thread {
                 id: input.id.clone(),
                 document_id: input.document_id,
@@ -1661,21 +2239,52 @@ impl AgentStore for FakeAgentStore {
         Box::pin(async move {
             run_controls(&self.controls, Operation::BeginTurn).await?;
             let mut state = self.state.lock().unwrap();
-            for snap in input.snapshots {
-                state.put_snapshot_inner(snap);
-            }
             let Some(thread) = state.threads.get(&input.thread_id) else {
                 return Err(StoreError::NotFound);
             };
             if thread.streaming {
                 return Err(StoreError::Conflict(Conflict::StreamActive));
             }
-            let turns = state.turns.entry(input.thread_id.clone()).or_default();
-            if turns.iter().any(|t| t.turn.id == input.id) {
+            if state
+                .turns
+                .get(&input.thread_id)
+                .is_some_and(|turns| turns.iter().any(|t| t.turn.id == input.id))
+            {
                 return Err(StoreError::Conflict(Conflict::DuplicateTurn));
             }
-            let seq = turns.len() as u32 + 1;
-            let now = utc_rfc3339_now();
+
+            let mut required_snapshots = BTreeSet::new();
+            required_snapshots.insert(input.document_snapshot_id.clone());
+            required_snapshots.insert(input.draft_snapshot_id.clone());
+            for added in &input.added_documents {
+                required_snapshots.insert(added.snapshot_id.clone());
+            }
+            for source in &input.what_it_read.sources {
+                if let Some(snap_id) = &source.snapshot_id {
+                    required_snapshots.insert(snap_id.clone());
+                }
+            }
+
+            let mut provided: BTreeMap<SnapshotId, Markdown> = BTreeMap::new();
+            for md in input.snapshots {
+                let snap_id = snapshot_id_of(md.as_str().as_bytes());
+                provided.entry(snap_id).or_insert(md);
+            }
+
+            for snap_id in &required_snapshots {
+                if !provided.contains_key(snap_id) && !state.snapshots.contains_key(snap_id) {
+                    return Err(StoreError::NotFound);
+                }
+            }
+            for snap_id in &required_snapshots {
+                if let Some(md) = provided.remove(snap_id) {
+                    state.put_snapshot_inner(md);
+                }
+            }
+
+            let now = state.next_timestamp();
+            let turns = state.turns.entry(input.thread_id.clone()).or_default();
+            let seq = turns.last().map_or(1, |t| t.turn.sequence + 1);
             let turn = Turn {
                 id: input.id,
                 thread_id: input.thread_id.clone(),
@@ -1696,7 +2305,7 @@ impl AgentStore for FakeAgentStore {
             let audit = AuditRecord {
                 what_it_read: input.what_it_read,
                 prompt_digest: input.prompt_digest,
-                outcome: AuditOutcome::Completed,
+                outcome: AuditOutcome::Failed,
                 error_code: None,
                 started_at: now.clone(),
                 completed_at: None,
@@ -1713,8 +2322,6 @@ impl AgentStore for FakeAgentStore {
                 }
                 thread.streaming = true;
                 thread.turn_count = seq;
-                thread.last_turn_document_snapshot_id = Some(input.document_snapshot_id);
-                thread.last_turn_draft_snapshot_id = Some(input.draft_snapshot_id);
                 thread.last_activity_at = now;
             }
             Ok(turn)
@@ -1725,7 +2332,7 @@ impl AgentStore for FakeAgentStore {
         Box::pin(async move {
             run_controls(&self.controls, Operation::FinishTurn).await?;
             let mut state = self.state.lock().unwrap();
-            let now = utc_rfc3339_now();
+            let now = state.next_timestamp();
             let outcome = match update.status {
                 TurnStatus::Completed => AuditOutcome::Completed,
                 TurnStatus::Stopped => AuditOutcome::Stopped,
@@ -1737,13 +2344,12 @@ impl AgentStore for FakeAgentStore {
                 .ok_or(StoreError::NotFound)?;
             let entry = turns
                 .iter_mut()
-                .find(|t| t.turn.id == update.turn_id)
+                .find(|t| t.turn.id == update.turn_id && t.turn.status == TurnStatus::Streaming)
                 .ok_or(StoreError::NotFound)?;
             entry.turn.assistant_reply = update.assistant_reply;
             entry.turn.status = update.status;
             entry.turn.error_code = update.error_code;
             entry.turn.what_it_read = update.what_it_read.clone();
-            entry.turn.draft_snapshot_id = update.draft_snapshot_id.clone();
             entry.turn.completed_at = Some(now.clone());
 
             entry.audit.what_it_read = update.what_it_read;
@@ -1756,11 +2362,13 @@ impl AgentStore for FakeAgentStore {
 
             if let Some(thread) = state.threads.get_mut(&update.thread_id) {
                 thread.streaming = false;
+                if matches!(update.status, TurnStatus::Completed | TurnStatus::Stopped) {
+                    thread.last_turn_document_snapshot_id = Some(update.document_snapshot_id);
+                    thread.last_turn_draft_snapshot_id = Some(update.draft_snapshot_id);
+                }
                 if update.status == TurnStatus::Completed {
                     thread.unread = true;
                 }
-                thread.last_turn_document_snapshot_id = Some(update.document_snapshot_id);
-                thread.last_turn_draft_snapshot_id = Some(update.draft_snapshot_id);
                 thread.last_activity_at = now;
             }
             Ok(result)
@@ -1805,10 +2413,13 @@ impl AgentStore for FakeAgentStore {
         Box::pin(async move {
             run_controls(&self.controls, Operation::DeleteThread).await?;
             let mut state = self.state.lock().unwrap();
-            if state.threads.remove(&id).is_none() {
+            let Some(thread) = state.threads.remove(&id) else {
                 return Err(StoreError::NotFound);
-            }
-            state.turns.remove(&id);
+            };
+            let turns = state.turns.remove(&id).unwrap_or_default();
+            let mut candidates = BTreeSet::new();
+            AgentState::collect_thread_snapshot_ids(&thread, &turns, &mut candidates);
+            state.gc_unreferenced_snapshots(&candidates);
             Ok(())
         })
     }
@@ -1836,7 +2447,16 @@ impl AgentStore for FakeAgentStore {
             for snap in update.snapshots {
                 state.put_snapshot_inner(snap);
             }
-            let dismissed: BTreeSet<(writer_domain::BackgroundAgent, String)> = state
+            let active_hashes: Option<BTreeSet<String>> = update
+                .active_passage_hashes
+                .map(|hashes| hashes.into_iter().collect());
+            if let Some(ref active) = active_hashes
+                && let Some(hashes) = state.reviewed_hashes.get_mut(&update.document_id)
+            {
+                hashes.retain(|h| active.contains(&h.passage_content_hash));
+            }
+
+            let dismissed: BTreeSet<(BackgroundAgent, String)> = state
                 .dismissals
                 .get(&update.document_id)
                 .map(|list| {
@@ -1847,48 +2467,50 @@ impl AgentStore for FakeAgentStore {
                 .unwrap_or_default();
 
             let replaced_agents: BTreeSet<_> = if update.replaced_agents.is_empty() {
-                writer_domain::BackgroundAgent::PAUSE_AGENTS
-                    .into_iter()
-                    .collect()
+                BackgroundAgent::PAUSE_AGENTS.into_iter().collect()
             } else {
                 update.replaced_agents.into_iter().collect()
             };
             let replaced_hashes: Option<BTreeSet<String>> = update
                 .replaced_passage_hashes
                 .map(|hashes| hashes.into_iter().collect());
-            let active_hashes: Option<BTreeSet<String>> = update
-                .active_passage_hashes
-                .map(|hashes| hashes.into_iter().collect());
 
-            let list = state
+            let now = state.next_timestamp();
+            let mut gc_candidates = BTreeSet::new();
+            let existing_list = state
                 .findings
-                .entry(update.document_id.clone())
-                .or_default();
-            list.retain(|existing| {
-                if let Some(active) = &active_hashes
-                    && !existing.finding.passages.is_empty()
-                    && !existing
-                        .finding
-                        .passages
-                        .iter()
-                        .any(|p| active.contains(&p.content_hash))
-                {
-                    return false;
-                }
-                if !replaced_agents.contains(&existing.finding.agent) {
-                    return true;
-                }
-                match &replaced_hashes {
-                    None => false,
-                    Some(targeted) => !existing
-                        .finding
-                        .passages
-                        .iter()
-                        .any(|p| targeted.contains(&p.content_hash)),
-                }
-            });
+                .remove(&update.document_id)
+                .unwrap_or_default();
 
-            let now = utc_rfc3339_now();
+            let previously_acted_ids: BTreeSet<FindingId> = existing_list
+                .iter()
+                .filter(|f| f.acted_recorded)
+                .map(|f| f.finding.id.clone())
+                .collect();
+
+            let mut kept = Vec::with_capacity(existing_list.len());
+            for existing in existing_list {
+                let primary_hash = existing
+                    .finding
+                    .passages
+                    .first()
+                    .map(|p| p.content_hash.as_str())
+                    .unwrap_or_default();
+                let stale_passage = active_hashes
+                    .as_ref()
+                    .is_some_and(|active| !active.contains(primary_hash));
+                let agent_matches = replaced_agents.contains(&existing.finding.agent);
+                let passage_matches = replaced_hashes
+                    .as_ref()
+                    .is_none_or(|hashes| hashes.contains(primary_hash));
+
+                if stale_passage || (agent_matches && passage_matches) {
+                    AgentState::collect_finding_snapshot_ids(&existing, &mut gc_candidates);
+                } else {
+                    kept.push(existing);
+                }
+            }
+
             for mut f in update.findings {
                 let is_dismissed = f
                     .finding
@@ -1901,9 +2523,20 @@ impl AgentStore for FakeAgentStore {
                 if f.finding.created_at.is_empty() {
                     f.finding.created_at = now.clone();
                 }
-                list.push(f);
+                if let Some(pos) = kept.iter().position(|e| e.finding.id == f.finding.id) {
+                    let replaced = kept.remove(pos);
+                    AgentState::collect_finding_snapshot_ids(&replaced, &mut gc_candidates);
+                }
+                f.acted_recorded = f.acted_recorded || previously_acted_ids.contains(&f.finding.id);
+                kept.push(f);
             }
-            Ok(list.iter().map(|f| f.finding.clone()).collect())
+
+            let result: Vec<Finding> = kept.iter().map(|f| f.finding.clone()).collect();
+            if !kept.is_empty() {
+                state.findings.insert(update.document_id, kept);
+            }
+            state.gc_unreferenced_snapshots(&gc_candidates);
+            Ok(result)
         })
     }
 
@@ -1925,14 +2558,21 @@ impl AgentStore for FakeAgentStore {
             run_controls(&self.controls, Operation::DeleteFinding).await?;
             let mut state = self.state.lock().unwrap();
             let mut removed = false;
+            let mut gc_candidates = BTreeSet::new();
             for list in state.findings.values_mut() {
-                let before = list.len();
-                list.retain(|f| f.finding.id != id);
-                if list.len() != before {
-                    removed = true;
+                let mut idx = 0;
+                while idx < list.len() {
+                    if list[idx].finding.id == id {
+                        let entry = list.remove(idx);
+                        AgentState::collect_finding_snapshot_ids(&entry, &mut gc_candidates);
+                        removed = true;
+                    } else {
+                        idx += 1;
+                    }
                 }
             }
             if removed {
+                state.gc_unreferenced_snapshots(&gc_candidates);
                 Ok(())
             } else {
                 Err(StoreError::NotFound)
@@ -1958,34 +2598,69 @@ impl AgentStore for FakeAgentStore {
         Box::pin(async move {
             run_controls(&self.controls, Operation::CreateDismissal).await?;
             let mut state = self.state.lock().unwrap();
-            let list = state
-                .dismissals
-                .entry(input.document_id.clone())
-                .or_default();
-            if let Some(existing) = list.iter().find(|d| {
-                d.id == input.id || (d.agent == input.agent && d.quote_sha256 == input.quote_sha256)
+            if let Some(existing) = state.dismissals.get(&input.document_id).and_then(|list| {
+                list.iter().find(|d| {
+                    d.id == input.id
+                        || (d.agent == input.agent && d.quote_sha256 == input.quote_sha256)
+                })
             }) {
                 return Ok(CreatedDismissal::Existing(existing.clone()));
             }
+            let now = state.next_timestamp();
             let dismissal = Dismissal {
                 id: input.id,
                 document_id: input.document_id.clone(),
                 agent: input.agent,
                 quote: input.quote,
                 quote_sha256: input.quote_sha256.clone(),
-                dismissed_at: utc_rfc3339_now(),
+                dismissed_at: now.clone(),
             };
-            list.push(dismissal.clone());
+            state
+                .dismissals
+                .entry(input.document_id.clone())
+                .or_default()
+                .push(dismissal.clone());
 
+            let mut gc_candidates = BTreeSet::new();
+            let mut dismissed_records: Vec<(AbTrialMode, BackgroundAgent, AbVariant)> = Vec::new();
             if let Some(findings) = state.findings.get_mut(&input.document_id) {
-                findings.retain(|f| {
-                    !(f.finding.agent == input.agent
-                        && f.finding
+                let mut idx = 0;
+                while idx < findings.len() {
+                    let matches = findings[idx].finding.agent == input.agent
+                        && findings[idx]
+                            .finding
                             .passages
                             .iter()
-                            .any(|p| quote_sha256_of(&p.quote) == input.quote_sha256))
-                });
+                            .any(|p| quote_sha256_of(&p.quote) == input.quote_sha256);
+                    if matches {
+                        let removed = findings.remove(idx);
+                        AgentState::collect_finding_snapshot_ids(&removed, &mut gc_candidates);
+                        if !removed.acted_recorded {
+                            let agent_kind = removed.finding.agent;
+                            let variant = AbVariant::from_what_it_read(
+                                &removed.finding.what_it_read,
+                                removed.audit.prompt_digest.as_deref(),
+                                None,
+                            );
+                            dismissed_records.push((agent_kind.trial_mode(), agent_kind, variant));
+                        }
+                    } else {
+                        idx += 1;
+                    }
+                }
             }
+            for (mode, agent_kind, variant) in dismissed_records {
+                update_finding_outcome_stats(
+                    &mut state.ab_stats.finding_outcomes,
+                    mode,
+                    agent_kind,
+                    &variant,
+                    0,
+                    1,
+                    &now,
+                );
+            }
+            state.gc_unreferenced_snapshots(&gc_candidates);
             Ok(CreatedDismissal::New(dismissal))
         })
     }
@@ -2030,12 +2705,12 @@ impl AgentStore for FakeAgentStore {
         Box::pin(async move {
             run_controls(&self.controls, Operation::RecordReviewedHashes).await?;
             let mut state = self.state.lock().unwrap();
+            let now = state.next_timestamp();
             let list = state.reviewed_hashes.entry(document_id).or_default();
             if let Some(active) = active_passage_hashes {
                 let keep: BTreeSet<String> = active.into_iter().collect();
                 list.retain(|h| keep.contains(&h.passage_content_hash));
             }
-            let now = utc_rfc3339_now();
             for mut h in hashes {
                 if h.reviewed_at.is_empty() {
                     h.reviewed_at = now.clone();
@@ -2074,32 +2749,128 @@ impl AgentStore for FakeAgentStore {
         })
     }
 
-    fn record_ab_outcome(&self, _outcome: NewAbOutcome) -> StoreFuture<'_, AbStats> {
+    fn record_ab_outcome(&self, input: NewAbOutcome) -> StoreFuture<'_, AbStats> {
         Box::pin(async move {
             run_controls(&self.controls, Operation::RecordAbOutcome).await?;
-            Ok(self.state.lock().unwrap().ab_stats.clone())
+            let mut state = self.state.lock().unwrap();
+            let now = state.next_timestamp();
+            let (base_w, base_l, base_t, chal_w, chal_l, chal_t) = match input.outcome {
+                AbOutcome::Baseline => (1, 0, 0, 0, 1, 0),
+                AbOutcome::Challenger => (0, 1, 0, 1, 0, 0),
+                AbOutcome::Tie => (0, 0, 1, 0, 0, 1),
+            };
+            update_variant_stats(
+                &mut state.ab_stats.variants,
+                input.mode,
+                &input.baseline,
+                base_w,
+                base_l,
+                base_t,
+                input.baseline_first_token_ms,
+                input.baseline_total_ms,
+            );
+            update_variant_stats(
+                &mut state.ab_stats.variants,
+                input.mode,
+                &input.challenger,
+                chal_w,
+                chal_l,
+                chal_t,
+                input.challenger_first_token_ms,
+                input.challenger_total_ms,
+            );
+            update_matchup_stats(&mut state.ab_stats.matchups, &input, &now);
+
+            if let Some(ref trial_id) = input.trial_id
+                && let Some(ref mut trial) = state.settings.active_ab_trial
+                && trial.trial_id == *trial_id
+            {
+                trial.completed_samples = trial.completed_samples.saturating_add(1);
+                if trial.active {
+                    if trial
+                        .max_samples
+                        .is_some_and(|max| trial.completed_samples >= max)
+                    {
+                        trial.active = false;
+                        trial.ended_reason = Some(AbTrialEndedReason::CountReached);
+                        trial.ended_at = Some(now);
+                    } else if trial
+                        .ends_at
+                        .as_deref()
+                        .is_some_and(|ends| now.as_str() >= ends)
+                    {
+                        trial.active = false;
+                        trial.ended_reason = Some(AbTrialEndedReason::PeriodEnded);
+                        trial.ended_at = Some(now);
+                    }
+                }
+            }
+            Ok(state.ab_stats.clone())
         })
     }
 
     fn record_finding_acted(
         &self,
         finding_id: FindingId,
-        _fallback_prompts: FindingFallbackPrompts,
+        fallback_prompts: FindingFallbackPrompts,
     ) -> StoreFuture<'_, AbStats> {
         Box::pin(async move {
             run_controls(&self.controls, Operation::RecordFindingActed).await?;
             let mut state = self.state.lock().unwrap();
-            let mut found = false;
+            let mut any_found = false;
+            let mut any_acted = false;
+            let mut first_target: Option<(
+                BackgroundAgent,
+                writer_domain::WhatItRead,
+                Option<String>,
+            )> = None;
+            for list in state.findings.values() {
+                for f in list {
+                    if f.finding.id == finding_id {
+                        any_found = true;
+                        if f.acted_recorded {
+                            any_acted = true;
+                        }
+                        if first_target.is_none() {
+                            first_target = Some((
+                                f.finding.agent,
+                                f.finding.what_it_read.clone(),
+                                f.audit.prompt_digest.clone(),
+                            ));
+                        }
+                    }
+                }
+            }
+            if !any_found {
+                return Err(StoreError::NotFound);
+            }
             for list in state.findings.values_mut() {
                 for f in list.iter_mut() {
                     if f.finding.id == finding_id {
                         f.acted_recorded = true;
-                        found = true;
                     }
                 }
             }
-            if !found {
-                return Err(StoreError::NotFound);
+            if any_acted {
+                return Ok(state.ab_stats.clone());
+            }
+            if let Some((agent_kind, wir, prompt_digest)) = first_target {
+                let mode = agent_kind.trial_mode();
+                let variant = AbVariant::from_what_it_read(
+                    &wir,
+                    prompt_digest.as_deref(),
+                    fallback_prompts.for_mode(mode),
+                );
+                let now = state.next_timestamp();
+                update_finding_outcome_stats(
+                    &mut state.ab_stats.finding_outcomes,
+                    mode,
+                    agent_kind,
+                    &variant,
+                    1,
+                    0,
+                    &now,
+                );
             }
             Ok(state.ab_stats.clone())
         })
@@ -2110,20 +2881,48 @@ impl AgentStore for FakeAgentStore {
         thread_id: ThreadId,
         turn_id: TurnId,
         outcome: SuggestionOutcome,
-        _fallback_prompt: Option<(String, String)>,
+        fallback_prompt: Option<(String, String)>,
     ) -> StoreFuture<'_, AbStats> {
         Box::pin(async move {
             run_controls(&self.controls, Operation::RecordTurnSuggestionOutcome).await?;
             let mut state = self.state.lock().unwrap();
-            let turns = state
-                .turns
-                .get_mut(&thread_id)
-                .ok_or(StoreError::NotFound)?;
-            let turn = turns
-                .iter_mut()
-                .find(|t| t.turn.id == turn_id)
-                .ok_or(StoreError::NotFound)?;
-            turn.suggestion_outcome = Some(outcome);
+            let (previous, wir, prompt_digest) = {
+                let turns = state.turns.get(&thread_id).ok_or(StoreError::NotFound)?;
+                let turn = turns
+                    .iter()
+                    .find(|t| t.turn.id == turn_id)
+                    .ok_or(StoreError::NotFound)?;
+                if turn.turn.status != TurnStatus::Completed {
+                    return Err(StoreError::Conflict(Conflict::StreamActive));
+                }
+                if turn.suggestion_outcome == Some(outcome) {
+                    return Ok(state.ab_stats.clone());
+                }
+                (
+                    turn.suggestion_outcome,
+                    turn.turn.what_it_read.clone(),
+                    turn.audit.prompt_digest.clone(),
+                )
+            };
+            let fallback_ref = fallback_prompt
+                .as_ref()
+                .map(|(id, ver)| (id.as_str(), ver.as_str()));
+            let variant =
+                AbVariant::from_what_it_read(&wir, prompt_digest.as_deref(), fallback_ref);
+            let now = state.next_timestamp();
+            update_suggestion_outcome_stats(
+                &mut state.ab_stats.suggestion_outcomes,
+                AbTrialMode::Conversation,
+                &variant,
+                previous,
+                outcome,
+                &now,
+            );
+            if let Some(turns) = state.turns.get_mut(&thread_id)
+                && let Some(turn) = turns.iter_mut().find(|t| t.turn.id == turn_id)
+            {
+                turn.suggestion_outcome = Some(outcome);
+            }
             Ok(state.ab_stats.clone())
         })
     }
@@ -2171,10 +2970,10 @@ impl AgentStore for FakeAgentStore {
     fn replace_artifact_slice(&self, mut slice: ArtifactSlice) -> StoreFuture<'_, ()> {
         Box::pin(async move {
             run_controls(&self.controls, Operation::ReplaceArtifactSlice).await?;
-            if slice.extracted_at.is_empty() {
-                slice.extracted_at = utc_rfc3339_now();
-            }
             let mut state = self.state.lock().unwrap();
+            if slice.extracted_at.is_empty() {
+                slice.extracted_at = state.next_timestamp();
+            }
             state.artifact_slices.retain(|s| {
                 !(s.book_root_id == slice.book_root_id
                     && s.document_id == slice.document_id
@@ -2261,10 +3060,12 @@ impl AgentStore for FakeAgentStore {
     fn replace_artifact_override(&self, mut entry: ArtifactOverride) -> StoreFuture<'_, ()> {
         Box::pin(async move {
             run_controls(&self.controls, Operation::ReplaceArtifactOverride).await?;
-            if entry.edited_at.is_empty() {
-                entry.edited_at = utc_rfc3339_now();
-            }
             let mut state = self.state.lock().unwrap();
+            if entry.edited_at.is_empty() {
+                entry.edited_at = state.next_timestamp();
+            }
+            entry.entry_id =
+                artifact_entry_id_of(&entry.book_root_id, entry.artifact_kind, &entry.entry_key);
             state.artifact_suppressions.remove(&entry.entry_id);
             state
                 .artifact_overrides
@@ -2277,11 +3078,16 @@ impl AgentStore for FakeAgentStore {
         let entry_id = entry_id.clone();
         Box::pin(async move {
             run_controls(&self.controls, Operation::DeleteArtifactOverride).await?;
-            self.state
+            if self
+                .state
                 .lock()
                 .unwrap()
                 .artifact_overrides
-                .remove(&entry_id);
+                .remove(&entry_id)
+                .is_none()
+            {
+                return Err(StoreError::NotFound);
+            }
             Ok(())
         })
     }
@@ -2289,11 +3095,24 @@ impl AgentStore for FakeAgentStore {
     fn suppress_artifact_entry(&self, mut suppression: ArtifactSuppression) -> StoreFuture<'_, ()> {
         Box::pin(async move {
             run_controls(&self.controls, Operation::SuppressArtifactEntry).await?;
-            if suppression.deleted_at.is_empty() {
-                suppression.deleted_at = utc_rfc3339_now();
-            }
             let mut state = self.state.lock().unwrap();
+            if suppression.deleted_at.is_empty() {
+                suppression.deleted_at = state.next_timestamp();
+            }
+            suppression.entry_id = artifact_entry_id_of(
+                &suppression.book_root_id,
+                suppression.artifact_kind,
+                &suppression.entry_key,
+            );
             state.artifact_overrides.remove(&suppression.entry_id);
+            let mut citations: BTreeSet<SuppressedCitation> =
+                suppression.suppressed_citations.into_iter().collect();
+            if let Some(existing) = state.artifact_suppressions.get(&suppression.entry_id) {
+                for c in &existing.suppressed_citations {
+                    citations.insert(c.clone());
+                }
+            }
+            suppression.suppressed_citations = citations.into_iter().collect();
             state
                 .artifact_suppressions
                 .insert(suppression.entry_id.clone(), suppression);
@@ -2304,12 +3123,16 @@ impl AgentStore for FakeAgentStore {
     fn replace_open_thread_state(&self, mut open_state: OpenThreadState) -> StoreFuture<'_, ()> {
         Box::pin(async move {
             run_controls(&self.controls, Operation::ReplaceOpenThreadState).await?;
+            let mut state = self.state.lock().unwrap();
             if open_state.updated_at.is_empty() {
-                open_state.updated_at = utc_rfc3339_now();
+                open_state.updated_at = state.next_timestamp();
             }
-            self.state
-                .lock()
-                .unwrap()
+            open_state.entry_id = artifact_entry_id_of(
+                &open_state.book_root_id,
+                ArtifactKind::OpenThreads,
+                &open_state.entry_key,
+            );
+            state
                 .open_thread_states
                 .insert(open_state.entry_id.clone(), open_state);
             Ok(())
@@ -2322,39 +3145,324 @@ impl AgentStore for FakeAgentStore {
         retired_book_roots: &[ItemId],
     ) -> StoreFuture<'_, ()> {
         let moves = moves.to_vec();
-        let retired: BTreeSet<ItemId> = retired_book_roots.iter().cloned().collect();
+        let retired_set: BTreeSet<ItemId> = retired_book_roots.iter().cloned().collect();
         Box::pin(async move {
             run_controls(&self.controls, Operation::OnItemsMoved).await?;
+            if moves.is_empty() && retired_set.is_empty() {
+                return Ok(());
+            }
             let mut state = self.state.lock().unwrap();
-            for change in &moves {
-                for slice in &mut state.artifact_slices {
-                    if slice.document_id == change.document_id
-                        && slice.book_root_id == change.old_book_root_id
+
+            let mut moves_by_old: BTreeMap<ItemId, Vec<&BookScopeChange>> = BTreeMap::new();
+            for mv in &moves {
+                if mv.old_book_root_id == mv.new_book_root_id {
+                    continue;
+                }
+                moves_by_old
+                    .entry(mv.old_book_root_id.clone())
+                    .or_default()
+                    .push(mv);
+            }
+
+            let mut moved_key_dests: BTreeMap<(ItemId, ArtifactKind, String), BTreeSet<ItemId>> =
+                BTreeMap::new();
+            let mut doc_dest_by_old: BTreeMap<(ItemId, ItemId), ItemId> = BTreeMap::new();
+
+            for (old_root, group) in &moves_by_old {
+                for mv in group {
+                    doc_dest_by_old.insert(
+                        (old_root.clone(), mv.document_id.clone()),
+                        mv.new_book_root_id.clone(),
+                    );
+                    let mut moved_slices = Vec::new();
+                    let mut idx = 0;
+                    while idx < state.artifact_slices.len() {
+                        if state.artifact_slices[idx].document_id == mv.document_id
+                            && state.artifact_slices[idx].book_root_id == *old_root
+                        {
+                            let mut slice = state.artifact_slices.remove(idx);
+                            slice.book_root_id = mv.new_book_root_id.clone();
+                            for entry in &mut slice.entries {
+                                entry.entry_id = artifact_entry_id_of(
+                                    &mv.new_book_root_id,
+                                    slice.artifact_kind,
+                                    &entry.entry_key,
+                                );
+                                moved_key_dests
+                                    .entry((
+                                        old_root.clone(),
+                                        slice.artifact_kind,
+                                        entry.entry_key.clone(),
+                                    ))
+                                    .or_default()
+                                    .insert(mv.new_book_root_id.clone());
+                            }
+                            moved_slices.push(slice);
+                        } else {
+                            idx += 1;
+                        }
+                    }
+                    for slice in moved_slices {
+                        state.artifact_slices.retain(|s| {
+                            !(s.book_root_id == slice.book_root_id
+                                && s.document_id == slice.document_id
+                                && s.artifact_kind == slice.artifact_kind)
+                        });
+                        state.artifact_slices.push(slice);
+                    }
+                }
+            }
+
+            let source_roots: BTreeSet<ItemId> = moves_by_old
+                .keys()
+                .cloned()
+                .chain(retired_set.iter().cloned())
+                .collect();
+
+            for old_root in source_roots {
+                let is_retired = retired_set.contains(&old_root);
+                let unique_retired_dest = if is_retired {
+                    let dests: BTreeSet<ItemId> = moves_by_old
+                        .get(&old_root)
+                        .into_iter()
+                        .flatten()
+                        .map(|m| m.new_book_root_id.clone())
+                        .collect();
+                    if dests.len() == 1 {
+                        dests.into_iter().next()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                let remaining_keys: BTreeSet<(ArtifactKind, String)> = if is_retired {
+                    BTreeSet::new()
+                } else {
+                    state
+                        .artifact_slices
+                        .iter()
+                        .filter(|s| s.book_root_id == old_root)
+                        .flat_map(|s| {
+                            let k = s.artifact_kind;
+                            s.entries.iter().map(move |e| (k, e.entry_key.clone()))
+                        })
+                        .collect()
+                };
+
+                let old_overrides: Vec<ArtifactOverride> = {
+                    let keys: Vec<ArtifactEntryId> = state
+                        .artifact_overrides
+                        .iter()
+                        .filter(|(_, o)| o.book_root_id == old_root)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    keys.into_iter()
+                        .filter_map(|k| state.artifact_overrides.remove(&k))
+                        .collect()
+                };
+                for mut ov in old_overrides {
+                    let target = if is_retired {
+                        unique_retired_dest.clone().or_else(|| {
+                            moved_key_dests
+                                .get(&(old_root.clone(), ov.artifact_kind, ov.entry_key.clone()))
+                                .filter(|s| s.len() == 1)
+                                .and_then(|s| s.iter().next().cloned())
+                        })
+                    } else if !remaining_keys.contains(&(ov.artifact_kind, ov.entry_key.clone())) {
+                        moved_key_dests
+                            .get(&(old_root.clone(), ov.artifact_kind, ov.entry_key.clone()))
+                            .filter(|s| s.len() == 1)
+                            .and_then(|s| s.iter().next().cloned())
+                    } else {
+                        None
+                    };
+                    if let Some(dest) = target {
+                        let new_id = artifact_entry_id_of(&dest, ov.artifact_kind, &ov.entry_key);
+                        state
+                            .artifact_overrides
+                            .entry(new_id.clone())
+                            .or_insert_with(|| {
+                                ov.book_root_id = dest;
+                                ov.entry_id = new_id;
+                                ov
+                            });
+                    } else if !is_retired {
+                        state.artifact_overrides.insert(ov.entry_id.clone(), ov);
+                    }
+                }
+
+                let old_states: Vec<OpenThreadState> = {
+                    let keys: Vec<ArtifactEntryId> = state
+                        .open_thread_states
+                        .iter()
+                        .filter(|(_, t)| t.book_root_id == old_root)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    keys.into_iter()
+                        .filter_map(|k| state.open_thread_states.remove(&k))
+                        .collect()
+                };
+                for mut st in old_states {
+                    let target = if is_retired {
+                        unique_retired_dest.clone().or_else(|| {
+                            moved_key_dests
+                                .get(&(
+                                    old_root.clone(),
+                                    ArtifactKind::OpenThreads,
+                                    st.entry_key.clone(),
+                                ))
+                                .filter(|s| s.len() == 1)
+                                .and_then(|s| s.iter().next().cloned())
+                        })
+                    } else if !remaining_keys
+                        .contains(&(ArtifactKind::OpenThreads, st.entry_key.clone()))
                     {
-                        slice.book_root_id = change.new_book_root_id.clone();
-                        for entry in &mut slice.entries {
-                            entry.entry_id = artifact_entry_id_of(
-                                &change.new_book_root_id,
-                                slice.artifact_kind,
-                                &entry.entry_key,
+                        moved_key_dests
+                            .get(&(
+                                old_root.clone(),
+                                ArtifactKind::OpenThreads,
+                                st.entry_key.clone(),
+                            ))
+                            .filter(|s| s.len() == 1)
+                            .and_then(|s| s.iter().next().cloned())
+                    } else {
+                        None
+                    };
+                    if let Some(dest) = target {
+                        let new_id =
+                            artifact_entry_id_of(&dest, ArtifactKind::OpenThreads, &st.entry_key);
+                        if let Some(existing) = state.open_thread_states.get_mut(&new_id) {
+                            if st.status == OpenThreadStatus::IntentionallyOpen {
+                                existing.status = OpenThreadStatus::IntentionallyOpen;
+                            }
+                        } else {
+                            st.book_root_id = dest;
+                            st.entry_id = new_id.clone();
+                            state.open_thread_states.insert(new_id, st);
+                        }
+                    } else if !is_retired {
+                        state.open_thread_states.insert(st.entry_id.clone(), st);
+                    }
+                }
+
+                let old_suppressions: Vec<ArtifactSuppression> = {
+                    let keys: Vec<ArtifactEntryId> = state
+                        .artifact_suppressions
+                        .iter()
+                        .filter(|(_, s)| s.book_root_id == old_root)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    keys.into_iter()
+                        .filter_map(|k| state.artifact_suppressions.remove(&k))
+                        .collect()
+                };
+                fn merge_sup(
+                    suppressions: &mut BTreeMap<ArtifactEntryId, ArtifactSuppression>,
+                    dest: ItemId,
+                    sup: ArtifactSuppression,
+                ) {
+                    let new_id = artifact_entry_id_of(&dest, sup.artifact_kind, &sup.entry_key);
+                    if let Some(existing) = suppressions.get_mut(&new_id) {
+                        let mut union: BTreeSet<SuppressedCitation> =
+                            existing.suppressed_citations.iter().cloned().collect();
+                        for c in sup.suppressed_citations {
+                            union.insert(c);
+                        }
+                        existing.suppressed_citations = union.into_iter().collect();
+                    } else {
+                        suppressions.insert(
+                            new_id.clone(),
+                            ArtifactSuppression {
+                                entry_id: new_id,
+                                book_root_id: dest,
+                                ..sup
+                            },
+                        );
+                    }
+                }
+                for sup in old_suppressions {
+                    if is_retired {
+                        if let Some(ref dest) = unique_retired_dest {
+                            merge_sup(&mut state.artifact_suppressions, dest.clone(), sup);
+                        } else {
+                            let mut by_dest: BTreeMap<ItemId, Vec<SuppressedCitation>> =
+                                BTreeMap::new();
+                            for cite in sup.suppressed_citations {
+                                if let Some(dest) = doc_dest_by_old
+                                    .get(&(old_root.clone(), cite.document_id.clone()))
+                                {
+                                    by_dest.entry(dest.clone()).or_default().push(cite);
+                                }
+                            }
+                            for (dest, cites) in by_dest {
+                                merge_sup(
+                                    &mut state.artifact_suppressions,
+                                    dest.clone(),
+                                    ArtifactSuppression {
+                                        entry_id: artifact_entry_id_of(
+                                            &dest,
+                                            sup.artifact_kind,
+                                            &sup.entry_key,
+                                        ),
+                                        book_root_id: dest,
+                                        artifact_kind: sup.artifact_kind,
+                                        entry_key: sup.entry_key.clone(),
+                                        suppressed_citations: cites,
+                                        deleted_at: sup.deleted_at.clone(),
+                                    },
+                                );
+                            }
+                        }
+                    } else {
+                        let mut stay_cites = Vec::new();
+                        let mut by_dest: BTreeMap<ItemId, Vec<SuppressedCitation>> =
+                            BTreeMap::new();
+                        for cite in &sup.suppressed_citations {
+                            if let Some(dest) =
+                                doc_dest_by_old.get(&(old_root.clone(), cite.document_id.clone()))
+                            {
+                                by_dest.entry(dest.clone()).or_default().push(cite.clone());
+                            } else {
+                                stay_cites.push(cite.clone());
+                            }
+                        }
+                        if !stay_cites.is_empty() {
+                            let stay = ArtifactSuppression {
+                                suppressed_citations: stay_cites,
+                                ..sup.clone()
+                            };
+                            state
+                                .artifact_suppressions
+                                .insert(stay.entry_id.clone(), stay);
+                        }
+                        for (dest, cites) in by_dest {
+                            merge_sup(
+                                &mut state.artifact_suppressions,
+                                dest.clone(),
+                                ArtifactSuppression {
+                                    entry_id: artifact_entry_id_of(
+                                        &dest,
+                                        sup.artifact_kind,
+                                        &sup.entry_key,
+                                    ),
+                                    book_root_id: dest,
+                                    artifact_kind: sup.artifact_kind,
+                                    entry_key: sup.entry_key.clone(),
+                                    suppressed_citations: cites,
+                                    deleted_at: sup.deleted_at.clone(),
+                                },
                             );
                         }
                     }
                 }
             }
-            if !retired.is_empty() {
+
+            if !retired_set.is_empty() {
                 state
                     .artifact_slices
-                    .retain(|s| !retired.contains(&s.book_root_id));
-                state
-                    .artifact_overrides
-                    .retain(|_, o| !retired.contains(&o.book_root_id));
-                state
-                    .artifact_suppressions
-                    .retain(|_, s| !retired.contains(&s.book_root_id));
-                state
-                    .open_thread_states
-                    .retain(|_, t| !retired.contains(&t.book_root_id));
+                    .retain(|s| !retired_set.contains(&s.book_root_id));
             }
             Ok(())
         })
@@ -2375,11 +3483,17 @@ impl AgentStore for FakeAgentStore {
                     thread.document_deleted = true;
                 }
             }
+            let mut gc_candidates = BTreeSet::new();
             for doc in &deleted_docs {
-                state.findings.remove(doc);
+                if let Some(removed) = state.findings.remove(doc) {
+                    for f in &removed {
+                        AgentState::collect_finding_snapshot_ids(f, &mut gc_candidates);
+                    }
+                }
                 state.dismissals.remove(doc);
                 state.reviewed_hashes.remove(doc);
             }
+            state.gc_unreferenced_snapshots(&gc_candidates);
             state.artifact_slices.retain(|s| {
                 !deleted_docs.contains(&s.document_id) && !deleted_roots.contains(&s.book_root_id)
             });
@@ -2875,5 +3989,57 @@ mod tests {
         ));
         assert_eq!(store.list_dismissals(item_id(1)).await.unwrap().len(), 1);
         assert_eq!(hook_hits.load(Ordering::SeqCst), 2);
+    }
+
+    struct FakeWorkspaceHarness {
+        store: FakeWorkspaceStore,
+    }
+
+    impl crate::conformance::Harness for FakeWorkspaceHarness {
+        async fn open() -> Self {
+            Self {
+                store: FakeWorkspaceStore::new(),
+            }
+        }
+
+        fn store(&self) -> Arc<dyn WorkspaceStore> {
+            Arc::new(self.store.clone())
+        }
+
+        async fn reopen(self) -> Self {
+            self
+        }
+    }
+
+    struct FakeAgentHarness {
+        store: FakeAgentStore,
+    }
+
+    impl crate::agent_conformance::AgentHarness for FakeAgentHarness {
+        async fn open() -> Self {
+            Self {
+                store: FakeAgentStore::new(),
+            }
+        }
+
+        fn agent_store(&self) -> Arc<dyn AgentStore> {
+            Arc::new(self.store.clone())
+        }
+
+        async fn reopen(self) -> Self {
+            self
+        }
+    }
+
+    mod workspace_conformance {
+        use super::FakeWorkspaceHarness;
+
+        crate::conformance_tests!(FakeWorkspaceHarness);
+    }
+
+    mod agent_conformance_suite {
+        use super::FakeAgentHarness;
+
+        crate::agent_conformance_tests!(FakeAgentHarness);
     }
 }

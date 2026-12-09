@@ -6,9 +6,9 @@
 //! No type here comes from axum, Tower, or utoipa, and nothing logs a path
 //! inside the workspace, a title, or content.
 
-#[cfg(feature = "conformance")]
+#[cfg(any(test, feature = "conformance"))]
 pub mod agent_conformance;
-#[cfg(feature = "conformance")]
+#[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
 pub mod copy;
 mod error;
