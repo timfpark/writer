@@ -1887,6 +1887,7 @@ dependencies = [
  "tokio",
  "tracing",
  "writer-domain",
+ "writer-kit",
 ]
 
 [[package]]
@@ -1897,12 +1898,10 @@ dependencies = [
  "futures-core",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
  "tower",
  "tower-http 0.7.1",
  "tracing",
- "tracing-subscriber",
  "utoipa",
  "utoipa-axum",
  "writer-agent",
@@ -1920,17 +1919,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "writer-kit"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "writer-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "writer-agent",
  "writer-api",
+ "writer-domain",
+ "writer-kit",
  "writer-storage",
+ "writer-storage-fs",
  "writer-storage-sql",
 ]
 
@@ -1940,7 +1952,17 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "sha2",
+ "tokio",
+ "writer-domain",
+ "writer-kit",
+]
+
+[[package]]
+name = "writer-storage-fs"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",
@@ -1948,6 +1970,7 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "writer-domain",
+ "writer-storage",
 ]
 
 [[package]]
@@ -1956,7 +1979,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "sha2",
  "sqlx",
  "tempfile",
  "tokio",

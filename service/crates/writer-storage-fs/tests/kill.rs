@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use writer_domain::{Item, ItemId, ItemKind, Language, Markdown, NewItem, Placement, Title};
-use writer_storage::{FilesystemStore, WorkspaceStore};
+use writer_storage::WorkspaceStore;
+use writer_storage_fs::FilesystemStore;
 
 const CHILD_DIR: &str = "WRITER_STORAGE_TEST_CHILD_DIR";
 const CHILD_READY: &str = "child ready";

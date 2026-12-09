@@ -5,33 +5,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
-use sha2::{Digest, Sha256};
 use writer_domain::{
     BlobHash, CommitDelta, CommitId, CommitKind, CommitMessage, CommitStats, HistoryTree,
     HistoryTreeEntry, ItemCommitStats, ItemId, ItemKind, Language, Node, Title, Tree, TreeHash,
     WorkspaceItem,
 };
+use writer_kit::{sha256_hex, sha256_hex_prefixed};
 
 const TREE_DOMAIN_PREFIX: &[u8] = b"writer-tree-v1\n";
 const COMMIT_DOMAIN_PREFIX: &[u8] = b"writer-commit-v1\n";
 
-fn sha256_hex_prefixed(prefix: &[u8], payload: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(prefix);
-    hasher.update(payload);
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        hex.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
-        hex.push(char::from_digit(u32::from(byte & 0xf), 16).unwrap_or('0'));
-    }
-    hex
-}
-
 /// Full 64-character lowercase hexadecimal SHA-256 digest of a document's UTF-8 bytes.
 pub fn blob_hash_of(bytes: &[u8]) -> BlobHash {
-    BlobHash::parse(&sha256_hex_prefixed(b"", bytes))
-        .expect("SHA-256 hex digest is 64 lowercase hex characters")
+    BlobHash::parse(&sha256_hex(bytes)).expect("SHA-256 hex digest is 64 lowercase hex characters")
 }
 
 /// Domain-separated SHA-256 digest of a canonical RFC 8785 tree object (`writer-tree-v1\n`).

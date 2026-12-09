@@ -11,7 +11,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use writer_domain::{
     AbLatencyTotals, AbMatchupStats, AbOutcome, AbStats, AbTrialConfig, AbTrialEndedReason,
     AbTrialMode, AbVariant, AbVariantStats, AgentSettings, AgentStateDump, ArtifactCitation,
@@ -31,7 +30,10 @@ use writer_domain::{
 };
 
 use super::disk::{self, Disk, ReadFailure, sync_dir};
-use crate::{Cause, OpenError, Operation, StoreError, artifact_entry_id_of, snapshot_id_of};
+use crate::OpenError;
+use writer_storage::{
+    Cause, Operation, StoreError, artifact_entry_id_of, quote_sha256_of, snapshot_id_of,
+};
 
 const AGENT_FORMAT: u64 = 1;
 const FORMAT_FILE: &str = "format.json";
@@ -618,15 +620,6 @@ fn thread_owner(id: &ThreadId) -> String {
 
 fn finding_owner(doc_id: &ItemId, id: &FindingId) -> String {
     format!("finding:{doc_id}:{id}")
-}
-
-fn quote_sha256_hex(quote: &str) -> String {
-    let mut out = String::with_capacity(64);
-    for byte in Sha256::digest(quote.as_bytes()) {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
 }
 
 fn settings_path(disk: &Disk) -> PathBuf {
@@ -2071,7 +2064,7 @@ impl AgentState {
         let mut added_owners: Vec<(FindingId, BTreeSet<SnapshotId>)> = Vec::new();
         for mut item in update.findings {
             let dismissed = item.finding.passages.iter().any(|p| {
-                let qhash = quote_sha256_hex(&p.quote);
+                let qhash = quote_sha256_of(&p.quote);
                 dismissed_keys.contains(&(item.finding.agent.as_str(), qhash.as_str()))
             });
             if dismissed {
@@ -2253,7 +2246,7 @@ impl AgentState {
             let matches = f.agent == dismissal.agent.as_str()
                 && f.passages
                     .iter()
-                    .any(|p| quote_sha256_hex(&p.quote) == dismissal.quote_sha256);
+                    .any(|p| quote_sha256_of(&p.quote) == dismissal.quote_sha256);
             if matches {
                 if let Ok(fid) = FindingId::parse(&f.id) {
                     removed_ids.push(fid);

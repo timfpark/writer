@@ -20,7 +20,7 @@ use writer_api::{
     Document, DocumentContent, Folder, ItemKind, Problem, ProblemCode, ProblemFieldError,
     Workspace, WorkspaceItem,
 };
-use writer_storage::FilesystemStore;
+use writer_storage_fs::FilesystemStore;
 
 const MARKER: &str = "SYNTHETIC-MARKER-7f3a9c";
 const MIB: usize = 1024 * 1024;

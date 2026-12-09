@@ -5,12 +5,11 @@
 //! and follow the `[system]` / `[user]` format used by `evals/prompts/`.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
 use writer_domain::AgentSettings;
+use writer_kit::sha256_hex;
 
 use crate::reading::AssembledReading;
 use crate::{HistoryRole, reading::strip_markdown_inline};
@@ -83,11 +82,7 @@ impl PromptTemplate {
             .split_once("\n[user]\n")
             .ok_or_else(|| "prompt must contain a [user] section after [system]".to_owned())?;
 
-        let hash = Sha256::digest(raw.as_bytes());
-        let mut full_digest = String::with_capacity(64);
-        for byte in hash {
-            let _ = write!(&mut full_digest, "{byte:02x}");
-        }
+        let full_digest = sha256_hex(raw.as_bytes());
         let digest = full_digest[..12].to_owned();
 
         Ok(Self {

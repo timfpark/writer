@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use writer_domain::{
     AbLatencyTotals, AbMatchupStats, AbOutcome, AbStats, AbTrialConfig, AbTrialEndedReason,
     AbTrialMode, AbVariant, AbVariantStats, AgentSettings, ArtifactCitation, ArtifactEntryId,
@@ -14,15 +13,6 @@ use writer_domain::{
     SuggestionOutcome, SuggestionOutcomeStats, SuppressedCitation, Title, TriggerKind,
     TurnAddedDocument, TurnInitiator, TurnSelection, TurnStatus, WhatItRead, utc_rfc3339_now,
 };
-
-pub(crate) fn quote_sha256_hex(quote: &str) -> String {
-    let mut out = String::with_capacity(64);
-    for byte in Sha256::digest(quote.as_bytes()) {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
 
 pub(crate) fn bump_rfc3339_micros(ts: &str) -> String {
     if ts.len() == 27

@@ -14,6 +14,7 @@ sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 writer-domain.workspace = true
+writer-kit.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util"] }

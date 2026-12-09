@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 use sha2::{Digest, Sha256};
+use writer_kit::sha256_hex;
 
 use crate::reading::{count_words, format_words};
 use crate::{ReadSource, ReadSourceKind};
@@ -309,16 +310,6 @@ pub(crate) fn byte_to_utf16(text: &str, byte_offset: usize) -> u32 {
         .map(char::len_utf16)
         .sum::<usize>();
     u32::try_from(count).unwrap_or(u32::MAX)
-}
-
-/// Lowercase 64-character SHA-256 hex digest.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
 }
 
 /// Deterministic v5-style UUID derived from `(agent, passage_key, quote)`.

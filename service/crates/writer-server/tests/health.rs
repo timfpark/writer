@@ -6,7 +6,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use tower::ServiceExt;
 use writer_api::{Health, HealthStatus, Problem, ProblemCode};
-use writer_storage::FilesystemStore;
+use writer_storage_fs::FilesystemStore;
 
 async fn send(request: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
     let data = tempfile::tempdir().unwrap();

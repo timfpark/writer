@@ -12,14 +12,16 @@ Clients reach it only through the API and the committed
 [openapi.json](./openapi.json); the service never imports client code. People
 start with [README.md](./README.md).
 
-| Crate                                              | Responsibility                                                                                                                                                              | May depend on                                                                                                 |
-|----------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------|
-| [writer-server](./crates/writer-server/)           | Reads configuration (`WRITER_STORAGE`, `WRITER_SNAPSHOT_*`), logs, opens storage, runs `copy`, runs automatic snapshots, builds `AgentCoordinator`, serves, and shuts down  | `writer-api`, `writer-storage`, `writer-storage-sql`, `writer-agent`, Tokio, axum                             |
-| [writer-api](./crates/writer-api/)                 | Routes, handlers, transport types, `Problem` errors, `SnapshotCoordinator`, SSE streams, and the OpenAPI document                                                           | Lower internal crates, axum, `futures-core`, Tokio, utoipa                                                    |
-| [writer-agent](./crates/writer-agent/)             | `ModelProvider`, `AgentCoordinator`, 19,000-word reading assembly with 2,000-word reserve, 500-word revival diff, `PromptRegistry`, `OllamaProvider`, `ScriptedProvider`    | `writer-domain`, Tokio, `reqwest`, `serde`, `serde_json`, `sha2`, `tracing`; no axum, Tower, or utoipa        |
-| [writer-storage-sql](./crates/writer-storage-sql/) | SQLite backend (`SqliteStore`) implementing `WorkspaceStore` (including history) and `AgentStore`, forward-only `migrations/sqlite/`, and `migrations/sqlite-schema.sql`    | `writer-storage`, `writer-domain`, SQLx 0.9 (`sqlite-bundled`), Tokio, serde, `serde_json`, `sha2`, `tracing` |
-| [writer-storage](./crates/writer-storage/)         | `WorkspaceStore` (including history and `import_workspace`), `AgentStore`, `copy_workspace`, `StoreError`, revisions/digests, conformance suites, and filesystem backend    | `writer-domain`, Tokio, serde, `sha2`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing`      |
-| [writer-domain](./crates/writer-domain/)           | Workspace, conversation, and history domain types, opaque cursors, stripped-Markdown UAX #29 word counting and Myers diffing, limits, and `Tree` checks; no I/O             | `pulldown-cmark`, `similar`, `unicode-segmentation`; nothing internal, no runtime or framework                |
+| Crate                                              | Responsibility                                                                                                                                                              | May depend on                                                                                                                    |
+|----------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------|
+| [writer-server](./crates/writer-server/)           | Reads configuration (`WRITER_STORAGE`, `WRITER_SNAPSHOT_*`), logs, opens storage, runs `copy`, runs automatic snapshots, builds `AgentCoordinator`, serves, and shuts down  | `writer-api`, `writer-storage`, `writer-storage-fs`, `writer-storage-sql`, `writer-agent`, `writer-kit`, Tokio, axum             |
+| [writer-api](./crates/writer-api/)                 | Routes, handlers, transport types, `Problem` errors, `SnapshotCoordinator`, SSE streams, and the OpenAPI document                                                           | Lower internal crates (no storage backend crates), axum, `futures-core`, Tokio, utoipa                                           |
+| [writer-agent](./crates/writer-agent/)             | `ModelProvider`, `AgentCoordinator`, 19,000-word reading assembly with 2,000-word reserve, 500-word revival diff, `PromptRegistry`, `OllamaProvider`, `ScriptedProvider`    | `writer-domain`, `writer-kit`, Tokio, `reqwest`, `serde`, `serde_json`, `sha2`, `tracing`; no axum, Tower, or utoipa             |
+| [writer-storage-fs](./crates/writer-storage-fs/)   | Filesystem backend (`FilesystemStore`, `OpenError`) implementing `WorkspaceStore` and `AgentStore` under `.writer/` with fault/kill tests                                   | `writer-storage`, `writer-domain`, Tokio, serde, `serde_json`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing` |
+| [writer-storage-sql](./crates/writer-storage-sql/) | SQLite backend (`SqliteStore`) implementing `WorkspaceStore` (including history) and `AgentStore`, forward-only `migrations/sqlite/`, and `migrations/sqlite-schema.sql`    | `writer-storage`, `writer-domain`, SQLx 0.9 (`sqlite-bundled`), Tokio, serde, `serde_json`, `tracing`                            |
+| [writer-storage](./crates/writer-storage/)         | `WorkspaceStore`, `AgentStore`, `copy_workspace`, `StoreError`, revision/snapshot/quote/history helpers, conformance suites, and feature-gated `test-support` fakes         | `writer-domain`, `writer-kit`, serde, `serde_json` (plus optional `tokio` under `conformance`)                                   |
+| [writer-domain](./crates/writer-domain/)           | Workspace, conversation, and history domain types, opaque cursors, stripped-Markdown UAX #29 word counting and Myers diffing, limits, and `Tree` checks; no I/O             | `pulldown-cmark`, `similar`, `unicode-segmentation`; nothing internal, no runtime or framework                                   |
+| [writer-kit](./crates/writer-kit/)                 | Pure shared helpers (`sha256_hex`, `sha256_hex_prefixed`) with zero internal workspace dependencies                                                                         | `sha2`; nothing internal, no runtime or framework                                                                                |
 
 ### Crate layering rules
 
@@ -93,13 +95,13 @@ Every crate under `service/crates/` must be one of four kinds:
   `Document.activeWritingSeconds`, persisted outside `.md` files and commits
   in `.writer/activity.jsonl` (with `.writer/activity.json` compatibility) and
   SQLite `activity_*` tables (verified in
-  [writer-api/tests/activity.rs](./crates/writer-api/tests/activity.rs)).
+  [writer-server/tests/activity.rs](./crates/writer-server/tests/activity.rs)).
   `writer-server` runs `SnapshotCoordinator` background timers configured by
   `WRITER_SNAPSHOT_IDLE_SECONDS` (default `300`) and
   `WRITER_SNAPSHOT_MAX_SECONDS` (default `1800`, both `0` to disable timers)
   plus an unconditional shutdown snapshot; never log commit messages, titles,
-  or content (verified in [writer-api/tests/commits.rs](./crates/writer-api/tests/commits.rs)
-  and [writer-api/tests/progress.rs](./crates/writer-api/tests/progress.rs)).
+  or content (verified in [writer-server/tests/commits.rs](./crates/writer-server/tests/commits.rs)
+  and [writer-server/tests/progress.rs](./crates/writer-server/tests/progress.rs)).
 * Persisted conversation, background review, living-artifact, and snapshot routes follow ADR
   0013 and ADR 0014 under `/api/v1/threads` (`listThreads`, `createThread`,
   `getThread`, `listThreadTurns`, `createThreadTurn`,
@@ -138,8 +140,8 @@ Every crate under `service/crates/` must be one of four kinds:
   and only `DELETE /api/v1/threads/{threadId}/stream` (`Stop`) or
   `DELETE /api/v1/threads/{threadId}` cancels it early. Never log request,
   document, title, snapshot, or reply text; verify with the synthetic markers
-  in [writer-api/tests/pair_writer.rs](./crates/writer-api/tests/pair_writer.rs)
-  and [writer-api/tests/threads.rs](./crates/writer-api/tests/threads.rs).
+  in [writer-server/tests/pair_writer.rs](./crates/writer-server/tests/pair_writer.rs)
+  and [writer-server/tests/threads.rs](./crates/writer-server/tests/threads.rs).
 * Give every `#[utoipa::path]` an explicit camelCase `operation_id` (such as
   `getHealth`) and exactly one `tag` equal to the first path segment after the
   version, declared in `ApiDoc`'s `tags(...)`.
@@ -188,7 +190,7 @@ Every crate under `service/crates/` must be one of four kinds:
   shared error code once, in
   [writer-api/src/tests.rs](./crates/writer-api/src/tests.rs), with the
   synthetic marker. Send the marker in titles and content in
-  [writer-api/tests/workspace.rs](./crates/writer-api/tests/workspace.rs),
+  [writer-server/tests/workspace.rs](./crates/writer-server/tests/workspace.rs),
   whose captured logs must never contain it.
 * Use synthetic prose in tests and fixtures, never a real manuscript.
 
@@ -301,14 +303,16 @@ cargo run -p writer-server -- copy --from filesystem --from-dir /tmp/a \
 curl http://127.0.0.1:8888/api/v1/health                                       # expect {"status":"ok"}
 cargo test --workspace                                                         # every test, including contract and schema checks
 cargo test -p writer-domain                                                    # workspace rules only
-cargo test -p writer-storage                                                   # conformance suite and filesystem backend
+cargo test -p writer-kit                                                       # shared SHA-256 helpers only
+cargo test -p writer-storage                                                   # storage contract helpers and test-support fakes
+cargo test -p writer-storage-fs                                                # conformance suites, fault/kill tests, and filesystem backend
 cargo test -p writer-storage-sql                                               # conformance suites, migration checks, and SQLite backend
-cargo test -p writer-storage conformance::                                     # workspace conformance suite only
-cargo test -p writer-storage agent_conformance::                               # AgentStore conformance suite only
+cargo test -p writer-storage-fs --test conformance                             # filesystem conformance suites only
+cargo test -p writer-server --test storage_copy                                # cross-backend copy_workspace round-trip tests
 WRITER_DATA_DIR=/tmp/writer-data cargo run -p writer-server                    # serve with data in another folder
 cargo test -p writer-api --test conventions                                    # ADR 0004 conventions only
-cargo test -p writer-api --test workspace                                      # workspace operations through the router
-cargo test -p writer-api --test threads                                        # persisted threads, turns, and snapshots
+cargo test -p writer-server --test workspace                                   # workspace operations through the router
+cargo test -p writer-server --test threads                                     # persisted threads, turns, and snapshots
 UPDATE_OPENAPI=1 cargo test -p writer-api --test openapi                       # regenerate openapi.json
 UPDATE_SQL_SCHEMA=1 cargo test -p writer-storage-sql --test schema             # regenerate migrations/sqlite-schema.sql
 cargo fmt --all                                                                # format

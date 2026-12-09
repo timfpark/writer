@@ -26,7 +26,8 @@ use writer_api::{
     PendingReviewAbComparison, PendingReviewAbComparisonResponse, Problem, ProblemCode, PromptMode,
     PromptSource, ThreadTurnChoiceResponse, TurnList,
 };
-use writer_storage::{AgentStore, FilesystemStore};
+use writer_storage::AgentStore;
+use writer_storage_fs::FilesystemStore;
 
 const DOC_MARKER: &str = "SYNTHETIC-AB-DOC-CANARY-7f41c8";
 const MSG_MARKER: &str = "SYNTHETIC-AB-MSG-CANARY-3a90e2";

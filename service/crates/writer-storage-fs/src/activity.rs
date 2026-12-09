@@ -14,7 +14,7 @@ use writer_domain::{
 };
 
 use super::disk::{self, Disk};
-use crate::{Cause, Operation, StoreError};
+use writer_storage::{Cause, Operation, StoreError};
 
 /// The activity snapshot file format this backend writes when storing
 /// summary-only imports without individual records.

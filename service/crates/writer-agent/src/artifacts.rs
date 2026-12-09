@@ -5,7 +5,6 @@
 //! deterministic scripted rules for offline tests.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fmt::Write as _;
 
 use serde::Deserialize;
 use serde_json::json;
@@ -15,9 +14,10 @@ use writer_domain::{
     ArtifactOverride, ArtifactProvenance, ArtifactSlice, ArtifactSliceEntry, ArtifactSuppression,
     ItemId, OpenThreadStatus, artifact_entry_id_preimage,
 };
+use writer_kit::sha256_hex;
 
 use crate::LivingArtifactInput;
-use crate::review::{DocumentBlock, deterministic_uuid_v5, sha256_hex, split_document_blocks};
+use crate::review::{DocumentBlock, deterministic_uuid_v5, split_document_blocks};
 
 /// Computes ADR 0014's opaque 64-char SHA-256 `ArtifactEntryId`.
 pub fn compute_entry_id(
@@ -26,12 +26,8 @@ pub fn compute_entry_id(
     entry_key: &str,
 ) -> ArtifactEntryId {
     let preimage = artifact_entry_id_preimage(book_root_id, artifact_kind, entry_key);
-    let digest = Sha256::digest(&preimage);
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    ArtifactEntryId::parse(&hex).expect("SHA-256 hex digest is 64 lowercase hex chars")
+    ArtifactEntryId::parse(&sha256_hex(&preimage))
+        .expect("SHA-256 hex digest is 64 lowercase hex chars")
 }
 
 /// JSON Schema enforced via Ollama `/api/chat` `format` for Story notes extraction.

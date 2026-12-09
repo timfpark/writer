@@ -1,6 +1,7 @@
 //! Starts the Writer service on loopback and stops it gracefully on SIGINT or
-//! SIGTERM. Routes and rules live in `writer-api`, and storage in
-//! `writer-storage`.
+//! SIGTERM. Routes and rules live in `writer-api`, storage contracts in
+//! `writer-storage`, and storage backends in `writer-storage-fs` and
+//! `writer-storage-sql`.
 
 use std::ffi::OsString;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -19,9 +20,8 @@ use writer_agent::{
     normalize_ollama_host, ollama_host_is_loopback,
 };
 use writer_api::SnapshotCoordinator;
-use writer_storage::{
-    AgentStore, CopyError, CopyOptions, FilesystemStore, WorkspaceStore, copy_workspace,
-};
+use writer_storage::{AgentStore, CopyError, CopyOptions, WorkspaceStore, copy_workspace};
+use writer_storage_fs::FilesystemStore;
 use writer_storage_sql::{DATABASE_FILE as SQLITE_DATABASE_FILE, SqliteStore};
 
 /// Overrides the loopback port the service listens on.

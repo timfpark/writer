@@ -1,26 +1,29 @@
 [package]
 name = "writer-storage"
-description = "The workspace storage interface, its conformance suite, and the filesystem backend for the Writer service"
+description = "Storage contracts, shared digest and history helpers, conformance suites, and test fakes for the Writer service"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[package.metadata.writer]
+kind = "contract"
+
 [features]
-# Exposes the conformance suite to other backends' test targets.
-conformance = []
+# Exposes the conformance suites to storage backend test targets.
+conformance = ["dep:tokio"]
+# Exposes lightweight in-memory contract fakes for downstream unit tests.
+test-support = []
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-tempfile.workspace = true
-tokio = { workspace = true, features = ["rt"] }
-tracing.workspace = true
-unicase.workspace = true
-unicode-normalization.workspace = true
-uuid.workspace = true
+tokio = { workspace = true, features = ["rt"], optional = true }
 writer-domain.workspace = true
+writer-kit.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true
