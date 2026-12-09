@@ -1,6 +1,7 @@
-//! The storage interfaces of ADR 0006 and ADR 0014, the revision and
-//! snapshot digest derivations every backend shares, the conformance suites,
-//! and the filesystem backend.
+//! The storage interfaces of ADR 0006, ADR 0014, and ADR 0015, the shared
+//! revision, snapshot, quote, and canonical-history helpers every backend
+//! shares, backend-agnostic workspace copy, conformance suites, and
+//! feature-gated test-support fakes.
 //!
 //! No type here comes from axum, Tower, or utoipa, and nothing logs a path
 //! inside the workspace, a title, or content.
@@ -11,9 +12,10 @@ pub mod agent_conformance;
 pub mod conformance;
 pub mod copy;
 mod error;
-pub mod filesystem;
 pub mod history;
 mod revision;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -34,11 +36,10 @@ use writer_domain::{
 
 pub use copy::{CopyError, CopyOptions, CopyReport, copy_workspace};
 pub use error::{Cause, InternalError, Operation, StoreError, Unreadable};
-pub use filesystem::{FilesystemStore, OpenError};
 pub use history::{
     blob_hash_of, canonical_commit_json, canonical_tree_json, commit_id_of, tree_hash_of,
 };
-pub use revision::{artifact_entry_id_of, revision_of, snapshot_id_of};
+pub use revision::{artifact_entry_id_of, quote_sha256_of, revision_of, snapshot_id_of};
 
 /// A boxed future, so [`WorkspaceStore`] and [`AgentStore`] are object-safe.
 pub type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;

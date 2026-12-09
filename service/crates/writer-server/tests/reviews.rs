@@ -21,14 +21,15 @@ use writer_agent::{
     AgentCoordinator, AgentFuture, FixedPowerMonitor, ModelChatRequest, ModelProvider,
     ModelReplyStream, ModelStreamEvent, ModelStructuredRequest, OllamaConfig, OllamaProvider,
     PairWriterStatus, PowerSource, PromptRegistry, RawPowerReading, ReplyError, ScriptedConfig,
-    ScriptedProvider, StructuredCompletion, review::sha256_hex,
+    ScriptedProvider, StructuredCompletion,
 };
 use writer_api::{
     AuditRecord, Dismissal, DismissalList, Document, DocumentFindings, PairWriterPauseStatus,
     PairWriterStatus as ApiPairWriterStatus, Problem, ReviewDoneEvent, ReviewDoneStatus,
     ReviewFindingEvent, router_with_agent,
 };
-use writer_storage::FilesystemStore;
+use writer_kit::sha256_hex;
+use writer_storage_fs::FilesystemStore;
 
 const SYNTHETIC_MARKER: &str = "SYNTHETIC-REVIEW-MARKER-Q7M4";
 

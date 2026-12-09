@@ -40,7 +40,7 @@ impl StoreError {
         Self::internal(operation, id, Cause::Database(code))
     }
 
-    pub(crate) fn io(operation: Operation, id: Option<&str>, error: &io::Error) -> Self {
+    pub fn io(operation: Operation, id: Option<&str>, error: &io::Error) -> Self {
         Self::internal(operation, id, Cause::Io(error.kind()))
     }
 }
@@ -130,7 +130,7 @@ impl fmt::Display for InternalError {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Operation {
     Workspace,
     Item,

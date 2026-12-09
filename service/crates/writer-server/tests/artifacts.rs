@@ -21,7 +21,7 @@ use writer_api::{
     DocumentFindings, DocumentSettlement, Problem, ReadSourceKind, Thread, TurnDoneEvent,
     router_with_agent,
 };
-use writer_storage::FilesystemStore;
+use writer_storage_fs::FilesystemStore;
 
 const SYNTHETIC_MARKER: &str = "SYNTHETIC-ARTIFACT-MARKER-K8P3";
 

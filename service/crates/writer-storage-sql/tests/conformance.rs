@@ -1,6 +1,6 @@
 //! Runs both `WorkspaceStore` and `AgentStore` conformance suites against
 //! `SqliteStore`, plus SQLite-specific durability, locking, migration
-//! integrity, transactional lifecycle, and cross-backend copy round-trip tests.
+//! integrity, transactional lifecycle, and SQLite-to-SQLite copy tests.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,18 +12,17 @@ use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{ConnectOptions, Row};
 use tempfile::TempDir;
 use writer_domain::{
-    AbOutcome, AbTrialMode, AbVariant, AgentSettings, ArtifactCitation, ArtifactKind,
-    ArtifactOverride, ArtifactSlice, ArtifactSliceEntry, AuditErrorCode, AuditOutcome, AuditRecord,
-    BackgroundAgent, BlockKind, DismissalId, Finding, FindingId, FindingPassage, FindingWithAudit,
-    FindingsUpdate, ItemId, ItemKind, Language, Markdown, NewAbOutcome, NewDismissal, NewItem,
-    NewThread, NewTurn, Placement, ReadSource, ReadSourceKind, ReadingScope, ReviewedPassageHash,
-    ThreadId, Title, TriggerKind, TurnCompletion, TurnId, TurnInitiator, TurnStatus, WhatItRead,
+    ActivityId, ActivityRecord, AgentSettings, ArtifactCitation, ArtifactKind, ArtifactSlice,
+    ArtifactSliceEntry, AuditErrorCode, AuditOutcome, AuditRecord, CommitMessage, Item, ItemId,
+    ItemKind, Language, LocalDate, Markdown, NewItem, NewThread, NewTurn, Placement, ReadSource,
+    ReadSourceKind, ReadingScope, ThreadId, Title, TriggerKind, TurnId, TurnInitiator, TurnStatus,
+    WhatItRead,
 };
 use writer_storage::agent_conformance::AgentHarness;
 use writer_storage::conformance::Harness;
 use writer_storage::{
-    AgentStore, CopyError, CopyOptions, FilesystemStore, WorkspaceStore, artifact_entry_id_of,
-    copy_workspace, revision_of, snapshot_id_of,
+    AgentStore, CopyError, CopyOptions, WorkspaceStore, artifact_entry_id_of, copy_workspace,
+    revision_of,
 };
 use writer_storage_sql::{DATABASE_FILE, SqlOpenError, SqliteStore};
 
@@ -89,14 +88,6 @@ fn thread_id(n: u32) -> ThreadId {
 
 fn turn_id(n: u32) -> TurnId {
     TurnId::parse(&format!("c1000000-0000-4000-8000-{n:012x}")).unwrap()
-}
-
-fn finding_id(n: u32) -> FindingId {
-    FindingId::parse(&format!("d1000000-0000-4000-8000-{n:012x}")).unwrap()
-}
-
-fn dismissal_id(n: u32) -> DismissalId {
-    DismissalId::parse(&format!("e1000000-0000-4000-8000-{n:012x}")).unwrap()
 }
 
 fn title(text: &str) -> Title {
@@ -471,366 +462,6 @@ async fn workspace_place_and_delete_propagate_to_agent_tables_atomically() {
     );
 }
 
-#[tokio::test]
-async fn copy_round_trip_filesystem_to_sqlite_and_back_preserves_everything() {
-    let fs_src_dir = TempDir::new().unwrap();
-    let sqlite_dir = TempDir::new().unwrap();
-    let fs_back_dir = TempDir::new().unwrap();
-    let ws_only_dir = TempDir::new().unwrap();
-
-    // 1. Populate a synthetic workspace + full agent state in FilesystemStore.
-    let fs_src = FilesystemStore::open(fs_src_dir.path()).await.unwrap();
-    fs_src
-        .create(NewItem::folder(
-            item_id(1),
-            title("Act 1: The Lighthouse?"),
-            Placement::default(),
-        ))
-        .await
-        .unwrap();
-    let ch1_text = "The keeper climbed the stairs twice before lighting the lamp.\n";
-    let ch2_text = "¿Quién dejó la lámpara encendida sobre el muelle?\r\n";
-    fs_src
-        .create(NewItem::document(
-            item_id(2),
-            title("Notes"),
-            Placement {
-                parent_id: Some(item_id(1)),
-                before_id: None,
-            },
-            markdown(ch1_text),
-            Language::En,
-        ))
-        .await
-        .unwrap();
-    fs_src
-        .create(NewItem::document(
-            item_id(3),
-            title("notes"),
-            Placement {
-                parent_id: Some(item_id(1)),
-                before_id: None,
-            },
-            markdown(ch2_text),
-            Language::Es,
-        ))
-        .await
-        .unwrap();
-    fs_src
-        .create(NewItem::document(
-            item_id(4),
-            title("Cover"),
-            Placement {
-                parent_id: None,
-                before_id: Some(item_id(1)),
-            },
-            markdown("# The Lighthouse\n"),
-            Language::En,
-        ))
-        .await
-        .unwrap();
-
-    // Populate agent state: snapshot, thread + completed turn, finding, dismissal,
-    // reviewed hash, artifact slice + override, settings, and A/B stats.
-    let snap = fs_src.put_snapshot(markdown(ch1_text)).await.unwrap();
-    fs_src
-        .create_thread(NewThread {
-            id: thread_id(1),
-            document_id: item_id(2),
-            document_title: title("Notes"),
-            finding_id: None,
-            pinned_finding: None,
-            title: title("Lamp pacing"),
-        })
-        .await
-        .unwrap();
-    let wir = WhatItRead {
-        sources: vec![ReadSource {
-            kind: ReadSourceKind::Document,
-            document_id: Some(item_id(2)),
-            title: Some("Notes".to_owned()),
-            scope: Some(ReadingScope::Whole),
-            snapshot_id: Some(snap.snapshot_id.clone()),
-            artifact_kind: None,
-            word_count: 10,
-            label: "Notes · whole · 10 words".to_owned(),
-        }],
-        reason: "Writer message in chat thread".to_owned(),
-        trigger: TriggerKind::WriterMessage,
-        model: "gemma4:31b-mlx".to_owned(),
-        prompt_version: Some("conversation-grounded@c0a3c0b9f874".to_owned()),
-        total_words: 10,
-        dropped_history_turns: 0,
-    };
-    fs_src
-        .begin_turn(NewTurn {
-            id: turn_id(1),
-            thread_id: thread_id(1),
-            initiator: TurnInitiator::Writer,
-            user_message: "Tighten the opening sentence.".to_owned(),
-            document_title: None,
-            document_snapshot_id: snap.snapshot_id.clone(),
-            draft_snapshot_id: snap.snapshot_id.clone(),
-            continued_against_current_draft: false,
-            selection: None,
-            added_documents: vec![],
-            what_it_read: wir.clone(),
-            prompt_digest: Some("a".repeat(64)),
-            snapshots: vec![],
-        })
-        .await
-        .unwrap();
-    fs_src
-        .finish_turn(TurnCompletion {
-            thread_id: thread_id(1),
-            turn_id: turn_id(1),
-            assistant_reply: "Lead with the lamp lighting.".to_owned(),
-            status: TurnStatus::Completed,
-            error_code: None,
-            what_it_read: wir.clone(),
-            prompt_digest: Some("a".repeat(64)),
-            metrics: None,
-            document_snapshot_id: snap.snapshot_id.clone(),
-            draft_snapshot_id: snap.snapshot_id.clone(),
-        })
-        .await
-        .unwrap();
-
-    let audit = AuditRecord {
-        what_it_read: wir.clone(),
-        prompt_digest: Some("b".repeat(64)),
-        outcome: AuditOutcome::Completed,
-        error_code: None,
-        started_at: "2026-12-05T00:00:00.000000Z".to_owned(),
-        completed_at: Some("2026-12-05T00:00:01.000000Z".to_owned()),
-        metrics: None,
-    };
-    fs_src
-        .replace_document_findings(FindingsUpdate {
-            document_id: item_id(2),
-            replaced_agents: vec![BackgroundAgent::WeakProse],
-            replaced_passage_hashes: None,
-            active_passage_hashes: Some(vec!["p1".to_owned()]),
-            findings: vec![FindingWithAudit {
-                finding: Finding {
-                    id: finding_id(1),
-                    document_id: item_id(2),
-                    agent: BackgroundAgent::WeakProse,
-                    category: BackgroundAgent::WeakProse.category(),
-                    confidence: 0.85,
-                    note: "Check verb weight.".to_owned(),
-                    passages: vec![FindingPassage {
-                        document_id: item_id(2),
-                        content_hash: "p1".to_owned(),
-                        block_kind: BlockKind::Paragraph,
-                        quote: "The keeper climbed the stairs twice before lighting the lamp."
-                            .to_owned(),
-                        snapshot_id: snap.snapshot_id.clone(),
-                    }],
-                    what_it_read: wir.clone(),
-                    created_at: String::new(),
-                },
-                audit: audit.clone(),
-                acted_recorded: false,
-            }],
-            snapshots: vec![],
-        })
-        .await
-        .unwrap();
-
-    let dismissed_quote = "An unrelated dismissed sentence.";
-    fs_src
-        .create_dismissal(NewDismissal {
-            id: dismissal_id(1),
-            document_id: item_id(2),
-            agent: BackgroundAgent::Clarity,
-            quote: dismissed_quote.to_owned(),
-            quote_sha256: snapshot_id_of(dismissed_quote.as_bytes())
-                .as_str()
-                .to_owned(),
-        })
-        .await
-        .unwrap();
-    fs_src
-        .record_reviewed_hashes(
-            item_id(2),
-            vec![ReviewedPassageHash {
-                document_id: item_id(2),
-                passage_content_hash: "p1".to_owned(),
-                agent: BackgroundAgent::WeakProse,
-                prompt_version: "pause-combined-focused@test".to_owned(),
-                reviewed_at: String::new(),
-            }],
-            None,
-        )
-        .await
-        .unwrap();
-
-    let mut fields = BTreeMap::new();
-    fields.insert("fact".to_owned(), "Brass lamp".to_owned());
-    let entry_id = artifact_entry_id_of(&item_id(1), ArtifactKind::StoryNotes, "object:lamp");
-    fs_src
-        .replace_artifact_slice(ArtifactSlice {
-            book_root_id: item_id(1),
-            document_id: item_id(2),
-            artifact_kind: ArtifactKind::StoryNotes,
-            content_hash: revision_of(ch1_text.as_bytes()).as_str().to_owned(),
-            extracted_at: String::new(),
-            what_it_read: wir,
-            audit,
-            entries: vec![ArtifactSliceEntry {
-                entry_id: entry_id.clone(),
-                entry_key: "object:lamp".to_owned(),
-                category: "object".to_owned(),
-                title: "Lamp".to_owned(),
-                fields: fields.clone(),
-                citations: vec![ArtifactCitation {
-                    document_id: item_id(2),
-                    content_hash: "p1".to_owned(),
-                    quote: "The keeper climbed the stairs twice before lighting the lamp."
-                        .to_owned(),
-                }],
-            }],
-        })
-        .await
-        .unwrap();
-    fs_src
-        .replace_artifact_override(ArtifactOverride {
-            entry_id,
-            book_root_id: item_id(1),
-            artifact_kind: ArtifactKind::StoryNotes,
-            entry_key: "object:lamp".to_owned(),
-            title: "Keeper's Lamp".to_owned(),
-            fields,
-            edited_at: String::new(),
-        })
-        .await
-        .unwrap();
-
-    fs_src
-        .replace_settings(AgentSettings {
-            paused: true,
-            conversation_model: Some("gemma4:31b-mlx".to_owned()),
-            ..AgentSettings::default()
-        })
-        .await
-        .unwrap();
-    fs_src
-        .record_ab_outcome(NewAbOutcome {
-            trial_id: None,
-            mode: AbTrialMode::Conversation,
-            baseline: AbVariant {
-                model: "gemma4:31b-mlx".to_owned(),
-                prompt_name: "conversation-grounded".to_owned(),
-                prompt_digest: "c0a3c0b9f874".to_owned(),
-            },
-            challenger: AbVariant {
-                model: "gemma4:31b-mlx".to_owned(),
-                prompt_name: "conversation-concise".to_owned(),
-                prompt_digest: "112233445566".to_owned(),
-            },
-            outcome: AbOutcome::Challenger,
-            baseline_first_token_ms: Some(1000),
-            baseline_total_ms: Some(3000),
-            challenger_first_token_ms: Some(800),
-            challenger_total_ms: Some(2500),
-        })
-        .await
-        .unwrap();
-
-    let src_tree_before = fs_src.workspace().await.unwrap();
-    let src_dump_before = fs_src.export_agent_state().await.unwrap();
-
-    // 2. Copy Filesystem -> SQLite.
-    let sqlite_dst = SqliteStore::open(sqlite_dir.path().join(DATABASE_FILE))
-        .await
-        .unwrap();
-    let report = copy_workspace(
-        &fs_src,
-        &fs_src,
-        &sqlite_dst,
-        &sqlite_dst,
-        CopyOptions {
-            workspace_only: false,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(report.items, 4);
-    assert_eq!(report.folders, 1);
-    assert_eq!(report.documents, 3);
-    assert_eq!(report.snapshots, 1);
-    assert_eq!(report.threads, 1);
-    assert_eq!(report.turns, 1);
-    assert_eq!(report.findings, 1);
-    assert_eq!(report.dismissals, 1);
-    assert_eq!(report.reviewed_hashes, 1);
-    assert_eq!(report.artifact_books, 1);
-    assert_eq!(report.artifact_slices, 1);
-
-    // Source is untouched.
-    assert_eq!(fs_src.workspace().await.unwrap(), src_tree_before);
-    assert_eq!(fs_src.export_agent_state().await.unwrap(), src_dump_before);
-
-    // Copying again into the now-populated SQLite store fails with NonEmptyDestination.
-    let second_copy = copy_workspace(
-        &fs_src,
-        &fs_src,
-        &sqlite_dst,
-        &sqlite_dst,
-        CopyOptions::default(),
-    )
-    .await;
-    assert!(matches!(second_copy, Err(CopyError::NonEmptyDestination)));
-
-    // 3. Copy SQLite -> Filesystem (round-trip back).
-    let fs_back = FilesystemStore::open(fs_back_dir.path()).await.unwrap();
-    let back_report = copy_workspace(
-        &sqlite_dst,
-        &sqlite_dst,
-        &fs_back,
-        &fs_back,
-        CopyOptions {
-            workspace_only: false,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(back_report, report);
-    assert_eq!(fs_back.workspace().await.unwrap(), src_tree_before);
-    for doc_id in [item_id(2), item_id(3), item_id(4)] {
-        assert_eq!(
-            fs_back.content(doc_id.clone()).await.unwrap(),
-            fs_src.content(doc_id).await.unwrap()
-        );
-    }
-    assert_eq!(fs_back.export_agent_state().await.unwrap(), src_dump_before);
-
-    // 4. Copy SQLite -> Filesystem with `--workspace-only` omits agent state.
-    let fs_ws_only = FilesystemStore::open(ws_only_dir.path()).await.unwrap();
-    let ws_report = copy_workspace(
-        &sqlite_dst,
-        &sqlite_dst,
-        &fs_ws_only,
-        &fs_ws_only,
-        CopyOptions {
-            workspace_only: true,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(ws_report.items, 4);
-    assert_eq!(ws_report.snapshots, 0);
-    assert_eq!(ws_report.threads, 0);
-    assert_eq!(fs_ws_only.workspace().await.unwrap(), src_tree_before);
-    let empty_agent = fs_ws_only.export_agent_state().await.unwrap();
-    assert!(empty_agent.snapshots.is_empty());
-    assert!(empty_agent.threads.is_empty());
-    assert!(empty_agent.findings.is_empty());
-    assert!(empty_agent.artifacts.is_empty());
-    assert_eq!(empty_agent.settings, AgentSettings::default());
-}
-
 fn dir_bytes(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
     fn walk(
         base: &std::path::Path,
@@ -851,182 +482,6 @@ fn dir_bytes(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
     walk(root, root, &mut out);
     out
-}
-
-#[tokio::test]
-async fn copy_round_trip_preserves_shared_finding_id_across_documents() {
-    let fs_src_dir = TempDir::new().unwrap();
-    let sqlite_dir = TempDir::new().unwrap();
-    let fs_back_dir = TempDir::new().unwrap();
-
-    let fs_src = FilesystemStore::open(fs_src_dir.path()).await.unwrap();
-    let doc_a = item_id(10);
-    let doc_b = item_id(11);
-    let text_a = "Mara carried the bronze compass across the pier.\n";
-    let text_b = "Mara checked the silver compass on the stairs.\n";
-
-    fs_src
-        .create(NewItem::document(
-            doc_a.clone(),
-            title("Chapter A"),
-            Placement::default(),
-            markdown(text_a),
-            Language::En,
-        ))
-        .await
-        .unwrap();
-    fs_src
-        .create(NewItem::document(
-            doc_b.clone(),
-            title("Chapter B"),
-            Placement::default(),
-            markdown(text_b),
-            Language::En,
-        ))
-        .await
-        .unwrap();
-
-    let shared_fid = FindingId::parse("f0000000-0000-4000-8000-000000000099").unwrap();
-    let snap_a = snapshot_id_of(text_a.as_bytes());
-    let snap_b = snapshot_id_of(text_b.as_bytes());
-
-    let make_finding = |doc: ItemId, snap: writer_domain::SnapshotId, hash: &str, quote: &str| {
-        let wir = WhatItRead {
-            sources: vec![ReadSource {
-                kind: ReadSourceKind::Document,
-                document_id: Some(doc.clone()),
-                title: Some("Chapter".to_owned()),
-                scope: Some(ReadingScope::Whole),
-                snapshot_id: Some(snap.clone()),
-                artifact_kind: None,
-                word_count: 8,
-                label: "Chapter · whole · 8 words".to_owned(),
-            }],
-            reason: "Continuity review".to_owned(),
-            trigger: TriggerKind::ChapterSettled,
-            model: "scripted".to_owned(),
-            prompt_version: Some("continuity-focused@test".to_owned()),
-            total_words: 8,
-            dropped_history_turns: 0,
-        };
-        FindingWithAudit {
-            finding: Finding {
-                id: shared_fid.clone(),
-                document_id: doc.clone(),
-                agent: BackgroundAgent::Continuity,
-                category: BackgroundAgent::Continuity.category(),
-                confidence: 0.9,
-                note: "Compass metal changes between chapters.".to_owned(),
-                passages: vec![FindingPassage {
-                    document_id: doc,
-                    content_hash: hash.to_owned(),
-                    block_kind: BlockKind::Paragraph,
-                    quote: quote.to_owned(),
-                    snapshot_id: snap,
-                }],
-                what_it_read: wir.clone(),
-                created_at: String::new(),
-            },
-            audit: AuditRecord {
-                what_it_read: wir,
-                prompt_digest: Some("c".repeat(64)),
-                outcome: AuditOutcome::Completed,
-                error_code: None,
-                started_at: "2026-12-05T10:00:00.000000Z".to_owned(),
-                completed_at: Some("2026-12-05T10:00:01.000000Z".to_owned()),
-                metrics: None,
-            },
-            acted_recorded: false,
-        }
-    };
-
-    fs_src
-        .replace_document_findings(FindingsUpdate {
-            document_id: doc_a.clone(),
-            replaced_agents: vec![BackgroundAgent::Continuity],
-            replaced_passage_hashes: None,
-            active_passage_hashes: Some(vec!["hash-a".to_owned()]),
-            findings: vec![make_finding(
-                doc_a.clone(),
-                snap_a,
-                "hash-a",
-                "Mara carried the bronze compass across the pier.",
-            )],
-            snapshots: vec![markdown(text_a)],
-        })
-        .await
-        .unwrap();
-    fs_src
-        .replace_document_findings(FindingsUpdate {
-            document_id: doc_b.clone(),
-            replaced_agents: vec![BackgroundAgent::Continuity],
-            replaced_passage_hashes: None,
-            active_passage_hashes: Some(vec!["hash-b".to_owned()]),
-            findings: vec![make_finding(
-                doc_b.clone(),
-                snap_b,
-                "hash-b",
-                "Mara checked the silver compass on the stairs.",
-            )],
-            snapshots: vec![markdown(text_b)],
-        })
-        .await
-        .unwrap();
-    drop(fs_src);
-
-    let fs_ro = FilesystemStore::open_read_only(fs_src_dir.path())
-        .await
-        .unwrap();
-    let sqlite_dst = SqliteStore::open(sqlite_dir.path().join(DATABASE_FILE))
-        .await
-        .unwrap();
-    let report = copy_workspace(
-        &fs_ro,
-        &fs_ro,
-        &sqlite_dst,
-        &sqlite_dst,
-        CopyOptions::default(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(report.findings, 2);
-    sqlite_dst.close().await;
-    drop(sqlite_dst);
-    drop(fs_ro);
-
-    let sqlite_ro = SqliteStore::open_read_only(sqlite_dir.path().join(DATABASE_FILE))
-        .await
-        .unwrap();
-    let fs_back = FilesystemStore::open(fs_back_dir.path()).await.unwrap();
-    let back_report = copy_workspace(
-        &sqlite_ro,
-        &sqlite_ro,
-        &fs_back,
-        &fs_back,
-        CopyOptions::default(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(back_report.findings, 2);
-    assert_eq!(
-        fs_back
-            .list_document_findings(doc_a)
-            .await
-            .unwrap()
-            .items
-            .len(),
-        1
-    );
-    assert_eq!(
-        fs_back
-            .list_document_findings(doc_b)
-            .await
-            .unwrap()
-            .items
-            .len(),
-        1
-    );
-    sqlite_ro.close().await;
 }
 
 #[tokio::test]
@@ -1153,147 +608,6 @@ async fn open_read_only_never_modifies_database_and_refuses_pending_migrations()
         before,
         "refused read-only open must not modify writer.db"
     );
-}
-
-#[tokio::test]
-async fn copy_round_trip_preserves_identical_commit_ids_and_history_across_backends() {
-    use writer_domain::{CommitListQuery, CommitMessage, Placement};
-    use writer_storage::{CopyOptions, copy_workspace};
-
-    let fs1_dir = TempDir::new().unwrap();
-    let sql_dir = TempDir::new().unwrap();
-    let fs2_dir = TempDir::new().unwrap();
-
-    let id = |n: u32| ItemId::parse(&format!("d0f0a000-0000-4000-8000-{n:012x}")).unwrap();
-    let title = |s: &str| Title::parse(s).unwrap();
-    let md = |s: &str| Markdown::parse(s).unwrap();
-    let msg = |s: &str| CommitMessage::parse(s).unwrap();
-
-    // Build a rich history on FilesystemStore: commits, snapshots, rename, move, delete, restore.
-    let fs1 = FilesystemStore::open(fs1_dir.path()).await.unwrap();
-    fs1.create(NewItem::folder(
-        id(1),
-        title("Book One"),
-        Placement::default(),
-    ))
-    .await
-    .unwrap();
-    fs1.create(NewItem::document(
-        id(2),
-        title("Chapter 1"),
-        Placement {
-            parent_id: Some(id(1)),
-            before_id: None,
-        },
-        md("The lantern flickered once.\n"),
-        Language::En,
-    ))
-    .await
-    .unwrap();
-    fs1.create(NewItem::document(
-        id(3),
-        title("Notas"),
-        Placement::default(),
-        md("El faro brillaba.\n"),
-        Language::Es,
-    ))
-    .await
-    .unwrap();
-    let c1 = fs1.create_commit(Some(msg("Initial draft"))).await.unwrap();
-
-    let r2 = fs1.content(id(2)).await.unwrap().revision;
-    fs1.replace_content(id(2), md("The brass lantern flickered twice.\n"), r2)
-        .await
-        .unwrap();
-    let s2 = fs1.create_snapshot().await.unwrap().unwrap();
-
-    fs1.rename(id(2), ItemKind::Document, title("Opening Scene"))
-        .await
-        .unwrap();
-    fs1.place(
-        id(3),
-        ItemKind::Document,
-        Placement {
-            parent_id: Some(id(1)),
-            before_id: None,
-        },
-    )
-    .await
-    .unwrap();
-    let c3 = fs1
-        .create_commit(Some(msg("Organize chapters")))
-        .await
-        .unwrap();
-
-    fs1.delete(id(3), ItemKind::Document).await.unwrap();
-    let c4 = fs1.create_commit(Some(msg("Cut notes"))).await.unwrap();
-
-    let restore = fs1
-        .restore_commit(c1.id.clone(), Some(id(3)))
-        .await
-        .unwrap();
-    assert_eq!(restore.restored_item_id, Some(id(3)));
-
-    let expected_history = fs1.export_history().await.unwrap();
-    drop(fs1);
-
-    // 1. Copy filesystem -> sqlite (read-only source).
-    let src_fs = FilesystemStore::open_read_only(fs1_dir.path())
-        .await
-        .unwrap();
-    let dst_sql = SqliteStore::open(sql_dir.path().join(DATABASE_FILE))
-        .await
-        .unwrap();
-    let report1 = copy_workspace(&src_fs, &src_fs, &dst_sql, &dst_sql, CopyOptions::default())
-        .await
-        .unwrap();
-    assert_eq!(report1.commits, expected_history.commits.len());
-    assert_eq!(dst_sql.commit(c1.id.clone()).await.unwrap(), c1);
-    assert_eq!(dst_sql.commit(s2.id.clone()).await.unwrap(), s2);
-    assert_eq!(dst_sql.commit(c3.id.clone()).await.unwrap(), c3);
-    assert_eq!(dst_sql.commit(c4.id.clone()).await.unwrap(), c4);
-    assert_eq!(
-        dst_sql
-            .list_commits(CommitListQuery::default())
-            .await
-            .unwrap(),
-        src_fs
-            .list_commits(CommitListQuery::default())
-            .await
-            .unwrap()
-    );
-    drop(src_fs);
-    dst_sql.close().await;
-    drop(dst_sql);
-
-    // 2. Copy sqlite -> filesystem (workspace-only still preserves full commit history!).
-    let src_sql = SqliteStore::open_read_only(sql_dir.path().join(DATABASE_FILE))
-        .await
-        .unwrap();
-    let dst_fs = FilesystemStore::open(fs2_dir.path()).await.unwrap();
-    let report2 = copy_workspace(
-        &src_sql,
-        &src_sql,
-        &dst_fs,
-        &dst_fs,
-        CopyOptions {
-            workspace_only: true,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(report2.commits, expected_history.commits.len());
-    assert_eq!(dst_fs.export_history().await.unwrap(), expected_history);
-    assert_eq!(
-        dst_fs
-            .commit_document(c1.id.clone(), id(2))
-            .await
-            .unwrap()
-            .markdown
-            .as_str(),
-        "The lantern flickered once.\n"
-    );
-    src_sql.close().await;
 }
 
 #[tokio::test]
@@ -1429,118 +743,163 @@ async fn sqlite_progress_recomputes_missing_and_outdated_stats_rows_on_demand() 
 }
 
 #[tokio::test]
-async fn copy_round_trip_preserves_activity_and_deduplication_across_backends() {
-    use writer_domain::{ActivityId, ActivityRecord, Item, LocalDate};
+async fn sqlite_to_sqlite_copy_preserves_workspace_history_activity_and_agent_state() {
+    let src_dir = TempDir::new().unwrap();
+    let dst_full_dir = TempDir::new().unwrap();
+    let dst_ws_only_dir = TempDir::new().unwrap();
 
-    let fs1_dir = TempDir::new().unwrap();
-    let sql_dir = TempDir::new().unwrap();
-    let fs2_dir = TempDir::new().unwrap();
-
-    let fs1 = FilesystemStore::open(fs1_dir.path()).await.unwrap();
-    fs1.create(NewItem::document(
+    let src = SqliteStore::open(src_dir.path().join(DATABASE_FILE))
+        .await
+        .unwrap();
+    src.create(NewItem::folder(
         item_id(1),
-        title("Alive"),
+        title("Book One"),
         Placement::default(),
-        markdown("Alive draft.\n"),
-        Language::En,
     ))
     .await
     .unwrap();
-    fs1.create(NewItem::document(
+    let prose = "The harbor bell rang three times in the fog.\n";
+    src.create(NewItem::document(
         item_id(2),
-        title("Deleted Later"),
-        Placement::default(),
-        markdown("Removed draft.\n"),
+        title("Chapter 1"),
+        Placement {
+            parent_id: Some(item_id(1)),
+            before_id: None,
+        },
+        markdown(prose),
         Language::En,
     ))
     .await
     .unwrap();
 
-    let day1 = LocalDate::parse("2026-12-06").unwrap();
-    let day2 = LocalDate::parse("2026-12-07").unwrap();
-    let act1 = ActivityRecord {
+    let commit = src
+        .create_commit(Some(CommitMessage::parse("Initial draft").unwrap()))
+        .await
+        .unwrap();
+    let day = LocalDate::parse("2026-12-09").unwrap();
+    let activity = ActivityRecord {
         activity_id: ActivityId::parse("f0000000-0000-4000-8000-000000000001").unwrap(),
-        document_id: item_id(1),
-        local_date: day1.clone(),
-        active_seconds: 95,
-        words_written: 40,
-    };
-    let act2 = ActivityRecord {
-        activity_id: ActivityId::parse("f0000000-0000-4000-8000-000000000002").unwrap(),
         document_id: item_id(2),
-        local_date: day1.clone(),
-        active_seconds: 35,
-        words_written: 15,
+        local_date: day.clone(),
+        active_seconds: 120,
+        words_written: 45,
     };
-    let act3 = ActivityRecord {
-        activity_id: ActivityId::parse("f0000000-0000-4000-8000-000000000003").unwrap(),
-        document_id: item_id(1),
-        local_date: day2.clone(),
-        active_seconds: 60,
-        words_written: 22,
-    };
-    fs1.record_activity(act1.clone()).await.unwrap();
-    fs1.record_activity(act2).await.unwrap();
-    fs1.record_activity(act3).await.unwrap();
-    // Delete doc 2; its activity must remain in daily totals and survive copy.
-    fs1.delete(item_id(2), ItemKind::Document).await.unwrap();
-    drop(fs1);
+    src.record_activity(activity.clone()).await.unwrap();
 
-    // 1. Filesystem -> SQLite
-    let src_fs = FilesystemStore::open_read_only(fs1_dir.path())
-        .await
-        .unwrap();
-    let dst_sql = SqliteStore::open(sql_dir.path().join(DATABASE_FILE))
-        .await
-        .unwrap();
-    copy_workspace(&src_fs, &src_fs, &dst_sql, &dst_sql, CopyOptions::default())
-        .await
-        .unwrap();
+    let snap = src.put_snapshot(markdown(prose)).await.unwrap();
+    src.create_thread(NewThread {
+        id: thread_id(1),
+        document_id: item_id(2),
+        document_title: title("Chapter 1"),
+        finding_id: None,
+        pinned_finding: None,
+        title: title("Opening tone"),
+    })
+    .await
+    .unwrap();
+    src.replace_settings(AgentSettings {
+        paused: true,
+        conversation_model: Some("gemma4:31b-mlx".to_owned()),
+        ..AgentSettings::default()
+    })
+    .await
+    .unwrap();
 
-    match dst_sql.item(item_id(1), ItemKind::Document).await.unwrap() {
-        Item::Document(doc) => assert_eq!(doc.active_writing_seconds, 155),
+    let expected_tree = src.workspace().await.unwrap();
+    let expected_history = src.export_history().await.unwrap();
+    let expected_agent = src.export_agent_state().await.unwrap();
+    src.close().await;
+    drop(src);
+
+    // Full SQLite -> SQLite copy from a read-only source.
+    let src_ro = SqliteStore::open_read_only(src_dir.path().join(DATABASE_FILE))
+        .await
+        .unwrap();
+    let dst_full = SqliteStore::open(dst_full_dir.path().join(DATABASE_FILE))
+        .await
+        .unwrap();
+    let report = copy_workspace(
+        &src_ro,
+        &src_ro,
+        &dst_full,
+        &dst_full,
+        CopyOptions {
+            workspace_only: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.items, 2);
+    assert_eq!(report.commits, 1);
+    assert_eq!(report.snapshots, 1);
+    assert_eq!(report.threads, 1);
+    assert_eq!(dst_full.workspace().await.unwrap(), expected_tree);
+    assert_eq!(dst_full.commit(commit.id.clone()).await.unwrap(), commit);
+    assert_eq!(dst_full.export_history().await.unwrap(), expected_history);
+    assert_eq!(dst_full.export_agent_state().await.unwrap(), expected_agent);
+    assert_eq!(
+        dst_full
+            .daily_activity(day.clone())
+            .await
+            .unwrap()
+            .words_written,
+        45
+    );
+    match dst_full.item(item_id(2), ItemKind::Document).await.unwrap() {
+        Item::Document(doc) => assert_eq!(doc.active_writing_seconds, 120),
         _ => panic!("expected document"),
     }
-    let sql_day1 = dst_sql.daily_activity(day1.clone()).await.unwrap();
-    assert_eq!(sql_day1.words_written, 55);
-    assert_eq!(sql_day1.active_writing_seconds, 130);
-    let sql_day2 = dst_sql.daily_activity(day2.clone()).await.unwrap();
-    assert_eq!(sql_day2.words_written, 22);
-    assert_eq!(sql_day2.active_writing_seconds, 60);
-    // Replay of act1 after copy must deduplicate without double-crediting.
-    let replayed = dst_sql.record_activity(act1.clone()).await.unwrap();
-    assert!(!replayed.is_new);
-    assert_eq!(replayed.document_active_writing_seconds, 155);
+    let replay = dst_full.record_activity(activity).await.unwrap();
+    assert!(!replay.is_new);
 
-    drop(src_fs);
-    dst_sql.close().await;
-    drop(dst_sql);
+    // Non-empty destination must be rejected.
+    let second = copy_workspace(
+        &src_ro,
+        &src_ro,
+        &dst_full,
+        &dst_full,
+        CopyOptions::default(),
+    )
+    .await;
+    assert!(matches!(second, Err(CopyError::NonEmptyDestination)));
+    dst_full.close().await;
 
-    // 2. SQLite -> Filesystem (--workspace-only still preserves activity)
-    let src_sql = SqliteStore::open_read_only(sql_dir.path().join(DATABASE_FILE))
+    // `--workspace-only` copies workspace, history, and activity while omitting agent state.
+    let dst_ws_only = SqliteStore::open(dst_ws_only_dir.path().join(DATABASE_FILE))
         .await
         .unwrap();
-    let dst_fs = FilesystemStore::open(fs2_dir.path()).await.unwrap();
-    copy_workspace(
-        &src_sql,
-        &src_sql,
-        &dst_fs,
-        &dst_fs,
+    let ws_report = copy_workspace(
+        &src_ro,
+        &src_ro,
+        &dst_ws_only,
+        &dst_ws_only,
         CopyOptions {
             workspace_only: true,
         },
     )
     .await
     .unwrap();
-
-    match dst_fs.item(item_id(1), ItemKind::Document).await.unwrap() {
-        Item::Document(doc) => assert_eq!(doc.active_writing_seconds, 155),
-        _ => panic!("expected document"),
-    }
-    let fs_day1 = dst_fs.daily_activity(day1).await.unwrap();
-    assert_eq!(fs_day1.words_written, 55);
-    assert_eq!(fs_day1.active_writing_seconds, 130);
-    let replayed_fs = dst_fs.record_activity(act1).await.unwrap();
-    assert!(!replayed_fs.is_new);
-    src_sql.close().await;
+    assert_eq!(ws_report.items, 2);
+    assert_eq!(ws_report.commits, 1);
+    assert_eq!(ws_report.snapshots, 0);
+    assert_eq!(ws_report.threads, 0);
+    assert_eq!(
+        dst_ws_only.export_history().await.unwrap(),
+        expected_history
+    );
+    assert_eq!(
+        dst_ws_only
+            .daily_activity(day)
+            .await
+            .unwrap()
+            .active_writing_seconds,
+        120
+    );
+    assert!(dst_ws_only.get_snapshot(&snap.snapshot_id).await.is_err());
+    assert_eq!(
+        dst_ws_only.get_settings().await.unwrap(),
+        AgentSettings::default()
+    );
+    dst_ws_only.close().await;
+    src_ro.close().await;
 }

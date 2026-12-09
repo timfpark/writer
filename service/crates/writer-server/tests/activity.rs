@@ -18,7 +18,7 @@ use tower::ServiceExt;
 use writer_api::{
     ActivityRecordResult, Commit, DailyActivity, Document, Problem, ProblemCode, Workspace,
 };
-use writer_storage::FilesystemStore;
+use writer_storage_fs::FilesystemStore;
 
 const MARKER: &str = "SYNTHETICACTIVITYMARKER9f2a4c";
 

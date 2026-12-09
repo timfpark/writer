@@ -42,7 +42,9 @@ use self::disk::Disk;
 use self::history::FileHashCache;
 use self::index::LoadError;
 use self::state::{DeletedItems, Lookup, MovedItems, State};
-use crate::{AgentStore, Cause, Created, Operation, StoreError, StoreFuture, WorkspaceStore};
+use writer_storage::{
+    AgentStore, Cause, Created, Operation, StoreError, StoreFuture, WorkspaceStore,
+};
 
 /// Blocking tasks the backend runs at once.
 const PERMITS: usize = 4;

@@ -14,13 +14,13 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use writer_agent::{
     AgentFuture, ChapterArtifactsContext, RepositoryError, living_artifacts_for_chat,
-    merge_book_artifacts, review::sha256_hex,
+    merge_book_artifacts,
 };
 use writer_domain::{
     self as domain, ArtifactEntryId, ArtifactOverride, ArtifactSuppression, Conflict, ItemId,
     ItemKind, MAX_TITLE_CHARS, SuppressedCitation, book_root_map, resolve_book_root_id,
 };
-use writer_storage::StoreError;
+use writer_storage::{StoreError, quote_sha256_of};
 
 use crate::AgentStoreHandle;
 use crate::extract::{Json, Path, Query};
@@ -736,7 +736,7 @@ pub(crate) async fn delete_artifact_entry(
         .map(|c| SuppressedCitation {
             document_id: c.document_id.clone(),
             content_hash: c.content_hash.clone(),
-            quote_sha256: sha256_hex(c.quote.as_bytes()),
+            quote_sha256: quote_sha256_of(&c.quote),
             quote: c.quote.clone(),
         })
         .collect();

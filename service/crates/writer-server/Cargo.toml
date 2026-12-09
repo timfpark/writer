@@ -14,10 +14,17 @@ tracing-subscriber.workspace = true
 writer-agent.workspace = true
 writer-api.workspace = true
 writer-storage.workspace = true
+writer-storage-fs.workspace = true
 writer-storage-sql.workspace = true
 
 [dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tower.workspace = true
+writer-domain.workspace = true
+writer-kit.workspace = true
 
 [lints]
 workspace = true

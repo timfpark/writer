@@ -1,23 +1,20 @@
-use sha2::{Digest, Sha256};
 use writer_domain::{
     ArtifactEntryId, ArtifactKind, ItemId, Revision, SnapshotId, artifact_entry_id_preimage,
 };
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        hex.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
-        hex.push(char::from_digit(u32::from(byte & 0xf), 16).unwrap_or('0'));
-    }
-    hex
-}
+use writer_kit::sha256_hex;
 
 /// The full 64-character lowercase hexadecimal SHA-256 digest of `bytes`,
 /// identifying an immutable text snapshot in [`crate::AgentStore`].
 pub fn snapshot_id_of(bytes: &[u8]) -> SnapshotId {
     SnapshotId::parse(&sha256_hex(bytes))
         .expect("SHA-256 hex digest is 64 lowercase hex characters")
+}
+
+/// The full 64-character lowercase hexadecimal SHA-256 digest of a quoted
+/// passage, used by dismissals and artifact citation suppressions across all
+/// storage backends and callers.
+pub fn quote_sha256_of(quote: &str) -> String {
+    sha256_hex(quote.as_bytes())
 }
 
 /// The opaque 64-character lowercase hexadecimal SHA-256 identifier of a
@@ -42,7 +39,7 @@ pub fn revision_of(bytes: &[u8]) -> Revision {
 
 #[cfg(test)]
 mod tests {
-    use super::{revision_of, snapshot_id_of};
+    use super::{quote_sha256_of, revision_of, snapshot_id_of};
 
     #[test]
     fn matches_the_known_values() {
@@ -54,6 +51,10 @@ mod tests {
             snapshot_id_of(b"").as_str(),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
+        assert_eq!(
+            quote_sha256_of(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
         assert!(
             snapshot_id_of(b"The keeper climbed the stairs twice before lighting the lamp.\n")
                 .as_str()
@@ -61,6 +62,11 @@ mod tests {
                     revision_of(b"The keeper climbed the stairs twice before lighting the lamp.\n")
                         .as_str()
                 )
+        );
+        assert_eq!(
+            quote_sha256_of("The keeper climbed the stairs twice before lighting the lamp.\n"),
+            snapshot_id_of(b"The keeper climbed the stairs twice before lighting the lamp.\n")
+                .as_str()
         );
         assert_eq!(
             revision_of(b"The keeper climbed the stairs twice before lighting the lamp.\n")

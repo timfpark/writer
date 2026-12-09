@@ -31,9 +31,11 @@ The folder is a Cargo workspace whose members live under [crates/](./crates/):
 | [writer-server](./crates/writer-server/)           | Executable | Reads configuration (`WRITER_STORAGE`), binds the loopback listener, serves the router, runs `copy`, and stops gracefully                                          |
 | [writer-api](./crates/writer-api/)                 | Library    | Routes, handlers, transport types, problem details errors, SSE streams, and OpenAPI document                                                                       |
 | [writer-agent](./crates/writer-agent/)             | Library    | `ModelProvider`, `AgentCoordinator`, 19,000-word reading assembly with 2,000-word reserve, 500-word revival diff, `PromptRegistry`, and Ollama/scripted providers  |
+| [writer-storage-fs](./crates/writer-storage-fs/)   | Library    | Filesystem backend (`FilesystemStore`) persisting plain Markdown under `workspace/` and metadata under `.writer/`                                                  |
 | [writer-storage-sql](./crates/writer-storage-sql/) | Library    | SQLite backend (`SqliteStore`), forward-only `migrations/sqlite/`, and committed schema snapshot (`migrations/sqlite-schema.sql`)                                  |
-| [writer-storage](./crates/writer-storage/)         | Library    | `WorkspaceStore`, `AgentStore`, `copy_workspace`, their conformance suites, and the filesystem backend (`workspace/` and `.writer/agent/`)                         |
+| [writer-storage](./crates/writer-storage/)         | Library    | `WorkspaceStore`, `AgentStore`, `copy_workspace`, shared digest/history codecs, conformance suites, and feature-gated `test-support` fakes                         |
 | [writer-domain](./crates/writer-domain/)           | Library    | Workspace and conversation domain types, opaque cursors, limits, and tree checks                                                                                   |
+| [writer-kit](./crates/writer-kit/)                 | Library    | Pure shared SHA-256 digest helpers with zero internal workspace dependencies                                                                                       |
 
 [openapi.json](./openapi.json) is the API contract of record. It is generated
 from `writer-api`, so never edit it by hand.

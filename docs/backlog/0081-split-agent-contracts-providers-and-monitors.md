@@ -49,10 +49,9 @@ structural violations:
   `scripted_extract_timeline`, and `scripted_check_continuity_for_variant`
   instead of calling `ModelProvider::complete_structured`.
 
-Once [backlog 80](./0080-split-storage-contract-and-extract-kit.md) makes
-`writer-storage` a pure `contract` crate, `writer-agent` (`implementation`) can
-depend directly on `writer-storage` (`contract`) and separate into clean
-crates:
+Because `writer-storage` is now a pure `contract` crate, `writer-agent`
+(`implementation`) can depend directly on `writer-storage` (`contract`) and
+separate into clean crates:
 
 * `writer-agent-contract` (`contract`, planned): `ModelProvider`,
   `PowerMonitor`, `HostMemoryMonitor`, `UnconfiguredProvider`,
@@ -148,8 +147,7 @@ crates:
   `agent.attach_chapter_context(...)` from `writer-api`, and update
   `writer-server` and its relocated integration tests under
   `writer-server/tests/` to wire the new provider and monitor crates. Because
-  [backlog 80](./0080-split-storage-contract-and-extract-kit.md) already
-  relocated `writer-api`'s cross-implementation integration tests to
+  `writer-api`'s cross-implementation integration tests already live under
   `writer-server/tests/`, `writer-api` gains zero new implementation
   dependencies or dev-dependencies here (keeping only its pre-existing
   `writer-agent` dependency plus legal `writer-agent-contract` imports until
@@ -185,4 +183,4 @@ crates:
 
 ## Prerequisites
 
-* [Extract writer-kit, split writer-storage-fs, and relocate router integration tests](./0080-split-storage-contract-and-extract-kit.md)
+None.

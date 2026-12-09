@@ -26,7 +26,8 @@ use writer_api::{
     ChatReplyDelta, PairWriterIssue, PairWriterModelsResponse, PairWriterStatus as ApiStatus,
     Problem, ProblemCode, ThreadAudit, TurnDoneEvent,
 };
-use writer_storage::{AgentStore, FilesystemStore};
+use writer_storage::AgentStore;
+use writer_storage_fs::FilesystemStore;
 
 const MARKER: &str = "SYNTHETIC-PAIR-WRITER-MARKER-9b2d4e";
 
