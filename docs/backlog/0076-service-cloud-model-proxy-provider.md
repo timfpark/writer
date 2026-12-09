@@ -41,9 +41,11 @@ endpoints.
 
 ## Scope
 
-* Implement `ProxyProvider` in
-  [writer-agent](../../service/crates/writer-agent/src/lib.rs) over `reqwest`
-  targeting `WRITER_PROXY_URL`:
+* Implement `ProxyProvider` in a dedicated `writer-provider-proxy`
+  (`implementation`, planned) crate against `writer-agent-contract` (planned)
+  over `reqwest` targeting `WRITER_PROXY_URL` (following the four-kind crate
+  layering enforced by
+  [backlog 84](./0084-enforce-rust-crate-layering-in-tools-check.md)):
   * List available cloud aliases from `GET /v1/models`.
   * Stream chat replies from `POST /v1/chat/completions` with SSE streaming
     (`stream: true`, `stream_options.include_usage: true`), capturing token
@@ -82,8 +84,8 @@ endpoints.
   * Enforce consent in `AgentCoordinator` so every cloud turn, review, or
     model selection fails closed when consent has not been granted or has been
     withdrawn, without ever calling the proxy.
-* Wire `WRITER_PROXY_URL` and `WRITER_PROXY_API_KEY` in
-  [main.rs](../../service/crates/writer-server/src/main.rs),
+* Wire `WRITER_PROXY_URL` and `WRITER_PROXY_API_KEY` in `writer-config`
+  (planned), [main.rs](../../service/crates/writer-server/src/main.rs),
   [start-server](../../tools/start-server), and
   [service/.env.example](../../service/.env.example) (placeholders only; never
   commit credentials).
@@ -122,3 +124,4 @@ endpoints.
 ## Prerequisites
 
 * [Record the cloud model fallback ADR](./0040-cloud-model-fallback-adr.md)
+* [Enforce Rust four-kind crate layering in tools/check](./0084-enforce-rust-crate-layering-in-tools-check.md)
