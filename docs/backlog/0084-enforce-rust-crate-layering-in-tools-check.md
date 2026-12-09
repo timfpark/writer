@@ -29,7 +29,7 @@ to `writer-api` and `writer-server` and utoipa to `writer-api`.
 
 Stories [80](./0080-split-storage-contract-and-extract-kit.md),
 [81](./0081-split-agent-contracts-providers-and-monitors.md),
-[82](./0082-decouple-api-extract-snapshots-and-relocate-tests.md), and
+[82](./0082-decouple-api-and-extract-snapshots.md), and
 [83](./0083-trim-writer-server-to-wiring-only.md) remediate every pre-existing
 violation in the workspace and annotate every crate's `Cargo.toml` with
 `[package.metadata.writer] kind = "..."`. Once those stories land, this story
@@ -59,7 +59,11 @@ as [backlog 76](./0076-service-cloud-model-proxy-provider.md),
     declare a `lib` target and no `bin` target.
   * Verify the internal dependency matrix across ALL dependency kinds (`normal`
     (`kind: null`), `dev` (`kind: "dev"`), and `build` (`kind: "build"`)) for
-    every edge whose target is a workspace member:
+    every internal edge, defined as any dependency whose real package `name`
+    matches a workspace member or whose `path` resolves inside `service/crates/`
+    (rejecting any `service/crates/` path dependency that does not resolve to a
+    classified workspace member, so renamed `package = ...` aliases cannot
+    bypass the check):
     * `kit`: no internal workspace dependencies.
     * `contract`: only `contract` or `kit`.
     * `implementation`: only `contract` or `kit` (never another
@@ -67,9 +71,10 @@ as [backlog 76](./0076-service-cloud-model-proxy-provider.md),
     * `binary`: only `implementation`, `contract`, or `kit` (never another
       `binary`).
   * Verify [ADR 0002](../adrs/0002-service-architecture.md) framework
-    confinement across all dependency kinds: only `writer-api` and
-    `writer-server` may depend on `axum`, `tower`, or `tower-http`, and only
-    `writer-api` may depend on `utoipa` or `utoipa-axum`.
+    confinement across all dependency kinds by matching the real dependency
+    package `name` (not `rename`): only `writer-api` and `writer-server` may
+    depend on `axum`, `tower`, or `tower-http`, and only `writer-api` may
+    depend on `utoipa` or `utoipa-axum`.
 * Wire `python3 tools/check_service_crates.py` into `run_service_phase` in
   [tools/check](../../tools/check), update `tools/check --help`, and update
   [tools/tests/test_check.py](../../tools/tests/test_check.py) so gate tests
@@ -80,11 +85,13 @@ as [backlog 76](./0076-service-cloud-model-proxy-provider.md),
   * Missing or unknown `[package.metadata.writer].kind`.
   * Forbidden internal edges for every invalid pair across `normal`, `dev`, and
     `build` dependencies (including `implementation -> implementation` in
-    `[dev-dependencies]`, `kit -> contract`, `contract -> implementation`, and
-    `binary -> binary`).
+    `[dev-dependencies]`, `kit -> contract`, `contract -> implementation`,
+    `binary -> binary`, and renamed `package = ...` or path-resolved internal
+    dependencies).
   * Target-kind mismatches (`binary` exposing a `lib`, `implementation`
     declaring a `bin`), `publish != false`, folder/package name mismatch, and
-    forbidden `axum`/`tower`/`utoipa` dependencies in lower crates.
+    forbidden `axum`/`tower`/`utoipa` dependencies (including renamed aliases)
+    in lower crates.
 * Update [ADR 0002](../adrs/0002-service-architecture.md),
   [service/AGENTS.md](../../service/AGENTS.md), and the root
   [AGENTS.md](../../AGENTS.md) tool list to document

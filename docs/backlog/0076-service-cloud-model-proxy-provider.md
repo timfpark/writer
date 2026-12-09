@@ -1,6 +1,6 @@
 ---
 title: Add cloud proxy model provider, routing, and consent in the service
-description: Add an OpenAI-compatible ProxyProvider in writer-agent, route local Ollama and cloud proxy models side by side without local GPU contention, persist and enforce opt-in cloud consent, and expose cloud readiness and metadata through /api/v1/.
+description: Add an OpenAI-compatible ProxyProvider in writer-provider-proxy, route local Ollama and cloud proxy models side by side without local GPU contention, persist and enforce opt-in cloud consent, and expose cloud readiness and metadata through /api/v1/.
 author: Tim Park
 ms.date: 2026-12-08
 ms.topic: reference
@@ -59,8 +59,13 @@ endpoints.
     timeout, and unreachable errors to
     [ADR 0004](../adrs/0004-api-conventions.md) RFC 9457 `Problem` codes.
 * Replace the single-provider wiring in `AgentCoordinator` and `writer-server`
-  with a composite/routed provider so local Ollama models keep calling
-  `OLLAMA_HOST` directly while cloud aliases route to `ProxyProvider`:
+  with routing over `Arc<dyn ModelProvider>` handles (for example, injecting a
+  local provider and optional cloud provider into `AgentCoordinator`, or
+  composing a routed `ModelProvider` over `Arc<dyn ModelProvider>` in
+  `writer-server` so no implementation crate depends on both
+  `writer-provider-ollama` and `writer-provider-proxy`) so local Ollama models
+  keep calling `OLLAMA_HOST` directly while cloud aliases route to
+  `ProxyProvider`:
   * Allow each mode (Conversation, Short-pause review, Chapter review) to
     select either a local Ollama model or a cloud proxy alias independently,
     subject to the journeys allowed by the cloud fallback ADR.
@@ -75,9 +80,10 @@ endpoints.
     unchanged for Ollama calls.
 * Persist and enforce writer cloud consent:
   * Extend `AgentSettings` in
-    [agent.rs](../../service/crates/writer-domain/src/agent.rs) and both
-    filesystem and SQLite backends in
-    [writer-storage](../../service/crates/writer-storage/src/lib.rs) and
+    [agent.rs](../../service/crates/writer-domain/src/agent.rs), the
+    [writer-storage](../../service/crates/writer-storage/src/lib.rs) contract
+    and conformance suite, the filesystem backend in `writer-storage-fs`
+    (planned), and the SQLite backend in
     [writer-storage-sql](../../service/crates/writer-storage-sql/src/lib.rs)
     with the consent state specified by the cloud fallback ADR (defaulting to
     no consent).
@@ -96,10 +102,12 @@ endpoints.
   generated webapp client in
   [webapp/src/api/generated/](../../webapp/src/api/generated/schema.d.ts) in
   the same change, and support a scripted cloud mode for offline browser tests.
-* Add unit, storage conformance, and API tests against fake loopback proxy
-  endpoints with synthetic prose covering streaming, structured JSON, routing,
-  consent fail-closed behavior, `429` cap errors, proxy-down degradation, and
-  zero prose in logs.
+* Add unit tests (in `writer-provider-proxy`, `writer-agent`, and `writer-api`
+  against contract fakes), storage conformance tests in `writer-storage`, and
+  cross-implementation router integration tests in `writer-server/tests/`
+  against fake loopback proxy endpoints with synthetic prose covering
+  streaming, structured JSON, routing, consent fail-closed behavior, `429` cap
+  errors, proxy-down degradation, and zero prose in logs.
 
 ## Acceptance criteria
 

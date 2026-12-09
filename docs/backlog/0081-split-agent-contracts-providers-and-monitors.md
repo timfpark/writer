@@ -97,6 +97,12 @@ crates:
   * Provide a lightweight `AgentServices` bundle (holding `Arc<dyn ...>` for
     each cohesive trait) plus a trivial `UnconfiguredAgentServices` (or default
     stub) so callers and unit tests can supply only the traits they exercise.
+    `UnconfiguredProvider`, `FixedPowerMonitor`, `FixedMemoryMonitor`, and
+    `UnconfiguredAgentServices` are intentionally trivial null-object and fixed
+    stubs placed in the contract crate solely so downstream crates and unit
+    tests avoid depending on implementation crates; they carry no I/O,
+    networking, or business logic and do not set precedent for placing concrete
+    behavior in a contract crate.
 * Extract `service/crates/writer-provider-ollama` (planned,
   `kind = "implementation"`) containing `OllamaProvider`, `OllamaConfig`,
   `normalize_ollama_host`, and `ollama_host_is_loopback`, depending internally
@@ -104,7 +110,8 @@ crates:
 * Extract `service/crates/writer-provider-scripted` (planned,
   `kind = "implementation"`) containing `ScriptedProvider`, `ScriptedConfig`,
   `ScriptedMode`, and the deterministic scripted review, story-notes, timeline,
-  and continuity generators:
+  and continuity generators, depending internally only on
+  `writer-agent-contract`, `writer-domain`, and `writer-kit`:
   * Implement `ModelProvider::complete_structured` directly in
     `ScriptedProvider` (returning schema-conformant JSON for pause review,
     story notes, timeline, and continuity) so `AgentCoordinator` drops all
@@ -121,16 +128,32 @@ crates:
   * Inject `Arc<dyn WorkspaceStore>` and `Arc<dyn AgentStore>` directly into
     `AgentCoordinator` at construction, replacing `ConversationRepository`,
     `FindingsRepository`, `ChapterArtifactsContext`, and `RepositoryError`.
+  * Migrate `writer-agent`'s coordinator unit tests (currently built on
+    `MemoryRepo`, `GatedFindingsRepo`, `SeededFindingsRepo`, and
+    `HashCaptureRepo`) onto `writer-storage`'s feature-gated `test-support`
+    in-memory contract fakes (enabled in `writer-agent`'s `[dev-dependencies]`
+    only) so all coordinator tests keep passing with zero implementation
+    `[dev-dependencies]`.
   * Implement `PairWriterRuntime`, `ConversationEngine`, `ReviewEngine`, and
     `AbTrialService` on `AgentCoordinator`, consolidating the three duplicated
     `expire_ab_trial` implementations, passive acted-finding detection on
     document save (`split_document_blocks`), merged book-artifact loading
     (`load_merged_book_artifacts`), and atomic settings + A/B baseline-change
     updates (removing public `lock_settings()`).
-* Keep `writer-server` and existing `writer-api` call sites building against
-  the new crates until
-  [backlog 82](./0082-decouple-api-extract-snapshots-and-relocate-tests.md)
-  completes the `writer-api` decoupling and test relocation.
+* Delete the now-obsolete storage-to-agent adapter structs
+  (`AgentStoreAdapter` in [threads.rs](../../service/crates/writer-api/src/threads.rs),
+  `FindingsStoreAdapter` in [reviews.rs](../../service/crates/writer-api/src/reviews.rs),
+  `StoreChapterArtifactsContext` in
+  [artifacts.rs](../../service/crates/writer-api/src/artifacts.rs)) and
+  `agent.attach_chapter_context(...)` from `writer-api`, and update
+  `writer-server` and its relocated integration tests under
+  `writer-server/tests/` to wire the new provider and monitor crates. Because
+  [backlog 80](./0080-split-storage-contract-and-extract-kit.md) already
+  relocated `writer-api`'s cross-implementation integration tests to
+  `writer-server/tests/`, `writer-api` gains zero new implementation
+  dependencies or dev-dependencies here (keeping only its pre-existing
+  `writer-agent` dependency plus legal `writer-agent-contract` imports until
+  [backlog 82](./0082-decouple-api-and-extract-snapshots.md) removes it).
 * Add `[package.metadata.writer] kind` metadata to `writer-agent-contract`,
   `writer-agent`, `writer-provider-ollama`, `writer-provider-scripted`, and
   `writer-host-monitor`, and update [service/AGENTS.md](../../service/AGENTS.md).
@@ -147,8 +170,14 @@ crates:
   crates.
 * [ ] `writer-agent` has zero `reqwest`, concrete provider, or OS monitor code,
   has no `ConversationRepository`, `FindingsRepository`, or
-  `ChapterArtifactsContext` traits, and accesses `WorkspaceStore` and
-  `AgentStore` directly via `writer-storage`.
+  `ChapterArtifactsContext` traits, accesses `WorkspaceStore` and `AgentStore`
+  directly via `writer-storage`, and runs its coordinator unit tests against
+  `writer-storage`'s `test-support` fakes with zero implementation
+  `[dev-dependencies]`.
+* [ ] `AgentStoreAdapter`, `FindingsStoreAdapter`,
+  `StoreChapterArtifactsContext`, and `attach_chapter_context` are deleted from
+  `writer-api`, and `writer-api` gains zero new implementation dependencies or
+  dev-dependencies.
 * [ ] `AgentCoordinator` has no hardcoded `scripted_*` review or artifact
   branches; scripted structured completions flow through
   `ModelProvider::complete_structured`.
@@ -156,4 +185,4 @@ crates:
 
 ## Prerequisites
 
-* [Extract writer-kit and split writer-storage-fs from writer-storage](./0080-split-storage-contract-and-extract-kit.md)
+* [Extract writer-kit, split writer-storage-fs, and relocate router integration tests](./0080-split-storage-contract-and-extract-kit.md)

@@ -57,9 +57,13 @@ environment variables such as `WRITER_PROXY_URL` and `WRITER_PROXY_API_KEY` in
   * Move CLI argument parsing (`serve`, `copy`, `--help`, usage text,
     `CopyCommandConfig`) and environment variable parsing and validation
     (`ServerConfig`, `StorageBackendKind`, `PairWriterConfig`,
-    `OllamaSettings`, `ScriptedSettings`, `SnapshotTimingConfig`, and
-    `platform_data_dir`) out of `writer-server/src/main.rs` into
-    `writer-config`.
+    `OllamaSettings`, `ScriptedSettings`, `ScriptedModeSetting`,
+    `SnapshotTimingConfig`, and `platform_data_dir`) out of
+    `writer-server/src/main.rs` into `writer-config`. Because `OllamaConfig`,
+    `ScriptedConfig`, and `ScriptedMode` live in `writer-provider-ollama` and
+    `writer-provider-scripted` (`implementation` crates), `writer-config` must
+    define its own mirror settings types using only `contract`, `kit`, and
+    standard-library types rather than importing provider crates.
   * Accept a lookup closure or slice for environment and argv parsing so every
     validation error, default, and platform data-dir rule is unit-tested in
     `writer-config` without mutating process environment or spawning binaries.
@@ -74,11 +78,12 @@ environment variables such as `WRITER_PROXY_URL` and `WRITER_PROXY_API_KEY` in
 * Trim [writer-server/src/main.rs](../../service/crates/writer-server/src/main.rs)
   down to pure wiring:
   * Initialize tracing, parse CLI and environment configuration via
-    `writer-config`, map config structs onto concrete storage, provider,
-    monitor, coordinator, snapshot, and API constructors, run `copy_workspace`
-    or bind `127.0.0.1:$WRITER_PORT` and serve `writer_api::router(...)`, and
-    coordinate graceful shutdown (signal handling, drain deadline, shutdown
-    snapshot, and `store.close()`).
+    `writer-config`, map `writer-config`'s mirror settings structs onto
+    concrete storage, provider (`OllamaConfig`, `ScriptedConfig`,
+    `ScriptedMode`), monitor, coordinator, snapshot, and API constructors, run
+    `copy_workspace` or bind `127.0.0.1:$WRITER_PORT` and serve
+    `writer_api::router(...)`, and coordinate graceful shutdown (signal
+    handling, drain deadline, shutdown snapshot, and `store.close()`).
   * Keep [writer-server/tests/smoke.rs](../../service/crates/writer-server/tests/smoke.rs)
     and the cross-implementation integration tests under `writer-server/tests/`
     green without changing CLI flags, exit codes, environment variables, or
@@ -90,9 +95,10 @@ environment variables such as `WRITER_PROXY_URL` and `WRITER_PROXY_API_KEY` in
 ## Acceptance criteria
 
 * [ ] `writer-config` parses and validates CLI arguments, environment
-  variables, and platform data directories with unit tests covering defaults,
-  malformed values, and OS path rules, depending internally only on `contract`
-  and `kit` crates.
+  variables, and platform data directories into its own mirror settings types
+  with unit tests covering defaults, malformed values, and OS path rules,
+  depending internally only on `contract` and `kit` crates (zero
+  `writer-provider-*` or `writer-storage-*` dependencies).
 * [ ] `writer-server/src/main.rs` contains no hardcoded `workspace/` or SQLite
   `-wal`/`-shm`/`.lock` file cleanup logic, no hand-rolled CLI parser, and no
   env parsing helpers; it performs only composition and lifecycle wiring.
@@ -103,4 +109,4 @@ environment variables such as `WRITER_PROXY_URL` and `WRITER_PROXY_API_KEY` in
 
 ## Prerequisites
 
-* [Decouple writer-api, extract writer-snapshots, and relocate cross-implementation tests](./0082-decouple-api-extract-snapshots-and-relocate-tests.md)
+* [Decouple writer-api, extract writer-snapshots, and add contract-fake API tests](./0082-decouple-api-and-extract-snapshots.md)
