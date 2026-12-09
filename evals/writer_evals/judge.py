@@ -205,6 +205,8 @@ def _rescore_continuity_item(case: Case, item: dict, raw_data: dict) -> int:
                     "planted": {e.id: False for e in targets},
                     "falseAlarms": {k: 0 for k in case.expect_none},
                 }
+                if case.max_findings is not None:
+                    inc_scores["maxFindings"] = case.max_findings
                 apply_review_pass(inc_scores)
                 item["incremental"]["scores"] = inc_scores
             count += 1

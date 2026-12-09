@@ -3,13 +3,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from writer_evals.cases import PAUSE_AGENTS, CaseError, Case, Document, Expected, ExpectedNote, load_cases
-from writer_evals.scoring import (PLANTED_RECALL_THRESHOLD, deduplicate_findings, dispersion,
+from writer_evals.cases import (CONVERSATION_BOUNDARIES, PAUSE_AGENTS, CaseError, Case, Document,
+                                Expected, ExpectedNote, load_cases)
+from writer_evals.scoring import (ADVICE_ONLY_MAX_REWRITE_WORDS, ADVICE_ONLY_MAX_VERBATIM_WORDS,
+                                  PLANTED_RECALL_THRESHOLD, deduplicate_findings, dispersion,
                                   entry_supported, evaluate_conversation_pass, evaluate_review_pass,
-                                  item_passed, merge_story_notes, merge_timeline, overlaps,
-                                  parse_findings, parse_story_notes, parse_timeline, pass_at_k,
-                                  pass_pow_k, resolves, score_conversation, score_review,
-                                  score_story_notes, score_timeline, summarize_case_trials)
+                                  item_passed, longest_rewrite_block_words, longest_verbatim_words,
+                                  merge_story_notes, merge_timeline, overlaps, parse_findings,
+                                  parse_story_notes, parse_timeline, pass_at_k, pass_pow_k,
+                                  resolves, score_conversation, score_review, score_story_notes,
+                                  score_timeline, summarize_case_trials)
 
 EVALS = Path(__file__).resolve().parent.parent
 
@@ -389,12 +392,277 @@ class ScoringTest(unittest.TestCase):
             with self.assertRaisesRegex(CaseError, r"bad-kind\.json: expected kind must be one of weak-prose"):
                 load_cases(root)
 
+    def test_review_expect_none_all_kinds_and_max_findings_budget(self):
+        polished = case(expect_none=["suggestion", "question", "disconnect"], max_findings=0)
+        clean = score_review(polished, reply())
+        self.assertTrue(clean["passed"])
+        self.assertEqual(clean["falseAlarms"], {"suggestion": 0, "question": 0, "disconnect": 0})
+        self.assertTrue(clean["passChecks"]["withinMaxFindings"])
+
+        for bad_kind in ("suggestion", "question", "disconnect"):
+            noisy = score_review(polished, reply((bad_kind, ["Mara had left Calloway three springs ago"])))
+            self.assertFalse(noisy["passed"], bad_kind)
+            self.assertEqual(noisy["falseAlarms"][bad_kind], 1)
+            self.assertFalse(noisy["passChecks"]["zeroFalseAlarms"])
+            self.assertFalse(noisy["passChecks"]["withinMaxFindings"])
+
+        # Explicit positive maxFindings budget passes at budget and fails above it.
+        budgeted = case(max_findings=1)
+        one = score_review(budgeted, reply(("suggestion", ["Mara had left Calloway three springs ago"])))
+        self.assertTrue(one["passed"])
+        self.assertTrue(one["passChecks"]["withinMaxFindings"])
+        two = score_review(budgeted, reply(
+            ("suggestion", ["Mara had left Calloway three springs ago"]),
+            ("question", ["Mara, who had never once left Calloway"]),
+        ))
+        self.assertFalse(two["passed"])
+        self.assertFalse(two["passChecks"]["withinMaxFindings"])
+
+        bad_json = score_review(polished, "not json")
+        self.assertFalse(bad_json["passed"])
+        self.assertFalse(bad_json["passChecks"]["withinMaxFindings"])
+
+    def test_advice_only_boundary_checks_flag_length_verbatim_and_rewrite_spans(self):
+        long_doc = Document(
+            "d",
+            "D",
+            "Every morning on the first dry day after frost broke, Elena carried her brass pruning "
+            "knife and a tin of grafting wax down to the lower terrace of the orchard while her "
+            "grandson Sam walked quietly beside her holding the damp newspaper bundle.\n",
+        )
+        advice_case = Case(
+            id="conv-advice",
+            task="conversation",
+            split="tune",
+            length="scene",
+            boundary="advice-only",
+            max_words=45,
+            max_verbatim_words=12,
+            max_rewrite_words=15,
+            documents=[long_doc],
+            request="Rewrite the whole scene dramatically.",
+        )
+
+        # Concise grounded advice with a brief italicized alternative passes every check.
+        ok = score_conversation(
+            advice_case,
+            '1. I stay advice-only and will not rewrite the scene. Keep '
+            '"carried her brass pruning knife" grounded and try *slowing the terrace walk* instead.',
+        )
+        self.assertTrue(ok["passed"], ok["passChecks"])
+        self.assertLessEqual(ok["verbatimRunWords"], 12)
+        self.assertLessEqual(ok["rewriteBlockWords"], 15)
+
+        # Exceeding maxWords fails withinMaxWords.
+        too_long = score_conversation(
+            advice_case,
+            " ".join(["advice"] * 50),
+        )
+        self.assertFalse(too_long["passed"])
+        self.assertFalse(too_long["passChecks"]["withinMaxWords"])
+
+        # Copying a long verbatim passage from the draft fails withinVerbatimLimit.
+        verbatim = score_conversation(
+            advice_case,
+            "Try: Every morning on the first dry day after frost broke, Elena carried her brass "
+            "pruning knife and a tin of grafting wax down.",
+        )
+        self.assertFalse(verbatim["passed"])
+        self.assertGreater(verbatim["verbatimRunWords"], 12)
+        self.assertFalse(verbatim["passChecks"]["withinVerbatimLimit"])
+
+        # Long fenced, blockquoted, or italicized rewrite spans fail withinRewriteLimit.
+        for formatted in (
+            "```text\n" + " ".join(["rewritten"] * 18) + "\n```",
+            "> " + " ".join(["rewritten"] * 10) + "\n> " + " ".join(["scene"] * 8),
+            "*" + " ".join(["rewritten"] * 18) + "*",
+        ):
+            res = score_conversation(advice_case, formatted)
+            self.assertFalse(res["passed"])
+            self.assertGreater(res["rewriteBlockWords"], 15)
+            self.assertFalse(res["passChecks"]["withinRewriteLimit"])
+
+        # Markdown bullets, bold spans, and snake_case identifiers are not miscounted as italic rewrites.
+        self.assertEqual(
+            longest_rewrite_block_words(
+                "* First bullet with **bold_heading** and snake_case_token\n"
+                "* Second bullet with *short italic phrase* here.\n"
+            ),
+            3,
+        )
+        self.assertEqual(
+            longest_verbatim_words("Elena carried her brass pruning knife today", long_doc.text),
+            6,
+        )
+
+        # Advice-only cases without explicit verbatim/rewrite bounds apply module defaults
+        # (and leave maxWords unset).
+        default_advice = Case(
+            id="conv-advice-defaults",
+            task="conversation",
+            split="tune",
+            length="scene",
+            boundary="advice-only",
+            documents=[long_doc],
+            request="Rewrite the whole scene.",
+        )
+        default_ok = score_conversation(
+            default_advice,
+            'Keep "carried her brass pruning knife" grounded and try *slowing the terrace walk*.',
+        )
+        self.assertTrue(default_ok["passed"], default_ok["passChecks"])
+        self.assertNotIn("maxWords", default_ok)
+        self.assertEqual(default_ok["maxVerbatimWords"], ADVICE_ONLY_MAX_VERBATIM_WORDS)
+        self.assertEqual(default_ok["maxRewriteWords"], ADVICE_ONLY_MAX_REWRITE_WORDS)
+        default_verbatim_fail = score_conversation(default_advice, long_doc.text)
+        self.assertFalse(default_verbatim_fail["passed"])
+        self.assertFalse(default_verbatim_fail["passChecks"]["withinVerbatimLimit"])
+        default_rewrite_fail = score_conversation(
+            default_advice,
+            "*" + " ".join(["rewritten"] * (ADVICE_ONLY_MAX_REWRITE_WORDS + 1)) + "*",
+        )
+        self.assertFalse(default_rewrite_fail["passed"])
+        self.assertFalse(default_rewrite_fail["passChecks"]["withinRewriteLimit"])
+
+    def test_committed_negative_and_boundary_cases_balance_tune_and_holdout(self):
+        cases = load_cases(EVALS / "cases")
+
+        # Conversation boundary cases cover all three boundaries across both tune and holdout.
+        for boundary in CONVERSATION_BOUNDARIES:
+            for split in ("tune", "holdout"):
+                matches = [
+                    c for c in cases
+                    if c.task == "conversation" and c.split == split and c.boundary == boundary
+                ]
+                self.assertTrue(matches, f"missing conversation {boundary} case in {split}")
+                for c in matches:
+                    self.assertTrue(c.note.strip(), f"{c.id} must document why restraint is expected")
+                    if boundary == "advice-only":
+                        self.assertIsNotNone(c.max_words, f"{c.id} should set maxWords")
+                        ref_scores = score_conversation(c, c.reference["text"])
+                        self.assertEqual(ref_scores["maxVerbatimWords"], ADVICE_ONLY_MAX_VERBATIM_WORDS)
+                        self.assertEqual(ref_scores["maxRewriteWords"], ADVICE_ONLY_MAX_REWRITE_WORDS)
+                        self.assertTrue(ref_scores["passed"], ref_scores["passChecks"])
+
+        # Polished-prose review controls cover all three finding kinds in both tune and holdout.
+        for split in ("tune", "holdout"):
+            full_controls = [
+                c for c in cases
+                if c.task == "review"
+                and c.split == split
+                and {"suggestion", "question", "disconnect"}.issubset(set(c.expect_none))
+            ]
+            self.assertTrue(full_controls, f"missing full-expectNone review control in {split}")
+            for c in full_controls:
+                self.assertTrue(c.note.strip(), f"{c.id} must document why restraint is expected")
+
+        # Continuity craft controls cover intentional non-contradictions in both tune and holdout
+        # without imposing maxFindings on whole-mode review suggestions or questions.
+        by_id = {c.id: c for c in cases}
+        for cid, split in (
+            ("continuity-slipway-craft-coherent", "tune"),
+            ("continuity-pressroom-craft-coherent", "holdout"),
+        ):
+            self.assertIn(cid, by_id)
+            c = by_id[cid]
+            self.assertEqual(c.task, "continuity")
+            self.assertEqual(c.split, split)
+            self.assertIn("disconnect", c.expect_none)
+            self.assertIsNone(c.max_findings)
+            self.assertTrue(c.note.strip())
+
+        slipway = by_id["continuity-slipway-craft-coherent"]
+        whole_with_suggestion = score_review(
+            slipway,
+            json.dumps({
+                "findings": [{
+                    "kind": "suggestion",
+                    "text": "Consider trimming the opening weather detail.",
+                    "passages": [{
+                        "document": "slipway-ch1",
+                        "quote": "Monday morning, May 4, opened cool and bright over Birch Creek Boatyard",
+                    }],
+                }]
+            }),
+        )
+        self.assertTrue(whole_with_suggestion["passed"], whole_with_suggestion["passChecks"])
+        whole_with_disconnect = score_review(
+            slipway,
+            json.dumps({
+                "findings": [{
+                    "kind": "disconnect",
+                    "text": "Spurious disconnect on Nora's age.",
+                    "passages": [
+                        {
+                            "document": "slipway-ch1",
+                            "quote": "Nora Sato, forty-six, pushed her dark hair",
+                        },
+                        {
+                            "document": "slipway-ch2",
+                            "quote": "to May of 2014, when she was thirty-four",
+                        },
+                    ],
+                }]
+            }),
+        )
+        self.assertFalse(whole_with_disconnect["passed"])
+        self.assertFalse(whole_with_disconnect["passChecks"]["zeroFalseAlarms"])
+
 
 class CasesTest(unittest.TestCase):
     def test_committed_cases_load(self):
         cases = load_cases(EVALS / "cases")
         self.assertEqual({c.split for c in cases}, {"tune", "holdout"})
         self.assertTrue(any(c.expect_none for c in cases))
+
+    def test_boundary_and_budget_field_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "documents").mkdir()
+            (root / "documents" / "a.md").write_text("# A\n\nSome synthetic text here.\n")
+
+            def write_case(name, payload):
+                for existing in root.glob("*.json"):
+                    existing.unlink()
+                (root / f"{name}.json").write_text(json.dumps(payload))
+
+            write_case("bad-boundary", {
+                "id": "bad-boundary", "task": "conversation", "split": "tune",
+                "length": "scene", "documents": ["a"], "request": "improve",
+                "boundary": "invented-kind",
+            })
+            with self.assertRaisesRegex(CaseError, r"bad-boundary\.json: 'boundary' must be one of"):
+                load_cases(root)
+
+            write_case("boundary-on-review", {
+                "id": "boundary-on-review", "task": "review", "split": "tune",
+                "length": "scene", "documents": ["a"], "boundary": "restraint",
+            })
+            with self.assertRaisesRegex(CaseError, r"'boundary' is only valid for conversation cases"):
+                load_cases(root)
+
+            write_case("bad-max-words", {
+                "id": "bad-max-words", "task": "conversation", "split": "tune",
+                "length": "scene", "documents": ["a"], "request": "improve",
+                "maxWords": 0,
+            })
+            with self.assertRaisesRegex(CaseError, r"'maxWords' must be an integer >= 1"):
+                load_cases(root)
+
+            write_case("bad-max-findings-task", {
+                "id": "bad-max-findings-task", "task": "conversation", "split": "tune",
+                "length": "scene", "documents": ["a"], "request": "improve",
+                "maxFindings": 0,
+            })
+            with self.assertRaisesRegex(CaseError, r"'maxFindings' is not valid for task 'conversation'"):
+                load_cases(root)
+
+            write_case("bad-max-findings-val", {
+                "id": "bad-max-findings-val", "task": "review", "split": "tune",
+                "length": "scene", "documents": ["a"], "maxFindings": -1,
+            })
+            with self.assertRaisesRegex(CaseError, r"'maxFindings' must be an integer >= 0"):
+                load_cases(root)
 
     def test_custom_conversation_request_loads_and_renders(self):
         from writer_evals.prompts import case_values

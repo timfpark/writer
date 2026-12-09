@@ -1,0 +1,310 @@
+{
+  "id": "continuity-pressroom-craft-coherent",
+  "task": "continuity",
+  "split": "holdout",
+  "length": "manuscript",
+  "documents": [
+    "pressroom-ch1",
+    "pressroom-ch2",
+    "pressroom-ch3",
+    "pressroom-ch4"
+  ],
+  "incrementalChapter": "pressroom-ch3",
+  "expectNone": [
+    "disconnect"
+  ],
+  "expectedNotes": [
+    {
+      "id": "ch1-pressroom-location",
+      "category": "place",
+      "entity": "Vellum & Pine Letterpress",
+      "aliases": [
+        "Cinderford",
+        "Fourth Street",
+        "Letterpress"
+      ],
+      "document": "pressroom-ch1",
+      "passage": "on the third floor of the brick foundry building on Fourth Street in Cinderford",
+      "terms": [
+        [
+          "third floor",
+          "fourth street"
+        ],
+        [
+          "cinderford",
+          "foundry"
+        ]
+      ]
+    },
+    {
+      "id": "ch1-julian-okafor",
+      "category": "character",
+      "entity": "Julian Okafor",
+      "aliases": [
+        "Julian",
+        "Narrator"
+      ],
+      "document": "pressroom-ch1",
+      "passage": "At forty-two, with close-cropped salt-and-pepper hair and a faint crescent scar on my left knuckle",
+      "terms": [
+        [
+          "42",
+          "forty-two"
+        ],
+        [
+          "scar",
+          "salt-and-pepper"
+        ]
+      ]
+    },
+    {
+      "id": "ch1-mina-kovacs",
+      "category": "character",
+      "entity": "Mina Kovacs",
+      "aliases": [
+        "Mina"
+      ],
+      "document": "pressroom-ch1",
+      "passage": "My partner in the bindery corner, Mina Kovacs, thirty-five, leaned over the sewing frame adjusting her square steel-framed glasses. Her long auburn hair hung in a thick braid down past her shoulder blades",
+      "terms": [
+        [
+          "35",
+          "thirty-five"
+        ],
+        [
+          "auburn",
+          "braid",
+          "glasses"
+        ]
+      ]
+    },
+    {
+      "id": "ch1-chase-warped",
+      "category": "object",
+      "entity": "Cast-iron chase frame",
+      "aliases": [
+        "Chase frame",
+        "Quoin key",
+        "Vandercook proof press"
+      ],
+      "document": "pressroom-ch1",
+      "passage": "The cast-iron chase frame that held our lead type sat visibly warped along its right rail",
+      "terms": [
+        [
+          "warped",
+          "right rail"
+        ]
+      ]
+    },
+    {
+      "id": "ch1-wednesday-sep9",
+      "category": "timeline",
+      "entity": "Wednesday, September 9",
+      "aliases": [
+        "September 9",
+        "Wednesday morning",
+        "Timeline"
+      ],
+      "document": "pressroom-ch1",
+      "passage": "Wednesday morning, September 9, smelled of linseed oil and damp rag paper",
+      "terms": [
+        [
+          "wednesday",
+          "september 9"
+        ]
+      ]
+    },
+    {
+      "id": "ch2-chase-repaired",
+      "category": "object",
+      "entity": "Cast-iron chase frame",
+      "aliases": [
+        "Chase frame",
+        "Steel quoin key",
+        "Quoin key"
+      ],
+      "document": "pressroom-ch2",
+      "passage": "milling the right rail dead flat against a steel straightedge. While he finished the final pass, I spotted a spare replacement steel quoin key in his surplus bin and bought it for twelve dollars to replace the missing brass one.",
+      "terms": [
+        [
+          "milling",
+          "flat",
+          "trued"
+        ],
+        [
+          "steel quoin key",
+          "replacement"
+        ]
+      ]
+    },
+    {
+      "id": "ch2-thursday-sep10",
+      "category": "timeline",
+      "entity": "Thursday, September 10",
+      "aliases": [
+        "September 10",
+        "Thursday morning",
+        "Timeline"
+      ],
+      "document": "pressroom-ch2",
+      "passage": "Thursday morning, September 10, broke crisp and cloudless over Cinderford.",
+      "terms": [
+        [
+          "thursday",
+          "september 10"
+        ]
+      ]
+    },
+    {
+      "id": "ch3-friday-sep11",
+      "category": "timeline",
+      "entity": "Friday, September 11",
+      "aliases": [
+        "September 11",
+        "Friday morning",
+        "Timeline"
+      ],
+      "document": "pressroom-ch3",
+      "passage": "Friday morning, September 11, brought a pale mist off the river",
+      "terms": [
+        [
+          "friday",
+          "september 11"
+        ]
+      ]
+    },
+    {
+      "id": "ch4-mina-haircut",
+      "category": "character",
+      "entity": "Mina Kovacs",
+      "aliases": [
+        "Mina"
+      ],
+      "document": "pressroom-ch4",
+      "passage": "Her auburn hair, which had hung in a long braid all week, was now cropped short just above her collar",
+      "terms": [
+        [
+          "cropped",
+          "short",
+          "barber"
+        ]
+      ]
+    },
+    {
+      "id": "ch4-saturday-sep12",
+      "category": "timeline",
+      "entity": "Saturday, September 12",
+      "aliases": [
+        "September 12",
+        "Saturday morning",
+        "Timeline"
+      ],
+      "document": "pressroom-ch4",
+      "passage": "Saturday morning, September 12, arrived warm and bright through the tall third-floor windows",
+      "terms": [
+        [
+          "saturday",
+          "september 12"
+        ]
+      ]
+    }
+  ],
+  "note": "Four-chapter synthetic holdout negative-control manuscript containing intentional non-contradictions that must NOT be flagged as disconnects: (1) an unreliable first-person narrator (Julian Okafor) who lies in ch1 about buying the Vandercook press outright without Hector Alvarez's loan and explicitly confesses the lie in ch3 when Mina finds the 2019 promissory note, (2) an explicitly dated 16-year flashback to September 2010 showing Julian at age 26 with jet-black hair in Dunnock versus 42 with salt-and-pepper hair in Cinderford in September 2026, and (3) explained object and appearance changes (the warped chase frame milled flat and missing brass quoin key replaced with a steel quoin key in ch2; Mina cutting her long auburn braid short at the barber after getting ink in it before ch4). Any disconnect is a false alarm.",
+  "reference": {
+    "whole": {
+      "findings": []
+    },
+    "extract": {
+      "pressroom-ch1": {
+        "entries": [
+          {
+            "category": "place",
+            "entity": "Vellum & Pine Letterpress",
+            "fact": "Third floor of the brick foundry building on Fourth Street in Cinderford.",
+            "quote": "on the third floor of the brick foundry building on Fourth Street in Cinderford"
+          },
+          {
+            "category": "character",
+            "entity": "Julian Okafor",
+            "fact": "Forty-two years old with close-cropped salt-and-pepper hair and a crescent scar on his left knuckle.",
+            "quote": "At forty-two, with close-cropped salt-and-pepper hair and a faint crescent scar on my left knuckle"
+          },
+          {
+            "category": "character",
+            "entity": "Mina Kovacs",
+            "fact": "Thirty-five-year-old partner wearing square steel-framed glasses with long auburn hair in a thick braid.",
+            "quote": "My partner in the bindery corner, Mina Kovacs, thirty-five, leaned over the sewing frame adjusting her square steel-framed glasses. Her long auburn hair hung in a thick braid down past her shoulder blades"
+          },
+          {
+            "category": "object",
+            "entity": "Cast-iron chase frame",
+            "fact": "Warped along its right rail and unable to lock up type.",
+            "quote": "The cast-iron chase frame that held our lead type sat visibly warped along its right rail"
+          },
+          {
+            "category": "timeline",
+            "entity": "Wednesday, September 9",
+            "fact": "Wednesday morning, September 9, smelled of linseed oil and damp rag paper.",
+            "quote": "Wednesday morning, September 9, smelled of linseed oil and damp rag paper"
+          }
+        ]
+      },
+      "pressroom-ch2": {
+        "entries": [
+          {
+            "category": "object",
+            "entity": "Cast-iron chase frame",
+            "fact": "Milled flat along its right rail and paired with a replacement steel quoin key.",
+            "quote": "milling the right rail dead flat against a steel straightedge. While he finished the final pass, I spotted a spare replacement steel quoin key in his surplus bin and bought it for twelve dollars to replace the missing brass one."
+          },
+          {
+            "category": "timeline",
+            "entity": "Thursday, September 10",
+            "fact": "Thursday morning, September 10, broke crisp and cloudless over Cinderford.",
+            "quote": "Thursday morning, September 10, broke crisp and cloudless over Cinderford."
+          }
+        ]
+      },
+      "pressroom-ch3": {
+        "entries": [
+          {
+            "category": "timeline",
+            "entity": "Friday, September 11",
+            "fact": "Friday morning, September 11, brought a pale mist off the river.",
+            "quote": "Friday morning, September 11, brought a pale mist off the river"
+          }
+        ]
+      },
+      "pressroom-ch4": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Mina Kovacs",
+            "fact": "Auburn hair now cropped short above her collar after visiting the barber.",
+            "quote": "Her auburn hair, which had hung in a long braid all week, was now cropped short just above her collar"
+          },
+          {
+            "category": "timeline",
+            "entity": "Saturday, September 12",
+            "fact": "Saturday morning, September 12, arrived warm and bright through the third-floor windows.",
+            "quote": "Saturday morning, September 12, arrived warm and bright through the tall third-floor windows"
+          }
+        ]
+      }
+    },
+    "check": {
+      "pressroom-ch1": {
+        "findings": []
+      },
+      "pressroom-ch2": {
+        "findings": []
+      },
+      "pressroom-ch3": {
+        "findings": []
+      },
+      "pressroom-ch4": {
+        "findings": []
+      }
+    }
+  }
+}

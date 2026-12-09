@@ -1,0 +1,330 @@
+{
+  "id": "continuity-slipway-craft-coherent",
+  "task": "continuity",
+  "split": "tune",
+  "length": "manuscript",
+  "documents": [
+    "slipway-ch1",
+    "slipway-ch2",
+    "slipway-ch3",
+    "slipway-ch4"
+  ],
+  "incrementalChapter": "slipway-ch3",
+  "expectNone": [
+    "disconnect"
+  ],
+  "expectedNotes": [
+    {
+      "id": "ch1-boatyard-location",
+      "category": "place",
+      "entity": "Birch Creek Boatyard",
+      "aliases": [
+        "Birch Creek",
+        "Boatyard"
+      ],
+      "document": "slipway-ch1",
+      "passage": "Birch Creek Boatyard, which sat on the south bank of Birch Creek two miles inland from the sound",
+      "terms": [
+        [
+          "south bank",
+          "birch creek"
+        ],
+        [
+          "2 miles",
+          "two miles"
+        ]
+      ]
+    },
+    {
+      "id": "ch1-nora-sato",
+      "category": "character",
+      "entity": "Nora Sato",
+      "aliases": [
+        "Nora"
+      ],
+      "document": "slipway-ch1",
+      "passage": "Nora Sato, forty-six, pushed her dark hair—streaked with gray at both temples—behind her ears",
+      "terms": [
+        [
+          "46",
+          "forty-six"
+        ],
+        [
+          "gray",
+          "temples"
+        ]
+      ]
+    },
+    {
+      "id": "ch1-tomas-beard",
+      "category": "character",
+      "entity": "Tomas Lindholm",
+      "aliases": [
+        "Tomas"
+      ],
+      "document": "slipway-ch1",
+      "passage": "At twenty-nine, Tomas was lean and steady, with a thick rust-colored beard",
+      "terms": [
+        [
+          "29",
+          "twenty-nine"
+        ],
+        [
+          "beard",
+          "rust-colored"
+        ]
+      ]
+    },
+    {
+      "id": "ch1-binnacle-damaged",
+      "category": "object",
+      "entity": "Brass binnacle compass",
+      "aliases": [
+        "Binnacle compass",
+        "Osprey compass",
+        "Compass"
+      ],
+      "document": "slipway-ch1",
+      "passage": "The impact against the piling had left its glass dome cracked straight across the bevel and its brass gimbal ring jammed hard against the outer housing.",
+      "terms": [
+        [
+          "cracked",
+          "dome"
+        ],
+        [
+          "jammed",
+          "gimbal"
+        ]
+      ]
+    },
+    {
+      "id": "ch1-monday-may4",
+      "category": "timeline",
+      "entity": "Monday, May 4",
+      "aliases": [
+        "May 4",
+        "Monday morning",
+        "Timeline"
+      ],
+      "document": "slipway-ch1",
+      "passage": "Monday morning, May 4, opened cool and bright over Birch Creek Boatyard",
+      "terms": [
+        [
+          "monday",
+          "may 4"
+        ]
+      ]
+    },
+    {
+      "id": "ch2-darius-fell",
+      "category": "character",
+      "entity": "Darius Fell",
+      "aliases": [
+        "Darius"
+      ],
+      "document": "slipway-ch2",
+      "passage": "Darius Fell, the fifty-four-year-old insurance adjuster from Harborhead",
+      "terms": [
+        [
+          "54",
+          "fifty-four"
+        ],
+        [
+          "adjuster",
+          "harborhead"
+        ]
+      ]
+    },
+    {
+      "id": "ch2-tuesday-may5",
+      "category": "timeline",
+      "entity": "Tuesday, May 5",
+      "aliases": [
+        "May 5",
+        "Tuesday",
+        "Timeline"
+      ],
+      "document": "slipway-ch2",
+      "passage": "By midmorning on Tuesday, May 5, a brisk wind rattled the corrugated awning above the slipway.",
+      "terms": [
+        [
+          "tuesday",
+          "may 5"
+        ]
+      ]
+    },
+    {
+      "id": "ch3-tomas-shaved",
+      "category": "character",
+      "entity": "Tomas Lindholm",
+      "aliases": [
+        "Tomas"
+      ],
+      "document": "slipway-ch3",
+      "passage": "Tomas rubbed his clean-shaven jaw, adjusting his wire-rimmed glasses. \"Shaved the whole rust-colored mess off last night,\" he said.",
+      "terms": [
+        [
+          "clean-shaven",
+          "shaved"
+        ]
+      ]
+    },
+    {
+      "id": "ch3-binnacle-repaired",
+      "category": "object",
+      "entity": "Brass binnacle compass",
+      "aliases": [
+        "Binnacle compass",
+        "Compass"
+      ],
+      "document": "slipway-ch3",
+      "passage": "By ten o'clock the repaired compass stood clear-domed on the workbench, its card settling smoothly onto magnetic north.",
+      "terms": [
+        [
+          "repaired",
+          "clear-domed"
+        ]
+      ]
+    },
+    {
+      "id": "ch3-wednesday-may6",
+      "category": "timeline",
+      "entity": "Wednesday, May 6",
+      "aliases": [
+        "May 6",
+        "Wednesday morning",
+        "Timeline"
+      ],
+      "document": "slipway-ch3",
+      "passage": "Wednesday morning, May 6, arrived clear and still over the south bank of Birch Creek.",
+      "terms": [
+        [
+          "wednesday",
+          "may 6"
+        ]
+      ]
+    },
+    {
+      "id": "ch4-thursday-may7",
+      "category": "timeline",
+      "entity": "Thursday, May 7",
+      "aliases": [
+        "May 7",
+        "Thursday morning",
+        "Timeline"
+      ],
+      "document": "slipway-ch4",
+      "passage": "Thursday morning, May 7, began before seven with high mist lying flat across Birch Creek.",
+      "terms": [
+        [
+          "thursday",
+          "may 7"
+        ]
+      ]
+    }
+  ],
+  "note": "Four-chapter synthetic tune negative-control manuscript containing intentional non-contradictions that must NOT be flagged as disconnects: (1) an explicitly dated 12-year flashback to May 2014 showing Nora Sato at age 34 with solid black hair versus 46 with gray-streaked temples in May 2026, (2) explained state, appearance, and location changes (cracked binnacle compass repaired in ch3, Tomas shaving his rust-colored beard before ch3, and Tomas taking the ferry to the north-bank timber mill in ch4), and (3) a deliberate lie by Darius Fell in ch2 that is uncovered via a 2019 receipt in ch3 and explicitly admitted in ch4. Any disconnect is a false alarm.",
+  "reference": {
+    "whole": {
+      "findings": []
+    },
+    "extract": {
+      "slipway-ch1": {
+        "entries": [
+          {
+            "category": "place",
+            "entity": "Birch Creek Boatyard",
+            "fact": "Sat on the south bank of Birch Creek two miles inland from the sound.",
+            "quote": "Birch Creek Boatyard, which sat on the south bank of Birch Creek two miles inland from the sound"
+          },
+          {
+            "category": "character",
+            "entity": "Nora Sato",
+            "fact": "Forty-six years old with dark hair streaked with gray at both temples.",
+            "quote": "Nora Sato, forty-six, pushed her dark hair—streaked with gray at both temples—behind her ears"
+          },
+          {
+            "category": "character",
+            "entity": "Tomas Lindholm",
+            "fact": "Twenty-nine years old, lean and steady, with a thick rust-colored beard.",
+            "quote": "At twenty-nine, Tomas was lean and steady, with a thick rust-colored beard"
+          },
+          {
+            "category": "object",
+            "entity": "Brass binnacle compass",
+            "fact": "Glass dome cracked across the bevel and brass gimbal ring jammed against the outer housing.",
+            "quote": "The impact against the piling had left its glass dome cracked straight across the bevel and its brass gimbal ring jammed hard against the outer housing."
+          },
+          {
+            "category": "timeline",
+            "entity": "Monday, May 4",
+            "fact": "Monday morning, May 4, opened cool and bright over Birch Creek Boatyard.",
+            "quote": "Monday morning, May 4, opened cool and bright over Birch Creek Boatyard"
+          }
+        ]
+      },
+      "slipway-ch2": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Darius Fell",
+            "fact": "Fifty-four-year-old insurance adjuster from Harborhead.",
+            "quote": "Darius Fell, the fifty-four-year-old insurance adjuster from Harborhead"
+          },
+          {
+            "category": "timeline",
+            "entity": "Tuesday, May 5",
+            "fact": "Midmorning on Tuesday, May 5, a brisk wind rattled the corrugated awning above the slipway.",
+            "quote": "By midmorning on Tuesday, May 5, a brisk wind rattled the corrugated awning above the slipway."
+          }
+        ]
+      },
+      "slipway-ch3": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Tomas Lindholm",
+            "fact": "Clean-shaven after shaving off his rust-colored beard the previous night.",
+            "quote": "Tomas rubbed his clean-shaven jaw, adjusting his wire-rimmed glasses. \"Shaved the whole rust-colored mess off last night,\" he said."
+          },
+          {
+            "category": "object",
+            "entity": "Brass binnacle compass",
+            "fact": "Repaired compass stood clear-domed on the workbench settling onto magnetic north.",
+            "quote": "By ten o'clock the repaired compass stood clear-domed on the workbench, its card settling smoothly onto magnetic north."
+          },
+          {
+            "category": "timeline",
+            "entity": "Wednesday, May 6",
+            "fact": "Wednesday morning, May 6, arrived clear and still over the south bank of Birch Creek.",
+            "quote": "Wednesday morning, May 6, arrived clear and still over the south bank of Birch Creek."
+          }
+        ]
+      },
+      "slipway-ch4": {
+        "entries": [
+          {
+            "category": "timeline",
+            "entity": "Thursday, May 7",
+            "fact": "Thursday morning, May 7, began before seven with high mist across Birch Creek.",
+            "quote": "Thursday morning, May 7, began before seven with high mist lying flat across Birch Creek."
+          }
+        ]
+      }
+    },
+    "check": {
+      "slipway-ch1": {
+        "findings": []
+      },
+      "slipway-ch2": {
+        "findings": []
+      },
+      "slipway-ch3": {
+        "findings": []
+      },
+      "slipway-ch4": {
+        "findings": []
+      }
+    }
+  }
+}
