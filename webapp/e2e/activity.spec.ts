@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { expect, expectAccessible, test, trackCreated } from "./fixtures";
+import { expect, expectAccessible, test } from "./fixtures";
 
 function unique(label: string): string {
   return `${label} ${crypto.randomUUID().slice(0, 8)}`;
@@ -26,7 +26,6 @@ async function createDocument(
     },
   });
   expect(response.status()).toBe(201);
-  trackCreated(page, "document", id);
   return id;
 }
 
@@ -320,14 +319,21 @@ test("stops crediting active time at the 15-second idle cutoff without backfilli
   await page.clock.install();
 
   const title = unique("Idle Cutoff Doc");
-  const documentId = await createDocument(page, title, "");
+  // Seed one initial word so waiting for "Document: 1 word / 0m" confirms the
+  // lazy activity plugin has attached before user typing begins.
+  const documentId = await createDocument(page, title, "Seed.\n");
   const editor = await openDocument(page, documentId, title);
   const docMeasure = page.locator('[data-measure="document"]');
-  await expect(docMeasure).toContainText("Document: 0 words / 0m");
+  const todayMeasure = page.locator('[data-measure="today"]');
+  await expect(docMeasure).toContainText("Document: 1 word / 0m");
 
   await press(editor, hasTouch);
-  await page.keyboard.type("start");
-  await expect(docMeasure).toContainText("Document: 1 word /");
+  await page.keyboard.press("End");
+  await page.keyboard.type(" start");
+  await expect(docMeasure).toContainText("Document: 2 words /");
+  await expect
+    .poll(async () => parseWordCount((await todayMeasure.textContent()) ?? ""))
+    .toBeGreaterThanOrEqual(1);
 
   // Advance 16 seconds with no further edits: think-time allowance caps at 15 s.
   await page.clock.fastForward(16_000);
@@ -347,7 +353,7 @@ test("stops crediting active time at the 15-second idle cutoff without backfilli
 
   // Typing again after the idle gap must not backfill the intervening idle time.
   await page.keyboard.type(" again");
-  await expect(docMeasure).toContainText("Document: 2 words /");
+  await expect(docMeasure).toContainText("Document: 3 words /");
   expect(
     parseSecondsFromExactLabel((await docMeasure.getAttribute("title")) ?? ""),
   ).toBe(15);

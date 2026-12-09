@@ -33,6 +33,7 @@ usage() {
     '  WRITER_E2E_TARGETS     comma-separated Playwright target filter (chromium,' \
     '                         webkit, ipad-portrait, ipad-landscape, persistence,' \
     '                         responsiveness, or all; default: all)' \
+    '  WRITER_E2E_WORKERS     override Playwright worker count (default: up to 8)' \
     '  WRITER_E2E_SERVER_BIN  path to a pre-built writer-server binary to reuse' \
     '                         instead of running cargo build' \
     '' \

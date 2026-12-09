@@ -1,7 +1,6 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
-import { expect, expectAccessible, test, trackCreated } from "./fixtures";
+import { expect, expectAccessible, test } from "./fixtures";
 import { writeDocumentFile } from "./outside.js";
-import { servicePort } from "./ports";
 
 function assistantDocked(viewport: ViewportSize | null): boolean {
   return (viewport?.width ?? 0) >= 1200;
@@ -88,7 +87,6 @@ async function createDocument(
     data: { documentId, parentId: null, beforeId: null, title, markdown },
   });
   expect(created.status()).toBe(201);
-  trackCreated(page, "document", documentId);
   return documentId;
 }
 
@@ -129,6 +127,7 @@ test("shows all five pause agents across two scenes, highlights on select, opens
   page,
   viewport,
   hasTouch,
+  servicePort,
 }) => {
   const title = unique("Five Agents Draft");
   const pWeak =
@@ -496,18 +495,53 @@ test("marks edited passages Passage changed until next pause review and deletes 
   await expect(cards).toHaveCount(2);
 
   // Edit inside the first underlined passage ("very dark") -> underline drops
-  // immediately and card shows "Passage changed" with ONLY Dismiss.
+  // immediately and card shows "Passage changed" with ONLY Dismiss. Hold the
+  // next pause review until the "Passage changed" assertions and accessibility
+  // scan finish so the 500 ms scripted pause window cannot clear the card
+  // before overlaid panes finish opening under load.
+  let releaseNextReview!: () => void;
+  const nextReviewGate = new Promise<void>((resolve) => {
+    releaseNextReview = resolve;
+  });
+  await page.route(
+    `**/api/v1/documents/${documentId}/reviews`,
+    async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      const response = await route.fetch();
+      await nextReviewGate;
+      await route.fulfill({ response }).catch(() => {});
+    },
+  );
   if (!assistantDocked(viewport)) {
     await closeAssistant(page, viewport, hasTouch);
   }
   const weakUnderline = editor
     .locator('.writer-finding-underline[data-finding-style="prose"]')
     .first();
-  await press(weakUnderline, hasTouch);
-  if (!assistantDocked(viewport)) {
-    await closeAssistant(page, viewport, hasTouch);
-    await press(weakUnderline, hasTouch);
-    await closeAssistant(page, viewport, hasTouch);
+  if (assistantDocked(viewport) && !hasTouch) {
+    // Desktop keeps the assistant docked without stealing focus, so clicking
+    // the underline exercises real pointer caret placement inside a finding.
+    await weakUnderline.click();
+  } else {
+    // Overlaid/touch layouts open the assistant overlay on underline tap
+    // (covered by the underline-click test above), so place the caret directly.
+    await editor.focus();
+    await weakUnderline.evaluate((node) => {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      const textNode = walker.nextNode();
+      if (!textNode || !textNode.textContent) {
+        throw new Error("expected text node inside finding underline");
+      }
+      const range = document.createRange();
+      range.setStart(textNode, Math.floor(textNode.textContent.length / 2));
+      range.collapse(true);
+      const sel = globalThis.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    });
   }
   await page.keyboard.type("X");
   await expect(underlines).toHaveCount(1);
@@ -523,7 +557,9 @@ test("marks edited passages Passage changed until next pause review and deletes 
   ).toHaveCount(0);
   await expectAccessible(page);
 
-  // Pause -> next pause review clears the changed card.
+  // Release the held review -> next pause review clears the changed card.
+  releaseNextReview();
+  await page.unroute(`**/api/v1/documents/${documentId}/reviews`);
   await expect(changedCard).toHaveCount(0, { timeout: 10_000 });
 
   // Delete the second paragraph's flagged passage completely -> finding removes

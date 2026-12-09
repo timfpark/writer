@@ -1,7 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
-import { expect, expectAccessible, test, trackCreated } from "./fixtures";
+import { expect, expectAccessible, test, trackCreatedThread } from "./fixtures";
 import { readTextFile, restartService } from "./outside.js";
-import { servicePort } from "./ports";
 
 function unique(label: string): string {
   return `${label} ${crypto.randomUUID().slice(0, 8)}`;
@@ -34,6 +33,7 @@ async function openAssistant(page: Page) {
 
 test("persists threads, snapshots, revival, deletions, and exports across reload and service restart", async ({
   page,
+  servicePort,
 }) => {
   const originalTitleA = unique("Harbor Draft");
   const renamedTitleA = unique("Harbor Revised");
@@ -60,7 +60,6 @@ test("persists threads, snapshots, revival, deletions, and exports across reload
       })
     ).status(),
   ).toBe(201);
-  trackCreated(page, "folder", folderId);
 
   const docA = crypto.randomUUID();
   expect(
@@ -76,7 +75,6 @@ test("persists threads, snapshots, revival, deletions, and exports across reload
       })
     ).status(),
   ).toBe(201);
-  trackCreated(page, "document", docA);
 
   const docB = crypto.randomUUID();
   expect(
@@ -92,7 +90,6 @@ test("persists threads, snapshots, revival, deletions, and exports across reload
       })
     ).status(),
   ).toBe(201);
-  trackCreated(page, "document", docB);
 
   const docC = crypto.randomUUID();
   expect(
@@ -108,7 +105,6 @@ test("persists threads, snapshots, revival, deletions, and exports across reload
       })
     ).status(),
   ).toBe(201);
-  trackCreated(page, "document", docC);
 
   // 1. Open Doc A, attach Doc B via + Context, and send Turn 1.
   await page.goto(`/documents/${docA}`);
@@ -184,6 +180,10 @@ test("persists threads, snapshots, revival, deletions, and exports across reload
     originalProseA,
   );
   await page.keyboard.press("Escape");
+  await expect(page.locator("[data-readonly-source]")).toHaveCount(0);
+  await expect(
+    page.getByRole("textbox", { name: renamedTitleA }),
+  ).toBeVisible();
 
   // 3. Send Turn 2 against the edited draft -> adds Continuing divider.
   await messageBox(page).fill(
@@ -379,7 +379,6 @@ test("paginates This document and All chats with real service cursors", async ({
       })
     ).status(),
   ).toBe(201);
-  trackCreated(page, "document", docId);
 
   const threadTitles = [
     unique("First paged chat"),
@@ -400,7 +399,7 @@ test("paginates This document and All chats with real service cursors", async ({
         })
       ).status(),
     ).toBe(201);
-    trackCreated(page, "thread", threadId);
+    trackCreatedThread(page, threadId);
   }
 
   // Forward GET /api/v1/threads to the real service with limit=2 so the
@@ -470,6 +469,7 @@ async function readPauseWindowMs(page: Page): Promise<number> {
 
 test("auto-pauses on low battery from the real service, sends no reviews while keeping Chat available, and resumes via Resume anyway", async ({
   page,
+  servicePort,
 }) => {
   test.setTimeout(90_000);
   const title = unique("Battery Draft");
@@ -500,7 +500,6 @@ test("auto-pauses on low battery from the real service, sends no reviews while k
       })
     ).status(),
   ).toBe(201);
-  trackCreated(page, "document", docId);
 
   try {
     // Verify the real production pause-window defaults from power.rs when no
@@ -589,6 +588,7 @@ test("auto-pauses on low battery from the real service, sends no reviews while k
 
 test("switches conversation model at runtime, rejects unpulled tags, warns on memory, and survives reload and restart", async ({
   page,
+  servicePort,
 }) => {
   test.setTimeout(90_000);
   const title = unique("Model Switch Draft");
@@ -607,7 +607,6 @@ test("switches conversation model at runtime, rejects unpulled tags, warns on me
       })
     ).status(),
   ).toBe(201);
-  trackCreated(page, "document", docId);
 
   try {
     await page.goto(`/documents/${docId}`);

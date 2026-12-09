@@ -1,19 +1,13 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
 import { expect, expectAccessible, test } from "./fixtures";
 import { itemLocation } from "./outside.js";
-import { servicePort } from "./ports";
-
-// Navigator tests drag and delete rows in the shared tree; deferring cleanup
-// until the navigator projects finish prevents sibling workers from losing a
-// tree row mid-drag or mid-focus.
-test.use({ cleanupAfterTest: false });
 
 // ADR 0007's navigator breakpoint, 60 rem, in CSS pixels at the 16 px root.
 function docked(viewport: ViewportSize | null): boolean {
   return (viewport?.width ?? 0) >= 960;
 }
 
-// Browser test runs share one service, so every title is unique to its test.
+// Each worker runs an isolated service; unique titles also keep failures clear.
 function unique(label: string): string {
   return `${label} ${crypto.randomUUID().slice(0, 8)}`;
 }
@@ -561,7 +555,11 @@ async function expand(navigator: Locator, title: string, hasTouch: boolean) {
 
 // Where a document's file sits in the data folder, relative to the folder
 // that holds it.
-async function expectFileIn(documentId: string, folderId: string) {
+async function expectFileIn(
+  servicePort: number,
+  documentId: string,
+  folderId: string,
+) {
   await expect
     .poll(() => {
       const document = itemLocation(servicePort, documentId);
@@ -575,6 +573,7 @@ test("drags items between siblings and into folders, and refuses a folder droppe
   page,
   viewport,
   hasTouch,
+  servicePort,
 }) => {
   test.skip(
     hasTouch,
@@ -629,7 +628,7 @@ test("drags items between siblings and into folders, and refuses a folder droppe
   );
   await expect(row(navigator, titles.first)).toHaveAttribute("aria-level", "2");
   await expect(rows).toContainText([titles.target, titles.first]);
-  await expectFileIn(firstId, targetId);
+  await expectFileIn(servicePort, firstId, targetId);
   await expectAccessible(page);
 
   // A folder dropped on a folder inside it is refused before any request.
@@ -666,6 +665,7 @@ test("moves items with the row menu instead of dragging, and restores the tree w
   page,
   viewport,
   hasTouch,
+  servicePort,
 }) => {
   const context = { page, viewport, hasTouch };
   const titles = {
@@ -717,7 +717,7 @@ test("moves items with the row menu instead of dragging, and restores the tree w
     "true",
   );
   await expect(rows).toContainText([titles.box, titles.beta]);
-  await expectFileIn(betaId, boxId);
+  await expectFileIn(servicePort, betaId, boxId);
 
   await rowCommand(context, row(navigator, titles.alpha), "Move to…");
   await press(

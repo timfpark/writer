@@ -1,7 +1,7 @@
-// Reads and edits files in the browser test run's data folder, as another
-// program would, for tests of where Writer keeps items and of edits made
-// outside Writer. The folder is the one scripts/e2e-service.js creates for
-// the service's port, laid out as ADR 0006 describes.
+// Reads and edits files in an isolated Playwright worker's data folder, as
+// another program would, for tests of where Writer keeps items and of edits
+// made outside Writer. Each worker's folder is the one scripts/e2e-service.js
+// creates for that worker's servicePort, laid out as ADR 0006 describes.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

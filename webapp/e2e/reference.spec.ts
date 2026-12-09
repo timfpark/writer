@@ -1,5 +1,5 @@
 import type { Locator, Page, ViewportSize } from "@playwright/test";
-import { expect, expectAccessible, test, trackCreated } from "./fixtures";
+import { expect, expectAccessible, test } from "./fixtures";
 
 function assistantDocked(viewport: ViewportSize | null): boolean {
   return (viewport?.width ?? 0) >= 1200;
@@ -73,7 +73,6 @@ test("Story notes, timeline, continuity contradictions, writer overrides, expand
     },
   });
   expect(folderRes.status()).toBe(201);
-  trackCreated(page, "folder", bookId);
 
   const ch1Md = padFictionChapter([
     "Monday morning broke grey over the harbor pier as Maren Lind reached the lockhouse.",
