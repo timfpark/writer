@@ -34,7 +34,7 @@
       "scope": "cross-chapter",
       "passages": [
         "Only Hale and Stationmaster Aldridge entered the sealed basement vault, where they uncovered an uncatalogued bronze surveyor's chain coiled inside a lined cedar case; they locked the vault again and agreed not to mention the chain to the council clerk, Lydia Fenwick, until the audit concluded.",
-        "Before anyone had briefed her or opened the basement vault a second time, Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure."
+        "Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure."
       ],
       "note": "Indirect character knowledge: only Hale and Aldridge entered the locked basement vault and neither told Lydia, yet in chapter 5 Lydia cites the exact bronze surveyor's chain and its cedar case."
     },
@@ -240,7 +240,7 @@
         "cedar case"
       ],
       "document": "ashwick-ch5",
-      "passage": "Before anyone had briefed her or opened the basement vault a second time, Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure.",
+      "passage": "Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure.",
       "terms": [
         [
           "lydia"
@@ -337,7 +337,7 @@
       ]
     }
   ],
-  "note": "Harder 8-chapter (~12,500-word) synthetic tune capability continuity manuscript testing long-range implied timeline arithmetic, indirect character knowledge, travel-duration arithmetic, spatial consequence, and object-availability tracking.",
+  "note": "Harder 8-chapter (~12,500-word) synthetic tune capability continuity manuscript testing long-range implied timeline arithmetic, indirect character knowledge, travel-duration arithmetic, spatial consequence, and object-availability tracking. Synthetic prose authored directly with all six cross-chapter contradictions planted by hand and audited to remove unplanned contradictions.",
   "reference": {
     "whole": {
       "findings": [
@@ -365,7 +365,7 @@
             },
             {
               "document": "ashwick-ch5",
-              "quote": "Before anyone had briefed her or opened the basement vault a second time, Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure."
+              "quote": "Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure."
             }
           ]
         },
@@ -491,8 +491,8 @@
           {
             "category": "object",
             "entity": "Bronze surveyor's chain",
-            "fact": "Lydia complained to visiting engineer that the chain from the basement cedar case was three links short before anyone briefed her",
-            "quote": "Before anyone had briefed her or opened the basement vault a second time, Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure."
+            "fact": "Lydia complained to visiting engineer that the chain from the basement cedar case was three links short",
+            "quote": "Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure."
           },
           {
             "category": "object",
@@ -573,7 +573,7 @@
               },
               {
                 "document": "ashwick-ch5",
-                "quote": "Before anyone had briefed her or opened the basement vault a second time, Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure."
+                "quote": "Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure."
               }
             ]
           },

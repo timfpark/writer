@@ -55,8 +55,7 @@ She walked with Godfrey back toward the parcels office to photocopy his
 revised footing sketch, talking briskly about site access, crane pads, and
 inventory handovers. As they paused on the stone steps outside the booking
 hall, where Clara and Hale were following a few paces behind, Lydia turned to
-Godfrey with an irritated wave toward the cellar grate. Before anyone had
-briefed her or opened the basement vault a second time, Lydia complained to the
+Godfrey with an irritated wave toward the cellar grate. Lydia complained to the
 visiting engineer that the bronze surveyor's chain from the basement cedar case
 was three links short of standard measure.
 

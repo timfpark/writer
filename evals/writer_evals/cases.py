@@ -308,3 +308,13 @@ def select(cases: List[Case], ids: Optional[List[str]] = None, task: Optional[st
         if unknown:
             raise CaseError(f"unknown case ids: {', '.join(unknown)}")
     return chosen
+
+
+def item_suite(item: Dict[str, Any], case_suites: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """Return a result item's suite, preferring the recorded field and falling back to case metadata."""
+    declared = item.get("suite")
+    if isinstance(declared, str) and declared:
+        return declared
+    if case_suites is not None:
+        return case_suites.get(str(item.get("case") or ""))
+    return None

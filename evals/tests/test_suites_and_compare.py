@@ -239,10 +239,14 @@ class SuiteSchemaAndFilteringTest(unittest.TestCase):
 
         cap_cont = [c for c in cap if c.task == "continuity"]
         self.assertEqual({c.split for c in cap_cont}, {"tune", "holdout"})
-        for c in cap_cont:
-            self.assertGreaterEqual(len(c.documents), 8, f"{c.id} must span >= 8 chapters")
+        long_cont = [c for c in cap_cont if len(c.documents) >= 8]
+        self.assertEqual({c.split for c in long_cont}, {"tune", "holdout"})
+        for c in long_cont:
             self.assertGreaterEqual(c.words, 12000, f"{c.id} must be >= 12,000 words")
             self.assertLessEqual(c.words, 19000, f"{c.id} must stay <= 19,000 words")
+        cap_ids = {c.id for c in cap}
+        self.assertIn("continuity-observatory", cap_ids)
+        self.assertIn("continuity-lighthouse-coherent", cap_ids)
 
         cap_conv = [c for c in cap if c.task == "conversation"]
         self.assertEqual({c.split for c in cap_conv}, {"tune", "holdout"})
@@ -426,12 +430,99 @@ class CompareRegressionTest(unittest.TestCase):
             "compare", str(base), str(cand),
             "--max-pass-rate-drop", "1.0",
             "--max-pass-pow-k-drop", "1.0",
+            "--max-case-pass-to-fail", "1",
             "--max-grounded-drop", "0.25",
             "--max-latency-ratio", "1.6",
             "--max-token-ratio", "1.5",
         )
         self.assertEqual(rc_ok, 0, err_ok)
         self.assertIn("PASS: no regressions detected.", out_ok)
+
+    def test_compare_fails_on_missing_baseline_cases_unless_allow_partial(self):
+        base = self._write("full_base.json", _run_summary("fb", [
+            _review_item("review-harbor", planted={"a": True}),
+            _review_item("review-corran", planted={"a": True}),
+            _review_item("review-saltworks", planted={"a": True}),
+        ]))
+        cand = self._write("partial_cand.json", _run_summary("pc", [
+            _review_item("review-harbor", planted={"a": True}),
+        ]))
+        rc, out, _ = self._cli("compare", str(base), str(cand))
+        self.assertEqual(rc, 1)
+        self.assertIn("Missing baseline cases", out)
+        self.assertIn("review-corran", out)
+
+        rc_ok, out_ok, err_ok = self._cli("compare", str(base), str(cand), "--allow-partial")
+        self.assertEqual(rc_ok, 0, err_ok)
+        self.assertIn("Note: Partial comparison (--allow-partial)", out_ok)
+        self.assertIn("PASS: no regressions detected.", out_ok)
+
+    def test_compare_catches_single_case_pass_to_fail_in_large_suite(self):
+        # 25 cases: one passing case flipping to fail moves pass rate by -4.0 pp and
+        # planted recall by -2.0 pp (both within 5 pp defaults), so only the per-case
+        # pass->fail gate catches the regression.
+        base_items = [
+            _review_item(f"case-{i:02d}", planted={"a": True, "b": True})
+            for i in range(24)
+        ] + [
+            # Already failing in baseline: should not trip pass->fail when staying failed.
+            _review_item("case-known-fail", planted={"a": True, "b": False}),
+        ]
+        cand_items = [
+            _review_item(f"case-{i:02d}", planted={"a": True, "b": True})
+            for i in range(23)
+        ] + [
+            _review_item("case-23", planted={"a": True, "b": False}),
+            _review_item("case-known-fail", planted={"a": True, "b": False}),
+        ]
+        base = self._write("large_base.json", _run_summary("lb", base_items))
+        cand = self._write("large_cand.json", _run_summary("lc", cand_items))
+
+        rc, out, _ = self._cli("compare", str(base), str(cand), "--json")
+        self.assertEqual(rc, 1)
+        payload = json.loads(out)
+        reg_metrics = {r["metric"] for r in payload["sections"][0]["metrics"] if r["regressed"]}
+        self.assertEqual(reg_metrics, {"casePassToFail"})
+        self.assertTrue(any("case-23" in msg for msg in payload["regressions"]))
+        self.assertFalse(any("case-known-fail" in msg for msg in payload["regressions"]))
+
+        rc_ok, out_ok, err_ok = self._cli("compare", str(base), str(cand), "--max-case-pass-to-fail", "1")
+        self.assertEqual(rc_ok, 0, err_ok)
+        self.assertIn("PASS: no regressions detected.", out_ok)
+
+    def test_compare_fails_when_candidate_is_unjudged_unless_allow_unjudged(self):
+        base = self._write("judged_base.json", _run_summary("jb", [
+            _conv_item("conv-harbor-explore", judge_scores={"usefulness": 5, "grounding": 5, "restraint": 5}),
+        ]))
+        cand = self._write("unjudged_cand.json", _run_summary("uc", [
+            _conv_item("conv-harbor-explore", judge_scores=None),
+        ]))
+        rc, out, _ = self._cli("compare", str(base), str(cand))
+        self.assertEqual(rc, 1)
+        self.assertIn("candidate is unjudged", out)
+
+        rc_ok, out_ok, err_ok = self._cli("compare", str(base), str(cand), "--allow-unjudged")
+        self.assertEqual(rc_ok, 0, err_ok)
+        self.assertIn("Note: Candidate is unjudged", out_ok)
+        self.assertIn("PASS: no regressions detected.", out_ok)
+
+    def test_compare_warns_when_trial_counts_differ(self):
+        base = self._write("k1_base.json", _run_summary("k1", [
+            _review_item("review-harbor", trial=1, planted={"a": True}),
+        ], trials=1))
+        cand = self._write("k3_cand.json", _run_summary("k3", [
+            _review_item("review-harbor", trial=t, planted={"a": True})
+            for t in (1, 2, 3)
+        ], trials=3))
+        rc, out, err = self._cli("compare", str(base), str(cand))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Note: Trial count differs (baseline k=1, candidate k=3)", out)
+        rc_j, out_j, _ = self._cli("compare", str(base), str(cand), "--json")
+        self.assertEqual(rc_j, 0)
+        payload = json.loads(out_j)
+        self.assertEqual(payload["baseline"]["trials"], 1)
+        self.assertEqual(payload["candidate"]["trials"], 3)
+        self.assertTrue(any("Trial count differs" in w for w in payload["warnings"]))
 
     def test_compare_continuity_phases_and_mode_filter(self):
         base = self._write("cont_base.json", _continuity_summary("cb", planted_hits=6, notes_hit=10, total_s=100.0, total_tokens=20000))
@@ -471,6 +562,11 @@ class CompareRegressionTest(unittest.TestCase):
         rc, _, err = self._cli("compare", str(run_p), str(run_p), "--max-latency-ratio", "0.5")
         self.assertEqual(rc, 2)
         self.assertIn("must be >= 1.0", err)
+
+        # Invalid negative case-flip threshold
+        rc, _, err = self._cli("compare", str(run_p), str(run_p), "--max-case-pass-to-fail", "-1")
+        self.assertEqual(rc, 2)
+        self.assertIn("max_case_pass_to_fail must be an integer >= 0", err)
 
     def test_committed_baselines_registry_resolves_and_self_compares_cleanly(self):
         baselines_path = EVALS / "baselines.json"

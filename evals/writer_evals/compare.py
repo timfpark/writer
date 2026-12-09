@@ -8,9 +8,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .cases import PAUSE_AGENTS
-from .report import _item_suite, _table
-from .scoring import _primary_judge_mean, summarize_case_trials
+from .cases import PAUSE_AGENTS, item_suite
+from .formatting import markdown_table
+from .scoring import _primary_judge_mean, result_trials, summarize_case_trials
 
 CONTINUITY_PHASES = ("whole", "chain", "incremental")
 _EPS = 1e-9
@@ -26,6 +26,7 @@ class CompareThresholds:
 
     max_pass_rate_drop: float = 0.05
     max_pass_pow_k_drop: float = 0.05
+    max_case_pass_to_fail: int = 0
     max_recall_drop: float = 0.05
     max_false_alarm_increase: float = 0.0
     max_anchor_drop: float = 0.02
@@ -47,6 +48,14 @@ class CompareThresholds:
             val = getattr(self, name)
             if val < 0:
                 raise CompareError(f"{name} must be >= 0 (got {val})")
+        if (
+            not isinstance(self.max_case_pass_to_fail, int)
+            or isinstance(self.max_case_pass_to_fail, bool)
+            or self.max_case_pass_to_fail < 0
+        ):
+            raise CompareError(
+                f"max_case_pass_to_fail must be an integer >= 0 (got {self.max_case_pass_to_fail!r})"
+            )
         for name in ("max_latency_ratio", "max_token_ratio"):
             val = getattr(self, name)
             if val < 1.0:
@@ -67,13 +76,20 @@ class CompareThresholds:
             "maxLatencyRatio": "max_latency_ratio",
             "maxTokenRatio": "max_token_ratio",
         }
-        kwargs: Dict[str, float] = {}
+        kwargs: Dict[str, Any] = {}
         for json_key, field_name in mapping.items():
             if json_key in data and data[json_key] is not None:
                 val = data[json_key]
                 if not isinstance(val, (int, float)) or isinstance(val, bool):
                     raise CompareError(f"threshold {json_key!r} must be numeric (got {val!r})")
                 kwargs[field_name] = float(val)
+        if "maxCasePassToFail" in data and data["maxCasePassToFail"] is not None:
+            val = data["maxCasePassToFail"]
+            if not isinstance(val, int) or isinstance(val, bool):
+                raise CompareError(
+                    f"threshold 'maxCasePassToFail' must be an integer (got {val!r})"
+                )
+            kwargs["max_case_pass_to_fail"] = val
         thresholds = cls(**kwargs)
         thresholds.validate()
         return thresholds
@@ -164,7 +180,7 @@ def _filter_items(
     for item in result.get("items", []):
         if split is not None and item.get("split") != split:
             continue
-        if suite is not None and _item_suite(item, case_suites) != suite:
+        if suite is not None and item_suite(item, case_suites) != suite:
             continue
         item_task = str(item.get("task") or ("continuity" if kind == "continuity" else ""))
         if not _task_matches(item_task, task):
@@ -457,16 +473,39 @@ def _fmt_delta(kind: str, base: Optional[float], cand: Optional[float]) -> str:
     return f"{diff:+.2f}"
 
 
+def _case_pass_to_fail_flips(
+    shared_ids: Sequence[str],
+    base_cases: Dict[str, Dict[str, Any]],
+    cand_cases: Dict[str, Dict[str, Any]],
+) -> List[str]:
+    """Return case IDs that passed in the baseline and failed (in whole or in part) in the candidate."""
+    flips: List[str] = []
+    for cid in shared_ids:
+        b = base_cases.get(cid)
+        c = cand_cases.get(cid)
+        if not isinstance(b, dict) or not isinstance(c, dict):
+            continue
+        b_pr, c_pr = b.get("passRate"), c.get("passRate")
+        if not isinstance(b_pr, (int, float)) or not isinstance(c_pr, (int, float)):
+            continue
+        if (b_pr >= 1.0 - _EPS and c_pr < 1.0 - _EPS) or (b_pr > _EPS and c_pr <= _EPS):
+            flips.append(cid)
+    return flips
+
+
 def _evaluate_metrics(
     base: Dict[str, Optional[float]],
     cand: Dict[str, Optional[float]],
     thresholds: CompareThresholds,
     section_label: str = "",
-) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """Evaluate all metrics against thresholds; return (rows, regression_messages)."""
+    case_flips: Sequence[str] = (),
+    allow_unjudged: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[str], List[str]]:
+    """Evaluate all metrics against thresholds; return (rows, regression_messages, warnings)."""
     specs = [
         ("errors", "Errors", "count", "max_inc", 0.0),
         ("passRate", "Pass rate", "pct", "max_drop", thresholds.max_pass_rate_drop),
+        ("casePassToFail", "Case pass->fail", "count", "case_flips", float(thresholds.max_case_pass_to_fail)),
         ("passAtK", "pass@k", "pct", "info", None),
         ("passPowK", "pass^k", "pct", "max_drop", thresholds.max_pass_pow_k_drop),
         ("plantedRecall", "Planted recall", "pct", "max_drop", thresholds.max_recall_drop),
@@ -481,18 +520,57 @@ def _evaluate_metrics(
     ]
     rows: List[Dict[str, Any]] = []
     regressions: List[str] = []
+    warnings: List[str] = []
     prefix = f"[{section_label}] " if section_label else ""
 
     for key, label, fmt_kind, rule, limit in specs:
+        if rule == "case_flips":
+            if base.get("passRate") is None:
+                continue
+            bval: Optional[float] = 0.0
+            cval: Optional[float] = float(len(case_flips))
+            threshold_str = f"<=+{thresholds.max_case_pass_to_fail}"
+            regressed = len(case_flips) > thresholds.max_case_pass_to_fail
+            status = "REGRESSION" if regressed else "OK"
+            delta_str = _fmt_delta("count", bval, cval)
+            rows.append({
+                "metric": key,
+                "label": label,
+                "baseline": bval,
+                "candidate": cval,
+                "baselineFormatted": _fmt_val("count", bval),
+                "candidateFormatted": _fmt_val("count", cval),
+                "deltaFormatted": delta_str,
+                "threshold": threshold_str,
+                "status": status,
+                "regressed": regressed,
+            })
+            if regressed:
+                regressions.append(
+                    f"{prefix}{label}: {len(case_flips)} case(s) flipped "
+                    f"({', '.join(case_flips)}; limit {threshold_str})"
+                )
+            continue
+
         bval = base.get(key)
         cval = cand.get(key)
         if bval is None and cval is None:
             continue
         regressed = False
+        unjudged_missing = False
         threshold_str = "info"
         if rule == "max_drop" and limit is not None:
             threshold_str = f">=-{limit * 100:.1f} pp" if fmt_kind == "pct" else f">=-{limit:.2f}"
-            if bval is not None and cval is not None and (cval - bval) < -limit - _EPS:
+            if key == "judgeMean" and bval is not None and cval is None:
+                if allow_unjudged:
+                    warnings.append(
+                        f"{prefix}Candidate is unjudged (baseline judge mean {_fmt_val(fmt_kind, bval)}); "
+                        "judge-score gate skipped (--allow-unjudged)."
+                    )
+                else:
+                    regressed = True
+                    unjudged_missing = True
+            elif bval is not None and cval is not None and (cval - bval) < -limit - _EPS:
                 regressed = True
         elif rule == "max_inc" and limit is not None:
             threshold_str = f"<=+{_fmt_val('count', limit)}"
@@ -517,12 +595,17 @@ def _evaluate_metrics(
             "status": status,
             "regressed": regressed,
         })
-        if regressed:
+        if unjudged_missing:
+            regressions.append(
+                f"{prefix}{label}: {_fmt_val(fmt_kind, bval)} -> n/a "
+                "(candidate is unjudged; run judge before compare or pass --allow-unjudged)"
+            )
+        elif regressed:
             regressions.append(
                 f"{prefix}{label}: {_fmt_val(fmt_kind, bval)} -> {_fmt_val(fmt_kind, cval)} "
                 f"({delta_str}, limit {threshold_str})"
             )
-    return rows, regressions
+    return rows, regressions, warnings
 
 
 def _case_regressions(
@@ -584,6 +667,8 @@ def compare_results(
     mode: Optional[str] = None,
     case_suites: Optional[Dict[str, str]] = None,
     thresholds: Optional[CompareThresholds] = None,
+    allow_partial: bool = False,
+    allow_unjudged: bool = False,
 ) -> Dict[str, Any]:
     """Compare a candidate result summary against a baseline summary."""
     th = thresholds or CompareThresholds()
@@ -610,20 +695,48 @@ def compare_results(
         raise CompareError("no overlapping cases between baseline and candidate after filtering")
 
     shared_set = set(shared_ids)
+    baseline_only = sorted(base_ids - shared_set)
+    candidate_only = sorted(cand_ids - shared_set)
     base_shared = [i for i in base_filtered if str(i.get("case") or "") in shared_set]
     cand_shared = [i for i in cand_filtered if str(i.get("case") or "") in shared_set]
 
+    base_trials = result_trials(base_res, base_shared)
+    cand_trials = result_trials(cand_res, cand_shared)
+
     sections: List[Dict[str, Any]] = []
     all_regressions: List[str] = []
+    all_warnings: List[str] = []
     all_case_regressions: List[Dict[str, Any]] = []
+
+    if base_trials != cand_trials:
+        all_warnings.append(
+            f"Trial count differs (baseline k={base_trials}, candidate k={cand_trials}); "
+            "pass@k and pass^k depend on k."
+        )
+
+    if baseline_only:
+        if allow_partial:
+            all_warnings.append(
+                f"Partial comparison (--allow-partial): {len(baseline_only)} baseline case(s) "
+                f"absent from candidate ({', '.join(baseline_only)})."
+            )
+        else:
+            all_regressions.append(
+                f"Missing baseline cases: {len(baseline_only)} baseline case(s) absent from candidate "
+                f"({', '.join(baseline_only)}); pass --allow-partial to compare shared cases only"
+            )
 
     if kind == "run":
         b_metrics, b_cases = _run_metrics(base_shared)
         c_metrics, c_cases = _run_metrics(cand_shared)
-        rows, regs = _evaluate_metrics(b_metrics, c_metrics, th)
+        flips = _case_pass_to_fail_flips(shared_ids, b_cases, c_cases)
+        rows, regs, warns = _evaluate_metrics(
+            b_metrics, c_metrics, th, case_flips=flips, allow_unjudged=allow_unjudged
+        )
         c_regs = _case_regressions(shared_ids, b_cases, c_cases)
         sections.append({"name": "run", "metrics": rows})
         all_regressions.extend(regs)
+        all_warnings.extend(warns)
         all_case_regressions.extend(c_regs)
     else:
         phases = [mode] if mode else [
@@ -636,10 +749,14 @@ def compare_results(
         for ph in phases:
             b_metrics, b_cases = _continuity_phase_metrics(base_shared, ph)
             c_metrics, c_cases = _continuity_phase_metrics(cand_shared, ph)
-            rows, regs = _evaluate_metrics(b_metrics, c_metrics, th, section_label=ph)
+            flips = _case_pass_to_fail_flips(shared_ids, b_cases, c_cases)
+            rows, regs, warns = _evaluate_metrics(
+                b_metrics, c_metrics, th, section_label=ph, case_flips=flips, allow_unjudged=allow_unjudged
+            )
             c_regs = _case_regressions(shared_ids, b_cases, c_cases, phase=ph)
             sections.append({"name": ph, "metrics": rows})
             all_regressions.extend(regs)
+            all_warnings.extend(warns)
             all_case_regressions.extend(c_regs)
 
     base_cfg = base_res.get("config") or {}
@@ -651,20 +768,24 @@ def compare_results(
             "path": str(baseline_path),
             "id": base_res.get("id"),
             "config": base_cfg.get("name"),
+            "trials": base_trials,
             "casesDigest": (base_res.get("cases") or {}).get("digest"),
         },
         "candidate": {
             "path": str(candidate_path),
             "id": cand_res.get("id"),
             "config": cand_cfg.get("name"),
+            "trials": cand_trials,
             "casesDigest": (cand_res.get("cases") or {}).get("digest"),
         },
         "filters": {"split": split, "suite": suite, "task": task, "mode": mode},
+        "options": {"allowPartial": allow_partial, "allowUnjudged": allow_unjudged},
         "sharedCases": shared_ids,
-        "baselineOnlyCases": sorted(base_ids - shared_set),
-        "candidateOnlyCases": sorted(cand_ids - shared_set),
+        "baselineOnlyCases": baseline_only,
+        "candidateOnlyCases": candidate_only,
         "thresholds": asdict(th),
         "sections": sections,
+        "warnings": all_warnings,
         "regressions": all_regressions,
         "caseRegressions": all_case_regressions,
     }
@@ -692,6 +813,8 @@ def format_comparison(comparison: Dict[str, Any]) -> str:
             f"Note: cases digest changed ({base['casesDigest']} -> {cand['casesDigest']}); "
             "deltas cover shared case ids only."
         )
+    for warning in comparison.get("warnings") or []:
+        lines.append(f"Note: {warning}")
 
     blocks: List[str] = ["\n".join(lines)]
     for section in comparison["sections"]:
@@ -707,7 +830,7 @@ def format_comparison(comparison: Dict[str, Any]) -> str:
             ]
             for r in section["metrics"]
         ]
-        table = _table(header, rows)
+        table = markdown_table(header, rows)
         if comparison["kind"] == "continuity":
             blocks.append(f"Phase: {section['name']}\n{table}")
         else:
@@ -720,13 +843,13 @@ def format_comparison(comparison: Dict[str, Any]) -> str:
                 [str(cr["phase"] or ""), str(cr["case"]), "; ".join(cr["reasons"])]
                 for cr in comparison["caseRegressions"]
             ]
-            blocks.append("Case regressions:\n" + _table(["Phase", "Case", "Regressions"], c_rows))
+            blocks.append("Case regressions:\n" + markdown_table(["Phase", "Case", "Regressions"], c_rows))
         else:
             c_rows = [
                 [str(cr["case"]), "; ".join(cr["reasons"])]
                 for cr in comparison["caseRegressions"]
             ]
-            blocks.append("Case regressions:\n" + _table(["Case", "Regressions"], c_rows))
+            blocks.append("Case regressions:\n" + markdown_table(["Case", "Regressions"], c_rows))
 
     if comparison["passed"]:
         blocks.append("PASS: no regressions detected.")

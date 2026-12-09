@@ -76,7 +76,7 @@ python3 -m writer_evals calibrate score ../.local/evals/calibration/<id>-blind.m
 python3 -m writer_evals inspect <results...> [--case <id>] [--failures-only] [--thinking] [--mode whole|chain|incremental]
 python3 -m writer_evals verify-cases [--case <id>] [--task <task>] [--split tune|holdout] [--suite regression|capability]
 python3 -m writer_evals report [--task <task>] [--split tune|holdout] [--suite regression|capability]
-python3 -m writer_evals compare <baseline> <candidate> [--split tune|holdout] [--suite regression|capability] [--task <task>] [--mode whole|chain|incremental] [--json]
+python3 -m writer_evals compare <baseline> <candidate> [--split tune|holdout] [--suite regression|capability] [--task <task>] [--mode whole|chain|incremental] [--allow-partial] [--allow-unjudged] [--json]
 ```
 
 From the repository root, `tools/check` runs the unit tests in its `evals`

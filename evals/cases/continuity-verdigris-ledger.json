@@ -34,7 +34,7 @@
       "scope": "cross-chapter",
       "passages": [
         "Working alone in the lockhouse attic, Sabine discovered a folded vellum cipher map tucked behind the slate barometer and slipped it into her coat pocket without telling Bramwell or Gideon.",
-        "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer, even though neither she nor Bramwell had ever shown or mentioned it to him."
+        "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer."
       ],
       "note": "Indirect character knowledge: Sabine found the folded vellum cipher map alone behind the lockhouse attic barometer and neither she nor Bramwell told Gideon, yet in chapter 6 Gideon asks her directly about pulling it from behind the barometer."
     },
@@ -253,7 +253,7 @@
         "barometer"
       ],
       "document": "verdigris-ch6",
-      "passage": "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer, even though neither she nor Bramwell had ever shown or mentioned it to him.",
+      "passage": "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer.",
       "terms": [
         [
           "gideon"
@@ -326,7 +326,7 @@
       ]
     }
   ],
-  "note": "Harder 8-chapter (~12,000-word) synthetic holdout capability continuity manuscript testing long-range implied timeline arithmetic, indirect character knowledge, cooling-duration arithmetic, physical detail tracking, hydraulic contradictions, and biographical inference.",
+  "note": "Harder 8-chapter (~12,000-word) synthetic holdout capability continuity manuscript testing long-range implied timeline arithmetic, indirect character knowledge, cooling-duration arithmetic, physical detail tracking, hydraulic contradictions, and biographical inference. Synthetic prose authored directly with all six cross-chapter contradictions planted by hand and audited to remove unplanned contradictions.",
   "reference": {
     "whole": {
       "findings": [
@@ -354,7 +354,7 @@
             },
             {
               "document": "verdigris-ch6",
-              "quote": "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer, even though neither she nor Bramwell had ever shown or mentioned it to him."
+              "quote": "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer."
             }
           ]
         },
@@ -490,8 +490,8 @@
           {
             "category": "object",
             "entity": "Vellum cipher map",
-            "fact": "Gideon casually asked Sabine about decoding the folded vellum cipher map from behind the lockhouse attic barometer even though neither she nor Bramwell mentioned it",
-            "quote": "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer, even though neither she nor Bramwell had ever shown or mentioned it to him."
+            "fact": "Gideon casually asked Sabine about decoding the folded vellum cipher map from behind the lockhouse attic barometer",
+            "quote": "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer."
           },
           {
             "category": "place",
@@ -580,7 +580,7 @@
               },
               {
                 "document": "verdigris-ch6",
-                "quote": "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer, even though neither she nor Bramwell had ever shown or mentioned it to him."
+                "quote": "Standing beside the conservatory wall, Gideon casually asked whether Sabine had finished decoding the folded vellum cipher map she pulled from behind the lockhouse attic barometer."
               }
             ]
           },

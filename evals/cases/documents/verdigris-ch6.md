@@ -17,7 +17,8 @@ entire hundred-yard run, and the dressed gritstone wave wall along the pond
 margin showed no undermining below the waterline. Satisfied that the embankment
 posed no hidden dam-safety risk under the reservoirs act, she sketched a clean
 cross-section in her field book and added three photographs of the dry toe
-drain to her Saturday folder.
+drain to her Saturday folder. A cold drizzle drifted across the reeds while she
+wiped mud from the steel probing rod and buckled her canvas instrument case.
 
 Up in the glassworks ledger room, Bramwell worked quietly through the third
 and final tier of oak pigeonholes, tying each surviving bundle of botanical
@@ -52,8 +53,7 @@ rising behind the larches.
 
 Standing beside the conservatory wall, Gideon casually asked whether Sabine
 had finished decoding the folded vellum cipher map she pulled from behind the
-lockhouse attic barometer, even though neither she nor Bramwell had ever shown
-or mentioned it to him.
+lockhouse attic barometer.
 
 Sabine stopped dead beside the mossy stone buttress, her hand tightening
 slightly around her aluminum clipboard. She turned slowly to face him, keeping

@@ -122,6 +122,8 @@ def _parser() -> argparse.ArgumentParser:
                        help="maximum allowed pass-rate drop (0..1, default: 0.05)")
     cmp_p.add_argument("--max-pass-pow-k-drop", type=float, default=None,
                        help="maximum allowed pass^k drop (0..1, default: 0.05)")
+    cmp_p.add_argument("--max-case-pass-to-fail", type=int, default=None,
+                       help="maximum allowed baseline-passing cases flipping to fail (default: 0)")
     cmp_p.add_argument("--max-recall-drop", type=float, default=None,
                        help="maximum allowed planted-recall drop (0..1, default: 0.05)")
     cmp_p.add_argument("--max-false-alarm-increase", type=float, default=None,
@@ -136,6 +138,10 @@ def _parser() -> argparse.ArgumentParser:
                        help="maximum allowed candidate/baseline latency ratio (default: 1.25)")
     cmp_p.add_argument("--max-token-ratio", type=float, default=None,
                        help="maximum allowed candidate/baseline token ratio (default: 1.25)")
+    cmp_p.add_argument("--allow-partial", action="store_true",
+                       help="allow comparing when the candidate omits some baseline cases")
+    cmp_p.add_argument("--allow-unjudged", action="store_true",
+                       help="skip the judge-score gate when comparing an unjudged candidate against a judged baseline")
     cmp_p.add_argument("--json", action="store_true", dest="as_json",
                        help="emit machine-readable JSON instead of Markdown tables")
 
@@ -282,6 +288,7 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
             cli_overrides = {
                 "max_pass_rate_drop": args.max_pass_rate_drop,
                 "max_pass_pow_k_drop": args.max_pass_pow_k_drop,
+                "max_case_pass_to_fail": args.max_case_pass_to_fail,
                 "max_recall_drop": args.max_recall_drop,
                 "max_false_alarm_increase": args.max_false_alarm_increase,
                 "max_anchor_drop": args.max_anchor_drop,
@@ -314,6 +321,8 @@ def main(argv: Optional[List[str]] = None, runtime=None, out=None, err=None) -> 
                 mode=eff_mode,
                 case_suites=case_suites,
                 thresholds=thresholds,
+                allow_partial=args.allow_partial,
+                allow_unjudged=args.allow_unjudged,
             )
         except CompareError as error:
             err(f"writer_evals: {error}")

@@ -150,25 +150,33 @@ hand, audit and remove unplanned contradictions, and record that in the case's
 
 Every case declares `suite` (`regression` or `capability`) orthogonally to
 `split` (`tune` or `holdout`). `list`, `run`, `continuity`, `verify-cases`,
-and `report` all accept `--suite`, and `report` falls back to the current case
-definitions when filtering older summaries written before items recorded
-`suite`.
+`report`, and `compare` all accept `--suite`. When filtering result summaries,
+a `suite` field recorded on the result item takes precedence over the case's
+current definition so historical runs preserve the suite active when they ran,
+while older summaries written before items recorded `suite` fall back to the
+current case definitions.
 
-* The `regression` suite holds saturated tasks that current chosen models
-  already pass near 100% (existing conversation cases, graduated single-scene
-  and coherent review controls, four-chapter continuity chaining, timeline
-  extraction, and saturated pause-agent cases). Its job is to catch silent
-  backsliding whenever `service/prompts/`, `writer-agent`, or a model build
-  changes.
-* The `capability` suite holds harder synthetic tasks where current local
-  models still have meaningful headroom to improve, spanning both `tune` and
-  `holdout` splits: 8-chapter continuity manuscripts of 12,000+ words with
-  subtle cross-chapter contradictions (implied timeline arithmetic, indirect
-  character knowledge, travel and cooling duration arithmetic, spatial and
-  biographical inference), multi-chapter craft and subtext conversation
-  questions, subtle multi-chapter review cases, and the unsaturated
-  `open-questions` watch items from
-  [ADR 0010](../docs/adrs/0010-pair-writing-models.md).
+* The `regression` suite holds graduated tasks that current chosen models and
+  the service pass consistently (existing conversation cases, graduated
+  single-scene and coherent review controls, tune four-chapter continuity
+  chaining and technical-nonfiction controls, timeline extraction, and
+  saturated pause-agent cases). Its job is to catch silent backsliding
+  whenever `service/prompts/`, `writer-agent`, or a model build changes. Four
+  single-trial (`k=1`) pinned baselines retain one or two known case misses
+  that pass in their sibling baselines (`conv-saltworks-develop` in
+  `conversation-tune`, `conv-glasshouse-selection` in `service-conversation`,
+  and `cl-night-dispatch` and `rp-cedar-kiln-coherent` in
+  `pause-agents-holdout`), documented in [baselines.json](./baselines.json).
+* The `capability` suite holds harder or unsaturated synthetic tasks where
+  current local models still have meaningful headroom to improve, spanning
+  both `tune` and `holdout` splits: 8-chapter continuity manuscripts of
+  12,000+ words with subtle cross-chapter contradictions (implied timeline
+  arithmetic, indirect character knowledge, travel and cooling duration
+  arithmetic, spatial and biographical inference), multi-chapter craft and
+  subtext conversation questions, subtle multi-chapter review cases, the
+  unsaturated `open-questions` watch items, and the holdout fiction continuity
+  cases (`continuity-observatory` and `continuity-lighthouse-coherent`) noted
+  for follow-up in [ADR 0010](../docs/adrs/0010-pair-writing-models.md).
 
 ### Baseline diffing with compare
 
@@ -188,21 +196,30 @@ python3 -m writer_evals compare results/<baseline>.json results/<candidate>.json
 `compare` aligns on shared case IDs after applying `--split`, `--suite`,
 `--task`, and `--mode`, prints metric deltas and per-case regressions, and
 exits `1` when any threshold is breached (`0` on pass, `2` on invalid input or
-zero overlapping cases):
+zero overlapping cases). Missing baseline cases fail the comparison by default
+so partial runs cannot silently pass a regression gate (pass `--allow-partial`
+to compare shared cases only). Judge candidates before running `compare`
+against a judged baseline: an unjudged candidate fails the judge-score gate
+unless `--allow-unjudged` is passed. When baseline and candidate use different
+trial counts (`k`), `compare` prints a warning note because `pass@k` and
+`pass^k` depend on `k`.
 
-| Metric              | Default gate   | Flag                         |
-|---------------------|----------------|------------------------------|
-| Execution errors    | `<= +0`        | Always enforced              |
-| Pass rate           | `>= -5.0 pp`   | `--max-pass-rate-drop`       |
-| `pass^k`            | `>= -5.0 pp`   | `--max-pass-pow-k-drop`      |
-| Planted recall      | `>= -5.0 pp`   | `--max-recall-drop`          |
-| Story notes recall  | `>= -5.0 pp`   | `--max-recall-drop`          |
-| False alarms        | `<= +0`        | `--max-false-alarm-increase` |
-| Quote anchoring     | `>= -2.0 pp`   | `--max-anchor-drop`          |
-| Quotes grounded     | `>= -2.0 pp`   | `--max-grounded-drop`        |
-| Judge mean          | `>= -0.20`     | `--max-judge-drop`           |
-| TTFT / Latency      | `<= 1.25x`     | `--max-latency-ratio`        |
-| Tokens              | `<= 1.25x`     | `--max-token-ratio`          |
+| Metric               | Default gate | Flag                         |
+|----------------------|--------------|------------------------------|
+| Execution errors     | `<= +0`      | Always enforced              |
+| Missing base cases   | `0`          | `--allow-partial`            |
+| Pass rate            | `>= -5.0 pp` | `--max-pass-rate-drop`       |
+| Case pass->fail      | `<= +0`      | `--max-case-pass-to-fail`    |
+| `pass^k`             | `>= -5.0 pp` | `--max-pass-pow-k-drop`      |
+| Planted recall       | `>= -5.0 pp` | `--max-recall-drop`          |
+| Story notes recall   | `>= -5.0 pp` | `--max-recall-drop`          |
+| False alarms         | `<= +0`      | `--max-false-alarm-increase` |
+| Quote anchoring      | `>= -2.0 pp` | `--max-anchor-drop`          |
+| Quotes grounded      | `>= -2.0 pp` | `--max-grounded-drop`        |
+| Judge mean           | `>= -0.20`   | `--max-judge-drop`           |
+| Unjudged candidate   | Fail         | `--allow-unjudged`           |
+| TTFT / Latency       | `<= 1.25x`   | `--max-latency-ratio`        |
+| Tokens               | `<= 1.25x`   | `--max-token-ratio`          |
 
 ### Saturation monitoring and graduation policy
 

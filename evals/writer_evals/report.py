@@ -7,10 +7,11 @@ import statistics
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-from .cases import BASE_RUN_TASKS, PAUSE_AGENTS
+from .cases import BASE_RUN_TASKS, PAUSE_AGENTS, item_suite as _item_suite
 from .calibration import inter_judge_agreement, iter_judged_units
+from .formatting import markdown_table as _table
 from .judge import CRITERIA, UNKNOWN, item_judges, record_numeric_mean
-from .scoring import summarize_case_trials
+from .scoring import result_trials as _result_trials, summarize_case_trials
 
 
 def _container_judge_mean(container: Dict) -> Optional[float]:
@@ -72,18 +73,6 @@ def _fmt_count(value: float, trials: int, places: int = 2) -> str:
     return str(int(round(value)))
 
 
-def _result_trials(result: Dict, items: List[Dict]) -> int:
-    declared = result.get("trials")
-    if isinstance(declared, int) and not isinstance(declared, bool) and declared >= 1:
-        return declared
-    counts: Dict[str, int] = {}
-    for item in items:
-        cid = str(item.get("case") or "")
-        if cid:
-            counts[cid] = counts.get(cid, 0) + 1
-    return max(counts.values()) if counts else 1
-
-
 def _primary_score_metric(summary: Dict) -> tuple:
     for key, label in (
         ("plantedRecall", "recall"),
@@ -123,14 +112,6 @@ def _case_reliability_rows(cfg_name: str, case_summaries: List[Dict],
     return rows
 
 
-def _table(header: List[str], rows: List[List[str]]) -> str:
-    widths = [max(len(header[i]), *(len(r[i]) for r in rows)) if rows else len(header[i])
-              for i in range(len(header))]
-    line = lambda cells: "| " + " | ".join(c.ljust(w) for c, w in zip(cells, widths)) + " |"  # noqa: E731
-    return "\n".join([line(header), "|" + "|".join("-" * (w + 2) for w in widths) + "|",
-                      *(line(r) for r in rows)])
-
-
 def _item_prompt(result: Dict, item: Dict) -> str:
     if item.get("prompt"):
         return str(item["prompt"])
@@ -147,15 +128,6 @@ def _item_prompt_digest(result: Dict, item: Dict) -> str:
         result.get("config", {}).get(task, {}).get("promptDigest")
         or result.get("prompts", {}).get(prompt_name, "")
     )
-
-
-def _item_suite(item: Dict, case_suites: Optional[Dict[str, str]] = None) -> Optional[str]:
-    declared = item.get("suite")
-    if isinstance(declared, str) and declared:
-        return declared
-    if case_suites is not None:
-        return case_suites.get(str(item.get("case") or ""))
-    return None
 
 
 def summarize_run(result: Dict, split: Optional[str] = None,
