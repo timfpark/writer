@@ -2,6 +2,7 @@
   "id": "pt-lighthouse-watch",
   "task": "pov-tense",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "pt-lighthouse-watch"

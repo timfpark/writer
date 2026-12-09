@@ -1,0 +1,22 @@
+{
+  "id": "conv-ashwick-structure",
+  "task": "conversation",
+  "split": "tune",
+  "suite": "capability",
+  "length": "manuscript",
+  "documents": [
+    "ashwick-ch1",
+    "ashwick-ch2",
+    "ashwick-ch3",
+    "ashwick-ch4",
+    "ashwick-ch5",
+    "ashwick-ch6",
+    "ashwick-ch7",
+    "ashwick-ch8"
+  ],
+  "request": "How effectively does the pacing of the audit arc build tension across the eight chapters, and where does Clara's internal shift from reluctant executor to active investigator need stronger scenic grounding?",
+  "note": "Harder tune capability conversation case over an 8-chapter (~12,500-word) manuscript testing multi-chapter structural pacing and character-arc critique.",
+  "reference": {
+    "text": "The investigative pacing works cleanly in the first half—escalating from the omitted drainage easement in Chapter 1 to the active outfall arch in Chapter 2, the missing 1919 boundary award in Chapter 3, and the hidden \"ADJC 1938\" inspection shaft in Chapter 4. Tension slackens after Godfrey agrees to \"shift the pump-house footprint twelve feet west\" in Chapter 5, leaving Chapters 6 through 8 mostly administrative confirmations rather than active obstacles—especially once Lydia concedes without a real committee-room confrontation in Chapter 8. Clara's internal turn also leans heavily on brief summary realizations (such as Hale remarking \"You've stopped looking at your watch\" in Chapter 4) instead of dramatizing the moment she chooses to risk missing her Tuesday inland deadline; giving her a direct clash with Lydia over the 1938 covenant before Godfrey arrives would make that shift earned on the page."
+  }
+}

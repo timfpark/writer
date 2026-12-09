@@ -2,6 +2,7 @@
   "id": "continuity-lighthouse-coherent",
   "task": "continuity",
   "split": "holdout",
+  "suite": "regression",
   "length": "manuscript",
   "documents": [
     "lighthouse-ch1",

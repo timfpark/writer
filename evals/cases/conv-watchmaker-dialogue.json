@@ -2,6 +2,7 @@
   "id": "conv-watchmaker-dialogue",
   "task": "conversation",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "watchmaker"

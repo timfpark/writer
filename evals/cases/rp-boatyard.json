@@ -2,6 +2,7 @@
   "id": "rp-boatyard",
   "task": "repetition",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "rp-boatyard"

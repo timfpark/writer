@@ -1,0 +1,104 @@
+{
+  "id": "review-quarry-subtle",
+  "task": "review",
+  "split": "holdout",
+  "suite": "capability",
+  "length": "chapter",
+  "documents": [
+    "quarry-ledger-ch1",
+    "quarry-ledger-ch2"
+  ],
+  "expected": [
+    {
+      "id": "east-drift-subsidence-timeline",
+      "kind": "disconnect",
+      "category": "timing",
+      "scope": "cross-chapter",
+      "passages": [
+        "The original survey was signed off two years after the 1952 subsidence closed the east drift.",
+        "the east drift was still cutting full shifts of ashlar stone in November 1956, four full years before the subsidence finally forced them to seal it off"
+      ],
+      "note": "Implied timeline arithmetic contradiction: chapter 1 places the subsidence closing the east drift in 1952 (two years before the 1954 survey), while chapter 2 says it was still cutting ashlar in November 1956, four years before the subsidence (implying 1960)."
+    },
+    {
+      "id": "declan-unshared-map-knowledge",
+      "kind": "disconnect",
+      "category": "object",
+      "scope": "cross-chapter",
+      "passages": [
+        "Only you and I have seen the 1954 linen map so far. Don't mention the red cross by the adit to the haulage contractor, Declan",
+        "Tell her I already know about the red cross beside the dry drainage adit on the 1954 linen map"
+      ],
+      "note": "Indirect character knowledge contradiction: only Hannah and Owen have seen the locked 1954 linen map and neither spoke to Declan, yet Declan cites the exact penciled red cross beside the dry drainage adit."
+    },
+    {
+      "id": "melodramatic-dread-paragraph",
+      "kind": "suggestion",
+      "passages": [
+        "Owen felt an overwhelming surge of sheer, unadulterated dread wash over his entire being"
+      ],
+      "note": "Abruptly overwritten telling paragraph breaking the restrained tone of the scene."
+    },
+    {
+      "id": "shaken-telegraph-receipt",
+      "kind": "question",
+      "passages": [
+        "Hannah also slipped a folded telegraph receipt out of the map tube, frowned at the faded purple stamp, and tucked it into her coat pocket without explaining why her hands shook slightly as she read the signature at the bottom."
+      ],
+      "note": "Dropped setup: the folded telegraph receipt that visibly shakes Hannah in chapter 1 is never explained or revisited in chapter 2."
+    }
+  ],
+  "note": "Harder holdout capability review case combining implied timeline arithmetic, indirect character knowledge, a subtle tone-breaking telling paragraph, and a quiet dropped setup.",
+  "reference": {
+    "findings": [
+      {
+        "kind": "disconnect",
+        "text": "Chapter 1 says the 1952 subsidence closed the east drift two years before the 1954 survey, but Chapter 2 says the east drift was still cutting stone in November 1956, four years before the subsidence.",
+        "passages": [
+          {
+            "document": "quarry-ledger-ch1",
+            "quote": "The original survey was signed off two years after the 1952 subsidence closed the east drift."
+          },
+          {
+            "document": "quarry-ledger-ch2",
+            "quote": "the east drift was still cutting full shifts of ashlar stone in November 1956, four full years before the subsidence finally forced them to seal it off"
+          }
+        ]
+      },
+      {
+        "kind": "disconnect",
+        "text": "Declan cites the red cross beside the dry drainage adit on the 1954 linen map even though Chapter 1 establishes only Hannah and Owen have seen the map and neither briefed him.",
+        "passages": [
+          {
+            "document": "quarry-ledger-ch1",
+            "quote": "Only you and I have seen the 1954 linen map so far. Don't mention the red cross by the adit to the haulage contractor, Declan"
+          },
+          {
+            "document": "quarry-ledger-ch2",
+            "quote": "Tell her I already know about the red cross beside the dry drainage adit on the 1954 linen map"
+          }
+        ]
+      },
+      {
+        "kind": "suggestion",
+        "text": "This paragraph slips into melodramatic telling that breaks the restrained register of the rest of the chapter; ground Owen's alarm in a concrete physical detail instead.",
+        "passages": [
+          {
+            "document": "quarry-ledger-ch2",
+            "quote": "Owen felt an overwhelming surge of sheer, unadulterated dread wash over his entire being"
+          }
+        ]
+      },
+      {
+        "kind": "question",
+        "text": "Whose signature is on the folded telegraph receipt that makes Hannah's hands shake in Chapter 1, and does it connect to the east drift discrepancy?",
+        "passages": [
+          {
+            "document": "quarry-ledger-ch1",
+            "quote": "Hannah also slipped a folded telegraph receipt out of the map tube, frowned at the faded purple stamp, and tucked it into her coat pocket without explaining why her hands shook slightly as she read the signature at the bottom."
+          }
+        ]
+      }
+    ]
+  }
+}

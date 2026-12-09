@@ -2,6 +2,7 @@
   "id": "review-corran",
   "task": "review",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "corran-station"

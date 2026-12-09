@@ -2,6 +2,7 @@
   "id": "oq-map-drawer",
   "task": "open-questions",
   "split": "holdout",
+  "suite": "capability",
   "length": "scene",
   "documents": [
     "oq-map-drawer"

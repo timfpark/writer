@@ -2,6 +2,7 @@
   "id": "review-ferry-chapter-1",
   "task": "review",
   "split": "holdout",
+  "suite": "regression",
   "length": "chapter",
   "documents": [
     "ferry-chapter-1"

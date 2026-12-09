@@ -2,6 +2,7 @@
   "id": "timeline-tech-sync-protocol",
   "task": "timeline",
   "split": "holdout",
+  "suite": "regression",
   "domain": "technical-nonfiction",
   "length": "scene",
   "documents": [

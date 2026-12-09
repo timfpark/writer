@@ -2,6 +2,7 @@
   "id": "review-saltworks",
   "task": "review",
   "split": "tune",
+  "suite": "regression",
   "length": "manuscript",
   "documents": [
     "saltworks"

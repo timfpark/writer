@@ -2,6 +2,7 @@
   "id": "oq-ferry-pier",
   "task": "open-questions",
   "split": "tune",
+  "suite": "capability",
   "length": "scene",
   "documents": [
     "oq-ferry-pier"

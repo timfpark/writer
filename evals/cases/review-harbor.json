@@ -2,6 +2,7 @@
   "id": "review-harbor",
   "task": "review",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "harbor-light"

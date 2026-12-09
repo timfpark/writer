@@ -2,6 +2,7 @@
   "id": "wp-slate-quarry",
   "task": "weak-prose",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "wp-slate-quarry"

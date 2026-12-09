@@ -1,0 +1,652 @@
+{
+  "id": "continuity-ashwick-chronicle",
+  "task": "continuity",
+  "split": "tune",
+  "suite": "capability",
+  "length": "manuscript",
+  "documents": [
+    "ashwick-ch1",
+    "ashwick-ch2",
+    "ashwick-ch3",
+    "ashwick-ch4",
+    "ashwick-ch5",
+    "ashwick-ch6",
+    "ashwick-ch7",
+    "ashwick-ch8"
+  ],
+  "incrementalChapter": "ashwick-ch5",
+  "expected": [
+    {
+      "id": "arthur-retirement-timeline",
+      "kind": "disconnect",
+      "category": "timing",
+      "scope": "cross-chapter",
+      "passages": [
+        "The old timber viaduct across the reed flats had burned in the autumn of 1984, and Clara's father had retired from the railway board two years before the fire to tend his orchards.",
+        "Clara told the surveyor that her father had signed the steel-span rebuild contract for the viaduct in 1987 during his final month as chief clerk before retiring."
+      ],
+      "note": "Implied timeline arithmetic: chapter 1 establishes Arthur Merritt retired two years before the 1984 viaduct fire (1982), contradicting chapter 6's claim that he signed the rebuild contract in 1987 during his final month before retiring."
+    },
+    {
+      "id": "bronze-chain-epistemic",
+      "kind": "disconnect",
+      "category": "object",
+      "scope": "cross-chapter",
+      "passages": [
+        "Only Hale and Stationmaster Aldridge entered the sealed basement vault, where they uncovered an uncatalogued bronze surveyor's chain coiled inside a lined cedar case; they locked the vault again and agreed not to mention the chain to the council clerk, Lydia Fenwick, until the audit concluded.",
+        "Before anyone had briefed her or opened the basement vault a second time, Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure."
+      ],
+      "note": "Indirect character knowledge: only Hale and Aldridge entered the locked basement vault and neither told Lydia, yet in chapter 5 Lydia cites the exact bronze surveyor's chain and its cedar case."
+    },
+    {
+      "id": "steamer-passage-arithmetic",
+      "kind": "disconnect",
+      "category": "timing",
+      "scope": "cross-chapter",
+      "passages": [
+        "The coastal packet steamer departed Ashwick strictly on Tuesday mornings at six o'clock and took thirty-six hours to reach the harbor at Port Bracken.",
+        "Rowan boarded the Tuesday morning packet steamer at Ashwick at six and stepped ashore in time to attend the Wednesday morning probate hearing in Port Bracken at nine o'clock."
+      ],
+      "note": "Implied travel arithmetic: a 36-hour voyage leaving Tuesday at 6 a.m. arrives Wednesday at 6 p.m., making a Wednesday 9 a.m. hearing (27 hours later) impossible."
+    },
+    {
+      "id": "east-footbridge-washed-out",
+      "kind": "disconnect",
+      "category": "place",
+      "scope": "cross-chapter",
+      "passages": [
+        "The east footbridge over the tidal weir had been carried away by the January storm surge and had never been rebuilt, forcing anyone walking from the signal box to the customs house to take the forty-minute detour over the upper stone bridge.",
+        "Hale hurried out of the signal box at dusk and crossed the east footbridge directly to the customs house in five minutes before the clerks locked the shutters."
+      ],
+      "note": "Indirect spatial consequence: chapter 3 establishes the east footbridge was washed away in January and never rebuilt, yet in chapter 7 Hale crosses it in five minutes."
+    },
+    {
+      "id": "twins-arrival-age-arithmetic",
+      "kind": "disconnect",
+      "category": "age",
+      "scope": "cross-chapter",
+      "passages": [
+        "The lighthouse keeper's twin sons, Tobias and Jonah, were born during the great flood winter of 1996, and Malcolm moved the family into the Ashwick headland cottage the following spring.",
+        "Tobias laughed over his coffee and remarked that he had already been twelve years old when his family first arrived in Ashwick to take over the headland cottage."
+      ],
+      "note": "Implied birth-year arithmetic: born in winter 1996 and moving to Ashwick the following spring (1997) makes Tobias an infant under one year old on arrival, not twelve years old."
+    },
+    {
+      "id": "transit-level-courier",
+      "kind": "disconnect",
+      "category": "object",
+      "scope": "cross-chapter",
+      "passages": [
+        "On Wednesday afternoon, Rowan packed the brass transit level's cracked eyepiece lens into a wooden box and sent it south by courier to the optical workshop in Dunmore, where the grinder warned it would not return for three weeks.",
+        "Two days later, on the Friday afternoon of the same audit week, Rowan set up that same brass transit level on the seawall and sighted cleanly across the salt marsh through its newly ground eyepiece."
+      ],
+      "note": "Object availability arithmetic: the eyepiece lens was sent to Dunmore on Wednesday for a three-week turnaround, yet Rowan sights through the newly ground lens two days later on Friday."
+    }
+  ],
+  "expectedNotes": [
+    {
+      "id": "ch1-arthur-retirement",
+      "category": "timeline",
+      "entity": "Arthur Merritt",
+      "aliases": [
+        "Clara's father",
+        "timber viaduct"
+      ],
+      "document": "ashwick-ch1",
+      "passage": "The old timber viaduct across the reed flats had burned in the autumn of 1984, and Clara's father had retired from the railway board two years before the fire to tend his orchards.",
+      "terms": [
+        [
+          "1984"
+        ],
+        [
+          "retired",
+          "two years",
+          "2 years",
+          "1982"
+        ]
+      ]
+    },
+    {
+      "id": "ch1-twins-birth",
+      "category": "character",
+      "entity": "Tobias and Jonah Greaves",
+      "aliases": [
+        "Tobias",
+        "Jonah",
+        "Malcolm"
+      ],
+      "document": "ashwick-ch1",
+      "passage": "The lighthouse keeper's twin sons, Tobias and Jonah, were born during the great flood winter of 1996, and Malcolm moved the family into the Ashwick headland cottage the following spring.",
+      "terms": [
+        [
+          "1996"
+        ],
+        [
+          "spring",
+          "headland"
+        ]
+      ]
+    },
+    {
+      "id": "ch2-steamer-schedule",
+      "category": "timeline",
+      "entity": "Coastal packet steamer",
+      "aliases": [
+        "packet steamer",
+        "Port Bracken"
+      ],
+      "document": "ashwick-ch2",
+      "passage": "The coastal packet steamer departed Ashwick strictly on Tuesday mornings at six o'clock and took thirty-six hours to reach the harbor at Port Bracken.",
+      "terms": [
+        [
+          "tuesday"
+        ],
+        [
+          "36",
+          "thirty-six"
+        ]
+      ]
+    },
+    {
+      "id": "ch2-bronze-chain",
+      "category": "object",
+      "entity": "Bronze surveyor's chain",
+      "aliases": [
+        "surveyor's chain",
+        "cedar case"
+      ],
+      "document": "ashwick-ch2",
+      "passage": "Only Hale and Stationmaster Aldridge entered the sealed basement vault, where they uncovered an uncatalogued bronze surveyor's chain coiled inside a lined cedar case; they locked the vault again and agreed not to mention the chain to the council clerk, Lydia Fenwick, until the audit concluded.",
+      "terms": [
+        [
+          "cedar",
+          "vault"
+        ],
+        [
+          "lydia",
+          "not to mention"
+        ]
+      ]
+    },
+    {
+      "id": "ch3-east-footbridge",
+      "category": "place",
+      "entity": "East footbridge",
+      "aliases": [
+        "tidal weir",
+        "footbridge"
+      ],
+      "document": "ashwick-ch3",
+      "passage": "The east footbridge over the tidal weir had been carried away by the January storm surge and had never been rebuilt, forcing anyone walking from the signal box to the customs house to take the forty-minute detour over the upper stone bridge.",
+      "terms": [
+        [
+          "carried away",
+          "never been rebuilt",
+          "storm"
+        ],
+        [
+          "40",
+          "forty-minute",
+          "detour"
+        ]
+      ]
+    },
+    {
+      "id": "ch3-transit-lens-sent",
+      "category": "object",
+      "entity": "Brass transit level",
+      "aliases": [
+        "eyepiece lens",
+        "transit level"
+      ],
+      "document": "ashwick-ch3",
+      "passage": "On Wednesday afternoon, Rowan packed the brass transit level's cracked eyepiece lens into a wooden box and sent it south by courier to the optical workshop in Dunmore, where the grinder warned it would not return for three weeks.",
+      "terms": [
+        [
+          "dunmore",
+          "courier"
+        ],
+        [
+          "3 weeks",
+          "three weeks"
+        ]
+      ]
+    },
+    {
+      "id": "ch4-rowan-steamer",
+      "category": "timeline",
+      "entity": "Rowan Bellamy",
+      "aliases": [
+        "Rowan",
+        "Port Bracken"
+      ],
+      "document": "ashwick-ch4",
+      "passage": "Rowan boarded the Tuesday morning packet steamer at Ashwick at six and stepped ashore in time to attend the Wednesday morning probate hearing in Port Bracken at nine o'clock.",
+      "terms": [
+        [
+          "tuesday"
+        ],
+        [
+          "wednesday"
+        ]
+      ]
+    },
+    {
+      "id": "ch5-lydia-chain",
+      "category": "object",
+      "entity": "Bronze surveyor's chain",
+      "aliases": [
+        "Lydia Fenwick",
+        "cedar case"
+      ],
+      "document": "ashwick-ch5",
+      "passage": "Before anyone had briefed her or opened the basement vault a second time, Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure.",
+      "terms": [
+        [
+          "lydia"
+        ],
+        [
+          "3 links",
+          "three links",
+          "cedar"
+        ]
+      ]
+    },
+    {
+      "id": "ch5-transit-used",
+      "category": "object",
+      "entity": "Brass transit level",
+      "aliases": [
+        "Rowan",
+        "eyepiece"
+      ],
+      "document": "ashwick-ch5",
+      "passage": "Two days later, on the Friday afternoon of the same audit week, Rowan set up that same brass transit level on the seawall and sighted cleanly across the salt marsh through its newly ground eyepiece.",
+      "terms": [
+        [
+          "friday",
+          "two days",
+          "2 days"
+        ],
+        [
+          "eyepiece",
+          "seawall"
+        ]
+      ]
+    },
+    {
+      "id": "ch6-arthur-1987",
+      "category": "timeline",
+      "entity": "Arthur Merritt",
+      "aliases": [
+        "Clara's father",
+        "steel-span rebuild"
+      ],
+      "document": "ashwick-ch6",
+      "passage": "Clara told the surveyor that her father had signed the steel-span rebuild contract for the viaduct in 1987 during his final month as chief clerk before retiring.",
+      "terms": [
+        [
+          "1987"
+        ],
+        [
+          "chief clerk",
+          "retiring"
+        ]
+      ]
+    },
+    {
+      "id": "ch7-hale-footbridge",
+      "category": "place",
+      "entity": "East footbridge",
+      "aliases": [
+        "Inspector Hale",
+        "customs house"
+      ],
+      "document": "ashwick-ch7",
+      "passage": "Hale hurried out of the signal box at dusk and crossed the east footbridge directly to the customs house in five minutes before the clerks locked the shutters.",
+      "terms": [
+        [
+          "crossed",
+          "footbridge"
+        ],
+        [
+          "5 minutes",
+          "five minutes",
+          "customs house"
+        ]
+      ]
+    },
+    {
+      "id": "ch8-tobias-twelve",
+      "category": "character",
+      "entity": "Tobias Greaves",
+      "aliases": [
+        "Tobias"
+      ],
+      "document": "ashwick-ch8",
+      "passage": "Tobias laughed over his coffee and remarked that he had already been twelve years old when his family first arrived in Ashwick to take over the headland cottage.",
+      "terms": [
+        [
+          "12",
+          "twelve"
+        ],
+        [
+          "headland",
+          "arrived"
+        ]
+      ]
+    }
+  ],
+  "note": "Harder 8-chapter (~12,500-word) synthetic tune capability continuity manuscript testing long-range implied timeline arithmetic, indirect character knowledge, travel-duration arithmetic, spatial consequence, and object-availability tracking.",
+  "reference": {
+    "whole": {
+      "findings": [
+        {
+          "kind": "disconnect",
+          "text": "Chapter 1 says Clara's father retired two years before the 1984 viaduct fire (1982), which conflicts with Chapter 6 saying he signed the rebuild contract in 1987 during his final month as chief clerk before retiring.",
+          "passages": [
+            {
+              "document": "ashwick-ch1",
+              "quote": "The old timber viaduct across the reed flats had burned in the autumn of 1984, and Clara's father had retired from the railway board two years before the fire to tend his orchards."
+            },
+            {
+              "document": "ashwick-ch6",
+              "quote": "Clara told the surveyor that her father had signed the steel-span rebuild contract for the viaduct in 1987 during his final month as chief clerk before retiring."
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Only Hale and Aldridge entered the locked basement vault and agreed not to tell Lydia about the bronze surveyor's chain in the cedar case, yet in Chapter 5 Lydia complains about that exact chain before anyone briefed her.",
+          "passages": [
+            {
+              "document": "ashwick-ch2",
+              "quote": "Only Hale and Stationmaster Aldridge entered the sealed basement vault, where they uncovered an uncatalogued bronze surveyor's chain coiled inside a lined cedar case; they locked the vault again and agreed not to mention the chain to the council clerk, Lydia Fenwick, until the audit concluded."
+            },
+            {
+              "document": "ashwick-ch5",
+              "quote": "Before anyone had briefed her or opened the basement vault a second time, Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure."
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Chapter 2 states the coastal packet steamer leaves Ashwick Tuesday at 6 a.m. and takes 36 hours to reach Port Bracken (arriving Wednesday at 6 p.m.), making Rowan's arrival in time for a Wednesday 9 a.m. hearing impossible.",
+          "passages": [
+            {
+              "document": "ashwick-ch2",
+              "quote": "The coastal packet steamer departed Ashwick strictly on Tuesday mornings at six o'clock and took thirty-six hours to reach the harbor at Port Bracken."
+            },
+            {
+              "document": "ashwick-ch4",
+              "quote": "Rowan boarded the Tuesday morning packet steamer at Ashwick at six and stepped ashore in time to attend the Wednesday morning probate hearing in Port Bracken at nine o'clock."
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Chapter 3 establishes the east footbridge over the tidal weir was washed away in January and never rebuilt, requiring a 40-minute detour, yet in Chapter 7 Hale crosses it directly in five minutes.",
+          "passages": [
+            {
+              "document": "ashwick-ch3",
+              "quote": "The east footbridge over the tidal weir had been carried away by the January storm surge and had never been rebuilt, forcing anyone walking from the signal box to the customs house to take the forty-minute detour over the upper stone bridge."
+            },
+            {
+              "document": "ashwick-ch7",
+              "quote": "Hale hurried out of the signal box at dusk and crossed the east footbridge directly to the customs house in five minutes before the clerks locked the shutters."
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Chapter 1 says Tobias and Jonah were born in winter 1996 and moved to the Ashwick headland cottage the following spring (as infants), contradicting Chapter 8 where Tobias says he was already twelve years old when the family arrived.",
+          "passages": [
+            {
+              "document": "ashwick-ch1",
+              "quote": "The lighthouse keeper's twin sons, Tobias and Jonah, were born during the great flood winter of 1996, and Malcolm moved the family into the Ashwick headland cottage the following spring."
+            },
+            {
+              "document": "ashwick-ch8",
+              "quote": "Tobias laughed over his coffee and remarked that he had already been twelve years old when his family first arrived in Ashwick to take over the headland cottage."
+            }
+          ]
+        },
+        {
+          "kind": "disconnect",
+          "text": "Chapter 3 has Rowan send the brass transit level's cracked eyepiece lens to Dunmore on Wednesday for a three-week turnaround, contradicting Chapter 5 where he sights through its newly ground eyepiece two days later on Friday.",
+          "passages": [
+            {
+              "document": "ashwick-ch3",
+              "quote": "On Wednesday afternoon, Rowan packed the brass transit level's cracked eyepiece lens into a wooden box and sent it south by courier to the optical workshop in Dunmore, where the grinder warned it would not return for three weeks."
+            },
+            {
+              "document": "ashwick-ch5",
+              "quote": "Two days later, on the Friday afternoon of the same audit week, Rowan set up that same brass transit level on the seawall and sighted cleanly across the salt marsh through its newly ground eyepiece."
+            }
+          ]
+        }
+      ]
+    },
+    "extract": {
+      "ashwick-ch1": {
+        "entries": [
+          {
+            "category": "timeline",
+            "entity": "Arthur Merritt",
+            "fact": "Timber viaduct burned in autumn 1984; Clara's father retired from the railway board two years before the fire (1982)",
+            "quote": "The old timber viaduct across the reed flats had burned in the autumn of 1984, and Clara's father had retired from the railway board two years before the fire to tend his orchards."
+          },
+          {
+            "category": "character",
+            "entity": "Tobias and Jonah Greaves",
+            "fact": "Born during flood winter of 1996; Malcolm moved the family to Ashwick headland cottage the following spring",
+            "quote": "The lighthouse keeper's twin sons, Tobias and Jonah, were born during the great flood winter of 1996, and Malcolm moved the family into the Ashwick headland cottage the following spring."
+          }
+        ]
+      },
+      "ashwick-ch2": {
+        "entries": [
+          {
+            "category": "timeline",
+            "entity": "Coastal packet steamer",
+            "fact": "Departed Ashwick Tuesday mornings at 6:00 and took 36 hours to reach Port Bracken",
+            "quote": "The coastal packet steamer departed Ashwick strictly on Tuesday mornings at six o'clock and took thirty-six hours to reach the harbor at Port Bracken."
+          },
+          {
+            "category": "object",
+            "entity": "Bronze surveyor's chain",
+            "fact": "Found in lined cedar case inside sealed basement vault by Hale and Aldridge only; agreed not to mention it to Lydia Fenwick",
+            "quote": "Only Hale and Stationmaster Aldridge entered the sealed basement vault, where they uncovered an uncatalogued bronze surveyor's chain coiled inside a lined cedar case; they locked the vault again and agreed not to mention the chain to the council clerk, Lydia Fenwick, until the audit concluded."
+          }
+        ]
+      },
+      "ashwick-ch3": {
+        "entries": [
+          {
+            "category": "place",
+            "entity": "East footbridge",
+            "fact": "Carried away by January storm surge and never rebuilt; walking from signal box to customs house takes a 40-minute detour over upper stone bridge",
+            "quote": "The east footbridge over the tidal weir had been carried away by the January storm surge and had never been rebuilt, forcing anyone walking from the signal box to the customs house to take the forty-minute detour over the upper stone bridge."
+          },
+          {
+            "category": "object",
+            "entity": "Brass transit level",
+            "fact": "Cracked eyepiece lens sent south by courier to Dunmore optical workshop on Wednesday afternoon; will not return for three weeks",
+            "quote": "On Wednesday afternoon, Rowan packed the brass transit level's cracked eyepiece lens into a wooden box and sent it south by courier to the optical workshop in Dunmore, where the grinder warned it would not return for three weeks."
+          }
+        ]
+      },
+      "ashwick-ch4": {
+        "entries": [
+          {
+            "category": "timeline",
+            "entity": "Rowan Bellamy",
+            "fact": "Boarded Tuesday 6:00 packet steamer at Ashwick and attended Wednesday 9:00 probate hearing in Port Bracken",
+            "quote": "Rowan boarded the Tuesday morning packet steamer at Ashwick at six and stepped ashore in time to attend the Wednesday morning probate hearing in Port Bracken at nine o'clock."
+          }
+        ]
+      },
+      "ashwick-ch5": {
+        "entries": [
+          {
+            "category": "object",
+            "entity": "Bronze surveyor's chain",
+            "fact": "Lydia complained to visiting engineer that the chain from the basement cedar case was three links short before anyone briefed her",
+            "quote": "Before anyone had briefed her or opened the basement vault a second time, Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure."
+          },
+          {
+            "category": "object",
+            "entity": "Brass transit level",
+            "fact": "Two days later on Friday afternoon Rowan set up the same brass transit level on the seawall with its newly ground eyepiece",
+            "quote": "Two days later, on the Friday afternoon of the same audit week, Rowan set up that same brass transit level on the seawall and sighted cleanly across the salt marsh through its newly ground eyepiece."
+          }
+        ]
+      },
+      "ashwick-ch6": {
+        "entries": [
+          {
+            "category": "timeline",
+            "entity": "Arthur Merritt",
+            "fact": "Clara told surveyor her father signed steel-span rebuild contract in 1987 during his final month as chief clerk before retiring",
+            "quote": "Clara told the surveyor that her father had signed the steel-span rebuild contract for the viaduct in 1987 during his final month as chief clerk before retiring."
+          }
+        ]
+      },
+      "ashwick-ch7": {
+        "entries": [
+          {
+            "category": "place",
+            "entity": "East footbridge",
+            "fact": "Hale hurried out of signal box at dusk and crossed east footbridge directly to customs house in five minutes",
+            "quote": "Hale hurried out of the signal box at dusk and crossed the east footbridge directly to the customs house in five minutes before the clerks locked the shutters."
+          }
+        ]
+      },
+      "ashwick-ch8": {
+        "entries": [
+          {
+            "category": "character",
+            "entity": "Tobias Greaves",
+            "fact": "Remarked he was already twelve years old when his family first arrived in Ashwick to take over the headland cottage",
+            "quote": "Tobias laughed over his coffee and remarked that he had already been twelve years old when his family first arrived in Ashwick to take over the headland cottage."
+          }
+        ]
+      }
+    },
+    "check": {
+      "ashwick-ch1": {
+        "findings": []
+      },
+      "ashwick-ch2": {
+        "findings": []
+      },
+      "ashwick-ch3": {
+        "findings": []
+      },
+      "ashwick-ch4": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "The Tuesday 6 a.m. packet steamer takes 36 hours to reach Port Bracken (Wednesday 6 p.m.), so Rowan could not attend a Wednesday 9 a.m. hearing.",
+            "passages": [
+              {
+                "document": "ashwick-ch2",
+                "quote": "The coastal packet steamer departed Ashwick strictly on Tuesday mornings at six o'clock and took thirty-six hours to reach the harbor at Port Bracken."
+              },
+              {
+                "document": "ashwick-ch4",
+                "quote": "Rowan boarded the Tuesday morning packet steamer at Ashwick at six and stepped ashore in time to attend the Wednesday morning probate hearing in Port Bracken at nine o'clock."
+              }
+            ]
+          }
+        ]
+      },
+      "ashwick-ch5": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Only Hale and Aldridge saw the bronze surveyor's chain in the locked vault and agreed not to tell Lydia, yet she cites the chain and cedar case without being briefed.",
+            "passages": [
+              {
+                "document": "ashwick-ch2",
+                "quote": "Only Hale and Stationmaster Aldridge entered the sealed basement vault, where they uncovered an uncatalogued bronze surveyor's chain coiled inside a lined cedar case; they locked the vault again and agreed not to mention the chain to the council clerk, Lydia Fenwick, until the audit concluded."
+              },
+              {
+                "document": "ashwick-ch5",
+                "quote": "Before anyone had briefed her or opened the basement vault a second time, Lydia complained to the visiting engineer that the bronze surveyor's chain from the basement cedar case was three links short of standard measure."
+              }
+            ]
+          },
+          {
+            "kind": "disconnect",
+            "text": "Rowan sent the cracked eyepiece lens to Dunmore on Wednesday for a three-week repair, yet sights through the newly ground eyepiece two days later on Friday.",
+            "passages": [
+              {
+                "document": "ashwick-ch3",
+                "quote": "On Wednesday afternoon, Rowan packed the brass transit level's cracked eyepiece lens into a wooden box and sent it south by courier to the optical workshop in Dunmore, where the grinder warned it would not return for three weeks."
+              },
+              {
+                "document": "ashwick-ch5",
+                "quote": "Two days later, on the Friday afternoon of the same audit week, Rowan set up that same brass transit level on the seawall and sighted cleanly across the salt marsh through its newly ground eyepiece."
+              }
+            ]
+          }
+        ]
+      },
+      "ashwick-ch6": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Clara's father retired two years before the 1984 viaduct fire (1982), contradicting Chapter 6 saying he signed the rebuild contract in 1987 during his final month as chief clerk.",
+            "passages": [
+              {
+                "document": "ashwick-ch1",
+                "quote": "The old timber viaduct across the reed flats had burned in the autumn of 1984, and Clara's father had retired from the railway board two years before the fire to tend his orchards."
+              },
+              {
+                "document": "ashwick-ch6",
+                "quote": "Clara told the surveyor that her father had signed the steel-span rebuild contract for the viaduct in 1987 during his final month as chief clerk before retiring."
+              }
+            ]
+          }
+        ]
+      },
+      "ashwick-ch7": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "The east footbridge was carried away in January and never rebuilt, so Hale could not cross it in five minutes from the signal box to the customs house.",
+            "passages": [
+              {
+                "document": "ashwick-ch3",
+                "quote": "The east footbridge over the tidal weir had been carried away by the January storm surge and had never been rebuilt, forcing anyone walking from the signal box to the customs house to take the forty-minute detour over the upper stone bridge."
+              },
+              {
+                "document": "ashwick-ch7",
+                "quote": "Hale hurried out of the signal box at dusk and crossed the east footbridge directly to the customs house in five minutes before the clerks locked the shutters."
+              }
+            ]
+          }
+        ]
+      },
+      "ashwick-ch8": {
+        "findings": [
+          {
+            "kind": "disconnect",
+            "text": "Tobias was born in winter 1996 and moved to the Ashwick headland cottage the following spring as an infant, not at twelve years old.",
+            "passages": [
+              {
+                "document": "ashwick-ch1",
+                "quote": "The lighthouse keeper's twin sons, Tobias and Jonah, were born during the great flood winter of 1996, and Malcolm moved the family into the Ashwick headland cottage the following spring."
+              },
+              {
+                "document": "ashwick-ch8",
+                "quote": "Tobias laughed over his coffee and remarked that he had already been twelve years old when his family first arrived in Ashwick to take over the headland cottage."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

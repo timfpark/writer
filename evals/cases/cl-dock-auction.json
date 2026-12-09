@@ -2,6 +2,7 @@
   "id": "cl-dock-auction",
   "task": "clarity",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "cl-dock-auction"

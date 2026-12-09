@@ -2,6 +2,7 @@
   "id": "rp-tech-storage-engine",
   "task": "repetition",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "domain": "technical-nonfiction",
   "documents": [

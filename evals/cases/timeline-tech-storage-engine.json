@@ -2,6 +2,7 @@
   "id": "timeline-tech-storage-engine",
   "task": "timeline",
   "split": "tune",
+  "suite": "regression",
   "domain": "technical-nonfiction",
   "length": "scene",
   "documents": [

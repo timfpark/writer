@@ -2,6 +2,7 @@
   "id": "continuity-tech-storage-engine",
   "task": "continuity",
   "split": "tune",
+  "suite": "regression",
   "domain": "technical-nonfiction",
   "length": "scene",
   "documents": [

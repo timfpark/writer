@@ -882,6 +882,8 @@ def summarize_case_trials(
             "split": first.get("split"),
             "trials": len(group),
         }
+        if first.get("suite"):
+            entry["suite"] = first["suite"]
         if first.get("domain") and first.get("domain") != "fiction":
             entry["domain"] = first["domain"]
 

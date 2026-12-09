@@ -10,14 +10,15 @@ description: Purpose, boundaries, operational rules, governing decisions, and ex
 synthetic cases and writes a summary of each run. People start with
 [README.md](./README.md).
 
-| Path                             | Responsibility                                                             |
-|----------------------------------|----------------------------------------------------------------------------|
-| [writer_evals/](./writer_evals/) | Runtimes, case loading, prompts, scoring, runner, judge, and report        |
-| [cases/](./cases/)               | Synthetic case files and the documents they read                           |
-| [prompts/](./prompts/)           | Candidate pair-writing prompts and the judge prompts, as `.txt` templates  |
-| [configs.json](./configs.json)   | Named configurations of runtime, model, think setting, and options         |
-| [results/](./results/)           | Committed run summaries that decisions cite                                |
-| [tests/](./tests/)               | Unit tests against a fake runtime and a fake of Ollama's HTTP API          |
+| Path                               | Responsibility                                                             |
+|------------------------------------|----------------------------------------------------------------------------|
+| [writer_evals/](./writer_evals/)   | Runtimes, case loading, prompts, scoring, runner, judge, and report        |
+| [cases/](./cases/)                 | Synthetic case files and the documents they read                           |
+| [prompts/](./prompts/)             | Candidate pair-writing prompts and the judge prompts, as `.txt` templates  |
+| [configs.json](./configs.json)     | Named configurations of runtime, model, think setting, and options         |
+| [baselines.json](./baselines.json) | Pinned regression baseline summaries and default `compare` thresholds      |
+| [results/](./results/)             | Committed run summaries that decisions cite                                |
+| [tests/](./tests/)                 | Unit tests against a fake runtime and a fake of Ollama's HTTP API          |
 
 * The harness reaches models only through runtime adapters in
   [runtimes.py](./writer_evals/runtimes.py), and reaches Writer's own pair
@@ -44,8 +45,9 @@ synthetic cases and writes a summary of each run. People start with
   summaries no longer compare directly. Rerun the configurations a decision
   cites before replacing its numbers.
 * Never let a judge configuration score a model it is a candidate against.
-* Commands exit 0 on success, 1 on a failed generation, and 2 on usage
-  errors and missing models or runtimes, naming what is missing.
+* Commands exit 0 on success, 1 on a failed generation, failed verification,
+  or `compare` regression, and 2 on usage errors and missing models or
+  runtimes, naming what is missing.
 * Toolchain, dependency, or environment changes update `.devcontainer/`,
   version pins, and setup documentation in the same change.
 
@@ -65,15 +67,16 @@ Run from `evals/`:
 
 ```bash
 python3 -m unittest discover --start-directory tests --top-level-directory .
-python3 -m writer_evals list
-python3 -m writer_evals run <config>... [--case <id>] [--task review|pause-agents|<agent>] [--split tune] [--trials <k>]
-python3 -m writer_evals continuity <config>... [--case <id>] [--split tune] [--trials <k>]
+python3 -m writer_evals list [--suite regression|capability] [--split tune|holdout] [--task <task>]
+python3 -m writer_evals run <config>... [--case <id>] [--task review|pause-agents|<agent>] [--split tune] [--suite regression|capability] [--trials <k>]
+python3 -m writer_evals continuity <config>... [--case <id>] [--split tune] [--suite regression|capability] [--trials <k>]
 python3 -m writer_evals judge <judge-config> <results...> [--force]
 python3 -m writer_evals calibrate export <results...> [--sample 8]
 python3 -m writer_evals calibrate score ../.local/evals/calibration/<id>-blind.md
 python3 -m writer_evals inspect <results...> [--case <id>] [--failures-only] [--thinking] [--mode whole|chain|incremental]
-python3 -m writer_evals verify-cases [--case <id>] [--task <task>] [--split tune|holdout]
-python3 -m writer_evals report [--task <task>] [--split tune|holdout]
+python3 -m writer_evals verify-cases [--case <id>] [--task <task>] [--split tune|holdout] [--suite regression|capability]
+python3 -m writer_evals report [--task <task>] [--split tune|holdout] [--suite regression|capability]
+python3 -m writer_evals compare <baseline> <candidate> [--split tune|holdout] [--suite regression|capability] [--task <task>] [--mode whole|chain|incremental] [--json]
 ```
 
 From the repository root, `tools/check` runs the unit tests in its `evals`

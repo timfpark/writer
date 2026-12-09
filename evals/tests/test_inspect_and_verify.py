@@ -139,6 +139,7 @@ class ReferenceVerificationTest(unittest.TestCase):
                         "id": "bad-ref",
                         "task": "review",
                         "split": "tune",
+                        "suite": "regression",
                         "length": "scene",
                         "documents": ["a"],
                         "reference": {"wrongKey": []},
@@ -166,6 +167,7 @@ class ReferenceVerificationTest(unittest.TestCase):
                         "id": "rev-no-ref",
                         "task": "review",
                         "split": "tune",
+                        "suite": "regression",
                         "length": "scene",
                         "documents": ["a"],
                     }

@@ -2,6 +2,7 @@
   "id": "wp-cedar-kiln-coherent",
   "task": "weak-prose",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "domain": "fiction",
   "documents": [

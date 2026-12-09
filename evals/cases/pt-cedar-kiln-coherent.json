@@ -2,6 +2,7 @@
   "id": "pt-cedar-kiln-coherent",
   "task": "pov-tense",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "domain": "fiction",
   "documents": [

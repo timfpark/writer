@@ -2,6 +2,7 @@
   "id": "rp-cedar-kiln-coherent",
   "task": "repetition",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "domain": "fiction",
   "documents": [

@@ -15,6 +15,7 @@ TASKS = ("conversation", "review", "continuity", "timeline") + PAUSE_AGENTS
 BASE_RUN_TASKS = ("conversation", "review")
 RUN_TASKS = BASE_RUN_TASKS + ("timeline",) + PAUSE_AGENTS
 SPLITS = ("tune", "holdout")
+SUITES = ("regression", "capability")
 DOMAINS = ("fiction", "technical-nonfiction")
 LENGTHS = ("paragraph", "scene", "chapter", "manuscript")
 NOTE_CATEGORIES = ("character", "place", "object", "timeline")
@@ -76,6 +77,7 @@ class Case:
     split: str
     length: str
     documents: List[Document]
+    suite: str = "regression"
     domain: str = "fiction"
     request: str = ""
     selection: str = ""
@@ -176,6 +178,8 @@ def load_cases(cases_dir: Path) -> List[Case]:
         _require(task in TASKS, path, f"'task' must be one of {', '.join(TASKS)}")
         split = data.get("split")
         _require(split in SPLITS, path, f"'split' must be one of {', '.join(SPLITS)}")
+        suite = data.get("suite")
+        _require(suite in SUITES, path, f"'suite' must be one of {', '.join(SUITES)}")
         doc_ids = data.get("documents") or []
         _require(isinstance(doc_ids, list) and doc_ids, path, "'documents' must list document ids")
         missing = [d for d in doc_ids if d not in docs]
@@ -270,7 +274,7 @@ def load_cases(cases_dir: Path) -> List[Case]:
         if "reference" in data and data["reference"] is not None:
             reference = _validate_reference(data["reference"], task, doc_ids, path)
         cases.append(Case(id=cid, task=task, split=split, length=length, documents=documents,
-                          domain=domain, request=request, selection=selection,
+                          suite=suite, domain=domain, request=request, selection=selection,
                           changed_paragraph=changed_paragraph, expected=expected,
                           expect_none=list(expect_none), expected_notes=expected_notes,
                           incremental_chapter=incremental_chapter, note=data.get("note", ""),
@@ -289,7 +293,7 @@ def tree_digest(folder: Path) -> str:
 
 
 def select(cases: List[Case], ids: Optional[List[str]] = None, task: Optional[str] = None,
-           split: Optional[str] = None) -> List[Case]:
+           split: Optional[str] = None, suite: Optional[str] = None) -> List[Case]:
     def task_match(c: Case) -> bool:
         if not task:
             return True
@@ -298,7 +302,7 @@ def select(cases: List[Case], ids: Optional[List[str]] = None, task: Optional[st
         return c.task == task
 
     chosen = [c for c in cases if (not ids or c.id in ids) and task_match(c)
-              and (not split or c.split == split)]
+              and (not split or c.split == split) and (not suite or c.suite == suite)]
     if ids:
         unknown = sorted(set(ids) - {c.id for c in cases})
         if unknown:

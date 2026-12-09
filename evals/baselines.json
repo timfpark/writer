@@ -1,0 +1,95 @@
+{
+  "defaultThresholds": {
+    "maxPassRateDrop": 0.05,
+    "maxPassPowKDrop": 0.05,
+    "maxRecallDrop": 0.05,
+    "maxFalseAlarmIncrease": 0,
+    "maxAnchorDrop": 0.02,
+    "maxGroundedDrop": 0.02,
+    "maxJudgeDrop": 0.2,
+    "maxLatencyRatio": 1.25,
+    "maxTokenRatio": 1.25
+  },
+  "baselines": {
+    "conversation-tune": {
+      "result": "results/2026-11-25-gemma4-31b-mlx-conversation-grounded-5400.json",
+      "suite": "regression",
+      "split": "tune",
+      "task": "conversation",
+      "notes": "ADR 0010 chosen conversation model (gemma4-31b-mlx) with conversation-grounded on tune regression cases."
+    },
+    "conversation-holdout": {
+      "result": "results/2026-11-26-gemma4-31b-mlx-conversation-grounded-254b.json",
+      "suite": "regression",
+      "split": "holdout",
+      "task": "conversation",
+      "notes": "ADR 0010 chosen conversation model (gemma4-31b-mlx) with conversation-grounded on holdout regression cases (100% quote grounding, 4.9 judge)."
+    },
+    "service-conversation": {
+      "result": "results/2026-12-01-service-gemma4-31b-mlx-conversation-grounded-bb60.json",
+      "suite": "regression",
+      "task": "conversation",
+      "notes": "End-to-end ServiceRuntime conversation baseline across all 20 graduated regression conversation cases."
+    },
+    "review": {
+      "result": "results/2026-11-23-muse-glimmer-30b-mlx-dcc2.json",
+      "suite": "regression",
+      "task": "review",
+      "notes": "ADR 0010 chapter-settled reviewer (muse-glimmer-30b-mlx) on the five graduated regression review cases."
+    },
+    "pause-agents-tune": {
+      "result": "results/2026-12-03-gemma4-31b-mlx-pause-agents-75d3.json",
+      "suite": "regression",
+      "split": "tune",
+      "task": "pause-agents",
+      "notes": "ADR 0010 combined short-pause pass (gemma4-31b-mlx, pause-combined-focused) on tune regression pause-agent cases."
+    },
+    "pause-agents-holdout": {
+      "result": "results/2026-12-03-gemma4-31b-mlx-pause-agents-5f4e.json",
+      "suite": "regression",
+      "split": "holdout",
+      "task": "pause-agents",
+      "notes": "ADR 0010 combined short-pause pass (gemma4-31b-mlx, pause-combined-focused) on holdout regression pause-agent cases."
+    },
+    "service-pause-agents": {
+      "result": "results/2026-12-03-service-gemma4-31b-mlx-pause-agents-b255.json",
+      "suite": "regression",
+      "task": "pause-agents",
+      "notes": "End-to-end ServiceRuntime short-pause review baseline across graduated regression pause-agent cases."
+    },
+    "continuity": {
+      "result": "results/2026-11-28-muse-glimmer-30b-mlx-continuity-c5e9.json",
+      "suite": "regression",
+      "mode": "chain",
+      "notes": "ADR 0010 four-chapter continuity chaining baseline on muse-glimmer-30b-mlx (12/12 planted disconnects)."
+    },
+    "continuity-tune": {
+      "result": "results/2026-12-04-muse-glimmer-30b-mlx-continuity-story-notes-focused-continuity-focused-e160.json",
+      "suite": "regression",
+      "split": "tune",
+      "mode": "chain",
+      "notes": "Focused story-notes continuity chaining baseline on tune regression continuity cases."
+    },
+    "continuity-holdout": {
+      "result": "results/2026-12-04-muse-glimmer-30b-mlx-continuity-story-notes-focused-continuity-focused-b768.json",
+      "suite": "regression",
+      "split": "holdout",
+      "mode": "chain",
+      "notes": "Focused story-notes continuity chaining baseline on holdout regression continuity cases."
+    },
+    "timeline-tune": {
+      "result": "results/2026-12-04-gemma4-31b-mlx-timeline-focused-62db.json",
+      "suite": "regression",
+      "split": "tune",
+      "task": "timeline",
+      "notes": "Focused timeline extraction baseline on tune regression timeline cases (14/14 recall, 0 false alarms)."
+    },
+    "timeline-holdout": {
+      "result": "results/2026-12-04-gemma4-31b-mlx-timeline-focused-b96f.json",
+      "suite": "regression",
+      "split": "holdout",
+      "task": "timeline",
+      "notes": "Focused timeline extraction baseline on holdout regression timeline cases (14/14 recall, 0 false alarms)."
+    }
+  }
+}

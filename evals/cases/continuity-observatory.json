@@ -2,6 +2,7 @@
   "id": "continuity-observatory",
   "task": "continuity",
   "split": "holdout",
+  "suite": "regression",
   "length": "manuscript",
   "documents": [
     "observatory-ch1",

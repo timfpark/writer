@@ -2,6 +2,7 @@
   "id": "cl-night-dispatch",
   "task": "clarity",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "cl-night-dispatch"

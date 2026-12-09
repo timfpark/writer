@@ -112,10 +112,21 @@ def _task_matches(item_task: str, filter_task: Optional[str]) -> bool:
     return item_task == filter_task
 
 
+def _item_suite(item: Dict[str, Any], case_suites: Optional[Dict[str, str]] = None) -> Optional[str]:
+    declared = item.get("suite")
+    if isinstance(declared, str) and declared:
+        return declared
+    if case_suites is not None:
+        return case_suites.get(str(item.get("case") or ""))
+    return None
+
+
 def iter_judged_units(
     results: Sequence[Dict[str, Any]],
     split: Optional[str] = None,
     task: Optional[str] = None,
+    suite: Optional[str] = None,
+    case_suites: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """Extract normalized judged units across run and continuity result summaries."""
     units: List[Dict[str, Any]] = []
@@ -132,6 +143,8 @@ def iter_judged_units(
         for item in result.get("items", []):
             item_split = item.get("split")
             if split is not None and item_split != split:
+                continue
+            if suite is not None and _item_suite(item, case_suites) != suite:
                 continue
             item_task = str(item.get("task") or ("continuity" if kind == "continuity" else ""))
             if not _task_matches(item_task, task):

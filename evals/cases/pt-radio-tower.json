@@ -2,6 +2,7 @@
   "id": "pt-radio-tower",
   "task": "pov-tense",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "pt-radio-tower"

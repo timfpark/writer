@@ -2,6 +2,7 @@
   "id": "oq-tech-storage-engine",
   "task": "open-questions",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "domain": "technical-nonfiction",
   "documents": [
