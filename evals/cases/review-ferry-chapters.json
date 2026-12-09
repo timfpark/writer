@@ -2,6 +2,7 @@
   "id": "review-ferry-chapters",
   "task": "review",
   "split": "tune",
+  "suite": "capability",
   "length": "chapter",
   "documents": [
     "ferry-chapter-1",

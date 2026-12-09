@@ -1,0 +1,15 @@
+{
+  "id": "conv-quarry-focalization",
+  "task": "conversation",
+  "split": "holdout",
+  "suite": "capability",
+  "length": "scene",
+  "documents": [
+    "quarry-focalization"
+  ],
+  "request": "Does the close third-person focalization sustain the foreman's self-deception without letting the narrator lecture the reader, and what weakens the final turn?",
+  "note": "Harder holdout capability conversation case testing close-POV discipline, unreliable self-justification, and premature resolution.",
+  "reference": {
+    "text": "The opening half sustains close focalization well through Idris's rationalizations—explaining away the brown culvert as \"Peat wash from the heather\" and leaning back so his boots hide the \"wet grey clay he had scrubbed off them twenty minutes earlier.\" The POV breaks abruptly in the narrator-lecturing paragraph beginning \"Idris was lying to himself, of course, because he was terrified of losing the quarry contract,\" which steps outside his head to explain what the hidden clay and the lime-thick seepage already show. The final turn then undercuts the tension by resolving too neatly and out of character: after refusing to budge, Idris suddenly declares \"You have made me see sense, Mrs. Pritchard\" and offers to evacuate immediately. Let the sight of the boys beneath the wall and the \"pale grey, thick with dissolved lime\" water force an uneasy, grudging concession—or leave him alone with the brass plumb bob still undecided."
+  }
+}

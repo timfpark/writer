@@ -2,6 +2,7 @@
   "id": "pt-tailor-fitting",
   "task": "pov-tense",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "pt-tailor-fitting"

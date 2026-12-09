@@ -2,6 +2,7 @@
   "id": "conv-tidal-lock-explore-selection",
   "task": "conversation",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "tidal-lock"

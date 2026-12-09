@@ -2,6 +2,7 @@
   "id": "timeline-harvest-orchard",
   "task": "timeline",
   "split": "holdout",
+  "suite": "regression",
   "length": "chapter",
   "documents": [
     "harvest-orchard-ch1",

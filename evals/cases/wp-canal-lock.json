@@ -2,6 +2,7 @@
   "id": "wp-canal-lock",
   "task": "weak-prose",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "wp-canal-lock"

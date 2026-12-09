@@ -2,6 +2,7 @@
   "id": "timeline-winter-mail",
   "task": "timeline",
   "split": "tune",
+  "suite": "regression",
   "length": "chapter",
   "documents": [
     "winter-mail-ch1",

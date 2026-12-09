@@ -2,6 +2,7 @@
   "id": "review-stone-weir-coherent",
   "task": "review",
   "split": "tune",
+  "suite": "capability",
   "length": "scene",
   "documents": [
     "stone-weir"

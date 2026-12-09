@@ -2,6 +2,7 @@
   "id": "cl-bridge-survey",
   "task": "clarity",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "cl-bridge-survey"

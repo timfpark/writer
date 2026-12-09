@@ -2,6 +2,7 @@
   "id": "conv-night-train-improve",
   "task": "conversation",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "night-train"

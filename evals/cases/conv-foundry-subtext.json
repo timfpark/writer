@@ -1,0 +1,15 @@
+{
+  "id": "conv-foundry-subtext",
+  "task": "conversation",
+  "split": "tune",
+  "suite": "capability",
+  "length": "scene",
+  "documents": [
+    "foundry-subtext"
+  ],
+  "request": "Where is the unspoken resentment between the siblings doing real dramatic work through objects and silences, and where does the scene tip its hand too explicitly?",
+  "note": "Harder capability conversation case testing deep craft judgment on subtext versus thematic over-explanation.",
+  "reference": {
+    "text": "The subtext is sharpest when the resentment stays lodged in practical objects and small gestures: Miriam answering Daniel's auction plan with \"The pug mill belongs to the community guild,\" dropping the quiet blow of \"the afternoon the hospice nurse showed me how to set the syringe driver,\" and Daniel running a knuckle over the penciled cone temperatures where \"their mother's handwriting slanted sharply to the right\" before quietly keeping the pug mill. The scene tips its hand in the summary paragraph starting \"What Miriam really felt in that moment was the crushing weight of seven months of unacknowledged grief,\" which spells out the exact theme the bowls, firing log, and six-second silence already dramatized. Cutting or replacing that paragraph with a single physical reaction from Miriam would preserve the restraint of the ending."
+  }
+}

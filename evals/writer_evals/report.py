@@ -7,10 +7,11 @@ import statistics
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-from .cases import BASE_RUN_TASKS, PAUSE_AGENTS
+from .cases import BASE_RUN_TASKS, PAUSE_AGENTS, item_suite as _item_suite
 from .calibration import inter_judge_agreement, iter_judged_units
+from .formatting import markdown_table as _table
 from .judge import CRITERIA, UNKNOWN, item_judges, record_numeric_mean
-from .scoring import summarize_case_trials
+from .scoring import result_trials as _result_trials, summarize_case_trials
 
 
 def _container_judge_mean(container: Dict) -> Optional[float]:
@@ -72,18 +73,6 @@ def _fmt_count(value: float, trials: int, places: int = 2) -> str:
     return str(int(round(value)))
 
 
-def _result_trials(result: Dict, items: List[Dict]) -> int:
-    declared = result.get("trials")
-    if isinstance(declared, int) and not isinstance(declared, bool) and declared >= 1:
-        return declared
-    counts: Dict[str, int] = {}
-    for item in items:
-        cid = str(item.get("case") or "")
-        if cid:
-            counts[cid] = counts.get(cid, 0) + 1
-    return max(counts.values()) if counts else 1
-
-
 def _primary_score_metric(summary: Dict) -> tuple:
     for key, label in (
         ("plantedRecall", "recall"),
@@ -123,14 +112,6 @@ def _case_reliability_rows(cfg_name: str, case_summaries: List[Dict],
     return rows
 
 
-def _table(header: List[str], rows: List[List[str]]) -> str:
-    widths = [max(len(header[i]), *(len(r[i]) for r in rows)) if rows else len(header[i])
-              for i in range(len(header))]
-    line = lambda cells: "| " + " | ".join(c.ljust(w) for c, w in zip(cells, widths)) + " |"  # noqa: E731
-    return "\n".join([line(header), "|" + "|".join("-" * (w + 2) for w in widths) + "|",
-                      *(line(r) for r in rows)])
-
-
 def _item_prompt(result: Dict, item: Dict) -> str:
     if item.get("prompt"):
         return str(item["prompt"])
@@ -150,10 +131,12 @@ def _item_prompt_digest(result: Dict, item: Dict) -> str:
 
 
 def summarize_run(result: Dict, split: Optional[str] = None,
-                  task: Optional[str] = None) -> Optional[Dict[str, object]]:
+                  task: Optional[str] = None, suite: Optional[str] = None,
+                  case_suites: Optional[Dict[str, str]] = None) -> Optional[Dict[str, object]]:
     raw_items = [
         i for i in result.get("items", [])
         if (split is None or i.get("split") == split)
+        and (suite is None or _item_suite(i, case_suites) == suite)
         and (
             (task is None and i.get("task") in BASE_RUN_TASKS)
             or (task is not None and i.get("task") == task)
@@ -252,7 +235,9 @@ def battery_used_wh(result: Dict) -> Optional[float]:
     return (start["mAh"] - end["mAh"]) * (start["mV"] + end["mV"]) / 2 / 1e6
 
 
-def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> List[str]:
+def _continuity_sections(results: List[Dict], split: Optional[str] = None,
+                         suite: Optional[str] = None,
+                         case_suites: Optional[Dict[str, str]] = None) -> List[str]:
     comp_rows: List[List[str]] = []
     notes_rows: List[List[str]] = []
     inc_rows: List[List[str]] = []
@@ -260,7 +245,11 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> Li
 
     filtered = []
     for result in results:
-        items = [i for i in result.get("items", []) if split is None or i.get("split") == split]
+        items = [
+            i for i in result.get("items", [])
+            if (split is None or i.get("split") == split)
+            and (suite is None or _item_suite(i, case_suites) == suite)
+        ]
         if items:
             filtered.append((result, items, _result_trials(result, items)))
     if not filtered:
@@ -467,7 +456,8 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None) -> Li
 
 
 def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
-                          task: Optional[str] = None) -> List[str]:
+                          task: Optional[str] = None, suite: Optional[str] = None,
+                          case_suites: Optional[Dict[str, str]] = None) -> List[str]:
     extra_agents = sorted({
         str(i.get("task"))
         for r in runs
@@ -490,6 +480,7 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
             i for i in result.get("items", [])
             if i.get("task") in target_agents
             and (split is None or i.get("split") == split)
+            and (suite is None or _item_suite(i, case_suites) == suite)
         ]
         if cfg_items:
             filtered.append((result, cfg_items, _result_trials(result, cfg_items)))
@@ -649,8 +640,9 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
 
 
 def _judge_sections(results: List[Dict], split: Optional[str] = None,
-                    task: Optional[str] = None) -> List[str]:
-    units = iter_judged_units(results, split=split, task=task)
+                    task: Optional[str] = None, suite: Optional[str] = None,
+                    case_suites: Optional[Dict[str, str]] = None) -> List[str]:
+    units = iter_judged_units(results, split=split, task=task, suite=suite, case_suites=case_suites)
     if not units:
         return []
     grouped: Dict[tuple, List[Dict]] = {}
@@ -878,7 +870,8 @@ def _ab_trial_sections(exports: List[Dict], task: Optional[str] = None) -> List[
 
 
 def report(paths: List[Path], split: Optional[str] = None,
-           task: Optional[str] = None) -> str:
+           task: Optional[str] = None, suite: Optional[str] = None,
+           case_suites: Optional[Dict[str, str]] = None) -> str:
     runs, pairs, sustained, continuity, ab_trials = [], [], [], [], []
     for path in sorted(paths):
         result = json.loads(path.read_text(encoding="utf-8"))
@@ -886,7 +879,10 @@ def report(paths: List[Path], split: Optional[str] = None,
          "continuity": continuity, "abTrials": ab_trials}.get(result.get("kind"), []).append(result)
     sections = []
     if runs and (task is None or task in BASE_RUN_TASKS):
-        summaries = [s for s in (summarize_run(r, split=split, task=task) for r in runs) if s is not None]
+        summaries = [
+            s for s in (summarize_run(r, split=split, task=task, suite=suite, case_suites=case_suites) for r in runs)
+            if s is not None
+        ]
         if summaries:
             conv_only = all(not s["hasReview"] for s in summaries)
             multi_trial = any(int(s["trials"]) > 1 for s in summaries)
@@ -963,8 +959,8 @@ def report(paths: List[Path], split: Optional[str] = None,
                          "Med s", "Range s", "IQR s", "Metric", "Score med", "Score IQR"],
                         rel_rows))
     if runs and (task is None or task == "pause-agents" or task not in BASE_RUN_TASKS):
-        sections.extend(_pause_agent_sections(runs, split=split, task=task))
-    if pairs and split is None and task is None:
+        sections.extend(_pause_agent_sections(runs, split=split, task=task, suite=suite, case_suites=case_suites))
+    if pairs and split is None and task is None and suite is None:
         rows = []
         for result in pairs:
             idle = [i for i in result["items"] if i.get("phase") == "idle" and "error" not in i]
@@ -980,7 +976,7 @@ def report(paths: List[Path], split: Optional[str] = None,
             ])
         sections.append(_table(["Chat model", "Reviewer", "Both loaded", "Peak GB", "TTFT idle s",
                                 "TTFT during review s", "Tok/s idle", "Tok/s during review", "Reviews"], rows))
-    if sustained and split is None and task is None:
+    if sustained and split is None and task is None and suite is None:
         rows = []
         for result in sustained:
             res = result.get("resources") or {}
@@ -997,9 +993,9 @@ def report(paths: List[Path], split: Optional[str] = None,
         sections.append(_table(["Config", "Minutes", "Reviews", "Mean W", "Max W", "Min CPU speed limit",
                                 "Max thermal warning", "Power", "Battery used %", "Battery used Wh"], rows))
     if continuity and (task is None or task == "continuity"):
-        sections.extend(_continuity_sections(continuity, split=split))
+        sections.extend(_continuity_sections(continuity, split=split, suite=suite, case_suites=case_suites))
     if runs or continuity:
-        sections.extend(_judge_sections(runs + continuity, split=split, task=task))
-    if ab_trials:
+        sections.extend(_judge_sections(runs + continuity, split=split, task=task, suite=suite, case_suites=case_suites))
+    if ab_trials and suite is None:
         sections.extend(_ab_trial_sections(ab_trials, task=task))
     return ("\n\n".join(sections) + "\n") if sections else ""

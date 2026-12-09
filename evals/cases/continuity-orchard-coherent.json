@@ -2,6 +2,7 @@
   "id": "continuity-orchard-coherent",
   "task": "continuity",
   "split": "tune",
+  "suite": "regression",
   "length": "manuscript",
   "documents": [
     "orchard-ch1",

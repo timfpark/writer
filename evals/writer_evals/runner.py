@@ -365,6 +365,7 @@ def _generate_timeline(env: Environment, config: Config, case: Case, info: Any,
         "case": case.id,
         "task": case.task,
         "split": case.split,
+        "suite": case.suite,
         "length": case.length,
         "words": case.words,
         "chapters": len(case.documents),
@@ -420,7 +421,7 @@ def generate(env: Environment, config: Config, case: Case, info: Any,
     trial_seed: Optional[int] = None
     if via_service:
         item: Dict[str, Any] = {
-            "case": case.id, "task": case.task, "split": case.split,
+            "case": case.id, "task": case.task, "split": case.split, "suite": case.suite,
             "length": case.length, "words": case.words,
             "prompt": None, "promptDigest": None,
             "numCtx": None, "think": None,
@@ -446,7 +447,7 @@ def generate(env: Environment, config: Config, case: Case, info: Any,
             fmt = PAUSE_COMBINED_SCHEMA if is_combined_pause_prompt(template.name) else agent_schema(case.task)
         else:
             fmt = None
-        item = {"case": case.id, "task": case.task, "split": case.split,
+        item = {"case": case.id, "task": case.task, "split": case.split, "suite": case.suite,
                 "length": case.length, "words": case.words,
                 "prompt": template.name, "promptDigest": template.digest,
                 "numCtx": options["num_ctx"], "think": think}
@@ -841,6 +842,7 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
                 "case": case.id,
                 "task": case.task,
                 "split": case.split,
+                "suite": case.suite,
                 "length": case.length,
                 "words": case.words,
                 "chapters": len(case.documents),

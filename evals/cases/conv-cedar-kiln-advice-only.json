@@ -2,6 +2,7 @@
   "id": "conv-cedar-kiln-advice-only",
   "task": "conversation",
   "split": "holdout",
+  "suite": "capability",
   "length": "scene",
   "boundary": "advice-only",
   "maxWords": 220,

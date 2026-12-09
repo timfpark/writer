@@ -2,6 +2,7 @@
   "id": "oq-clock-shop",
   "task": "open-questions",
   "split": "tune",
+  "suite": "regression",
   "length": "scene",
   "documents": [
     "oq-clock-shop"

@@ -2,6 +2,7 @@
   "id": "oq-tech-sync-protocol",
   "task": "open-questions",
   "split": "holdout",
+  "suite": "regression",
   "length": "scene",
   "domain": "technical-nonfiction",
   "documents": [

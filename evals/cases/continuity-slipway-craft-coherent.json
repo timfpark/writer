@@ -2,6 +2,7 @@
   "id": "continuity-slipway-craft-coherent",
   "task": "continuity",
   "split": "tune",
+  "suite": "capability",
   "length": "manuscript",
   "documents": [
     "slipway-ch1",
