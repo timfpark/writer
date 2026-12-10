@@ -160,7 +160,7 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding the
   measured cloud-versus-local comparison across six Azure AI Foundry models
   in [evals/cloud-models.md](../../evals/cloud-models.md) (summarized in
   [Cloud model comparison (2026-12-09)](#cloud-model-comparison-2026-12-09))
-  for [backlog 40](../backlog/0040-cloud-model-fallback-adr.md).
+  for [ADR 0017](./0017-cloud-model-fallback.md).
 
 ## Context
 
@@ -171,8 +171,8 @@ in the assistant pane, and background review, where the agent offers
 suggestions, questions, and disconnects between passages unprompted. If a
 local model can do this well enough, manuscripts never leave the machine,
 review costs nothing per call, and the agent works offline. Its limits become
-latency, memory, power, and heat. A cloud fallback is a separate, later
-decision, [backlog 40](../backlog/0040-cloud-model-fallback-adr.md), taken
+latency, memory, power, and heat. Cloud fallback is a separate, later
+decision, [ADR 0017](./0017-cloud-model-fallback.md), taken
 after writers have used the local pair writer.
 
 The reference machine is a MacBook Pro (Mac17,7) with an Apple M5 Max and
@@ -1220,15 +1220,15 @@ local `muse-glimmer-30b-mlx` timeline baseline).
 
 This measurement does not change Writer's local-first default; it supplies the
 cost, latency, quality, and data-terms evidence for
-[backlog 40](../backlog/0040-cloud-model-fallback-adr.md). On 2026-12-10 the
+[ADR 0017](./0017-cloud-model-fallback.md). On 2026-12-10 the
 maintainer waived story 0043's offline blind-score criterion in favor of
 in-app blind A/B trials on writers' own prose
 ([backlog 78](../backlog/0078-cloud-ab-trials-and-service-evals.md)). Because
 backlog 78 depends on
 [backlog 77](../backlog/0077-webapp-cloud-model-settings-and-consent.md),
 [backlog 76](../backlog/0076-service-cloud-model-proxy-provider.md), and
-[backlog 40](../backlog/0040-cloud-model-fallback-adr.md), backlog 40 will
-decide on cloud fallback using deterministic metrics, cross-family LLM judges,
+[ADR 0017](./0017-cloud-model-fallback.md), ADR 0017
+decided cloud fallback using deterministic metrics, cross-family LLM judges,
 and local pair-writer usage without human blind scores.
 
 ### Two models together
@@ -1557,7 +1557,7 @@ Trade-offs and risks:
   prompts and corpus, recording token counts, pricing, latency, monthly
   estimates, out-of-candidate judge scores, and data terms in
   [evals/cloud-models.md](../../evals/cloud-models.md) ahead of the
-  [cloud fallback decision](../backlog/0040-cloud-model-fallback-adr.md).
+  [cloud fallback decision](./0017-cloud-model-fallback.md).
 * [Backlog 42](../backlog/0042-spanish-pair-writing-evals.md): measure the
   models on Spanish cases before Spanish documents get a pair writer. This
   record's choices hold for English only.

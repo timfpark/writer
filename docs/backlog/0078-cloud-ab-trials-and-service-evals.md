@@ -2,7 +2,7 @@
 title: Support local-vs-cloud blind A/B trials and service evals
 description: Let opted-in writers run blind A/B trials comparing a local model against a cloud model with cost estimates and zero-prose statistics, and add end-to-end cloud ServiceRuntime evaluation support.
 author: Tim Park
-ms.date: 2026-12-08
+ms.date: 2026-12-10
 ms.topic: reference
 subsystems:
   - service
@@ -22,8 +22,8 @@ estimates and zero-prose statistics, and as the maintainer I want end-to-end
 
 [Backlog 76](./0076-service-cloud-model-proxy-provider.md) and
 [backlog 77](./0077-webapp-cloud-model-settings-and-consent.md) enable local
-and cloud models side by side in `service/` and `webapp/` under the
-[cloud model fallback ADR](./0040-cloud-model-fallback-adr.md). Writer already
+and cloud models side by side in `service/` and `webapp/` under
+[ADR 0017](../adrs/0017-cloud-model-fallback.md). Writer already
 supports blind Chat and review A/B trials in
 [ab.rs](../../service/crates/writer-agent/src/ab.rs) and
 [AbTrialSettingsTabs.tsx](../../webapp/src/workspace/AbTrialSettingsTabs.tsx),
@@ -32,8 +32,9 @@ and end-to-end service evaluations via `ServiceRuntime` in
 
 Comparing a local model against a cloud challenger inside real writing
 sessions requires consent gating, cloud cost visibility before and after a
-trial, graceful handling when the proxy stops or hits its cap mid-trial, and
-end-to-end `ServiceRuntime` coverage of cloud routing through `writer-server`.
+trial, isolated `writer-ab-<trialId>` run IDs, graceful handling when the
+proxy stops or hits its cap mid-trial, and end-to-end `ServiceRuntime`
+coverage of cloud routing through `writer-server`.
 
 ## Scope
 
@@ -42,39 +43,45 @@ end-to-end `ServiceRuntime` coverage of cloud routing through `writer-server`.
   [coordinator.rs](../../service/crates/writer-agent/src/coordinator.rs), and
   [ab.rs](../../service/crates/writer-api/src/ab.rs) to support pairing a
   local baseline with a cloud challenger (or vice versa):
-  * Require active cloud consent before starting or sampling any trial that
-    involves a cloud model, and end or suspend the trial cleanly if consent is
-    withdrawn.
+  * Require active ADR 0017 cloud consent (failing closed with HTTP `403`
+    `consentRequired` when absent) before starting or sampling any trial that
+    involves a cloud model, and end the trial cleanly if consent is withdrawn.
+  * Scope cloud A/B calls with `X-Writer-Run-Id: writer-ab-<trialId>` (zero
+    prose) so a single trial stays bounded under the proxy's per-run cap
+    without exhausting the day's interactive `writer-day-YYYY-MM-DD` budget.
   * Include estimated cloud USD cost alongside latency in pre-trial cost
-    estimates, and record aggregate cloud token/cost totals (zero prose) in
-    per-variant statistics and JSON/CSV exports.
+    estimates, and record aggregate cloud token and `costUsd` totals (zero
+    prose) in per-variant statistics and JSON/CSV exports.
   * Avoid holding the local GPU permit while waiting on the cloud slot so
     local and cloud slots can execute cleanly without skewing local timing.
-  * Handle proxy-unreachable or HTTP `429` budget-cap failures during a trial
-    without blocking normal local replies or reviews.
+  * Handle proxy-unreachable (`503`) or `budgetExceeded` (`429`) cap failures
+    during a trial without blocking normal local replies or reviews.
 * Update
   [AbTrialSettingsTabs.tsx](../../webapp/src/workspace/AbTrialSettingsTabs.tsx)
-  to select cloud challengers when consent is active, show estimated and
-  observed cloud costs in the trial setup and Statistics tab, and preserve
-  blindness during sampling while revealing local vs. cloud identity in
-  aggregate stats.
+  to select any proxy-configured cloud challenger (with SKU data-boundary and
+  recommended badges) when consent is active, show estimated and observed
+  cloud costs in the trial setup and Statistics tab, and preserve blindness
+  during sampling while revealing local vs. cloud identity in aggregate stats.
 * Regenerate [service/openapi.json](../../service/openapi.json) and
   [webapp/src/api/generated/](../../webapp/src/api/generated/schema.d.ts) if
   A/B trial or statistics schemas change.
 * Add cloud `ServiceRuntime` evaluation configuration(s) in
-  [evals/configs.json](../../evals/configs.json) so
+  [evals/configs.json](../../evals/configs.json) (starting with
+  `foundry-gpt-6-luna` and `foundry-gpt-5.5`) so
   [evals/](../../evals/README.md) can run conversation and review cases
   through `writer-server` backed by the local proxy, and add offline unit
   tests against fake HTTP/SSE servers in [evals/tests/](../../evals/tests/).
 
 ## Acceptance criteria
 
-* [ ] Writers with active cloud consent can run blind local-vs-cloud A/B
-  trials, view pre-trial cloud cost estimates and zero-prose aggregate
-  win/cost statistics, and export them as JSON or CSV.
-* [ ] Trials involving a cloud model are blocked without consent, stop cleanly
-  when consent is withdrawn, and degrade cleanly to local operation if the
-  proxy stops or returns HTTP `429`.
+* [ ] Writers with active ADR 0017 cloud consent can run blind local-vs-cloud
+  A/B trials scoped with `writer-ab-<trialId>`, view pre-trial cloud cost
+  estimates and zero-prose aggregate win/cost statistics, and export them as
+  JSON or CSV.
+* [ ] Trials involving a cloud model fail closed with `consentRequired`
+  (`403`) without consent, stop cleanly when consent is withdrawn, and degrade
+  cleanly to local operation if the proxy stops or returns `budgetExceeded`
+  (`429`).
 * [ ] `evals/` supports running cloud configurations end to end through
   `ServiceRuntime` against `writer-server`, verified with offline unit tests
   in [evals/tests/](../../evals/tests/).

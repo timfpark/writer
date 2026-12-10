@@ -2,7 +2,7 @@
 title: "ADR 0004: API versioning, naming, errors, and streaming conventions"
 description: Versions the HTTP API with a major-version path segment under /api/, names paths, fields, operations, and tags, returns RFC 9457 problem details for errors, frames SSE streams, and defers pagination and idempotency with their triggers
 author: Tim Park
-ms.date: 2026-12-03
+ms.date: 2026-12-10
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -46,6 +46,12 @@ Amended on 2026-12-03 by [ADR 0015](./0015-change-control.md), which adds the
 unreadable workspace files and applies ADR 0014's opaque cursor pagination
 (binding cursors to active `kind` and `itemId` query filters) to
 `GET /api/v1/commits`.
+
+Amended on 2026-12-10 by [ADR 0017](./0017-cloud-model-fallback.md), which
+adds the `consentRequired` problem code (HTTP `403`) for cloud model calls or
+selections rejected when writer consent is absent or revoked, and the
+`budgetExceeded` problem code (HTTP `429`) when ADR 0016's local proxy
+enforces a per-run or rolling-period USD spending cap.
 
 ## Decision summary
 
@@ -338,12 +344,15 @@ Each kind of failure has one status and one code:
 | Status | `code`                 | When                                                                                      |
 |--------|------------------------|-------------------------------------------------------------------------------------------|
 | 400    | `malformedRequest`     | The body is not valid JSON, or a path or query parameter cannot be parsed                 |
+| 403    | `consentRequired`      | A cloud model call or selection requires explicit writer consent (ADR 0017)               |
 | 404    | `notFound`             | No route matches, or the named resource does not exist                                    |
 | 405    | `methodNotAllowed`     | The route exists, but not with this method                                                |
 | 409    | `conflict`             | The request conflicts with the resource's current state                                   |
+| 409    | `unreadableContent`    | One or more workspace documents cannot be read for a commit (ADR 0015)                    |
 | 413    | `payloadTooLarge`      | The body exceeds the service's limit                                                      |
 | 415    | `unsupportedMediaType` | A body is present without `Content-Type: application/json`                                |
 | 422    | `validationFailed`     | The JSON is well formed but violates the schema or a business rule; `errors` lists fields |
+| 429    | `budgetExceeded`       | The local cloud model proxy rejected the call at its per-run or period cap (ADR 0017)     |
 | 500    | `internalError`        | An unexpected failure in the service                                                      |
 | 502    | `upstreamFailed`       | A model provider returned an error or an unusable response                                |
 | 503    | `unavailable`          | The service is shutting down, or a capability it needs is not configured                  |

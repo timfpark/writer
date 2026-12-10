@@ -246,6 +246,10 @@ Consult these when changing architecture, dependencies, or conventions:
   confirmation with pre-restore flush and ADR 0005 conflict recovery,
   filter-bound commit cursor pagination, and stripped-Markdown writing
   progress views
+* [ADR 0017](../docs/adrs/0017-cloud-model-fallback.md): opt-in per-mode cloud
+  model selection, explicit consent and one-action revocation, SKU data
+  boundary and `Cloud` badges in settings and `What it read`, sub-16 GB
+  guidance, and proxy-offline or `budgetExceeded` (`429`) recovery states
 
 ## Commands
 

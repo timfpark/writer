@@ -290,9 +290,13 @@ Consult these when changing architecture, dependencies, or conventions:
   automatic snapshots, restore and roll-forward recovery, filter-bound commit
   cursor pagination, stripped-Markdown progress stats, and the shared SHA-256
   blob boundary with agent conversations
-* [ADR 0016](../docs/adrs/0016-cloud-model-proxy.md): reaching any future
-  Azure AI Foundry cloud models only through the host-loopback LiteLLM proxy
-  with spending caps and no-prose logging, while keeping local Ollama direct
+* [ADR 0016](../docs/adrs/0016-cloud-model-proxy.md): reaching Azure AI
+  Foundry cloud models only through the host-loopback LiteLLM proxy with
+  spending caps and no-prose logging, while keeping local Ollama direct
+* [ADR 0017](../docs/adrs/0017-cloud-model-fallback.md): opt-in per-mode cloud
+  fallback via `writer-provider-proxy` alongside direct Ollama, server-side
+  fail-closed `consentRequired` (403) and `budgetExceeded` (429), SKU and
+  cost metadata, `X-Writer-Run-Id` scoping, and GPU-permit decoupling
 
 ## Commands
 

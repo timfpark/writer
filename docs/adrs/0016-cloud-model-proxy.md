@@ -28,9 +28,9 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding a
 top-level developer subsystem, [proxy/](../../proxy/README.md), delivered
 in item 45. It does
 not add cloud models to Writer's shipped pair writer; local models on Ollama
-remain the default under [ADR 0010](./0010-pair-writing-models.md), and any
-cloud fallback for writers waits on
-[backlog 40](../backlog/0040-cloud-model-fallback-adr.md).
+remain the default under [ADR 0010](./0010-pair-writing-models.md), and
+opt-in cloud fallback for writers is governed by
+[ADR 0017](./0017-cloud-model-fallback.md).
 
 ## Decision summary
 
@@ -102,7 +102,7 @@ ran without while this proxy was not yet built),
 item 43 measured inexpensive and
 frontier cloud models beside local ones for quality, latency, and price
 ([evals/cloud-models.md](../../evals/cloud-models.md)), and
-[backlog 40](../backlog/0040-cloud-model-fallback-adr.md) may later let
+[ADR 0017](./0017-cloud-model-fallback.md) lets
 writers opt into a cloud fallback.
 
 A single Foundry resource (`Microsoft.CognitiveServices/accounts`,
@@ -427,9 +427,9 @@ Together they enforce these rules:
 Reserve a planned top-level developer subsystem, `proxy/`, amending
 [ADR 0001](./0001-monorepo-structure.md). Placing the proxy in `proxy/`
 rather than `evals/` or `tools/` preserves `evals/` as standard-library
-Python only, avoids coupling future `service/` cloud fallback (backlog 40)
-to `evals/`, and keeps `tools/` focused on repository maintenance and
-validation scripts.
+Python only, avoids coupling `service/` cloud fallback
+([ADR 0017](./0017-cloud-model-fallback.md)) to `evals/`, and keeps `tools/`
+focused on repository maintenance and validation scripts.
 
 This ADR updates ADR 0001 now to reserve `proxy/` in its status, decision
 summary, target-layout tree, subsystem boundaries table, and Python
@@ -507,8 +507,9 @@ network access to model providers:
   non-leakage) without importing `litellm` or `budget_guard.py`. The thin
   LiteLLM adapter, disabled UI/MCP route checks, and aborted-stream ledger
   recording are verified during host-side proxy smoke tests in backlog 45.
-* Any future `service/` cloud provider (backlog 40) follows the same
-  fake-endpoint pattern used by `writer-agent`'s `OllamaProvider` tests.
+* The `service/` cloud provider ([ADR 0017](./0017-cloud-model-fallback.md))
+  follows the same fake-endpoint pattern used by `writer-agent`'s
+  `OllamaProvider` tests.
 
 ## Prototype findings
 

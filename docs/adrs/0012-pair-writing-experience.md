@@ -2,7 +2,7 @@
 title: "ADR 0012: Pair-writing experience"
 description: Designs how writers work with the pair writer in conversation and background review around ADR 0011's agents, keeping suggestions advice-only, organizing chat in threads that record what each reply read, bounding what the agent reads, handling edited passages, amending ADR 0011's pause trigger, and setting latency, memory, battery, and typing targets from ADR 0010's measurements
 author: Tim Park
-ms.date: 2026-11-27
+ms.date: 2026-12-10
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -21,7 +21,12 @@ estimated_reading_time: 15
 
 ## Status
 
-Accepted on 2026-11-27.
+Accepted on 2026-11-27; amended on 2026-12-10 by
+[ADR 0017](./0017-cloud-model-fallback.md) to refine the local-only guarantee
+into a local-first default with explicit, opt-in cloud fallback per mode,
+adding writer consent and one-action revocation, cloud locality and SKU
+disclosure in the assistant pane and `What it read`, cloud latency targets,
+and recovery states for a stopped proxy or reached spending cap.
 
 This record designs the writer's experience of the pair writer around the
 agents, surfaces, and battery policy of
@@ -75,6 +80,14 @@ drain and typing in a host browser.
   per further 1,000 words on a first read; memory within ADR 0010's tiers;
   ADR 0011's battery policy; and ADR 0008's typing targets while reviews run
   and replies stream.
+* Keep local Ollama as the default for every mode so text stays on the
+  writer's machine unless the writer explicitly grants cloud consent and
+  selects a cloud model under [ADR 0017](./0017-cloud-model-fallback.md).
+  Never silently fall back to cloud; show a subtle `Cloud` badge and SKU data
+  boundary whenever a cloud model is active or recorded in `What it read`,
+  allow one-action consent withdrawal in settings, and handle proxy-offline
+  and HTTP `429` spending-cap errors without losing the draft or unsent
+  message.
 
 ## Context
 
@@ -319,7 +332,9 @@ Every reply and finding carries a collapsed `What it read` disclosure:
   and `Back to current draft` or `Escape` returns.
 * Why it ran: a sentence built from recorded facts, such as the writer's
   message or the agent and trigger, never a model's account of itself.
-* The model and prompt version.
+* The model, prompt version, and (when produced by an opted-in cloud model
+  under [ADR 0017](./0017-cloud-model-fallback.md)) a clear `Cloud` locality
+  badge with provider and SKU data boundary.
 
 Timing and token counts go to the audit record
 [ADR 0014](./0014-agent-conversations.md) keeps, not to the disclosure.
@@ -442,8 +457,17 @@ Each journey runs from the writer's first action to its last visible result.
    disabled, but a typed message stays. The pane checks again when opened
    and before sending, so starting Ollama needs no reload. Writing and saving
    are unaffected.
-2. Offline, nothing changes and nothing says so: Ollama runs on the writer's
-   machine, and Writer sends text nowhere else.
+2. Offline, nothing changes and nothing says so for local modes: Ollama runs
+   on the writer's machine, and Writer sends text nowhere else unless the
+   writer explicitly opted a mode into a cloud model under
+   [ADR 0017](./0017-cloud-model-fallback.md). For cloud-selected modes, if
+   the local proxy (`WRITER_PROXY_URL`) is stopped, unauthenticated, or
+   returns HTTP `429` (`budgetExceeded`), the pane names the recovery action
+   (`proxy/start`, check proxy settings/`az login`, raise the cap, or switch
+   the mode back to local) without losing the draft or unsent message; local
+   modes keep working normally. On machines below ADR 0010's 16 GB local
+   floor, the setup notice also points to Model settings for opt-in cloud
+   fallback.
 3. A reply that fails ends with an inline error and `Retry`. The message and
    any partial reply stay, and `Retry` sends the message again with the
    current text.
@@ -606,9 +630,12 @@ cheap:
 * [Backlog 59](../backlog/0059-battery-and-typing-check.md) finds unplugged
   drain or host-browser typing well off ADR 0010's estimates: adjust the
   battery, typing, and review targets.
-* [Backlog 40](../backlog/0040-cloud-model-fallback-adr.md) adds a cloud
-  fallback: `What it read` and the setup states must show when a turn leaves
-  the machine, with the writer's consent first.
+* [ADR 0017](./0017-cloud-model-fallback.md) (settled on 2026-12-10): added
+  explicit opt-in cloud fallback with workspace consent, one-action
+  revocation, `Cloud` locality and SKU disclosure in the pane and `What it
+  read`, cloud latency targets (`<= 6 s` manuscript TTFT, `<= 10 s` pause
+  review, `<= 20 s` incremental chapter update), and proxy-offline /
+  `budgetExceeded` recovery states.
 * Backlog 55 or
   backlog 57 moves conversation to a
   slower model, such as `qwen3.8:27b-mlx`: revisit the first-token target.
