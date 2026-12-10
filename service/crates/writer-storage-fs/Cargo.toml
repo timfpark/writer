@@ -1,0 +1,29 @@
+[package]
+name = "writer-storage-fs"
+description = "Filesystem workspace and agent storage backend for the Writer service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.writer]
+kind = "implementation"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "sync"] }
+tracing.workspace = true
+unicase.workspace = true
+unicode-normalization.workspace = true
+uuid.workspace = true
+writer-domain.workspace = true
+writer-storage.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+writer-storage = { workspace = true, features = ["conformance"] }
+
+[lints]
+workspace = true

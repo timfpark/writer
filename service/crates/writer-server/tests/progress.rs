@@ -26,10 +26,11 @@ use writer_domain::{
     HistoryTree, HistoryTreeDump, HistoryTreeEntry, ItemId, Language, Markdown, NewItem, Placement,
     ProseCounts, Title, TreeHash, compute_commit_stats,
 };
+use writer_storage::WorkspaceStore;
 use writer_storage::history::{
     blob_hash_of, canonical_commit_json, canonical_tree_json, commit_id_of, tree_hash_of,
 };
-use writer_storage::{FilesystemStore, WorkspaceStore};
+use writer_storage_fs::FilesystemStore;
 
 const MARKER: &str = "SYNTHETICPROGRESSMARKER7c3e1b";
 

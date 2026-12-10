@@ -20,13 +20,12 @@ use utoipa::ToSchema;
 use writer_agent::{
     AgentFuture, DocumentReviewDoneStatus, DocumentReviewEvent, DocumentReviewPassageInput,
     DocumentReviewStream, FindingsRepository, RepositoryError, StartDocumentReviewRequest,
-    review::sha256_hex,
 };
 use writer_domain::{
     self as domain, Conflict, DismissalId, FindingId, ItemId, MAX_CONTENT_BYTES, Markdown,
     NewDismissal, Title,
 };
-use writer_storage::StoreError;
+use writer_storage::{StoreError, quote_sha256_of};
 
 use crate::AgentStoreHandle;
 use crate::extract::{Json, Path};
@@ -821,7 +820,7 @@ pub(crate) async fn create_document_dismissal(
         return Err(Problem::validation_failed(errors));
     }
 
-    let quote_sha256 = sha256_hex(body.quote.as_bytes());
+    let quote_sha256 = quote_sha256_of(&body.quote);
     let created = agent_store
         .create_dismissal(NewDismissal {
             id: id.expect("validated"),

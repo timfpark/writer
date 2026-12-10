@@ -21,7 +21,8 @@ use writer_domain::{
     TurnStatus, TurnWithAudit, count_words, resolve_page_limit,
 };
 use writer_storage::{
-    AgentStore, Cause, Operation, StoreError, StoreFuture, artifact_entry_id_of, snapshot_id_of,
+    AgentStore, Cause, Operation, StoreError, StoreFuture, artifact_entry_id_of, quote_sha256_of,
+    snapshot_id_of,
 };
 
 use crate::serde_dto::{
@@ -29,8 +30,8 @@ use crate::serde_dto::{
     StoredAuditRecord, StoredErrorCode, StoredFindingPassage, StoredPinnedFinding,
     StoredSuppressedCitation, StoredTurnAddedDocument, StoredTurnSelection, StoredWhatItRead,
     collect_finding_snapshots, collect_what_it_read_snapshots, error_code_from_str,
-    error_code_to_str, initiator_from_str, initiator_to_str, quote_sha256_hex,
-    turn_status_from_str, turn_status_to_str, update_finding_outcome_stats, update_matchup_stats,
+    error_code_to_str, initiator_from_str, initiator_to_str, turn_status_from_str,
+    turn_status_to_str, update_finding_outcome_stats, update_matchup_stats,
     update_suggestion_outcome_stats, update_variant_stats,
 };
 
@@ -2445,7 +2446,7 @@ impl AgentStore for SqliteStore {
             let mut added_owners: Vec<(FindingId, BTreeSet<SnapshotId>)> = Vec::new();
             for mut item in update.findings {
                 let dismissed = item.finding.passages.iter().any(|p| {
-                    let qhash = quote_sha256_hex(&p.quote);
+                    let qhash = quote_sha256_of(&p.quote);
                     dismissed_keys.contains(&(item.finding.agent.as_str().to_owned(), qhash))
                 });
                 if dismissed {
@@ -2749,7 +2750,7 @@ impl AgentStore for SqliteStore {
                     .finding
                     .passages
                     .iter()
-                    .any(|p| quote_sha256_hex(&p.quote) == input.quote_sha256);
+                    .any(|p| quote_sha256_of(&p.quote) == input.quote_sha256);
                 if matches {
                     sqlx::query(
                         "DELETE FROM agent_findings WHERE document_id = ? AND finding_id = ?",

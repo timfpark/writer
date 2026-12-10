@@ -12,7 +12,9 @@ publish = false
 writer-agent = { path = "crates/writer-agent" }
 writer-api = { path = "crates/writer-api" }
 writer-domain = { path = "crates/writer-domain" }
+writer-kit = { path = "crates/writer-kit" }
 writer-storage = { path = "crates/writer-storage" }
+writer-storage-fs = { path = "crates/writer-storage-fs" }
 writer-storage-sql = { path = "crates/writer-storage-sql" }
 
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }

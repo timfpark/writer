@@ -24,7 +24,7 @@ use writer_api::{
     Commit, CommitDocument, CommitKind, CommitList, CommitRestoreResult, CommitTree, Document,
     DocumentContent, Problem, ProblemCode, SnapshotCoordinator, Workspace,
 };
-use writer_storage::FilesystemStore;
+use writer_storage_fs::FilesystemStore;
 
 const MARKER: &str = "SYNTHETIC-HISTORY-MARKER-9d4e2a";
 

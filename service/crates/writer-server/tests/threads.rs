@@ -27,7 +27,7 @@ use writer_api::{
     ThreadAudit, ThreadExport, ThreadExportFormat, ThreadList, TurnDoneEvent, TurnList,
     TurnStartedEvent, TurnStatus,
 };
-use writer_storage::FilesystemStore;
+use writer_storage_fs::FilesystemStore;
 
 const MARKER: &str = "SYNTHETIC-THREADS-MARKER-4d8a1c";
 

@@ -19,7 +19,9 @@ use super::disk::{self, Disk, FileIdentity, ReadFailure, identity, new_id, sync_
 use super::history::{self, FileHashCache};
 use super::index::{self, Index, Pending, PendingMove, Previous};
 use super::reconcile;
-use crate::{Cause, Created, Operation, StoreError, Unreadable, blob_hash_of, revision_of};
+use writer_storage::{
+    Cause, Created, Operation, StoreError, Unreadable, blob_hash_of, revision_of,
+};
 
 /// How many names a new document tries when other programs keep taking them.
 const CREATE_ATTEMPTS: usize = 8;

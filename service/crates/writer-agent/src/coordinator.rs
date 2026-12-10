@@ -3,13 +3,11 @@
 //! orchestration engine (ADR 0013 and ADR 0014).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot, watch};
 use writer_domain::{
     AbTrialConfig, AbTrialEndedReason, AbTrialMode, AbVariant, AgentSettings, ArtifactEntry,
@@ -23,6 +21,7 @@ use writer_domain::{
     TurnCompletion, TurnId, TurnInitiator, TurnSelection, TurnStatus, WhatItRead, WorkspaceItem,
     book_root_map, resolve_book_root_id, utc_rfc3339_now,
 };
+use writer_kit::sha256_hex;
 
 use crate::ab::{
     AbSlot, AbTrialConfigureError, AbTrialConfigureRequest, PairWriterAbTrialSnapshot,
@@ -60,7 +59,7 @@ use crate::reading::{AssembledReading, assemble_reading, count_words, format_wor
 use crate::review::{
     DocumentBlock, ReviewAgentKind, ReviewPassageInput, ReviewRequest, deterministic_uuid_v5,
     parse_structured_findings, pause_findings_schema, resolve_quote_in_text,
-    scripted_review_for_variant, sha256_hex, split_document_blocks,
+    scripted_review_for_variant, split_document_blocks,
 };
 use crate::{
     AgentFuture, ChatTurnRequest, ContextDocument, DocumentInput, FindingContext, HistoryMessage,
@@ -6350,12 +6349,8 @@ fn build_domain_sources(
 }
 
 fn sha256_snapshot_id(bytes: &[u8]) -> SnapshotId {
-    let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    SnapshotId::parse(&hex).expect("SHA-256 hex digest is 64 lowercase hex characters")
+    SnapshotId::parse(&sha256_hex(bytes))
+        .expect("SHA-256 hex digest is 64 lowercase hex characters")
 }
 
 /// Picks a context window matching ADR 0010's quantized tiers (`8192`,

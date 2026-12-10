@@ -19,9 +19,8 @@ storage, agent, snapshot, and provider implementations.
 
 ## Context
 
-After [backlog 80](./0080-split-storage-contract-and-extract-kit.md) relocates
-`writer-api`'s ten cross-implementation router integration tests to
-`writer-server/tests/` and
+With `writer-api`'s ten cross-implementation router integration tests already
+under `writer-server/tests/`, once
 [backlog 81](./0081-split-agent-contracts-providers-and-monitors.md) splits
 `writer-agent-contract` and deletes the storage-to-agent adapter structs, two
 layering violations remain in

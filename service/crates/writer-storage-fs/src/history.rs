@@ -25,13 +25,13 @@ use super::index::{
 };
 use super::names;
 use super::state::{State, check_bytes, decode};
-use crate::history::{
+use writer_storage::history::{
     FlattenedCommitItem, ParsedCommitObject, blob_hash_of, build_tree_objects,
     canonical_commit_json, canonical_tree_json, collect_reachable_objects, collect_tree_membership,
     commit_id_of, decode_commit_stats_json, encode_commit_stats_json, find_item_title_in_tree,
     flatten_commit_tree, parse_canonical_commit_json, parse_canonical_tree_json, tree_hash_of,
 };
-use crate::{Cause, Operation, StoreError, Unreadable};
+use writer_storage::{Cause, Operation, StoreError, Unreadable};
 
 // --- Stat-keyed content hash cache (ADR 0015) ---
 

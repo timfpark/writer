@@ -1,5 +1,5 @@
-//! The filesystem backend's tests: the conformance suite, and the rules only
-//! this backend has. Every test opens its store in its own temporary
+//! The filesystem backend's unit tests: fault/interruption recovery and the
+//! rules only this backend has. Every test opens its store in its own temporary
 //! directory, and every title and document is synthetic.
 
 use std::collections::BTreeMap;
@@ -13,11 +13,11 @@ use tempfile::TempDir;
 use writer_domain::{
     Conflict, ItemKind, Language, Markdown, NewItem, Placement, Title, WorkspaceItem,
 };
+use writer_storage::conformance::{Harness, id};
+use writer_storage::{AgentStore, StoreError, Unreadable, WorkspaceStore, revision_of};
 
-use super::FilesystemStore;
 use super::faults::{Action, Faults};
-use crate::conformance::{Harness, id};
-use crate::{AgentStore, OpenError, StoreError, Unreadable, WorkspaceStore, revision_of};
+use super::{FilesystemStore, OpenError};
 
 struct Fs {
     dir: TempDir,
@@ -55,37 +55,6 @@ impl Harness for Fs {
             .unwrap();
         Self { dir, store }
     }
-}
-
-mod conformance {
-    use super::Fs;
-
-    crate::conformance_tests!(Fs);
-}
-
-mod agent_conformance {
-    use std::sync::Arc;
-
-    use super::Fs;
-    use crate::AgentStore;
-    use crate::agent_conformance::AgentHarness;
-    use crate::conformance::Harness;
-
-    impl AgentHarness for Fs {
-        async fn open() -> Self {
-            <Self as Harness>::open().await
-        }
-
-        fn agent_store(&self) -> Arc<dyn AgentStore> {
-            Arc::new(self.store.clone())
-        }
-
-        async fn reopen(self) -> Self {
-            <Self as Harness>::reopen(self).await
-        }
-    }
-
-    crate::agent_conformance_tests!(Fs);
 }
 
 fn title(text: &str) -> Title {
