@@ -36,7 +36,9 @@ def model_family(model_name: str, reported_family: str = "") -> str:
             return "muse-glimmer"
         if "gpt-oss" in text or "gpt_oss" in text:
             return "gpt-oss"
-        if text.startswith("gpt"):
+        if "deepseek" in text:
+            return "deepseek"
+        if text.startswith("gpt") or "-gpt" in text or "/gpt" in text or "_gpt" in text:
             return "gpt"
         if "mistral" in text:
             return "mistral"

@@ -99,8 +99,9 @@ cloud models hosted in Azure AI Foundry:
 [backlog 63](../backlog/0063-remaining-background-agent-evals.md) uses a
 frontier cloud model as a ceiling for local background agents (which item 48
 ran without while this proxy was not yet built),
-[backlog 43](../backlog/0043-cloud-model-evals.md) measures inexpensive and
-frontier cloud models beside local ones for quality, latency, and price, and
+item 43 measured inexpensive and
+frontier cloud models beside local ones for quality, latency, and price
+([evals/cloud-models.md](../../evals/cloud-models.md)), and
 [backlog 40](../backlog/0040-cloud-model-fallback-adr.md) may later let
 writers opt into a cloud fallback.
 

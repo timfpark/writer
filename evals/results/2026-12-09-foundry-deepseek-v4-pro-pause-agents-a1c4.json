@@ -1,0 +1,4788 @@
+{
+  "schema": 1,
+  "kind": "run",
+  "id": "2026-12-09-foundry-deepseek-v4-pro-pause-agents-a1c4",
+  "started": "2026-12-09T19:11:43Z",
+  "machine": {
+    "chip": "Apple M5 Max",
+    "model": "Mac17,7",
+    "memoryGb": 128,
+    "os": "macOS 26.7.3"
+  },
+  "runtime": {
+    "name": "proxy",
+    "version": "litellm-proxy"
+  },
+  "harness": {
+    "commit": "6b4c8187d8b8-dirty",
+    "digest": "1d056b69b85b"
+  },
+  "cases": {
+    "digest": "63605de0a607"
+  },
+  "prompts": {
+    "clarity": "7d5dff7b58ac",
+    "clarity-examples": "61816e9c52f6",
+    "continuity": "c22bff24c360",
+    "continuity-focused": "ff05b68c6d2a",
+    "conversation": "48035782578d",
+    "conversation-concise": "dc48e533876b",
+    "conversation-grounded": "c0a3c0b9f874",
+    "conversation-sharp": "bee8b5f0cc3d",
+    "judge-agent-coverage": "ae47485d9abc",
+    "judge-agent-grounding": "7c9ded29bab3",
+    "judge-agent-restraint": "2cd46d2fa5fc",
+    "judge-agent-usefulness": "39741e234653",
+    "judge-continuity-coverage": "04fb69bf595c",
+    "judge-continuity-grounding": "74f47de50483",
+    "judge-continuity-restraint": "7afcaea29f61",
+    "judge-continuity-usefulness": "7e962e2016cc",
+    "judge-conversation-grounding": "0062dc577d91",
+    "judge-conversation-restraint": "5b04caf52171",
+    "judge-conversation-usefulness": "4fb4175d606e",
+    "judge-review-coverage": "3a041268264e",
+    "judge-review-grounding": "0e1f36568d90",
+    "judge-review-restraint": "e6937855c97a",
+    "judge-review-usefulness": "6733bb09036a",
+    "open-questions": "17842d74c238",
+    "open-questions-examples": "7e4f23804a0c",
+    "pause-combined-focused": "f0900ff22d82",
+    "pov-tense": "0c4cb268a730",
+    "pov-tense-examples": "4bc73cee32bf",
+    "repetition": "20486d134b22",
+    "repetition-focused": "d70002e24294",
+    "review": "1edf7c91d081",
+    "story-notes": "139258aabb5b",
+    "story-notes-focused": "a7c6944a9f95",
+    "timeline": "5be018836624",
+    "timeline-focused": "f01d24ddbffe",
+    "weak-prose": "8885cce1c9f6",
+    "weak-prose-examples": "04ce18866a2d"
+  },
+  "trials": 1,
+  "seedOffsets": [
+    0
+  ],
+  "config": {
+    "name": "foundry-deepseek-v4-pro",
+    "model": {
+      "name": "foundry-deepseek-v4-pro",
+      "digest": "",
+      "family": "",
+      "parameter_size": "",
+      "quantization": "",
+      "format": "",
+      "runner": "proxy",
+      "context_length": null,
+      "license_head": "",
+      "thinking": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "sampling": ""
+    },
+    "hypothesis": "Frontier DeepSeek tier on Azure AI Foundry (DeepSeek-V4-Pro, DataZoneStandard): second-provider frontier ceiling",
+    "conversation": {
+      "prompt": "conversation",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 2000
+      },
+      "promptDigest": "48035782578d"
+    },
+    "review": {
+      "prompt": "review",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "1edf7c91d081"
+    },
+    "clarity": {
+      "prompt": "pause-combined-focused",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "f0900ff22d82"
+    },
+    "open-questions": {
+      "prompt": "pause-combined-focused",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "f0900ff22d82"
+    },
+    "pov-tense": {
+      "prompt": "pause-combined-focused",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "f0900ff22d82"
+    },
+    "repetition": {
+      "prompt": "pause-combined-focused",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "f0900ff22d82"
+    },
+    "weak-prose": {
+      "prompt": "pause-combined-focused",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "f0900ff22d82"
+    }
+  },
+  "pricing": {
+    "currency": "USD",
+    "inputCostPerToken": 1.925e-06,
+    "outputCostPerToken": 3.828e-06,
+    "pricingDate": "2026-12-04",
+    "pricingSource": "Azure Retail Prices API (eastus2, Azure Fireworks Models DataZoneStandard: $1.925/1M input, $3.828/1M output)",
+    "provider": "DeepSeek",
+    "tier": "frontier",
+    "deployment": "DeepSeek-V4-Pro",
+    "modelVersion": "2026-04-23",
+    "region": "eastus2",
+    "sku": "DataZoneStandard"
+  },
+  "coldLoadSeconds": 0.0,
+  "items": [
+    {
+      "case": "cl-bridge-survey",
+      "task": "clarity",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 302,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 1.16,
+      "firstTokenSeconds": 1.16,
+      "totalSeconds": 3.61,
+      "loadSeconds": null,
+      "promptTokens": 1207,
+      "promptTokensPerSecond": null,
+      "outputTokens": 503,
+      "tokensPerSecond": 205.1,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 260.2,
+        "energyWh": 0.0723,
+        "maxMemoryUsedGb": 90.6,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "9525da771d32",
+      "costUsd": 0.00424896,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "clarity": 2
+        },
+        "anchors": 2,
+        "anchorsResolved": 2,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "ambiguous-pronouns": true,
+          "muddled-bridge-blocking": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 4,
+        "allByKind": {
+          "weak-prose": 1,
+          "clarity": 2,
+          "open-questions": 1,
+          "pov-tense": 0,
+          "repetition": 0
+        }
+      }
+    },
+    {
+      "case": "cl-cedar-kiln-coherent",
+      "task": "clarity",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 496,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 1.57,
+      "firstTokenSeconds": 1.57,
+      "totalSeconds": 2.49,
+      "loadSeconds": null,
+      "promptTokens": 1507,
+      "promptTokensPerSecond": null,
+      "outputTokens": 137,
+      "tokensPerSecond": 148.5,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 170.0,
+        "energyWh": 0.0472,
+        "maxMemoryUsedGb": 90.7,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "d68b6d4b8469",
+      "costUsd": 0.00342541,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 1,
+        "byKind": {
+          "clarity": 1
+        },
+        "anchors": 1,
+        "anchorsResolved": 1,
+        "findingsFullyAnchored": 1,
+        "planted": {},
+        "falseAlarms": {
+          "clarity": 1
+        },
+        "passed": false,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": false
+        },
+        "allFindings": 1,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 1,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 1
+      }
+    },
+    {
+      "case": "cl-dock-auction",
+      "task": "clarity",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 311,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 1.54,
+      "firstTokenSeconds": 1.54,
+      "totalSeconds": 5.18,
+      "loadSeconds": null,
+      "promptTokens": 1226,
+      "promptTokensPerSecond": null,
+      "outputTokens": 524,
+      "tokensPerSecond": 143.9,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 345.7,
+        "energyWh": 0.096,
+        "maxMemoryUsedGb": 90.6,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "23131efddaa2",
+      "costUsd": 0.00436592,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 1,
+        "byKind": {
+          "clarity": 1
+        },
+        "anchors": 1,
+        "anchorsResolved": 1,
+        "findingsFullyAnchored": 1,
+        "planted": {
+          "ambiguous-sister-pronouns": false,
+          "muddled-gangplank-blocking": true
+        },
+        "falseAlarms": {},
+        "passed": false,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": false
+        },
+        "allFindings": 4,
+        "allByKind": {
+          "weak-prose": 1,
+          "clarity": 1,
+          "open-questions": 0,
+          "pov-tense": 1,
+          "repetition": 1
+        }
+      }
+    },
+    {
+      "case": "cl-grafting-coherent",
+      "task": "clarity",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 533,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.83,
+      "firstTokenSeconds": 0.83,
+      "totalSeconds": 0.86,
+      "loadSeconds": null,
+      "promptTokens": 1523,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 332.3,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 66.5,
+        "energyWh": 0.0185,
+        "maxMemoryUsedGb": 90.3,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.00296623,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "clarity": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "clarity": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "cl-night-dispatch",
+      "task": "clarity",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 298,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 1.67,
+      "firstTokenSeconds": 1.67,
+      "totalSeconds": 3.59,
+      "loadSeconds": null,
+      "promptTokens": 1231,
+      "promptTokensPerSecond": null,
+      "outputTokens": 234,
+      "tokensPerSecond": 121.7,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 242.2,
+        "energyWh": 0.0673,
+        "maxMemoryUsedGb": 91.3,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "d5fea70e23bc",
+      "costUsd": 0.00326543,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 1,
+        "byKind": {
+          "clarity": 1
+        },
+        "anchors": 1,
+        "anchorsResolved": 1,
+        "findingsFullyAnchored": 1,
+        "planted": {
+          "unattributed-dispatch-dialogue": false,
+          "tangled-rail-syntax": true
+        },
+        "falseAlarms": {},
+        "passed": false,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": false
+        },
+        "allFindings": 2,
+        "allByKind": {
+          "weak-prose": 1,
+          "clarity": 1,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        }
+      }
+    },
+    {
+      "case": "cl-tea-parlor",
+      "task": "clarity",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 277,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.87,
+      "firstTokenSeconds": 0.87,
+      "totalSeconds": 2.44,
+      "loadSeconds": null,
+      "promptTokens": 1213,
+      "promptTokensPerSecond": null,
+      "outputTokens": 304,
+      "tokensPerSecond": 192.6,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 166.1,
+        "energyWh": 0.0461,
+        "maxMemoryUsedGb": 91.4,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "b3319c684133",
+      "costUsd": 0.00349874,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 1,
+        "byKind": {
+          "clarity": 1
+        },
+        "anchors": 1,
+        "anchorsResolved": 1,
+        "findingsFullyAnchored": 1,
+        "planted": {
+          "unattributed-three-way-dialogue": false,
+          "tangled-teapot-modifier": true
+        },
+        "falseAlarms": {},
+        "passed": false,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": false
+        },
+        "allFindings": 3,
+        "allByKind": {
+          "weak-prose": 1,
+          "clarity": 1,
+          "open-questions": 1,
+          "pov-tense": 0,
+          "repetition": 0
+        }
+      }
+    },
+    {
+      "case": "cl-tech-storage-engine",
+      "task": "clarity",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 416,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "domain": "technical-nonfiction",
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.82,
+      "firstTokenSeconds": 0.82,
+      "totalSeconds": 0.83,
+      "loadSeconds": null,
+      "promptTokens": 1536,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 824.3,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 60.6,
+        "energyWh": 0.0168,
+        "maxMemoryUsedGb": 90.9,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.00299125,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "clarity": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "clarity": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "cl-tech-sync-protocol",
+      "task": "clarity",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 356,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "domain": "technical-nonfiction",
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.77,
+      "firstTokenSeconds": 0.77,
+      "totalSeconds": 0.78,
+      "loadSeconds": null,
+      "promptTokens": 1474,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 766.6,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 68.3,
+        "energyWh": 0.019,
+        "maxMemoryUsedGb": 91.0,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.0028719,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "clarity": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "clarity": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "oq-cedar-kiln-coherent",
+      "task": "open-questions",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 496,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.96,
+      "firstTokenSeconds": 0.96,
+      "totalSeconds": 2.97,
+      "loadSeconds": null,
+      "promptTokens": 1507,
+      "promptTokensPerSecond": null,
+      "outputTokens": 358,
+      "tokensPerSecond": 177.5,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 203.1,
+        "energyWh": 0.0564,
+        "maxMemoryUsedGb": 91.0,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "c642523c0378",
+      "costUsd": 0.0042714,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 1,
+        "byKind": {
+          "open-questions": 1
+        },
+        "anchors": 1,
+        "anchorsResolved": 1,
+        "findingsFullyAnchored": 1,
+        "planted": {},
+        "falseAlarms": {
+          "open-questions": 1
+        },
+        "passed": false,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": false
+        },
+        "allFindings": 3,
+        "allByKind": {
+          "weak-prose": 1,
+          "clarity": 0,
+          "open-questions": 1,
+          "pov-tense": 0,
+          "repetition": 1
+        },
+        "allFalseAlarms": 3
+      }
+    },
+    {
+      "case": "oq-clock-shop",
+      "task": "open-questions",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 308,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.88,
+      "firstTokenSeconds": 0.88,
+      "totalSeconds": 1.73,
+      "loadSeconds": null,
+      "promptTokens": 1252,
+      "promptTokensPerSecond": null,
+      "outputTokens": 203,
+      "tokensPerSecond": 237.6,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 118.2,
+        "energyWh": 0.0328,
+        "maxMemoryUsedGb": 91.0,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "3f638f9cef81",
+      "costUsd": 0.00318718,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "open-questions": 2
+        },
+        "anchors": 2,
+        "anchorsResolved": 2,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "hidden-music-box": true,
+          "oporto-rift": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 2,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 2,
+          "pov-tense": 0,
+          "repetition": 0
+        }
+      }
+    },
+    {
+      "case": "oq-ferry-pier",
+      "task": "open-questions",
+      "split": "tune",
+      "suite": "capability",
+      "length": "scene",
+      "words": 301,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.96,
+      "firstTokenSeconds": 0.96,
+      "totalSeconds": 1.99,
+      "loadSeconds": null,
+      "promptTokens": 1226,
+      "promptTokensPerSecond": null,
+      "outputTokens": 229,
+      "tokensPerSecond": 223.2,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 136.0,
+        "energyWh": 0.0378,
+        "maxMemoryUsedGb": 91.5,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "f03b55455121",
+      "costUsd": 0.00323666,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "open-questions": 2
+        },
+        "anchors": 2,
+        "anchorsResolved": 2,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "unsigned-ferry-pass": true,
+          "brother-transfer-secret": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 2,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 2,
+          "pov-tense": 0,
+          "repetition": 0
+        }
+      }
+    },
+    {
+      "case": "oq-grafting-coherent",
+      "task": "open-questions",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 533,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.9,
+      "firstTokenSeconds": 0.9,
+      "totalSeconds": 0.91,
+      "loadSeconds": null,
+      "promptTokens": 1523,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 951.1,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 68.0,
+        "energyWh": 0.0189,
+        "maxMemoryUsedGb": 91.5,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.00296623,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "open-questions": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "open-questions": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "oq-map-drawer",
+      "task": "open-questions",
+      "split": "holdout",
+      "suite": "capability",
+      "length": "scene",
+      "words": 301,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.83,
+      "firstTokenSeconds": 0.83,
+      "totalSeconds": 2.83,
+      "loadSeconds": null,
+      "promptTokens": 1253,
+      "promptTokensPerSecond": null,
+      "outputTokens": 432,
+      "tokensPerSecond": 215.1,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 192.7,
+        "energyWh": 0.0535,
+        "maxMemoryUsedGb": 91.1,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "f833e8eca406",
+      "costUsd": 0.00406572,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "open-questions": 2
+        },
+        "anchors": 2,
+        "anchorsResolved": 2,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "grandfather-warning": true,
+          "resignation-dilemma": false
+        },
+        "falseAlarms": {},
+        "passed": false,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": false
+        },
+        "allFindings": 4,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 1,
+          "open-questions": 2,
+          "pov-tense": 0,
+          "repetition": 1
+        }
+      }
+    },
+    {
+      "case": "oq-seed-vault",
+      "task": "open-questions",
+      "split": "holdout",
+      "suite": "capability",
+      "length": "scene",
+      "words": 278,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.82,
+      "firstTokenSeconds": 0.82,
+      "totalSeconds": 1.67,
+      "loadSeconds": null,
+      "promptTokens": 1240,
+      "promptTokensPerSecond": null,
+      "outputTokens": 245,
+      "tokensPerSecond": 285.3,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 117.4,
+        "energyWh": 0.0326,
+        "maxMemoryUsedGb": 91.0,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "7aa901024ccd",
+      "costUsd": 0.00332486,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "open-questions": 2
+        },
+        "anchors": 2,
+        "anchorsResolved": 2,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "predated-black-wax-jar": true,
+          "erased-donor-name": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 2,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 2,
+          "pov-tense": 0,
+          "repetition": 0
+        }
+      }
+    },
+    {
+      "case": "oq-tech-storage-engine",
+      "task": "open-questions",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 416,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "domain": "technical-nonfiction",
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.84,
+      "firstTokenSeconds": 0.84,
+      "totalSeconds": 0.85,
+      "loadSeconds": null,
+      "promptTokens": 1536,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 704.6,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 65.4,
+        "energyWh": 0.0182,
+        "maxMemoryUsedGb": 90.6,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.00299125,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "open-questions": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "open-questions": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "oq-tech-sync-protocol",
+      "task": "open-questions",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 356,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "domain": "technical-nonfiction",
+      "hasChangedParagraph": true,
+      "ttftSeconds": 1.01,
+      "firstTokenSeconds": 1.01,
+      "totalSeconds": 1.02,
+      "loadSeconds": null,
+      "promptTokens": 1474,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 983.1,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 75.2,
+        "energyWh": 0.0209,
+        "maxMemoryUsedGb": 90.6,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.0028719,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "open-questions": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "open-questions": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "pt-cedar-kiln-coherent",
+      "task": "pov-tense",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 496,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.9,
+      "firstTokenSeconds": 0.9,
+      "totalSeconds": 2.16,
+      "loadSeconds": null,
+      "promptTokens": 1507,
+      "promptTokensPerSecond": null,
+      "outputTokens": 315,
+      "tokensPerSecond": 249.8,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.4,
+        "maxWatts": 64.4,
+        "energyJoules": 150.3,
+        "energyWh": 0.0417,
+        "maxMemoryUsedGb": 90.5,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "b4f2430c1177",
+      "costUsd": 0.00410679,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "pov-tense": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "pov-tense": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 2,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 1,
+          "pov-tense": 0,
+          "repetition": 1
+        },
+        "allFalseAlarms": 2
+      }
+    },
+    {
+      "case": "pt-grafting-coherent",
+      "task": "pov-tense",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 533,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.72,
+      "firstTokenSeconds": 0.72,
+      "totalSeconds": 0.74,
+      "loadSeconds": null,
+      "promptTokens": 1523,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 348.4,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 64.1,
+        "maxWatts": 64.4,
+        "energyJoules": 59.8,
+        "energyWh": 0.0166,
+        "maxMemoryUsedGb": 90.6,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.00296623,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "pov-tense": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "pov-tense": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "pt-greenhouse-frost",
+      "task": "pov-tense",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 275,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.85,
+      "firstTokenSeconds": 0.85,
+      "totalSeconds": 1.68,
+      "loadSeconds": null,
+      "promptTokens": 1162,
+      "promptTokensPerSecond": null,
+      "outputTokens": 228,
+      "tokensPerSecond": 276.8,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 117.7,
+        "energyWh": 0.0327,
+        "maxMemoryUsedGb": 90.6,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "144f08f960ba",
+      "costUsd": 0.00310963,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 1,
+        "byKind": {
+          "pov-tense": 1
+        },
+        "anchors": 1,
+        "anchorsResolved": 1,
+        "findingsFullyAnchored": 1,
+        "planted": {
+          "present-to-past-drift": false,
+          "ruth-head-hop-and-third-person": true
+        },
+        "falseAlarms": {},
+        "passed": false,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": false
+        },
+        "allFindings": 2,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 1,
+          "pov-tense": 1,
+          "repetition": 0
+        }
+      }
+    },
+    {
+      "case": "pt-lighthouse-watch",
+      "task": "pov-tense",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 298,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.84,
+      "firstTokenSeconds": 0.84,
+      "totalSeconds": 2.25,
+      "loadSeconds": null,
+      "promptTokens": 1216,
+      "promptTokensPerSecond": null,
+      "outputTokens": 381,
+      "tokensPerSecond": 269.3,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 153.2,
+        "energyWh": 0.0425,
+        "maxMemoryUsedGb": 90.5,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "69878b95caf6",
+      "costUsd": 0.00379927,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 1,
+        "byKind": {
+          "pov-tense": 1
+        },
+        "anchors": 2,
+        "anchorsResolved": 2,
+        "findingsFullyAnchored": 1,
+        "planted": {
+          "vera-head-hop": true,
+          "past-to-present-drift": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 3,
+        "allByKind": {
+          "weak-prose": 1,
+          "clarity": 0,
+          "open-questions": 1,
+          "pov-tense": 1,
+          "repetition": 0
+        }
+      }
+    },
+    {
+      "case": "pt-radio-tower",
+      "task": "pov-tense",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 262,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 1.08,
+      "firstTokenSeconds": 1.08,
+      "totalSeconds": 1.85,
+      "loadSeconds": null,
+      "promptTokens": 1156,
+      "promptTokensPerSecond": null,
+      "outputTokens": 233,
+      "tokensPerSecond": 300.4,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 132.2,
+        "energyWh": 0.0367,
+        "maxMemoryUsedGb": 90.7,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "ea3cf0839b50",
+      "costUsd": 0.00311722,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 1,
+        "byKind": {
+          "pov-tense": 1
+        },
+        "anchors": 1,
+        "anchorsResolved": 1,
+        "findingsFullyAnchored": 1,
+        "planted": {
+          "samira-tense-drift": true,
+          "ken-van-head-hop": false
+        },
+        "falseAlarms": {},
+        "passed": false,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": false
+        },
+        "allFindings": 2,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 1,
+          "pov-tense": 1,
+          "repetition": 0
+        }
+      }
+    },
+    {
+      "case": "pt-tailor-fitting",
+      "task": "pov-tense",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 276,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.87,
+      "firstTokenSeconds": 0.87,
+      "totalSeconds": 2.27,
+      "loadSeconds": null,
+      "promptTokens": 1199,
+      "promptTokensPerSecond": null,
+      "outputTokens": 340,
+      "tokensPerSecond": 243.1,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 155.9,
+        "energyWh": 0.0433,
+        "maxMemoryUsedGb": 90.5,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "376131d517c9",
+      "costUsd": 0.0036096,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "pov-tense": 2
+        },
+        "anchors": 2,
+        "anchorsResolved": 2,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "hugo-head-hop": true,
+          "sabine-tense-drift": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 3,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 1,
+          "pov-tense": 2,
+          "repetition": 0
+        }
+      }
+    },
+    {
+      "case": "pt-tech-storage-engine",
+      "task": "pov-tense",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 416,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "domain": "technical-nonfiction",
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.7,
+      "firstTokenSeconds": 0.7,
+      "totalSeconds": 0.71,
+      "loadSeconds": null,
+      "promptTokens": 1536,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 744.6,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 56.2,
+        "energyWh": 0.0156,
+        "maxMemoryUsedGb": 90.4,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.00299125,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "pov-tense": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "pov-tense": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "pt-tech-sync-protocol",
+      "task": "pov-tense",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 356,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "domain": "technical-nonfiction",
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.89,
+      "firstTokenSeconds": 0.89,
+      "totalSeconds": 0.9,
+      "loadSeconds": null,
+      "promptTokens": 1474,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 935.5,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 66.6,
+        "energyWh": 0.0185,
+        "maxMemoryUsedGb": 90.4,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.0028719,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "pov-tense": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "pov-tense": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "rp-boatyard",
+      "task": "repetition",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 281,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.84,
+      "firstTokenSeconds": 0.84,
+      "totalSeconds": 2.55,
+      "loadSeconds": null,
+      "promptTokens": 1193,
+      "promptTokensPerSecond": null,
+      "outputTokens": 432,
+      "tokensPerSecond": 253.8,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 171.0,
+        "energyWh": 0.0475,
+        "maxMemoryUsedGb": 90.2,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "b5d276548ac5",
+      "costUsd": 0.00395022,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "repetition": 2
+        },
+        "anchors": 2,
+        "anchorsResolved": 2,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "echo-sharp": true,
+          "repeated-caleb-openings": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 4,
+        "allByKind": {
+          "weak-prose": 1,
+          "clarity": 0,
+          "open-questions": 1,
+          "pov-tense": 0,
+          "repetition": 2
+        }
+      }
+    },
+    {
+      "case": "rp-bookbindery",
+      "task": "repetition",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 263,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.83,
+      "firstTokenSeconds": 0.83,
+      "totalSeconds": 1.87,
+      "loadSeconds": null,
+      "promptTokens": 1172,
+      "promptTokensPerSecond": null,
+      "outputTokens": 285,
+      "tokensPerSecond": 275.2,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 128.2,
+        "energyWh": 0.0356,
+        "maxMemoryUsedGb": 90.2,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "66ec82ad8519",
+      "costUsd": 0.00334708,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "repetition": 2
+        },
+        "anchors": 4,
+        "anchorsResolved": 4,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "echo-pale": true,
+          "spectacles-tic": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 2,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 2
+        }
+      }
+    },
+    {
+      "case": "rp-cedar-kiln-coherent",
+      "task": "repetition",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 496,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.98,
+      "firstTokenSeconds": 0.98,
+      "totalSeconds": 0.99,
+      "loadSeconds": null,
+      "promptTokens": 1507,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 901.1,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 71.9,
+        "energyWh": 0.02,
+        "maxMemoryUsedGb": 90.2,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.00293543,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "repetition": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "repetition": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "rp-glassworks",
+      "task": "repetition",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 292,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.81,
+      "firstTokenSeconds": 0.81,
+      "totalSeconds": 1.86,
+      "loadSeconds": null,
+      "promptTokens": 1195,
+      "promptTokensPerSecond": null,
+      "outputTokens": 250,
+      "tokensPerSecond": 239.2,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 127.4,
+        "energyWh": 0.0354,
+        "maxMemoryUsedGb": 90.3,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "70935885f34f",
+      "costUsd": 0.00325738,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "repetition": 2
+        },
+        "anchors": 2,
+        "anchorsResolved": 2,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "echo-heavy": true,
+          "repeated-he-openings": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 2,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 2
+        }
+      }
+    },
+    {
+      "case": "rp-grafting-coherent",
+      "task": "repetition",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 533,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.83,
+      "firstTokenSeconds": 0.83,
+      "totalSeconds": 1.87,
+      "loadSeconds": null,
+      "promptTokens": 1523,
+      "promptTokensPerSecond": null,
+      "outputTokens": 246,
+      "tokensPerSecond": 237.8,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 128.5,
+        "energyWh": 0.0357,
+        "maxMemoryUsedGb": 90.4,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "2bded28285a7",
+      "costUsd": 0.00387346,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "repetition": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "repetition": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 2,
+        "allByKind": {
+          "weak-prose": 1,
+          "clarity": 0,
+          "open-questions": 1,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 2
+      }
+    },
+    {
+      "case": "rp-tech-storage-engine",
+      "task": "repetition",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 416,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "domain": "technical-nonfiction",
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.97,
+      "firstTokenSeconds": 0.97,
+      "totalSeconds": 0.98,
+      "loadSeconds": null,
+      "promptTokens": 1536,
+      "promptTokensPerSecond": null,
+      "outputTokens": 7,
+      "tokensPerSecond": 662.4,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 71.1,
+        "energyWh": 0.0198,
+        "maxMemoryUsedGb": 90.2,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "6e96a492bc9f",
+      "costUsd": 0.0029836,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "repetition": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "repetition": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "rp-tech-sync-protocol",
+      "task": "repetition",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 356,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "domain": "technical-nonfiction",
+      "hasChangedParagraph": true,
+      "ttftSeconds": 1.01,
+      "firstTokenSeconds": 1.01,
+      "totalSeconds": 1.01,
+      "loadSeconds": null,
+      "promptTokens": 1474,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 912.4,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 73.9,
+        "energyWh": 0.0205,
+        "maxMemoryUsedGb": 90.2,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.0028719,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "repetition": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "repetition": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "rp-train-car",
+      "task": "repetition",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 263,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.85,
+      "firstTokenSeconds": 0.85,
+      "totalSeconds": 1.9,
+      "loadSeconds": null,
+      "promptTokens": 1158,
+      "promptTokensPerSecond": null,
+      "outputTokens": 301,
+      "tokensPerSecond": 286.9,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 129.3,
+        "energyWh": 0.0359,
+        "maxMemoryUsedGb": 89.9,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "39fc68fa3c29",
+      "costUsd": 0.00338138,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "repetition": 2
+        },
+        "anchors": 4,
+        "anchorsResolved": 4,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "echo-dim": true,
+          "neck-rub-tic": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 2,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 2
+        }
+      }
+    },
+    {
+      "case": "wp-bakery-dawn",
+      "task": "weak-prose",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 381,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.81,
+      "firstTokenSeconds": 0.81,
+      "totalSeconds": 3.0,
+      "loadSeconds": null,
+      "promptTokens": 1323,
+      "promptTokensPerSecond": null,
+      "outputTokens": 504,
+      "tokensPerSecond": 229.7,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 198.2,
+        "energyWh": 0.0551,
+        "maxMemoryUsedGb": 90.1,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "b473ee7884a9",
+      "costUsd": 0.00447609,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "weak-prose": 2
+        },
+        "anchors": 3,
+        "anchorsResolved": 3,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "vague-filler": true,
+          "deafening-silence-cliche": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 4,
+        "allByKind": {
+          "weak-prose": 2,
+          "clarity": 0,
+          "open-questions": 1,
+          "pov-tense": 0,
+          "repetition": 1
+        }
+      }
+    },
+    {
+      "case": "wp-canal-lock",
+      "task": "weak-prose",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 391,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.78,
+      "firstTokenSeconds": 0.78,
+      "totalSeconds": 2.82,
+      "loadSeconds": null,
+      "promptTokens": 1349,
+      "promptTokensPerSecond": null,
+      "outputTokens": 492,
+      "tokensPerSecond": 241.2,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 186.6,
+        "energyWh": 0.0518,
+        "maxMemoryUsedGb": 90.1,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "c021dcd9e7f4",
+      "costUsd": 0.0044802,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "weak-prose": 2
+        },
+        "anchors": 2,
+        "anchorsResolved": 2,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "cliche-fear": true,
+          "purple-sunset": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 4,
+        "allByKind": {
+          "weak-prose": 2,
+          "clarity": 1,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 1
+        }
+      }
+    },
+    {
+      "case": "wp-cedar-kiln-coherent",
+      "task": "weak-prose",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 496,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.83,
+      "firstTokenSeconds": 0.83,
+      "totalSeconds": 1.3,
+      "loadSeconds": null,
+      "promptTokens": 1507,
+      "promptTokensPerSecond": null,
+      "outputTokens": 116,
+      "tokensPerSecond": 251.5,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 92.8,
+        "energyWh": 0.0258,
+        "maxMemoryUsedGb": 91.4,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "f1de2e930f94",
+      "costUsd": 0.00334502,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "weak-prose": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "weak-prose": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 1,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 1
+        },
+        "allFalseAlarms": 1
+      }
+    },
+    {
+      "case": "wp-cello-repair",
+      "task": "weak-prose",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 353,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.84,
+      "firstTokenSeconds": 0.84,
+      "totalSeconds": 3.04,
+      "loadSeconds": null,
+      "promptTokens": 1266,
+      "promptTokensPerSecond": null,
+      "outputTokens": 509,
+      "tokensPerSecond": 231.1,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 211.1,
+        "energyWh": 0.0586,
+        "maxMemoryUsedGb": 91.4,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "8554e396127c",
+      "costUsd": 0.0043855,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "weak-prose": 2
+        },
+        "anchors": 2,
+        "anchorsResolved": 2,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "cliche-nerves": true,
+          "stacked-adverbs": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 4,
+        "allByKind": {
+          "weak-prose": 2,
+          "clarity": 1,
+          "open-questions": 1,
+          "pov-tense": 0,
+          "repetition": 0
+        }
+      }
+    },
+    {
+      "case": "wp-grafting-coherent",
+      "task": "weak-prose",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 533,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.68,
+      "firstTokenSeconds": 0.68,
+      "totalSeconds": 0.69,
+      "loadSeconds": null,
+      "promptTokens": 1523,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 923.0,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 64.6,
+        "energyWh": 0.018,
+        "maxMemoryUsedGb": 90.9,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.00296623,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "weak-prose": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "weak-prose": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "wp-slate-quarry",
+      "task": "weak-prose",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 347,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "hasChangedParagraph": true,
+      "ttftSeconds": 1.06,
+      "firstTokenSeconds": 1.06,
+      "totalSeconds": 2.88,
+      "loadSeconds": null,
+      "promptTokens": 1302,
+      "promptTokensPerSecond": null,
+      "outputTokens": 444,
+      "tokensPerSecond": 244.2,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 192.4,
+        "energyWh": 0.0535,
+        "maxMemoryUsedGb": 90.8,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "491189cddfa6",
+      "costUsd": 0.00420598,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 2,
+        "byKind": {
+          "weak-prose": 2
+        },
+        "anchors": 2,
+        "anchorsResolved": 2,
+        "findingsFullyAnchored": 2,
+        "planted": {
+          "cliche-grief": true,
+          "redundant-cliffs": true
+        },
+        "falseAlarms": {},
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true,
+          "plantedRecall": true
+        },
+        "allFindings": 3,
+        "allByKind": {
+          "weak-prose": 2,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 1
+        }
+      }
+    },
+    {
+      "case": "wp-tech-storage-engine",
+      "task": "weak-prose",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 416,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "domain": "technical-nonfiction",
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.68,
+      "firstTokenSeconds": 0.68,
+      "totalSeconds": 0.69,
+      "loadSeconds": null,
+      "promptTokens": 1536,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 1105.0,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 53.1,
+        "energyWh": 0.0147,
+        "maxMemoryUsedGb": 90.1,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.00299125,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "weak-prose": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "weak-prose": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    },
+    {
+      "case": "wp-tech-sync-protocol",
+      "task": "weak-prose",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 356,
+      "prompt": "pause-combined-focused",
+      "promptDigest": "f0900ff22d82",
+      "numCtx": 8192,
+      "think": "low",
+      "trial": 1,
+      "seed": 39,
+      "domain": "technical-nonfiction",
+      "hasChangedParagraph": true,
+      "ttftSeconds": 0.68,
+      "firstTokenSeconds": 0.68,
+      "totalSeconds": 0.69,
+      "loadSeconds": null,
+      "promptTokens": 1474,
+      "promptTokensPerSecond": null,
+      "outputTokens": 9,
+      "tokensPerSecond": 1170.8,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": null,
+      "gpuGb": null,
+      "loadedModels": [],
+      "resources": {
+        "meanWatts": 63.7,
+        "maxWatts": 63.7,
+        "energyJoules": 50.8,
+        "energyWh": 0.0141,
+        "maxMemoryUsedGb": 90.2,
+        "maxRunnerGb": 17.3,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "0c54b7e283b2",
+      "costUsd": 0.0028719,
+      "scores": {
+        "valid": true,
+        "strayText": false,
+        "findings": 0,
+        "byKind": {
+          "weak-prose": 0
+        },
+        "anchors": 0,
+        "anchorsResolved": 0,
+        "findingsFullyAnchored": 0,
+        "planted": {},
+        "falseAlarms": {
+          "weak-prose": 0
+        },
+        "passed": true,
+        "passChecks": {
+          "valid": true,
+          "anchorsResolved": true,
+          "zeroFalseAlarms": true
+        },
+        "allFindings": 0,
+        "allByKind": {
+          "weak-prose": 0,
+          "clarity": 0,
+          "open-questions": 0,
+          "pov-tense": 0,
+          "repetition": 0
+        },
+        "allFalseAlarms": 0
+      }
+    }
+  ],
+  "totalCostUsd": 0.13744355,
+  "caseSummaries": [
+    {
+      "case": "cl-bridge-survey",
+      "task": "clarity",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 3.61,
+        "mean": 3.61,
+        "min": 3.61,
+        "max": 3.61,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 503.0,
+        "mean": 503.0,
+        "min": 503.0,
+        "max": 503.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "cl-cedar-kiln-coherent",
+      "task": "clarity",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 0,
+      "passRate": 0.0,
+      "passAtK": 0.0,
+      "passPowK": 0.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 2.49,
+        "mean": 2.49,
+        "min": 2.49,
+        "max": 2.49,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 137.0,
+        "mean": 137.0,
+        "min": 137.0,
+        "max": 137.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "falseAlarms": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "cl-dock-auction",
+      "task": "clarity",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 0,
+      "passRate": 0.0,
+      "passAtK": 0.0,
+      "passPowK": 0.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 5.18,
+        "mean": 5.18,
+        "min": 5.18,
+        "max": 5.18,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 524.0,
+        "mean": 524.0,
+        "min": 524.0,
+        "max": 524.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 0.5,
+        "mean": 0.5,
+        "min": 0.5,
+        "max": 0.5,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "cl-grafting-coherent",
+      "task": "clarity",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 0.86,
+        "mean": 0.86,
+        "min": 0.86,
+        "max": 0.86,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "cl-night-dispatch",
+      "task": "clarity",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 0,
+      "passRate": 0.0,
+      "passAtK": 0.0,
+      "passPowK": 0.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 3.59,
+        "mean": 3.59,
+        "min": 3.59,
+        "max": 3.59,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 234.0,
+        "mean": 234.0,
+        "min": 234.0,
+        "max": 234.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 0.5,
+        "mean": 0.5,
+        "min": 0.5,
+        "max": 0.5,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "cl-tea-parlor",
+      "task": "clarity",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 0,
+      "passRate": 0.0,
+      "passAtK": 0.0,
+      "passPowK": 0.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 2.44,
+        "mean": 2.44,
+        "min": 2.44,
+        "max": 2.44,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 304.0,
+        "mean": 304.0,
+        "min": 304.0,
+        "max": 304.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 0.5,
+        "mean": 0.5,
+        "min": 0.5,
+        "max": 0.5,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "cl-tech-storage-engine",
+      "task": "clarity",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "domain": "technical-nonfiction",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 0.83,
+        "mean": 0.83,
+        "min": 0.83,
+        "max": 0.83,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "cl-tech-sync-protocol",
+      "task": "clarity",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "domain": "technical-nonfiction",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 0.78,
+        "mean": 0.78,
+        "min": 0.78,
+        "max": 0.78,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "oq-cedar-kiln-coherent",
+      "task": "open-questions",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 0,
+      "passRate": 0.0,
+      "passAtK": 0.0,
+      "passPowK": 0.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 2.97,
+        "mean": 2.97,
+        "min": 2.97,
+        "max": 2.97,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 358.0,
+        "mean": 358.0,
+        "min": 358.0,
+        "max": 358.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "falseAlarms": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "oq-clock-shop",
+      "task": "open-questions",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 1.73,
+        "mean": 1.73,
+        "min": 1.73,
+        "max": 1.73,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 203.0,
+        "mean": 203.0,
+        "min": 203.0,
+        "max": 203.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "oq-ferry-pier",
+      "task": "open-questions",
+      "split": "tune",
+      "trials": 1,
+      "suite": "capability",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 1.99,
+        "mean": 1.99,
+        "min": 1.99,
+        "max": 1.99,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 229.0,
+        "mean": 229.0,
+        "min": 229.0,
+        "max": 229.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "oq-grafting-coherent",
+      "task": "open-questions",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 0.91,
+        "mean": 0.91,
+        "min": 0.91,
+        "max": 0.91,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "oq-map-drawer",
+      "task": "open-questions",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "capability",
+      "completed": 1,
+      "passed": 0,
+      "passRate": 0.0,
+      "passAtK": 0.0,
+      "passPowK": 0.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 2.83,
+        "mean": 2.83,
+        "min": 2.83,
+        "max": 2.83,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 432.0,
+        "mean": 432.0,
+        "min": 432.0,
+        "max": 432.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 0.5,
+        "mean": 0.5,
+        "min": 0.5,
+        "max": 0.5,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "oq-seed-vault",
+      "task": "open-questions",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "capability",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 1.67,
+        "mean": 1.67,
+        "min": 1.67,
+        "max": 1.67,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 245.0,
+        "mean": 245.0,
+        "min": 245.0,
+        "max": 245.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "oq-tech-storage-engine",
+      "task": "open-questions",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "domain": "technical-nonfiction",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 0.85,
+        "mean": 0.85,
+        "min": 0.85,
+        "max": 0.85,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "oq-tech-sync-protocol",
+      "task": "open-questions",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "domain": "technical-nonfiction",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 1.02,
+        "mean": 1.02,
+        "min": 1.02,
+        "max": 1.02,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "pt-cedar-kiln-coherent",
+      "task": "pov-tense",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 2.16,
+        "mean": 2.16,
+        "min": 2.16,
+        "max": 2.16,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 315.0,
+        "mean": 315.0,
+        "min": 315.0,
+        "max": 315.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "pt-grafting-coherent",
+      "task": "pov-tense",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 0.74,
+        "mean": 0.74,
+        "min": 0.74,
+        "max": 0.74,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "pt-greenhouse-frost",
+      "task": "pov-tense",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 0,
+      "passRate": 0.0,
+      "passAtK": 0.0,
+      "passPowK": 0.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 1.68,
+        "mean": 1.68,
+        "min": 1.68,
+        "max": 1.68,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 228.0,
+        "mean": 228.0,
+        "min": 228.0,
+        "max": 228.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 0.5,
+        "mean": 0.5,
+        "min": 0.5,
+        "max": 0.5,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "pt-lighthouse-watch",
+      "task": "pov-tense",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 2.25,
+        "mean": 2.25,
+        "min": 2.25,
+        "max": 2.25,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 381.0,
+        "mean": 381.0,
+        "min": 381.0,
+        "max": 381.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "pt-radio-tower",
+      "task": "pov-tense",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 0,
+      "passRate": 0.0,
+      "passAtK": 0.0,
+      "passPowK": 0.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 1.85,
+        "mean": 1.85,
+        "min": 1.85,
+        "max": 1.85,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 233.0,
+        "mean": 233.0,
+        "min": 233.0,
+        "max": 233.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 0.5,
+        "mean": 0.5,
+        "min": 0.5,
+        "max": 0.5,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "pt-tailor-fitting",
+      "task": "pov-tense",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 2.27,
+        "mean": 2.27,
+        "min": 2.27,
+        "max": 2.27,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 340.0,
+        "mean": 340.0,
+        "min": 340.0,
+        "max": 340.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "pt-tech-storage-engine",
+      "task": "pov-tense",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "domain": "technical-nonfiction",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 0.71,
+        "mean": 0.71,
+        "min": 0.71,
+        "max": 0.71,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "pt-tech-sync-protocol",
+      "task": "pov-tense",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "domain": "technical-nonfiction",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 0.9,
+        "mean": 0.9,
+        "min": 0.9,
+        "max": 0.9,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "rp-boatyard",
+      "task": "repetition",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 2.55,
+        "mean": 2.55,
+        "min": 2.55,
+        "max": 2.55,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 432.0,
+        "mean": 432.0,
+        "min": 432.0,
+        "max": 432.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "rp-bookbindery",
+      "task": "repetition",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 1.87,
+        "mean": 1.87,
+        "min": 1.87,
+        "max": 1.87,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 285.0,
+        "mean": 285.0,
+        "min": 285.0,
+        "max": 285.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "rp-cedar-kiln-coherent",
+      "task": "repetition",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 0.99,
+        "mean": 0.99,
+        "min": 0.99,
+        "max": 0.99,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "rp-glassworks",
+      "task": "repetition",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 1.86,
+        "mean": 1.86,
+        "min": 1.86,
+        "max": 1.86,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 250.0,
+        "mean": 250.0,
+        "min": 250.0,
+        "max": 250.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "rp-grafting-coherent",
+      "task": "repetition",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 1.87,
+        "mean": 1.87,
+        "min": 1.87,
+        "max": 1.87,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 246.0,
+        "mean": 246.0,
+        "min": 246.0,
+        "max": 246.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "rp-tech-storage-engine",
+      "task": "repetition",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "domain": "technical-nonfiction",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 0.98,
+        "mean": 0.98,
+        "min": 0.98,
+        "max": 0.98,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 7.0,
+        "mean": 7.0,
+        "min": 7.0,
+        "max": 7.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "rp-tech-sync-protocol",
+      "task": "repetition",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "domain": "technical-nonfiction",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 1.01,
+        "mean": 1.01,
+        "min": 1.01,
+        "max": 1.01,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "rp-train-car",
+      "task": "repetition",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 1.9,
+        "mean": 1.9,
+        "min": 1.9,
+        "max": 1.9,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 301.0,
+        "mean": 301.0,
+        "min": 301.0,
+        "max": 301.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "wp-bakery-dawn",
+      "task": "weak-prose",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 3.0,
+        "mean": 3.0,
+        "min": 3.0,
+        "max": 3.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 504.0,
+        "mean": 504.0,
+        "min": 504.0,
+        "max": 504.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "wp-canal-lock",
+      "task": "weak-prose",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 2.82,
+        "mean": 2.82,
+        "min": 2.82,
+        "max": 2.82,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 492.0,
+        "mean": 492.0,
+        "min": 492.0,
+        "max": 492.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "wp-cedar-kiln-coherent",
+      "task": "weak-prose",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 1.3,
+        "mean": 1.3,
+        "min": 1.3,
+        "max": 1.3,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 116.0,
+        "mean": 116.0,
+        "min": 116.0,
+        "max": 116.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "wp-cello-repair",
+      "task": "weak-prose",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 3.04,
+        "mean": 3.04,
+        "min": 3.04,
+        "max": 3.04,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 509.0,
+        "mean": 509.0,
+        "min": 509.0,
+        "max": 509.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "wp-grafting-coherent",
+      "task": "weak-prose",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 0.69,
+        "mean": 0.69,
+        "min": 0.69,
+        "max": 0.69,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "wp-slate-quarry",
+      "task": "weak-prose",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 2.88,
+        "mean": 2.88,
+        "min": 2.88,
+        "max": 2.88,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 444.0,
+        "mean": 444.0,
+        "min": 444.0,
+        "max": 444.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "plantedRecall": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "anchorRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "wp-tech-storage-engine",
+      "task": "weak-prose",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "domain": "technical-nonfiction",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 0.69,
+        "mean": 0.69,
+        "min": 0.69,
+        "max": 0.69,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "wp-tech-sync-protocol",
+      "task": "weak-prose",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "domain": "technical-nonfiction",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 0.69,
+        "mean": 0.69,
+        "min": 0.69,
+        "max": 0.69,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 9.0,
+        "mean": 9.0,
+        "min": 9.0,
+        "max": 9.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "isControl": true,
+      "falseAlarms": {
+        "count": 1,
+        "median": 0.0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    }
+  ],
+  "finished": "2026-12-09T19:13:11Z"
+}

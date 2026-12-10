@@ -258,6 +258,41 @@ def now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _load_proxy_pricing(repo_root: Path, alias: str) -> Optional[Dict[str, Any]]:
+    """Read published deployment pricing metadata from proxy/config.yaml (JSON subset) if present."""
+    config_path = repo_root / "proxy" / "config.yaml"
+    if not config_path.is_file():
+        return None
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    for entry in data.get("model_list") or []:
+        if not isinstance(entry, dict) or entry.get("model_name") != alias:
+            continue
+        info = entry.get("model_info")
+        if not isinstance(info, dict):
+            return None
+        inp = info.get("input_cost_per_token")
+        out = info.get("output_cost_per_token")
+        if not isinstance(inp, (int, float)) or not isinstance(out, (int, float)):
+            return None
+        return {
+            "currency": "USD",
+            "inputCostPerToken": float(inp),
+            "outputCostPerToken": float(out),
+            "pricingDate": str(info.get("pricing_date") or ""),
+            "pricingSource": str(info.get("pricing_source") or ""),
+            "provider": str(info.get("provider") or ""),
+            "tier": str(info.get("writer_tier") or ""),
+            "deployment": str(info.get("deployment") or ""),
+            "modelVersion": str(info.get("model_version") or ""),
+            "region": str(info.get("region") or ""),
+            "sku": str(info.get("sku") or ""),
+        }
+    return None
+
+
 def _round(value: Optional[float], places: int = 2) -> Optional[float]:
     return round(value, places) if isinstance(value, (int, float)) else None
 
@@ -361,6 +396,7 @@ def _generate_timeline(env: Environment, config: Config, case: Case, info: Any,
     total_s = _sum_opt([s.get("totalSeconds") for s in steps])
     prompt_tok = sum(s.get("promptTokens") or 0 for s in steps)
     out_tok = sum(s.get("outputTokens") or 0 for s in steps)
+    total_cost = _sum_opt([s.get("costUsd") for s in steps], places=8)
     item: Dict[str, Any] = {
         "case": case.id,
         "task": case.task,
@@ -381,6 +417,8 @@ def _generate_timeline(env: Environment, config: Config, case: Case, info: Any,
             json.dumps(merged, sort_keys=True).encode("utf-8")
         ).hexdigest()[:12],
     }
+    if total_cost is not None:
+        item["costUsd"] = total_cost
     if trial is not None:
         item["trial"] = trial
     if case.domain != "fiction":
@@ -577,6 +615,10 @@ def run_config(env: Environment, config: Config, cases: List[Case],
     for task in sorted({c.task for c in cases if c.task in PAUSE_AGENTS or c.task == "timeline"}):
         cfg_block[task] = _task_summary(config, task, env.templates)
     result["config"] = cfg_block
+    if env.runtime.name == "proxy":
+        pricing = _load_proxy_pricing(env.repo_root, config.model)
+        if pricing is not None:
+            result["pricing"] = pricing
     env.log(f"{config.name}: unloading models, then loading {config.model}")
     env.runtime.unload_all()
     first_ctx = min(context_for(c, int(config.task(c.task)["options"].get("num_predict", 2048)),
@@ -817,6 +859,10 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
     }
     if use_timeline:
         result["config"]["timeline"] = _task_summary(config, "timeline", env.templates)
+    if env.runtime.name == "proxy":
+        pricing = _load_proxy_pricing(env.repo_root, config.model)
+        if pricing is not None:
+            result["pricing"] = pricing
     env.log(f"{config.name}: unloading models, then loading {config.model} for continuity")
     env.runtime.unload_all()
     max_ctx = max(context_for(c, int(config.task("review")["options"].get("num_predict", 4000)),
@@ -1014,6 +1060,9 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
             chk_ewh = round(chk_ej / 3600, 4) if chk_ej is not None else None
             tot_ewh = round(tot_ej / 3600, 4) if tot_ej is not None else None
             all_steps = extract_steps + timeline_steps + check_steps
+            ext_cost = _sum_opt([s.get("costUsd") for s in extract_steps + timeline_steps], places=8)
+            chk_cost = _sum_opt([s.get("costUsd") for s in check_steps], places=8)
+            tot_cost = _sum_opt([ext_cost, chk_cost], places=8)
             chain_block: Dict[str, Any] = {
                 "extractPrompt": extract_tpl.name,
                 "extractPromptDigest": extract_tpl.digest,
@@ -1044,6 +1093,10 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
                 "extractChapters": extract_steps,
                 "checkChapters": check_steps,
             }
+            if tot_cost is not None:
+                chain_block["extractCostUsd"] = ext_cost
+                chain_block["checkCostUsd"] = chk_cost
+                chain_block["costUsd"] = tot_cost
             if use_timeline and timeline_scores is not None:
                 chain_block["timelinePrompt"] = timeline_tpl.name
                 chain_block["timelinePromptDigest"] = timeline_tpl.digest
@@ -1127,6 +1180,7 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
                     (inc_chk_step.get("resources") or {}).get("energyJoules"),
                 ], 1)
                 inc_ewh = round(inc_ej / 3600, 4) if inc_ej is not None else None
+                inc_cost = _sum_opt([inc_ext_step.get("costUsd"), inc_chk_step.get("costUsd")], places=8)
                 item["incremental"] = {
                     "chapter": inc_doc.id,
                     "extractSeconds": inc_ext_s,
@@ -1151,6 +1205,8 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
                     "energyRatioVsRebuild": _ratio(inc_ej, tot_ej),
                     "scores": inc_scores,
                 }
+                if inc_cost is not None:
+                    item["incremental"]["costUsd"] = inc_cost
                 raw_case["incremental"] = {
                     "chapter": inc_doc.id, "extract": inc_ext_raw, "check": inc_chk_raw,
                 }
@@ -1163,6 +1219,17 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
             items.append(item)
 
     result["items"] = items
+    total_cost = _sum_opt(
+        [
+            phase.get("costUsd")
+            for it in items
+            for phase in (it.get("whole"), it.get("chain"), it.get("incremental"))
+            if isinstance(phase, dict)
+        ],
+        places=8,
+    )
+    if total_cost is not None:
+        result["totalCostUsd"] = total_cost
     result["caseSummaries"] = summarize_case_trials(items, kind="continuity")
     result["finished"] = now_iso()
     return write_result(env.results_dir, result)

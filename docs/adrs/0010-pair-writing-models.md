@@ -2,7 +2,7 @@
 title: "ADR 0010: Local models for pair writing"
 description: Measures local models served by Ollama on the reference laptop for conversation and background review with a committed evaluation harness, chooses the models Writer runs first, records where none is good enough, and decides how the service reaches Ollama
 author: Tim Park
-ms.date: 2026-12-03
+ms.date: 2026-12-10
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -23,8 +23,10 @@ estimated_reading_time: 26
 Accepted on 2026-11-23; amended on 2026-11-26 with the conversation prompt
 sweep, on 2026-11-28 with the story-notes continuity chaining evaluation,
 on 2026-12-02 with the five pause-triggered background agent evaluations,
-and on 2026-12-03 with the pause-agent prompt sweep, service-level
-verification, and calibrated per-dimension LLM judging.
+on 2026-12-03 with the pause-agent prompt sweep, service-level
+verification, and calibrated per-dimension LLM judging, and on 2026-12-10
+with the Azure AI Foundry cloud model comparison (item 43,
+[evals/cloud-models.md](../../evals/cloud-models.md)).
 
 The initial measurements ran unattended overnight on the reference machine,
 and the maintainer then scored a blind sheet of the leading configurations,
@@ -154,6 +156,18 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding the
   through Docker Desktop. `tools/check` needs neither Ollama nor a model.
 * Measure with the committed `evals/` harness, cases, and result summaries,
   and rerun them when a model, runtime, or prompt changes.
+* Keep local Ollama models as Writer's shipped default while recording the
+  measured cloud-vs-local trade-off in
+  [evals/cloud-models.md](../../evals/cloud-models.md) for
+  [backlog 40](../backlog/0040-cloud-model-fallback-adr.md). Across six Azure
+  AI Foundry models (OpenAI and DeepSeek, inexpensive and frontier tiers),
+  cloud models cut 20,000-token manuscript TTFT from 93.9 s locally to 0.71 s
+  to 5.80 s, lifted 8-chapter continuity recall from 5/12 locally to 10/12
+  (21/24 overall chained at `$0.025`/8-chapter book on `foundry-gpt-6-luna`
+  and 22/24 at `$1.46`/book on `foundry-gpt-5.5`), and closed the local
+  `Open questions` pause-agent gap (`foundry-gpt-5.5` hit 40/40 with 0 false
+  alarms), while local `gemma4:31b-mlx` stayed competitive on everyday
+  short-context conversation and timeline extraction at `$0` per call.
 
 ## Context
 
@@ -1186,6 +1200,38 @@ Decision from the sweep:
   alarms from 3 to 1), which remains a candidate to revisit under
   backlog 68.
 
+### Cloud model comparison (2026-12-09)
+
+Item 43 measured six Azure AI Foundry deployments across two providers (OpenAI
+and DeepSeek) and two pricing tiers (inexpensive and frontier) through
+[ADR 0016](./0016-cloud-model-proxy.md)'s host-loopback proxy beside
+`gemma4:31b-mlx` and `muse-glimmer:30b-mlx` on the same shipped prompts and
+expanded synthetic corpus (digest `63605de0a607`, including two 8-chapter
+12,000-word capability manuscripts). The full breakdown of token counts,
+published prices (verified `2026-12-04`), per-length costs, monthly writer
+projections, cross-family judge agreement, and Foundry data terms is in
+[evals/cloud-models.md](../../evals/cloud-models.md), backed by 37 committed
+summaries under `evals/results/2026-12-09-*.json`.
+
+| Config                        | Tier        | Conv TTFT ms (s) | Conv judge | Pause (40) / FA | Cont chain (24) / FA | Steady / mo | Hybrid / mo |
+|-------------------------------|-------------|------------------|------------|-----------------|----------------------|-------------|-------------|
+| `foundry-gpt-6-luna`          | Inexpensive | 5.80             | 4.54       | 35/40 / 0       | 21/24 / 2            | `$0.19`     | `$0.11`     |
+| `foundry-gpt-5.4-nano`        | Inexpensive | 0.71             | 4.51       | 24/40 / 9       | 15/24 / 4            | `$0.54`     | `$0.26`     |
+| `foundry-deepseek-v4.1-flash` | Inexpensive | 0.95             | 4.43       | 34/40 / 2       | 22/24 / 37           | `$0.61`     | `$0.36`     |
+| `foundry-deepseek-v3.2`       | Inexpensive | 2.96             | 4.38       | 30/40 / 5       | 15/24 / 18           | `$0.87`     | `$0.51`     |
+| `foundry-deepseek-v4-pro`     | Frontier    | 1.71             | 4.47       | 34/40 / 2       | 17/24 / 9            | `$2.43`     | `$1.53`     |
+| `foundry-gpt-5.5`             | Frontier    | 2.24             | 4.59       | 40/40 / 0       | 22/24 / 2            | `$10.35`    | `$5.84`     |
+| `gemma4-31b-mlx`              | Local       | 93.86            | 4.49       | 36/40 / 0       | n/a                  | `$0.00`     | `$0.00`     |
+| `muse-glimmer-30b-mlx`        | Local       | n/a              | n/a        | n/a             | 15/24 / 5            | `$0.00`     | `$0.00`     |
+
+This measurement does not change Writer's local-first default; it supplies the
+cost, latency, quality, and data-terms evidence for
+[backlog 40](../backlog/0040-cloud-model-fallback-adr.md). Per maintainer
+direction, human preference between local and cloud models moves directly to
+in-app blind A/B trials on writers' own prose
+([backlog 78](../backlog/0078-cloud-ab-trials-and-service-evals.md)) rather
+than an offline blind sheet on synthetic text.
+
 ### Two models together
 
 | Chat model        | Reviewer                   | Both loaded | Peak GB | TTFT idle s | TTFT during review s | Tok/s idle | Tok/s during review | Reviews |
@@ -1506,9 +1552,12 @@ Trade-offs and risks:
   for long documents, sizes the context to the document, calls Ollama through
   `OLLAMA_HOST`, and runs the agent's cases through the `evals/` harness
   against the service's HTTP API.
-* [Backlog 43](../backlog/0043-cloud-model-evals.md): measure inexpensive
-  and frontier cloud models on the same cases, for quality and price per
-  task, ahead of the
+* Cloud model comparison (settled on 2026-12-10, item 43): measured six Azure
+  AI Foundry models across OpenAI and DeepSeek (inexpensive and frontier
+  tiers) beside `gemma4:31b-mlx` and `muse-glimmer:30b-mlx` on the same
+  prompts and corpus, recording token counts, pricing, latency, monthly
+  estimates, out-of-candidate judge scores, and data terms in
+  [evals/cloud-models.md](../../evals/cloud-models.md) ahead of the
   [cloud fallback decision](../backlog/0040-cloud-model-fallback-adr.md).
 * [Backlog 42](../backlog/0042-spanish-pair-writing-evals.md): measure the
   models on Spanish cases before Spanish documents get a pair writer. This

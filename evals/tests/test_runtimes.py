@@ -615,4 +615,101 @@ class ProxyRuntimeTest(unittest.TestCase):
             self.assertIn("Cost $", md)
             self.assertIn("0.0000", md)
 
+    def test_runner_records_proxy_pricing_metadata_and_aggregates_continuity_and_timeline_costs(self):
+        import tempfile
+        from pathlib import Path
+        from writer_evals.prompts import Template
+        from writer_evals.report import report
+        from writer_evals.runner import Config, Environment, run_config, run_continuity
+
+        FakeProxy.sse_chunks = [
+            {"id": "c1", "model": "foundry-gpt-6-luna",
+             "choices": [{"delta": {"content": '{"entries": [], "findings": []}'}, "finish_reason": "stop"}]},
+            {"id": "c1", "model": "foundry-gpt-6-luna", "choices": [],
+             "usage": {"prompt_tokens": 100, "completion_tokens": 20, "cost": 0.0001}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proxy_dir = root / "proxy"
+            proxy_dir.mkdir()
+            (proxy_dir / "config.yaml").write_text(json.dumps({
+                "model_list": [{
+                    "model_name": "foundry-gpt-6-luna",
+                    "model_info": {
+                        "input_cost_per_token": 0.00000011,
+                        "output_cost_per_token": 0.00000055,
+                        "pricing_date": "2026-12-04",
+                        "pricing_source": "Azure Retail Prices API",
+                        "provider": "OpenAI",
+                        "writer_tier": "inexpensive",
+                        "deployment": "gpt-6-luna",
+                        "model_version": "2026-09-22",
+                        "region": "eastus2",
+                        "sku": "DataZoneStandard",
+                    },
+                }],
+            }), encoding="utf-8")
+            templates = {
+                "conversation": Template("conversation", "sys", "{{documents}}\n{{request}}", "c1"),
+                "review": Template("review", "sys", "{{documents}}", "r1"),
+                "story-notes": Template("story-notes", "sys", "{{document}}", "sn1"),
+                "timeline": Template("timeline", "sys", "{{document}}", "tl1"),
+                "continuity": Template("continuity", "sys", "{{document}}\n{{story_notes}}", "ct1"),
+                "weak-prose": Template("weak-prose", "sys", "{{documents}}", "wp1"),
+            }
+            env = Environment(
+                runtime=self.runtime,
+                templates=templates,
+                cases_digest="casesdigest1",
+                results_dir=root / "results",
+                raw_dir=root / "raw",
+                repo_root=root,
+                log=lambda _msg: None,
+            )
+            config = Config(
+                name="foundry-gpt-6-luna",
+                runtime="proxy",
+                model="foundry-gpt-6-luna",
+                hypothesis="proxy pricing test",
+                tasks={
+                    t: {"prompt": t, "think": "lowest", "options": {"num_predict": 500}}
+                    for t in ("conversation", "review", "story-notes", "timeline", "continuity", "weak-prose")
+                },
+            )
+            tl_case = Case(
+                id="tl-test", task="timeline", split="tune", length="chapter",
+                documents=[Document("ch1", "Ch 1", "Dawn."), Document("ch2", "Ch 2", "Noon.")],
+            )
+            tl_path = run_config(env, config, [tl_case])
+            tl_summary = json.loads(tl_path.read_text(encoding="utf-8"))
+            self.assertEqual(tl_summary["pricing"]["pricingDate"], "2026-12-04")
+            self.assertEqual(tl_summary["pricing"]["deployment"], "gpt-6-luna")
+            self.assertAlmostEqual(tl_summary["items"][0]["costUsd"], 0.0002)
+            self.assertAlmostEqual(tl_summary["totalCostUsd"], 0.0002)
+
+            wp_case = Case(
+                id="wp-test", task="weak-prose", split="tune", length="scene",
+                documents=[Document("d1", "Scene", "Rain fell.")],
+            )
+            wp_path = run_config(env, config, [wp_case])
+            wp_md = report([wp_path], task="weak-prose")
+            self.assertIn("Cost $", wp_md)
+
+            cont_case = Case(
+                id="cont-test", task="continuity", split="tune", length="manuscript",
+                documents=[Document("ch1", "Ch 1", "Dawn."), Document("ch2", "Ch 2", "Noon.")],
+                incremental_chapter="ch2",
+            )
+            cont_path = run_continuity(env, config, [cont_case])
+            cont_summary = json.loads(cont_path.read_text(encoding="utf-8"))
+            self.assertEqual(cont_summary["pricing"]["provider"], "OpenAI")
+            item = cont_summary["items"][0]
+            self.assertAlmostEqual(item["whole"]["costUsd"], 0.0001)
+            self.assertAlmostEqual(item["chain"]["costUsd"], 0.0004)
+            self.assertAlmostEqual(item["incremental"]["costUsd"], 0.0002)
+            self.assertAlmostEqual(cont_summary["totalCostUsd"], 0.0007)
+            cont_md = report([cont_path])
+            self.assertIn("Cost $", cont_md)
+
+
 
