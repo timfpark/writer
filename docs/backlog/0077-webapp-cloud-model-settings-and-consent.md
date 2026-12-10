@@ -74,7 +74,11 @@ when the local proxy is stopped or hits its spending cap.
     replies, findings, and `What it read` disclosures with `Cloud`, provider,
     and SKU data boundary.
   * On machines below ADR 0010's 16 GB local floor without Ollama ready, point
-    from the setup notice to Model settings for opt-in cloud fallback.
+    from the setup notice to Model settings, which shows read-only proxy
+    readiness and setup instructions (`proxy/start`,
+    `WRITER_PROXY_URL`/`WRITER_PROXY_API_KEY` for `writer-server`; never a
+    form that stores or edits proxy credentials in workspace settings)
+    alongside opt-in cloud consent and model selection.
   * Surface concise, actionable recovery guidance when `consentRequired`
     (`403`), proxy-offline (`503`), auth/upstream failure (`502`), or
     `budgetExceeded` (`429` spending cap reached) occurs, without losing the

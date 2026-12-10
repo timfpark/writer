@@ -55,10 +55,11 @@ nonfiction agents follow in
   tree-scoped session recaps at any depth. Every shipping agent starts on for every
   document until backlog 54 adds tree-inherited settings.
 * Defer candidate 16 (anachronisms and facts) until after backlog 54 allows
-  opt-in per book or [ADR 0017](./0017-cloud-model-fallback.md)
-  adds stronger factual grounding; defer candidates 17 through 21 (the five
-  nonfiction agents) to backlog 58. None of the 21 candidates is permanently
-  cut; generative rewrites and synopses stay on request in conversation.
+  opt-in per book (optionally backed by an opted-in cloud model under
+  [ADR 0017](./0017-cloud-model-fallback.md)); defer candidates 17 through 21
+  (the five nonfiction agents) to backlog 58. None of the 21 candidates is
+  permanently cut; generative rewrites and synopses stay on request in
+  conversation.
 * Separate background outputs into two shapes: findings (passage-anchored
   notes the writer jumps to, discusses in chat, or dismisses) and living
   artifacts (story notes, timeline, reverse outline, open threads, chapter
@@ -183,7 +184,7 @@ synopses) stays on request in conversation and out of scope here.
 | 13 | Open questions           | Ship     | Backlog 35, 36 | Core pair-writer behavior: opens creative paths the draft has not taken and bridges naturally into chat.                                                       |
 | 14 | Session recap            | Ship     | Backlog 52     | Cuts re-entry friction after a break by summarizing where the writer left off, what changed, and a next step.                                                  |
 | 15 | The writer's own rules   | Ship     | Backlog 53     | High-trust personalized checks defined by the writer; naturally silent until the writer adds a rule.                                                           |
-| 16 | Anachronisms and facts   | Defer    | After 54 / 40  | Offline 30B models hallucinate historical facts and misfire on fantasy or sci-fi worldbuilding when always on.                                                 |
+| 16 | Anachronisms and facts   | Defer    | After 54       | Offline 30B models hallucinate historical facts and misfire on fantasy or sci-fi worldbuilding when always on.                                                 |
 | 17 | Terminology              | Defer    | Backlog 58     | Technical nonfiction check; waits for tree settings (backlog 54) so novels never run it.                                                                       |
 | 18 | Concept order            | Defer    | Backlog 58     | Technical nonfiction check; waits for tree settings (backlog 54) and living-artifact plumbing from Wave 1.                                                     |
 | 19 | Code and examples        | Defer    | Backlog 58     | Technical nonfiction check; waits for tree settings (backlog 54) and code-block passage anchors.                                                               |
@@ -193,8 +194,9 @@ synopses) stays on request in conversation and out of scope here.
 No candidate is permanently cut. Candidate 16 (anachronisms and facts) has
 real value for historical fiction once writers can turn it on for a specific
 book folder (backlog 54) and optionally back it with stronger factual
-grounding or cloud fallback (backlog 40), with findings phrased strictly as
-questions to verify. Candidates 17 through 21 wait for
+grounding or [ADR 0017](./0017-cloud-model-fallback.md)'s opt-in cloud
+fallback, with findings phrased strictly as questions to verify. Candidates
+17 through 21 wait for
 [backlog 58](../backlog/0058-nonfiction-agents.md).
 
 ### What deferred nonfiction agents need from Wave 1

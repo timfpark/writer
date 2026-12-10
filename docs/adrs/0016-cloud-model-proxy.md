@@ -427,9 +427,9 @@ Together they enforce these rules:
 Reserve a planned top-level developer subsystem, `proxy/`, amending
 [ADR 0001](./0001-monorepo-structure.md). Placing the proxy in `proxy/`
 rather than `evals/` or `tools/` preserves `evals/` as standard-library
-Python only, avoids coupling future `service/` cloud fallback (backlog 40)
-to `evals/`, and keeps `tools/` focused on repository maintenance and
-validation scripts.
+Python only, avoids coupling `service/` cloud fallback
+([ADR 0017](./0017-cloud-model-fallback.md)) to `evals/`, and keeps `tools/`
+focused on repository maintenance and validation scripts.
 
 This ADR updates ADR 0001 now to reserve `proxy/` in its status, decision
 summary, target-layout tree, subsystem boundaries table, and Python
@@ -507,8 +507,9 @@ network access to model providers:
   non-leakage) without importing `litellm` or `budget_guard.py`. The thin
   LiteLLM adapter, disabled UI/MCP route checks, and aborted-stream ledger
   recording are verified during host-side proxy smoke tests in backlog 45.
-* Any future `service/` cloud provider (backlog 40) follows the same
-  fake-endpoint pattern used by `writer-agent`'s `OllamaProvider` tests.
+* The `service/` cloud provider ([ADR 0017](./0017-cloud-model-fallback.md))
+  follows the same fake-endpoint pattern used by `writer-agent`'s
+  `OllamaProvider` tests.
 
 ## Prototype findings
 

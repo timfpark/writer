@@ -518,7 +518,9 @@ Comparing tiers against local models points to a clear shortlist for
   chained continuity recall (22/24), at `$0.36` to `$0.61`/month, but needs
   prompt restraint tuning and stricter JSON validation (38/40 valid on pause
   agents; 8 whole and 37 chained continuity false alarms) plus
-  `DataZoneStandard` availability if backlog 40 requires a US boundary.
+  `DataZoneStandard` availability if a US data boundary is later required
+  ([ADR 0017](../docs/adrs/0017-cloud-model-fallback.md) permits
+  `GlobalStandard` aliases with explicit SKU disclosure).
 * Not recommended on current shared prompts: `foundry-gpt-5.4-nano` (weak
   continuity recall at 4/24 whole and poor restraint, including 4 technical
   nonfiction false alarms), `foundry-deepseek-v3.2` (79.5% conversation quote

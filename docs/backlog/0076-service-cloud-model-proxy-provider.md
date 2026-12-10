@@ -91,7 +91,11 @@ endpoints.
     as on machines below 16 GB RAM) does not hide an available proxy.
 * Decouple cloud calls from local GPU scheduling and hardware warnings:
   * Do not acquire the local Ollama `gpu_permit`, charge local GPU battery
-    duty-cycle budgets, or attach local RAM-exceeded warnings to cloud models.
+    duty-cycle budgets, or attach local RAM-exceeded warnings to cloud models;
+    instead, bound concurrent in-flight cloud requests inside `ProxyProvider`
+    with a small per-provider semaphore (default `3`) to cap concurrent
+    spending-cap overshoot under ADR 0016's pre-call spend check without
+    blocking local Ollama work.
   * Keep existing local GPU preemption, pause cadence, quietness gates, and
     battery safeguards unchanged for Ollama calls (while honoring ADR 0011's
     low-battery background auto-pause unless `Resume anyway` is active).
@@ -155,7 +159,8 @@ endpoints.
   absent, stale, or withdrawn, and withdrawing consent cancels active cloud
   work and reverts cloud modes to local defaults.
 * [ ] Cloud calls bypass local GPU permit contention, local battery
-  duty-cycle budgets, and local RAM warnings, send `X-Writer-Run-Id`
+  duty-cycle budgets, and local RAM warnings (while enforcing `ProxyProvider`'s
+  default-`3` in-flight concurrency limit), send `X-Writer-Run-Id`
   (`writer-day-YYYY-MM-DD`) and bearer auth with explicit output token caps,
   map proxy `429` to `budgetExceeded` and unreachable states to `unavailable`,
   record additive locality/SKU/cost metadata, and never log prose or keys.

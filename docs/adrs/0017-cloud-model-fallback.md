@@ -31,8 +31,10 @@ delivery of the local pair writer (backlogs 60 through 62, 12, 34 through 36,
 maintainer waived item 43's offline blind-score criterion in favor of in-app
 local-vs-cloud blind A/B trials on writers' own prose
 ([backlog 78](../backlog/0078-cloud-ab-trials-and-service-evals.md)), so this
-decision weighs deterministic metrics, cross-family LLM judges, and real use
-of the local pair writer without offline human blind scores.
+decision weighs deterministic metrics, cross-family LLM judges, and ADR 0010's
+recorded local hardware and latency shortfalls without offline human blind
+scores (leaving real-prose writer comparisons to backlog 78's in-app A/B
+trials).
 
 This record amends:
 
@@ -108,18 +110,21 @@ credentials to `service/`, `webapp/`, or `.devcontainer/`.
   reading bounds, incremental chapter extraction, explicit output token caps,
   immediate TCP cancellation on abort, non-prose `X-Writer-Run-Id` scoping
   (`writer-day-YYYY-MM-DD` for interactive writing; `writer-ab-<trialId>` for
-  A/B trials), and recommended interactive proxy spending caps of `$2.00` per
-  day/run and `$25.00` per 30 days (keeping `proxy/`'s `$5.00` / `$700.00`
-  defaults configurable for evaluation sweeps).
+  A/B trials), a small per-provider in-flight cloud concurrency cap (default
+  `3` in `ProxyProvider`), and ADR 0016's pre-call proxy spending caps
+  (`$2.00` per day/run and `$25.00` per 30 days recommended for interactive
+  writing via a separate `WRITER_PROXY_ENV_FILE` when switching from `proxy/`'s
+  `$5.00` / `$700.00` evaluation defaults over the shared rolling ledger).
 * Implement `ProxyProvider` in a dedicated `writer-provider-proxy` crate
   against `writer-agent-contract` (planned in
   [backlog 84](../backlog/0084-enforce-rust-crate-layering-in-tools-check.md)),
   sending `Authorization: Bearer $WRITER_PROXY_API_KEY` from the environment
   and `X-Writer-Run-Id` over loopback HTTP (`WRITER_PROXY_URL`, `.no_proxy()`)
   with zero prose in logs or errors. Decouple cloud calls from Ollama's local
-  `gpu_permit`, local battery duty-cycle budgets, and local RAM warnings, and
-  report Ollama and proxy readiness independently so stopping the proxy never
-  disrupts local writing.
+  `gpu_permit`, local battery duty-cycle budgets, and local RAM warnings
+  (bounding concurrent cloud requests with `ProxyProvider`'s own small
+  concurrency semaphore instead), and report Ollama and proxy readiness
+  independently so stopping the proxy never disrupts local writing.
 * Keep `tools/check` completely offline with zero running proxy, zero Azure
   CLI or credentials, and zero network access to model providers, using fake
   loopback HTTP servers in `service/` and `evals/` and scripted cloud mode in
@@ -136,15 +141,18 @@ and short-pause review and `muse-glimmer:30b-mlx` for chapter-settled review
 and continuity chaining. That design kept manuscripts strictly on the writer's
 machine, cost `$0` per call, and worked offline.
 
-Real use of the delivered local pair writer and expanded 8-chapter evaluation
-cases exposed concrete places where local models fall short even on the 128 GB
-reference laptop, and an even sharper cliff on smaller laptops. Item 43 then
-measured six Azure AI Foundry cloud deployments across OpenAI and DeepSeek in
+ADR 0010's local benchmarks, the delivered local pair writer's hardware and
+context-prefill limits, and expanded 8-chapter evaluation cases exposed
+concrete places where local models fall short even on the 128 GB reference
+laptop, and an even sharper cliff on smaller laptops. Item 43 then measured
+six Azure AI Foundry cloud deployments across OpenAI and DeepSeek in
 inexpensive and frontier tiers through
-[ADR 0016](./0016-cloud-model-proxy.md)'s local proxy on 2026-12-09 (with
-published Azure Retail Prices API rates verified on 2026-12-04, unchanged as
-of this decision) on the exact same prompts and synthetic corpus
-([evals/cloud-models.md](../../evals/cloud-models.md), case digest
+[ADR 0016](./0016-cloud-model-proxy.md)'s local proxy on 2026-12-09 (using
+published Azure Retail Prices API rates verified on 2026-12-04; item 43 was
+not rerun and prices were not re-queried on 2026-12-10 because the
+deployments in [proxy/config.yaml](../../proxy/config.yaml) did not change in
+the day since the 2026-12-09 run) on the exact same prompts and synthetic
+corpus ([evals/cloud-models.md](../../evals/cloud-models.md), case digest
 `63605de0a607`).
 
 Introducing any cloud option changes ADR 0012's strict "never leaves the
@@ -159,11 +167,13 @@ it.
 
 ## Local shortfalls weighed
 
-Combining ADR 0010's recorded gaps, real use of the delivered conversation and
-background review experience, and item 43's side-by-side measurements in
+Combining ADR 0010's recorded gaps, the shipped local pair writer's hardware
+and context-window limits, and item 43's side-by-side measurements in
 [evals/cloud-models.md](../../evals/cloud-models.md) shows four concrete
 shortfalls of the local pair writer, alongside areas where local already holds
-its own:
+its own (with real-prose writer judgments deferred to
+[backlog 78](../backlog/0078-cloud-ab-trials-and-service-evals.md)'s in-app
+blind A/B trials):
 
 | Area                                | Local pair writer (`gemma4:31b-mlx` / `muse-glimmer:30b-mlx`)                                            | Leading cloud models (`foundry-gpt-6-luna` / `foundry-gpt-5.5`)                                                  | Cloud case |
 |-------------------------------------|----------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------|------------|
@@ -308,10 +318,11 @@ six deployments in [proxy/config.yaml](../../proxy/config.yaml):
   autosave, history, and progress remain completely unaffected. When Ollama is
   not installed or cannot fit a local model, the setup notice in the assistant
   pane explains the 16 GB local hardware floor and offers an explicit link to
-  Model settings where the writer can configure the local proxy, grant cloud
-  consent, and select `foundry-gpt-6-luna` across all three modes without
-  running Ollama at all. Stopping or omitting Ollama never hides an available
-  cloud proxy.
+  Model settings, which shows proxy readiness and how to start the proxy
+  (`proxy/start`, `WRITER_PROXY_URL`/`WRITER_PROXY_API_KEY` for
+  `writer-server`), lets the writer grant cloud consent, and lets them select
+  `foundry-gpt-6-luna` across all three modes without running Ollama at all.
+  Stopping or omitting Ollama never hides an available cloud proxy.
 * Deferred agents unchanged: candidate 16 (`Anachronisms and facts`) stays
   deferred until [backlog 54](../backlog/0054-agent-settings-tree.md) adds
   tree-inherited per-book opt-in settings, as
@@ -433,14 +444,14 @@ All six aliases in [proxy/config.yaml](../../proxy/config.yaml) and
 Measured against [evals/cloud-models.md](../../evals/cloud-models.md), cloud
 fallback sets explicit cost and latency targets for cloud-selected modes:
 
-| Target                      | Requirement                                                                             | Measured basis (`evals/cloud-models.md`)                                                             |
-|-----------------------------|-----------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------|
-| Inexpensive monthly cost    | `<= $1.00` per writer-month on `foundry-gpt-6-luna` across light, hybrid, steady, heavy | `$0.04` light, `$0.11` hybrid, `$0.19` steady all-cloud, `$0.55` heavy all-cloud                     |
-| Frontier monthly cost       | `<= $15.00` per writer-month on `foundry-gpt-5.5` under hybrid or steady use            | `$2.34` light, `$5.84` hybrid, `$10.35` steady (`$30.43` heavy all-cloud triggers cap awareness)     |
-| Cloud conversation TTFT     | Median `<= 6 s` on scene, chapter, and 19,000-word manuscript reads                     | `luna`: 3.16 s scene, 3.34 s chapter, 5.80 s manuscript; `gpt-5.5`: 0.81 s, 0.92 s, 2.24 s           |
-| Cloud conversation stream   | `>= 10 tok/s` (matches ADR 0012)                                                        | Both recommended models finish 19k-token replies in 12.5 to 13.6 s total                             |
-| Cloud short-pause review    | Median `<= 10 s` on AC for combined five-agent pass                                     | `gpt-5.5`: 2.99 s (`$0.0132`); `luna`: 3.74 s (`$0.00025`)                                           |
-| Cloud incremental chapter   | Median `<= 20 s` per settled chapter continuity update                                  | `luna`: 11.1 s (`$0.00086`); `gpt-5.5`: 12.2 s (`$0.05244`); 8-ch whole check 10.1 to 13.4 s         |
+| Target                    | Requirement                                                                             | Measured basis (`evals/cloud-models.md`)                                                                                           |
+|---------------------------|-----------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------|
+| Inexpensive monthly cost  | `<= $1.00` per writer-month on `foundry-gpt-6-luna` across light, hybrid, steady, heavy | `$0.04` light, `$0.11` hybrid, `$0.19` steady all-cloud, `$0.55` heavy all-cloud                                                   |
+| Frontier monthly cost     | `<= $15.00` per writer-month on `foundry-gpt-5.5` under hybrid or steady use            | `$2.34` light, `$5.84` hybrid, `$10.35` steady (`$30.43` heavy all-cloud exceeds the recommended `$25` period cap and hits `429`)  |
+| Cloud conversation TTFT   | Median `<= 6 s` on scene, chapter, and 19,000-word manuscript reads                     | `luna`: 3.16 s scene, 3.34 s chapter, 5.80 s manuscript; `gpt-5.5`: 0.81 s, 0.92 s, 2.24 s                                         |
+| Cloud conversation stream | `>= 10 tok/s` (matches ADR 0012)                                                        | Both recommended models finish 19k-token manuscript turns (699 to 1,039 output tokens) in 12.5 to 13.6 s (~90 to 105 tok/s decode) |
+| Cloud short-pause review  | Median `<= 10 s` on AC for combined five-agent pass                                     | `gpt-5.5`: 2.99 s (`$0.0132`); `luna`: 3.74 s (`$0.00025`)                                                                         |
+| Cloud incremental chapter | Median `<= 20 s` per settled chapter continuity update                                  | `luna`: 11.1 s (`$0.00086`); `gpt-5.5`: 12.2 s (`$0.05244`); 8-ch whole check 10.1 to 13.4 s                                       |
 
 The service and proxy enforce six mechanisms to stay within these targets:
 
@@ -461,17 +472,41 @@ The service and proxy enforce six mechanisms to stay within these targets:
    reviewed passage, or consent withdrawal aborts the upstream HTTP request
    immediately.
 5. Non-prose `X-Writer-Run-Id` scoping: the service sends a mandatory
-   `X-Writer-Run-Id` header containing zero manuscript text or workspace
-   identifiers: `writer-day-YYYY-MM-DD` (UTC date) for interactive writing so
-   restarting `writer-server` does not reset the day's run cap, and
+   `X-Writer-Run-Id` header containing zero prose (only a UTC date or an
+   opaque trial ID): `writer-day-YYYY-MM-DD` (UTC date) for interactive
+   writing so restarting `writer-server` does not reset the day's run cap, and
    `writer-ab-<trialId>` for blind A/B trials in backlog 78 so a single trial
    cannot silently exhaust a whole day's writing budget.
-6. Hard proxy spending caps (ADR 0016): for interactive writing sessions, the
-   recommended `.local/proxy/.env` caps are `WRITER_PROXY_MAX_RUN_USD=2.00`
-   (bounding one UTC writing day or one A/B trial) and
-   `WRITER_PROXY_MAX_PERIOD_USD=25.00` (rolling 30 days). `proxy/` keeps its
-   `$5.00` / `$700.00` defaults configurable via environment variables for
-   multi-model evaluation sweeps in `evals/`.
+6. Pre-call proxy spending caps and bounded cloud concurrency (ADR 0016):
+   * In-flight concurrency cap and accepted overshoot: because cloud calls
+     skip Ollama's single `gpu_permit`, `ProxyProvider` bounds concurrent
+     in-flight cloud requests with a small per-provider semaphore (default `3`,
+     allowing an interactive chat turn alongside concurrent background or A/B
+     work without unbounded fan-out). Because ADR 0016's proxy checks
+     accumulated spend in `async_pre_call_hook` before forwarding rather than
+     reserving per call, up to 3 concurrent in-flight calls started while
+     spend is still under a cap can overshoot it by the sum of those calls'
+     costs (under `$0.02` on `foundry-gpt-6-luna`, or up to ~`$0.75` on
+     `foundry-gpt-5.5` at max 20k input and 4k output tokens). This bounded
+     single-writer overshoot is explicitly accepted; adding conservative
+     per-call reservation in `proxy/` is recorded as a revisit trigger if
+     higher concurrency or multi-writer hosting is later needed.
+   * Shared proxy ledger and switching between writing and evals: ADR 0016
+     runs one proxy process with one rolling 30-day ledger
+     (`.local/proxy/usage.jsonl`), so interactive writing caps and evaluation
+     sweep caps cannot apply on the same running proxy simultaneously. For
+     interactive writing sessions, the recommended caps are
+     `WRITER_PROXY_MAX_RUN_USD=2.00` (bounding one UTC writing day or one A/B
+     trial) and `WRITER_PROXY_MAX_PERIOD_USD=25.00` (rolling 30 days); under
+     that `$25.00` cap, heavy all-cloud use on `foundry-gpt-5.5`
+     (`$30.43`/month) is expected to fail with HTTP `429` (`budgetExceeded`)
+     unless the maintainer raises the limit. `proxy/` keeps its `$5.00` /
+     `$700.00` defaults for multi-model evaluation sweeps in `evals/`. The
+     maintainer switches between interactive writing and evaluation sweeps by
+     restarting `proxy/start` with separate env files via
+     `WRITER_PROXY_ENV_FILE`, accepting that evaluation spend (for example,
+     `$11.55` across item 43) counts toward the same shared 30-day rolling
+     ledger.
 
 ### Reaching the proxy, GPU decoupling, failure behavior, and `tools/check`
 
@@ -506,10 +541,13 @@ The service and proxy enforce six mechanisms to stay within these targets:
     `complete_structured`.
   * Cloud calls never acquire Ollama's local `gpu_permit`, never count against
     Ollama's 10% local GPU battery duty-cycle cap, and never emit local RAM
-    warnings. Local Ollama calls keep existing GPU preemption, pause cadence,
-    and battery safeguards unchanged. On low battery (`<= 20%`) or Low Power
-    Mode, ADR 0011's global auto-pause still pauses background work by default
-    (overridable via `Resume anyway`) while interactive `Chat` continues.
+    warnings; instead, `ProxyProvider` applies its own small per-provider
+    in-flight concurrency limit (default `3`) to bound concurrent spending-cap
+    overshoot without blocking local Ollama work. Local Ollama calls keep
+    existing GPU preemption, pause cadence, and battery safeguards unchanged.
+    On low battery (`<= 20%`) or Low Power Mode, ADR 0011's global auto-pause
+    still pauses background work by default (overridable via `Resume anyway`)
+    while interactive `Chat` continues.
 * Model catalog metadata: `ProxyProvider` discovers live aliases from
   `GET /v1/models` and enriches known aliases with static/config-aligned
   metadata (provider, tier, SKU data boundary, per-1M input/output pricing,
@@ -561,8 +599,9 @@ This ADR confirms and refines the three delivery stories that implement cloud
 fallback:
 
 * [Backlog 76](../backlog/0076-service-cloud-model-proxy-provider.md)
-  (`service`): implements `ProxyProvider` in `writer-provider-proxy`,
-  side-by-side local/cloud routing without local GPU contention, versioned
+  (`service`): implements `ProxyProvider` in `writer-provider-proxy` (with its
+  small per-provider in-flight concurrency cap, default `3`), side-by-side
+  local/cloud routing without local GPU contention, versioned
   `AgentSettings.cloud_consent` persistence and fail-closed `consentRequired`
   (`403`) enforcement, `budgetExceeded` (`429`) mapping, daily
   `writer-day-YYYY-MM-DD` `X-Writer-Run-Id` scoping, consent withdrawal
@@ -572,12 +611,14 @@ fallback:
 * [Backlog 77](../backlog/0077-webapp-cloud-model-settings-and-consent.md)
   (`webapp`): implements grouped Local vs. Cloud mode selectors with
   recommended badges, provider/tier/SKU data-boundary and pricing metadata,
-  the explicit opt-in consent dialog (disclosing text sent, local proxy ->
-  Foundry `eastus2`, no training, default 30-day abuse-monitoring retention,
-  `DataZoneStandard` vs. `GlobalStandard` boundaries, and spending caps),
-  one-action `Withdraw cloud consent`, sub-16 GB setup guidance, ongoing
-  `Cloud` badges in Chat/Findings/`What it read`, and `consentRequired` /
-  `budgetExceeded` / proxy-offline recovery with Playwright + axe tests.
+  read-only proxy readiness and setup guidance (without storing or editing
+  proxy credentials in settings), the explicit opt-in consent dialog
+  (disclosing text sent, local proxy -> Foundry `eastus2`, no training,
+  default 30-day abuse-monitoring retention, `DataZoneStandard` vs.
+  `GlobalStandard` boundaries, and spending caps), one-action `Withdraw cloud
+  consent`, sub-16 GB setup guidance, ongoing `Cloud` badges in
+  Chat/Findings/`What it read`, and `consentRequired` / `budgetExceeded` /
+  proxy-offline recovery with Playwright + axe tests.
 * [Backlog 78](../backlog/0078-cloud-ab-trials-and-service-evals.md)
   (`service`, `webapp`, `evals`): implements consent-gated blind
   local-vs-cloud A/B trials scoped with `writer-ab-<trialId>`, pre-trial cloud
@@ -634,6 +675,11 @@ fallback:
 * Azure retail prices change materially, or a new local model on Ollama closes
   the 8-chapter continuity and 20k-token prefill latency gaps on 32 GB to
   48 GB laptops.
+* Multi-writer hosting, higher cloud concurrency, or simultaneous interactive
+  writing and evaluation sweeps on one proxy instance are needed: implement
+  ADR 0016's conservative per-call reservation in `proxy/` (eliminating
+  in-flight cap overshoot) and evaluate per-run-prefix caps (`writer-day-*` /
+  `writer-ab-*` vs. evaluation runs).
 * Writer ships packaged builds to non-developer writers who do not run
   `proxy/start` and `az login`: revisit how cloud authentication, billing, and
   zero-retention enterprise endpoints are hosted without weakening the
