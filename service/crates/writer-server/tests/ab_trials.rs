@@ -16,7 +16,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use writer_agent::{AgentCoordinator, PromptRegistry};
 use writer_agent_contract::{
-    FixedMemoryMonitor, FixedPowerMonitor, ModelProvider, RawPowerReading,
+    AgentServices, FixedMemoryMonitor, FixedPowerMonitor, ModelProvider, RawPowerReading,
 };
 use writer_api::{
     AbChoice, AbOutcome, AbSlot, AbStatsExport, AbStatsExportKind, AbTrialEndedReason, AbTrialMode,
@@ -101,7 +101,11 @@ async fn setup_router(
         Arc::new(FixedPowerMonitor::new(power)),
         Arc::new(FixedMemoryMonitor::new(memory_gb)),
     ));
-    let router = writer_api::router_with_agent(store.clone(), store.clone(), coordinator.clone());
+    let router = writer_api::router_with_agent(
+        store.clone(),
+        store.clone(),
+        AgentServices::from_coordinator(coordinator.clone()),
+    );
     (dir, store, coordinator, router)
 }
 
@@ -921,8 +925,11 @@ async fn changing_baseline_or_prompt_digest_stops_trial_and_stop_preserves_blind
         Arc::new(FixedMemoryMonitor::new(Some(48))),
     ));
     new_coord.initialize_settings(&persisted);
-    let router2 =
-        writer_api::router_with_agent(reopened.clone(), reopened.clone(), new_coord.clone());
+    let router2 = writer_api::router_with_agent(
+        reopened.clone(),
+        reopened.clone(),
+        AgentServices::from_coordinator(new_coord.clone()),
+    );
 
     let (status, sse_after_edit) = send_json(
         &router2,

@@ -5,14 +5,14 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use writer_agent_contract::AgentServices;
 use writer_domain::{
     self as domain, Item, ItemId, Language, Markdown, NewItem, Revision, Title, Violation,
 };
 use writer_storage::Created;
 
-use crate::commits::SnapshotTracker;
+use crate::SnapshotTrackerHandle;
 use crate::extract::{Json, Path};
-use crate::pair_writer::Agent;
 use crate::problem::{BodyProblems, Problem};
 use crate::workspace::{
     ItemKind, ReplacePositionRequest, ReplaceTitleRequest, Store, created_response, delete,
@@ -155,7 +155,7 @@ pub(crate) struct ReplaceContentRequest {
 )]
 pub(crate) async fn create_document(
     State(store): State<Store>,
-    State(snapshots): State<SnapshotTracker>,
+    State(snapshots): State<SnapshotTrackerHandle>,
     Json(body): Json<CreateDocumentRequest>,
 ) -> Result<Response, Problem> {
     let id = ItemId::parse(&body.document_id)
@@ -297,8 +297,8 @@ pub(crate) async fn get_document_content(
 )]
 pub(crate) async fn replace_document_content(
     State(store): State<Store>,
-    State(agent): State<Agent>,
-    State(snapshots): State<SnapshotTracker>,
+    State(agent): State<AgentServices>,
+    State(snapshots): State<SnapshotTrackerHandle>,
     Path(document_id): Path<String>,
     Json(body): Json<ReplaceContentRequest>,
 ) -> Result<Json<Document>, Problem> {
@@ -310,13 +310,10 @@ pub(crate) async fn replace_document_content(
         .replace_content(id.clone(), markdown, Revision::new(body.base_revision))
         .await?;
     snapshots.record_mutation();
-    writer_agent_contract::ReviewEngine::notify_document_saved(
-        agent.as_ref(),
-        id,
-        document.revision.as_str().to_owned(),
-        updated_text,
-    )
-    .await;
+    agent
+        .reviews
+        .notify_document_saved(id, document.revision.as_str().to_owned(), updated_text)
+        .await;
     Ok(Json(document.into()))
 }
 
@@ -347,7 +344,7 @@ pub(crate) async fn replace_document_content(
 )]
 pub(crate) async fn replace_document_title(
     State(store): State<Store>,
-    State(snapshots): State<SnapshotTracker>,
+    State(snapshots): State<SnapshotTrackerHandle>,
     Path(document_id): Path<String>,
     Json(body): Json<ReplaceTitleRequest>,
 ) -> Result<Json<Document>, Problem> {
@@ -383,7 +380,7 @@ pub(crate) async fn replace_document_title(
 )]
 pub(crate) async fn replace_document_language(
     State(store): State<Store>,
-    State(snapshots): State<SnapshotTracker>,
+    State(snapshots): State<SnapshotTrackerHandle>,
     Path(document_id): Path<String>,
     Json(body): Json<ReplaceLanguageRequest>,
 ) -> Result<Json<Document>, Problem> {
@@ -428,8 +425,8 @@ pub(crate) async fn replace_document_language(
 )]
 pub(crate) async fn replace_document_position(
     State(store): State<Store>,
-    State(agent): State<Agent>,
-    State(snapshots): State<SnapshotTracker>,
+    State(agent): State<AgentServices>,
+    State(snapshots): State<SnapshotTrackerHandle>,
     Path(document_id): Path<String>,
     Json(body): Json<ReplacePositionRequest>,
 ) -> Result<Json<Document>, Problem> {
@@ -453,9 +450,9 @@ pub(crate) async fn replace_document_position(
                 moved_docs.push(doc_id.clone());
             }
         }
-        agent.notify_documents_moved(&moved_docs);
+        agent.reviews.notify_documents_moved(&moved_docs);
         for root in affected {
-            agent.notify_artifacts_updated(root);
+            agent.reviews.notify_artifacts_updated(root);
         }
     }
     Ok(Json(item.try_into()?))
@@ -486,8 +483,8 @@ pub(crate) async fn replace_document_position(
 )]
 pub(crate) async fn delete_document(
     State(store): State<Store>,
-    State(agent): State<Agent>,
-    State(snapshots): State<SnapshotTracker>,
+    State(agent): State<AgentServices>,
+    State(snapshots): State<SnapshotTrackerHandle>,
     Path(document_id): Path<String>,
 ) -> Result<StatusCode, Problem> {
     let status = delete(&store, &agent, &document_id, ItemKind::Document).await?;

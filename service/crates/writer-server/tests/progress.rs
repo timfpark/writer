@@ -18,14 +18,14 @@ use serde::de::DeserializeOwned;
 use tempfile::TempDir;
 use tower::ServiceExt;
 use writer_agent::AgentCoordinator;
-use writer_api::{
-    ItemKind, Problem, ProblemCode, ProgressGroupBy, ProgressReport, SnapshotCoordinator,
-};
+use writer_agent_contract::AgentServices;
+use writer_api::{ItemKind, Problem, ProblemCode, ProgressGroupBy, ProgressReport};
 use writer_domain::{
     CommitId, CommitKind, CommitMessage, HistoryBlobDump, HistoryCommitDump, HistoryDump,
     HistoryTree, HistoryTreeDump, HistoryTreeEntry, ItemId, Language, Markdown, NewItem, Placement,
     ProseCounts, Title, TreeHash, compute_commit_stats,
 };
+use writer_snapshots::SnapshotCoordinator;
 use writer_storage::WorkspaceStore;
 use writer_storage::history::{
     blob_hash_of, canonical_commit_json, canonical_tree_json, commit_id_of, tree_hash_of,
@@ -136,7 +136,10 @@ impl Api {
         let router = writer_api::router_with_agent_and_snapshots(
             store.clone(),
             store.clone(),
-            Arc::new(AgentCoordinator::unconfigured(store.clone(), store.clone())),
+            AgentServices::from_coordinator(Arc::new(AgentCoordinator::unconfigured(
+                store.clone(),
+                store.clone(),
+            ))),
             snapshots,
         );
         Self {

@@ -17,9 +17,8 @@ use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use writer_agent_contract::{
-    self as agent, AbTrialService, DocumentReviewDoneStatus, DocumentReviewEvent,
-    DocumentReviewPassageInput, DocumentReviewStream, PairWriterRuntime, ReviewEngine,
-    StartDocumentReviewRequest,
+    self as agent, AgentServices, DocumentReviewDoneStatus, DocumentReviewEvent,
+    DocumentReviewPassageInput, DocumentReviewStream, StartDocumentReviewRequest,
 };
 use writer_domain::{
     self as domain, DismissalId, FindingId, ItemId, MAX_CONTENT_BYTES, Markdown, NewDismissal,
@@ -29,7 +28,6 @@ use writer_storage::quote_sha256_of;
 
 use crate::AgentStoreHandle;
 use crate::extract::{Json, Path};
-use crate::pair_writer::Agent;
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 use crate::threads::{AuditRecord, WhatItRead};
 
@@ -426,7 +424,7 @@ pub struct CreateDocumentDismissalRequest {
     )
 )]
 pub(crate) async fn create_document_review(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Path(document_id): Path<String>,
     Json(body): Json<CreateDocumentReviewRequest>,
 ) -> Result<Response, Problem> {
@@ -500,17 +498,16 @@ pub(crate) async fn create_document_review(
         .agents
         .map(|list| list.into_iter().map(Into::into).collect());
 
-    let stream = ReviewEngine::start_document_review(
-        agent.as_ref(),
-        StartDocumentReviewRequest {
+    let stream = agent
+        .reviews
+        .start_document_review(StartDocumentReviewRequest {
             document_id: doc_id,
             title: title.expect("validated"),
             content: content.expect("validated"),
             passages,
             active_passage_hashes: body.active_passage_hashes,
             agents,
-        },
-    );
+        });
 
     let sse = Sse::new(ReviewSseStream { inner: stream }).keep_alive(KeepAlive::default());
     let mut response = sse.into_response();
@@ -961,12 +958,14 @@ pub struct ReplaceFindingOutcomeRequest {
     )
 )]
 pub(crate) async fn get_document_pending_review_comparison(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Path(document_id): Path<String>,
 ) -> Result<AxumJson<PendingReviewAbComparisonResponse>, Problem> {
     let doc_id = ItemId::parse(&document_id).map_err(|_| Problem::not_found())?;
-    let comparison =
-        AbTrialService::pending_review_comparison(agent.as_ref(), &doc_id).map(Into::into);
+    let comparison = agent
+        .ab_trials
+        .pending_review_comparison(&doc_id)
+        .map(Into::into);
     Ok(AxumJson(PendingReviewAbComparisonResponse { comparison }))
 }
 
@@ -1005,18 +1004,15 @@ pub(crate) async fn get_document_pending_review_comparison(
     )
 )]
 pub(crate) async fn replace_document_review_ab_choice(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Path((document_id, comparison_id)): Path<(String, String)>,
     Json(body): Json<ReplaceDocumentReviewAbChoiceRequest>,
 ) -> Result<AxumJson<DocumentReviewAbChoiceResponse>, Problem> {
     let doc_id = ItemId::parse(&document_id).map_err(|_| Problem::not_found())?;
-    let resolution = AbTrialService::resolve_document_review_choice(
-        agent.as_ref(),
-        doc_id,
-        comparison_id,
-        body.choice.into(),
-    )
-    .await?;
+    let resolution = agent
+        .ab_trials
+        .resolve_document_review_choice(doc_id, comparison_id, body.choice.into())
+        .await?;
 
     Ok(AxumJson(DocumentReviewAbChoiceResponse {
         findings: resolution.findings.into_iter().map(Into::into).collect(),
@@ -1053,7 +1049,7 @@ pub(crate) async fn replace_document_review_ab_choice(
     )
 )]
 pub(crate) async fn replace_finding_outcome(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     State(agent_store): State<AgentStoreHandle>,
     Path(finding_id): Path<String>,
     Json(body): Json<ReplaceFindingOutcomeRequest>,
@@ -1066,7 +1062,7 @@ pub(crate) async fn replace_finding_outcome(
                 .to_owned(),
         }]));
     }
-    let prompts_snap = PairWriterRuntime::prompts_snapshot(agent.as_ref()).settings;
+    let prompts_snap = agent.runtime.prompts_snapshot().settings;
     let fallback = domain::FindingFallbackPrompts {
         pause_review: Some((
             prompts_snap.pause_review.prompt,

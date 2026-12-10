@@ -9,12 +9,11 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use writer_agent_contract::{self as agent, AbTrialService, PairWriterRuntime};
+use writer_agent_contract::{self as agent, AgentServices};
 use writer_domain::{self as domain, utc_rfc3339_now};
 
 use crate::AgentStoreHandle;
 use crate::extract::Json;
-use crate::pair_writer::Agent;
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 
 // --- Prompt catalog & runtime selection ---
@@ -701,9 +700,9 @@ fn round_four(value: f64) -> f64 {
     )
 )]
 pub(crate) async fn list_pair_writer_prompts(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
 ) -> AxumJson<PairWriterPromptsResponse> {
-    AxumJson(agent.prompts_snapshot().into())
+    AxumJson(agent.runtime.prompts_snapshot().into())
 }
 
 /// Switch the active prompt template for one or more pair-writer modes at run
@@ -730,7 +729,7 @@ pub(crate) async fn list_pair_writer_prompts(
     )
 )]
 pub(crate) async fn replace_pair_writer_prompts(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Json(body): Json<ReplacePairWriterPromptsRequest>,
 ) -> Result<AxumJson<PairWriterPromptsResponse>, Problem> {
     let update = agent::PromptSettingsUpdate {
@@ -739,7 +738,9 @@ pub(crate) async fn replace_pair_writer_prompts(
         review: body.review,
     };
 
-    let snapshot = PairWriterRuntime::update_prompts(agent.as_ref(), update)
+    let snapshot = agent
+        .runtime
+        .update_prompts(update)
         .await
         .map_err(|err| match err {
             agent::PromptUpdateError::EmptyUpdate => {
@@ -795,13 +796,9 @@ pub(crate) async fn replace_pair_writer_prompts(
     )
 )]
 pub(crate) async fn get_pair_writer_ab_trial(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
 ) -> AxumJson<PairWriterAbTrialResponse> {
-    AxumJson(
-        AbTrialService::ab_trial_snapshot(agent.as_ref())
-            .await
-            .into(),
-    )
+    AxumJson(agent.ab_trials.ab_trial_snapshot().await.into())
 }
 
 /// Configure and start an opt-in blind Chat A/B trial varying the model, the
@@ -835,7 +832,7 @@ pub(crate) async fn get_pair_writer_ab_trial(
     )
 )]
 pub(crate) async fn replace_pair_writer_ab_trial(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Json(body): Json<ReplacePairWriterAbTrialRequest>,
 ) -> Result<AxumJson<PairWriterAbTrialResponse>, Problem> {
     let req = agent::AbTrialConfigureRequest {
@@ -851,7 +848,9 @@ pub(crate) async fn replace_pair_writer_ab_trial(
         ends_at: body.ends_at,
     };
 
-    let snapshot = AbTrialService::configure_ab_trial(agent.as_ref(), req)
+    let snapshot = agent
+        .ab_trials
+        .configure_ab_trial(req)
         .await
         .map_err(|err| match err {
             agent::AbTrialConfigureError::Unavailable { detail } => {
@@ -887,9 +886,9 @@ pub(crate) async fn replace_pair_writer_ab_trial(
     )
 )]
 pub(crate) async fn delete_pair_writer_ab_trial(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
 ) -> Result<StatusCode, Problem> {
-    AbTrialService::end_ab_trial(agent.as_ref()).await?;
+    agent.ab_trials.end_ab_trial().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

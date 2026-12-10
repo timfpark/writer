@@ -17,6 +17,7 @@ writer-host-monitor = { path = "crates/writer-host-monitor" }
 writer-kit = { path = "crates/writer-kit" }
 writer-provider-ollama = { path = "crates/writer-provider-ollama" }
 writer-provider-scripted = { path = "crates/writer-provider-scripted" }
+writer-snapshots = { path = "crates/writer-snapshots" }
 writer-storage = { path = "crates/writer-storage" }
 writer-storage-fs = { path = "crates/writer-storage-fs" }
 writer-storage-sql = { path = "crates/writer-storage-sql" }

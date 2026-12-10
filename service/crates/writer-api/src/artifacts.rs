@@ -10,7 +10,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use writer_agent_contract::ReviewEngine;
+use writer_agent_contract::AgentServices;
 use writer_domain::{
     self as domain, ArtifactEntryId, ArtifactOverride, ArtifactSuppression, ItemId, ItemKind,
     MAX_TITLE_CHARS, SuppressedCitation, book_root_map,
@@ -19,7 +19,6 @@ use writer_storage::{StoreError, quote_sha256_of};
 
 use crate::AgentStoreHandle;
 use crate::extract::{Json, Path, Query};
-use crate::pair_writer::Agent;
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 use crate::workspace::{Store, path_id};
 
@@ -230,7 +229,7 @@ fn path_entry_id(value: &str) -> Result<ArtifactEntryId, Problem> {
 pub(crate) async fn list_artifacts(
     State(store): State<Store>,
     State(agent_store): State<AgentStoreHandle>,
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Query(query): Query<ListArtifactsQuery>,
 ) -> Result<Json<ArtifactList>, Problem> {
     let kind: Option<domain::ArtifactKind> = query.kind.map(Into::into);
@@ -265,9 +264,10 @@ pub(crate) async fn list_artifacts(
 
     let mut merged = Vec::new();
     for book_root_id in book_roots {
-        let book_entries =
-            ReviewEngine::load_book_artifacts(agent.as_ref(), items.clone(), book_root_id, kind)
-                .await?;
+        let book_entries = agent
+            .reviews
+            .load_book_artifacts(items.clone(), book_root_id, kind)
+            .await?;
         merged.extend(book_entries.into_iter().map(Into::into));
     }
 
@@ -303,7 +303,7 @@ pub(crate) async fn list_artifacts(
 pub(crate) async fn replace_artifact_override(
     State(store): State<Store>,
     State(agent_store): State<AgentStoreHandle>,
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Path(entry_id): Path<String>,
     Json(body): Json<ReplaceArtifactOverrideRequest>,
 ) -> Result<Json<ArtifactEntry>, Problem> {
@@ -358,13 +358,14 @@ pub(crate) async fn replace_artifact_override(
         .await?;
 
     let items = store.workspace().await?;
-    let merged = ReviewEngine::load_book_artifacts(
-        agent.as_ref(),
-        items,
-        entry_ref.book_root_id.clone(),
-        Some(entry_ref.artifact_kind),
-    )
-    .await?;
+    let merged = agent
+        .reviews
+        .load_book_artifacts(
+            items,
+            entry_ref.book_root_id.clone(),
+            Some(entry_ref.artifact_kind),
+        )
+        .await?;
 
     let updated = merged
         .into_iter()
@@ -377,8 +378,12 @@ pub(crate) async fn replace_artifact_override(
         .map(|c| c.document_id.clone())
         .collect();
 
-    ReviewEngine::notify_artifacts_updated(agent.as_ref(), entry_ref.book_root_id.clone());
-    ReviewEngine::reevaluate_book_continuity(agent.as_ref(), entry_ref.book_root_id, cited_docs)
+    agent
+        .reviews
+        .notify_artifacts_updated(entry_ref.book_root_id.clone());
+    agent
+        .reviews
+        .reevaluate_book_continuity(entry_ref.book_root_id, cited_docs)
         .await;
 
     Ok(Json(updated.into()))
@@ -410,14 +415,17 @@ pub(crate) async fn replace_artifact_override(
 )]
 pub(crate) async fn delete_artifact_override(
     State(agent_store): State<AgentStoreHandle>,
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Path(entry_id): Path<String>,
 ) -> Result<StatusCode, Problem> {
     let entry_id = path_entry_id(&entry_id)?;
     let entry_ref = agent_store.resolve_artifact_entry(&entry_id).await?;
     agent_store.delete_artifact_override(&entry_id).await?;
-    agent.notify_artifacts_updated(entry_ref.book_root_id.clone());
     agent
+        .reviews
+        .notify_artifacts_updated(entry_ref.book_root_id.clone());
+    agent
+        .reviews
         .reevaluate_book_continuity(entry_ref.book_root_id, Vec::new())
         .await;
     Ok(StatusCode::NO_CONTENT)
@@ -450,7 +458,7 @@ pub(crate) async fn delete_artifact_override(
 pub(crate) async fn delete_artifact_entry(
     State(store): State<Store>,
     State(agent_store): State<AgentStoreHandle>,
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Path(entry_id): Path<String>,
 ) -> Result<StatusCode, Problem> {
     let entry_id = path_entry_id(&entry_id)?;
@@ -459,13 +467,14 @@ pub(crate) async fn delete_artifact_entry(
     // Collect all citing passages across the book's current merged entry so suppression
     // is keyed strictly to citing passage hashes and verbatim quotes (ADR 0014).
     let items = store.workspace().await?;
-    let merged = ReviewEngine::load_book_artifacts(
-        agent.as_ref(),
-        items,
-        entry_ref.book_root_id.clone(),
-        Some(entry_ref.artifact_kind),
-    )
-    .await?;
+    let merged = agent
+        .reviews
+        .load_book_artifacts(
+            items,
+            entry_ref.book_root_id.clone(),
+            Some(entry_ref.artifact_kind),
+        )
+        .await?;
     let current = merged
         .into_iter()
         .find(|e| e.entry_id == entry_ref.entry_id)
@@ -498,8 +507,11 @@ pub(crate) async fn delete_artifact_entry(
         })
         .await?;
 
-    agent.notify_artifacts_updated(entry_ref.book_root_id.clone());
     agent
+        .reviews
+        .notify_artifacts_updated(entry_ref.book_root_id.clone());
+    agent
+        .reviews
         .reevaluate_book_continuity(entry_ref.book_root_id, cited_docs)
         .await;
     Ok(StatusCode::NO_CONTENT)
@@ -532,13 +544,13 @@ pub(crate) async fn delete_artifact_entry(
 )]
 pub(crate) async fn create_document_settlement(
     State(store): State<Store>,
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Path(document_id): Path<String>,
 ) -> Result<Json<DocumentSettlement>, Problem> {
     let id = path_id(&document_id)?;
     // Verify the document exists.
     let _ = store.item(id.clone(), ItemKind::Document).await?;
-    agent.notify_chapter_settled(id.clone());
+    agent.reviews.notify_chapter_settled(id.clone());
     Ok(Json(DocumentSettlement {
         document_id: id.to_string(),
         queued: true,

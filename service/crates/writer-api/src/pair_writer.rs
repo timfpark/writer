@@ -5,7 +5,6 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::Json as AxumJson;
@@ -16,18 +15,14 @@ use axum::response::{IntoResponse, Response, Sse};
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use writer_agent::AgentCoordinator;
 use writer_agent_contract::{
-    self as agent, PairWriterRuntime, ReplyError, ReplyErrorKind, WorkspaceAgentEvent,
+    self as agent, AgentServices, ReplyError, ReplyErrorKind, WorkspaceAgentEvent,
     WorkspaceEventStream,
 };
 
 use crate::extract::Json;
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 use crate::threads::TurnStatus;
-
-/// The pair-writer coordinator shared across handlers.
-pub type Agent = Arc<AgentCoordinator>;
 
 /// Why the pair writer is not ready to answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -632,8 +627,10 @@ impl From<ReplyError> for Problem {
         ),
     )
 )]
-pub(crate) async fn get_pair_writer(State(agent): State<Agent>) -> AxumJson<PairWriterStatus> {
-    AxumJson(agent.status().await.into())
+pub(crate) async fn get_pair_writer(
+    State(agent): State<AgentServices>,
+) -> AxumJson<PairWriterStatus> {
+    AxumJson(agent.runtime.status().await.into())
 }
 
 /// Persist global background-review Pause state and session low-battery
@@ -661,11 +658,13 @@ pub(crate) async fn get_pair_writer(State(agent): State<Agent>) -> AxumJson<Pair
     )
 )]
 pub(crate) async fn replace_pair_writer_pause(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Json(body): Json<ReplacePairWriterPauseRequest>,
 ) -> Result<AxumJson<PairWriterPauseStatus>, Problem> {
-    let (state, power) =
-        PairWriterRuntime::set_pause_state(agent.as_ref(), body.paused, body.resume_anyway).await?;
+    let (state, power) = agent
+        .runtime
+        .set_pause_state(body.paused, body.resume_anyway)
+        .await?;
     Ok(AxumJson(PairWriterPauseStatus {
         paused: state.paused,
         resume_anyway: state.resume_anyway,
@@ -695,13 +694,9 @@ pub(crate) async fn replace_pair_writer_pause(
     )
 )]
 pub(crate) async fn list_pair_writer_models(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
 ) -> AxumJson<PairWriterModelsResponse> {
-    AxumJson(
-        PairWriterRuntime::models_snapshot(agent.as_ref())
-            .await
-            .into(),
-    )
+    AxumJson(agent.runtime.models_snapshot().await.into())
 }
 
 /// Switch the active model for one or more pair-writer modes at run time,
@@ -735,7 +730,7 @@ pub(crate) async fn list_pair_writer_models(
     )
 )]
 pub(crate) async fn replace_pair_writer_models(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Json(body): Json<ReplacePairWriterModelsRequest>,
 ) -> Result<AxumJson<PairWriterModelsResponse>, Problem> {
     let update = agent::ModelSettingsUpdate {
@@ -744,7 +739,9 @@ pub(crate) async fn replace_pair_writer_models(
         review: body.review,
     };
 
-    let snapshot = PairWriterRuntime::update_models(agent.as_ref(), update)
+    let snapshot = agent
+        .runtime
+        .update_models(update)
         .await
         .map_err(|err| match err {
             agent::ModelUpdateError::EmptyUpdate => {
@@ -802,8 +799,8 @@ pub(crate) async fn replace_pair_writer_models(
         ),
     )
 )]
-pub(crate) async fn get_pair_writer_events(State(agent): State<Agent>) -> Response {
-    let stream = agent.event_stream();
+pub(crate) async fn get_pair_writer_events(State(agent): State<AgentServices>) -> Response {
+    let stream = agent.runtime.event_stream();
     let sse = Sse::new(WorkspaceEventsSseStream { inner: stream }).keep_alive(KeepAlive::default());
     let mut response = sse.into_response();
     response

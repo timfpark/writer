@@ -29,9 +29,9 @@ use writer_domain::{
     FindingFallbackPrompts, FindingId, FindingsUpdate, HistoryDump, Item, ItemId, ItemKind,
     Language, LocalDate, Markdown, NewAbOutcome, NewDismissal, NewItem, NewThread, NewTurn,
     OpenThreadState, Page, PageQuery, Placement, ProgressQuery, ProgressReport, RecordedActivity,
-    RestoreOutcome, ReviewedPassageHash, Revision, SnapshotId, SuggestionOutcome, TextSnapshot,
-    Thread, ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit, TurnCompletion,
-    TurnId, WorkspaceHistoryStatus, WorkspaceImportItem, WorkspaceItem,
+    RestoreOutcome, ReviewedPassageHash, Revision, SnapshotError, SnapshotId, SuggestionOutcome,
+    TextSnapshot, Thread, ThreadId, ThreadListQuery, ThreadSummary, Title, Turn, TurnAudit,
+    TurnCompletion, TurnId, WorkspaceHistoryStatus, WorkspaceImportItem, WorkspaceItem,
 };
 
 pub use copy::{CopyError, CopyOptions, CopyReport, copy_workspace};
@@ -274,4 +274,35 @@ pub trait AgentStore: Send + Sync {
     ) -> StoreFuture<'_, ()>;
     fn export_agent_state(&self) -> StoreFuture<'_, AgentStateDump>;
     fn import_agent_state(&self, dump: AgentStateDump) -> StoreFuture<'_, ()>;
+}
+
+/// Narrow contract for notifying automatic snapshot timers of workspace
+/// mutations and explicit commits, and reading the most recent background
+/// snapshot error for `Workspace.lastSnapshotError` (ADR 0015).
+pub trait SnapshotTracker: Send + Sync {
+    /// Records a workspace mutation (`create`, `rename`, `place`,
+    /// `replace_content`, `replace_language`, `delete`, or `restore`).
+    fn record_mutation(&self);
+
+    /// Clears pending timers and `lastSnapshotError` after an explicit commit
+    /// or automatic snapshot succeeds.
+    fn record_commit_succeeded(&self);
+
+    /// Returns the most recent failed background automatic snapshot, if any.
+    fn last_error(&self) -> Option<SnapshotError>;
+}
+
+/// Trivial null-object [`SnapshotTracker`] carrying no timers or I/O, so
+/// `writer-api` and unit tests avoid depending on `writer-snapshots`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopSnapshotTracker;
+
+impl SnapshotTracker for NoopSnapshotTracker {
+    fn record_mutation(&self) {}
+
+    fn record_commit_succeeded(&self) {}
+
+    fn last_error(&self) -> Option<SnapshotError> {
+        None
+    }
 }

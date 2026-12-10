@@ -17,6 +17,7 @@ writer-api.workspace = true
 writer-host-monitor.workspace = true
 writer-provider-ollama.workspace = true
 writer-provider-scripted.workspace = true
+writer-snapshots.workspace = true
 writer-storage.workspace = true
 writer-storage-fs.workspace = true
 writer-storage-sql.workspace = true

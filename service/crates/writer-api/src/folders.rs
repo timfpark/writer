@@ -5,12 +5,12 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use writer_agent_contract::AgentServices;
 use writer_domain::{self as domain, Item, ItemId, NewItem, Title, Violation};
 use writer_storage::Created;
 
-use crate::commits::SnapshotTracker;
+use crate::SnapshotTrackerHandle;
 use crate::extract::{Json, Path};
-use crate::pair_writer::Agent;
 use crate::problem::{BodyProblems, Problem};
 use crate::workspace::{
     ItemKind, ReplacePositionRequest, ReplaceTitleRequest, Store, created_response, delete,
@@ -104,7 +104,7 @@ pub(crate) struct CreateFolderRequest {
 )]
 pub(crate) async fn create_folder(
     State(store): State<Store>,
-    State(snapshots): State<SnapshotTracker>,
+    State(snapshots): State<SnapshotTrackerHandle>,
     Json(body): Json<CreateFolderRequest>,
 ) -> Result<Response, Problem> {
     let id =
@@ -189,7 +189,7 @@ pub(crate) async fn get_folder(
 )]
 pub(crate) async fn replace_folder_title(
     State(store): State<Store>,
-    State(snapshots): State<SnapshotTracker>,
+    State(snapshots): State<SnapshotTrackerHandle>,
     Path(folder_id): Path<String>,
     Json(body): Json<ReplaceTitleRequest>,
 ) -> Result<Json<Folder>, Problem> {
@@ -231,8 +231,8 @@ pub(crate) async fn replace_folder_title(
 )]
 pub(crate) async fn replace_folder_position(
     State(store): State<Store>,
-    State(agent): State<Agent>,
-    State(snapshots): State<SnapshotTracker>,
+    State(agent): State<AgentServices>,
+    State(snapshots): State<SnapshotTrackerHandle>,
     Path(folder_id): Path<String>,
     Json(body): Json<ReplacePositionRequest>,
 ) -> Result<Json<Folder>, Problem> {
@@ -256,9 +256,9 @@ pub(crate) async fn replace_folder_position(
                 moved_docs.push(doc_id.clone());
             }
         }
-        agent.notify_documents_moved(&moved_docs);
+        agent.reviews.notify_documents_moved(&moved_docs);
         for root in affected {
-            agent.notify_artifacts_updated(root);
+            agent.reviews.notify_artifacts_updated(root);
         }
     }
     Ok(Json(item.try_into()?))
@@ -289,8 +289,8 @@ pub(crate) async fn replace_folder_position(
 )]
 pub(crate) async fn delete_folder(
     State(store): State<Store>,
-    State(agent): State<Agent>,
-    State(snapshots): State<SnapshotTracker>,
+    State(agent): State<AgentServices>,
+    State(snapshots): State<SnapshotTrackerHandle>,
     Path(folder_id): Path<String>,
 ) -> Result<StatusCode, Problem> {
     let status = delete(&store, &agent, &folder_id, ItemKind::Folder).await?;

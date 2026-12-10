@@ -9,12 +9,13 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
+use writer_agent_contract::AgentServices;
 use writer_domain::{self as domain, Conflict, Item, ItemId, Placement, Title};
 use writer_storage::{Created, StoreError, WorkspaceStore};
 
-use crate::commits::{SnapshotError, SnapshotTracker};
+use crate::SnapshotTrackerHandle;
+use crate::commits::SnapshotError;
 use crate::extract::Json;
-use crate::pair_writer::Agent;
 use crate::problem::Problem;
 
 /// The storage every workspace handler reaches through router state.
@@ -230,7 +231,7 @@ async fn descendant_document_ids(
 
 pub(crate) async fn delete(
     store: &Store,
-    agent: &Agent,
+    agent: &AgentServices,
     id: &str,
     kind: ItemKind,
 ) -> Result<StatusCode, Problem> {
@@ -239,7 +240,10 @@ pub(crate) async fn delete(
         ItemKind::Document => vec![item_id.clone()],
         ItemKind::Folder => descendant_document_ids(store, &item_id).await?,
     };
-    agent.cancel_reviews_for_documents(&deleted_docs).await;
+    agent
+        .reviews
+        .cancel_reviews_for_documents(&deleted_docs)
+        .await;
     store.delete(item_id, kind.into()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -262,7 +266,7 @@ pub(crate) async fn delete(
 )]
 pub(crate) async fn get_workspace(
     State(store): State<Store>,
-    State(snapshots): State<SnapshotTracker>,
+    State(snapshots): State<SnapshotTrackerHandle>,
 ) -> Result<Json<Workspace>, Problem> {
     let (items, status) = store.workspace_with_history().await?;
     Ok(Json(Workspace {
@@ -272,6 +276,6 @@ pub(crate) async fn get_workspace(
             .latest_manual_commit_id
             .map(|id| id.as_str().to_owned()),
         has_uncommitted_changes: status.has_uncommitted_changes,
-        last_snapshot_error: snapshots.last_error(),
+        last_snapshot_error: snapshots.last_error().map(Into::into),
     }))
 }

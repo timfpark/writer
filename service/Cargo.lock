@@ -1914,7 +1914,6 @@ dependencies = [
  "tracing",
  "utoipa",
  "utoipa-axum",
- "writer-agent",
  "writer-agent-contract",
  "writer-domain",
  "writer-storage",
@@ -1989,9 +1988,20 @@ dependencies = [
  "writer-kit",
  "writer-provider-ollama",
  "writer-provider-scripted",
+ "writer-snapshots",
  "writer-storage",
  "writer-storage-fs",
  "writer-storage-sql",
+]
+
+[[package]]
+name = "writer-snapshots"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "tracing",
+ "writer-domain",
+ "writer-storage",
 ]
 
 [[package]]

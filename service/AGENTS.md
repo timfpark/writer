@@ -12,20 +12,21 @@ Clients reach it only through the API and the committed
 [openapi.json](./openapi.json); the service never imports client code. People
 start with [README.md](./README.md).
 
-| Crate                                                            | Responsibility                                                                                                                                                              | May depend on                                                                                                                                                  |
-|------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| [writer-server](./crates/writer-server/)                         | Reads configuration (`WRITER_STORAGE`, `WRITER_SNAPSHOT_*`), logs, opens storage, runs `copy`, runs automatic snapshots, builds `AgentCoordinator`, serves, and shuts down  | `writer-api`, `writer-storage`, `writer-storage-fs`, `writer-storage-sql`, `writer-agent`, `writer-agent-contract`, `writer-provider-*`, `writer-host-monitor` |
-| [writer-api](./crates/writer-api/)                               | Routes, handlers, transport types, `Problem` errors, `SnapshotCoordinator`, SSE streams, and the OpenAPI document                                                           | `writer-agent-contract`, `writer-storage`, `writer-domain` (plus pre-existing `writer-agent` until backlog 82), axum, `futures-core`, Tokio, utoipa            |
-| [writer-agent](./crates/writer-agent/)                           | `AgentCoordinator`, 19,000-word reading assembly with 2,000-word reserve, 500-word revival diff, `PromptRegistry`, review anchoring, living-artifact merging, A/B trials    | `writer-agent-contract`, `writer-storage`, `writer-domain`, `writer-kit`, Tokio (no `process`), `serde`, `serde_json`, `sha2`, `tracing`; no `reqwest`         |
-| [writer-agent-contract](./crates/writer-agent-contract/)         | `ModelProvider`, `PowerMonitor`, `HostMemoryMonitor`, cohesive coordinator traits (`PairWriterRuntime`, `ConversationEngine`, `ReviewEngine`, `AbTrialService`), and stubs  | `writer-domain`, `serde_json`, Tokio (`sync`); no I/O, networking, axum, Tower, or utoipa                                                                      |
-| [writer-provider-ollama](./crates/writer-provider-ollama/)       | `OllamaProvider`, `OllamaConfig`, `normalize_ollama_host`, and `ollama_host_is_loopback` over `reqwest`                                                                     | `writer-agent-contract`, `writer-domain`, `reqwest`, `serde`, `serde_json`, Tokio, `tracing`                                                                   |
-| [writer-provider-scripted](./crates/writer-provider-scripted/)   | `ScriptedProvider`, `ScriptedConfig`, `ScriptedMode`, and deterministic scripted chat, pause review, story-notes, timeline, and continuity generators                       | `writer-agent-contract`, `writer-domain`, `writer-kit`, `serde_json`, `sha2`, Tokio                                                                            |
-| [writer-host-monitor](./crates/writer-host-monitor/)             | `OsPowerMonitor` (`pmset`/sysfs) and `OsMemoryMonitor` (`sysctl`/`/proc/meminfo`) without `unsafe` code                                                                     | `writer-agent-contract`, Tokio (including `process`)                                                                                                           |
-| [writer-storage-fs](./crates/writer-storage-fs/)                 | Filesystem backend (`FilesystemStore`, `OpenError`) implementing `WorkspaceStore` and `AgentStore` under `.writer/` with fault/kill tests                                   | `writer-storage`, `writer-domain`, Tokio, serde, `serde_json`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing`                               |
-| [writer-storage-sql](./crates/writer-storage-sql/)               | SQLite backend (`SqliteStore`) implementing `WorkspaceStore` (including history) and `AgentStore`, forward-only `migrations/sqlite/`, and `migrations/sqlite-schema.sql`    | `writer-storage`, `writer-domain`, SQLx 0.9 (`sqlite-bundled`), Tokio, serde, `serde_json`, `tracing`                                                          |
-| [writer-storage](./crates/writer-storage/)                       | `WorkspaceStore`, `AgentStore`, `copy_workspace`, `StoreError`, revision/snapshot/quote/history helpers, conformance suites, and feature-gated `test-support` fakes         | `writer-domain`, `writer-kit`, serde, `serde_json` (plus optional `tokio` under `conformance`)                                                                 |
-| [writer-domain](./crates/writer-domain/)                         | Workspace, conversation, and history domain types, opaque cursors, stripped-Markdown UAX #29 word counting and Myers diffing, limits, and `Tree` checks; no I/O             | `pulldown-cmark`, `similar`, `unicode-segmentation`; nothing internal, no runtime or framework                                                                 |
-| [writer-kit](./crates/writer-kit/)                               | Pure shared helpers (`sha256_hex`, `sha256_hex_prefixed`) with zero internal workspace dependencies                                                                         | `sha2`; nothing internal, no runtime or framework                                                                                                              |
+| Crate                                                            | Responsibility                                                                                                                                                                     | May depend on                                                                                                                                                                      |
+|------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| [writer-server](./crates/writer-server/)                         | Reads configuration (`WRITER_STORAGE`, `WRITER_SNAPSHOT_*`), logs, opens storage, runs `copy`, runs automatic snapshots, builds `AgentCoordinator`, serves, and shuts down         | `writer-api`, `writer-snapshots`, `writer-storage`, `writer-storage-fs`, `writer-storage-sql`, `writer-agent`, `writer-agent-contract`, `writer-provider-*`, `writer-host-monitor` |
+| [writer-api](./crates/writer-api/)                               | Routes, handlers, transport types, `Problem` errors, SSE streams, and the OpenAPI document                                                                                         | `writer-agent-contract`, `writer-storage`, `writer-domain`, axum, `futures-core`, `tower-http`, utoipa                                                                             |
+| [writer-snapshots](./crates/writer-snapshots/)                   | `SnapshotCoordinator` timer-driven idle/max-interval background loop and unconditional graceful-shutdown automatic snapshots                                                       | `writer-storage`, `writer-domain`, Tokio, `tracing`                                                                                                                                |
+| [writer-agent](./crates/writer-agent/)                           | `AgentCoordinator`, 19,000-word reading assembly with 2,000-word reserve, 500-word revival diff, `PromptRegistry`, review anchoring, living-artifact merging, A/B trials           | `writer-agent-contract`, `writer-storage`, `writer-domain`, `writer-kit`, Tokio (no `process`), `serde`, `serde_json`, `sha2`, `tracing`; no `reqwest`                             |
+| [writer-agent-contract](./crates/writer-agent-contract/)         | `ModelProvider`, `PowerMonitor`, `HostMemoryMonitor`, cohesive coordinator traits (`PairWriterRuntime`, `ConversationEngine`, `ReviewEngine`, `AbTrialService`), and stubs         | `writer-domain`, `serde_json`, Tokio (`sync`); no I/O, networking, axum, Tower, or utoipa                                                                                          |
+| [writer-provider-ollama](./crates/writer-provider-ollama/)       | `OllamaProvider`, `OllamaConfig`, `normalize_ollama_host`, and `ollama_host_is_loopback` over `reqwest`                                                                            | `writer-agent-contract`, `writer-domain`, `reqwest`, `serde`, `serde_json`, Tokio, `tracing`                                                                                       |
+| [writer-provider-scripted](./crates/writer-provider-scripted/)   | `ScriptedProvider`, `ScriptedConfig`, `ScriptedMode`, and deterministic scripted chat, pause review, story-notes, timeline, and continuity generators                              | `writer-agent-contract`, `writer-domain`, `writer-kit`, `serde_json`, `sha2`, Tokio                                                                                                |
+| [writer-host-monitor](./crates/writer-host-monitor/)             | `OsPowerMonitor` (`pmset`/sysfs) and `OsMemoryMonitor` (`sysctl`/`/proc/meminfo`) without `unsafe` code                                                                            | `writer-agent-contract`, Tokio (including `process`)                                                                                                                               |
+| [writer-storage-fs](./crates/writer-storage-fs/)                 | Filesystem backend (`FilesystemStore`, `OpenError`) implementing `WorkspaceStore` and `AgentStore` under `.writer/` with fault/kill tests                                          | `writer-storage`, `writer-domain`, Tokio, serde, `serde_json`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing`                                                   |
+| [writer-storage-sql](./crates/writer-storage-sql/)               | SQLite backend (`SqliteStore`) implementing `WorkspaceStore` (including history) and `AgentStore`, forward-only `migrations/sqlite/`, and `migrations/sqlite-schema.sql`           | `writer-storage`, `writer-domain`, SQLx 0.9 (`sqlite-bundled`), Tokio, serde, `serde_json`, `tracing`                                                                              |
+| [writer-storage](./crates/writer-storage/)                       | `WorkspaceStore`, `AgentStore`, `SnapshotTracker`, `NoopSnapshotTracker`, `copy_workspace`, `StoreError`, revision/snapshot/quote/history helpers, conformance suites, test fakes  | `writer-domain`, `writer-kit`, serde, `serde_json` (plus optional `tokio` under `conformance`)                                                                                     |
+| [writer-domain](./crates/writer-domain/)                         | Workspace, conversation, and history domain types, opaque cursors, stripped-Markdown UAX #29 word counting and Myers diffing, limits, and `Tree` checks; no I/O                    | `pulldown-cmark`, `similar`, `unicode-segmentation`; nothing internal, no runtime or framework                                                                                     |
+| [writer-kit](./crates/writer-kit/)                               | Pure shared helpers (`sha256_hex`, `sha256_hex_prefixed`) with zero internal workspace dependencies                                                                                | `sha2`; nothing internal, no runtime or framework                                                                                                                                  |
 
 ### Crate layering rules
 
@@ -81,13 +82,17 @@ Every crate under `service/crates/` must be one of four kinds:
   Handler paths are relative to `/api/v1`.
 * Handlers reach workspace storage through `State<Store>` (an
   `Arc<dyn WorkspaceStore>`), agent persistence through
-  `State<AgentStoreHandle>` (an `Arc<dyn AgentStore>`), and the pair writer
-  through `State<Agent>` (an `Arc<AgentCoordinator>`) supplied to
-  `writer_api::router(store)` (defaulting to `AgentCoordinator::unconfigured()`)
-  or `writer_api::router_with_agent(store, agent_store, agent)`, and map
-  transport types to lower-crate types before calling them. Raise a body limit
-  per route with `routes!(...).layer(DefaultBodyLimit::max(...))`, as the
-  operations that carry document content do.
+  `State<AgentStoreHandle>` (an `Arc<dyn AgentStore>`), automatic snapshot
+  tracking through `State<SnapshotTrackerHandle>` (an
+  `Arc<dyn SnapshotTracker>`), and the pair writer through
+  `State<AgentServices>` (cohesive `writer-agent-contract` trait handles)
+  supplied to `writer_api::router(store)` (defaulting to
+  `AgentServices::unconfigured()` and `NoopSnapshotTracker`),
+  `writer_api::router_with_agent(store, agent_store, agent)`, or
+  `writer_api::router_with_agent_and_snapshots(store, agent_store, agent, snapshots)`,
+  and map transport types to lower-crate types before calling them. Raise a
+  body limit per route with `routes!(...).layer(DefaultBodyLimit::max(...))`,
+  as the operations that carry document content do.
 * Version history routes follow ADR 0015 under `/api/v1/commits`
   (`listCommits`, `createCommit`, `getCommit`, `getCommitTree`,
   `getCommitDocument`, `createCommitRestore`) and `/api/v1/progress`
@@ -188,12 +193,16 @@ Every crate under `service/crates/` must be one of four kinds:
 * Await async I/O directly. Run blocking or CPU-heavy work with
   `tokio::task::spawn_blocking` behind a bounded permit. Stream incremental
   results over SSE with ADR 0004's `done` and `error` framing.
-* Test each documented response through `writer_api::router(store)` as a
-  Tower service without binding a socket, over a `FilesystemStore` opened in
-  a `tempfile::TempDir`, decoding its body into the documented type. Test
-  shared error code once, in
-  [writer-api/src/tests.rs](./crates/writer-api/src/tests.rs), with the
-  synthetic marker. Send the marker in titles and content in
+* Test HTTP handler orchestration, DTO mapping, SSE framing, and RFC 9457
+  `Problem` mapping against contract fakes in
+  [writer-api/tests/handlers.rs](./crates/writer-api/tests/handlers.rs), and
+  test shared error code once in
+  [writer-api/src/tests.rs](./crates/writer-api/src/tests.rs) with the
+  synthetic marker. Test each documented cross-implementation response through
+  `writer_api::router(store)` or `writer_api::router_with_agent(...)` under
+  `writer-server/tests/` as a Tower service without binding a socket, over a
+  `FilesystemStore` opened in a `tempfile::TempDir`, decoding its body into the
+  documented type. Send the marker in titles and content in
   [writer-server/tests/workspace.rs](./crates/writer-server/tests/workspace.rs),
   whose captured logs must never contain it.
 * Use synthetic prose in tests and fixtures, never a real manuscript.
@@ -318,6 +327,8 @@ cargo test -p writer-agent                                                     #
 cargo test -p writer-provider-ollama                                           # Ollama provider unit tests
 cargo test -p writer-provider-scripted                                         # scripted provider unit tests
 cargo test -p writer-host-monitor                                              # OS power and memory monitor unit tests
+cargo test -p writer-snapshots                                                 # snapshot timer and shutdown unit tests against test-support fakes
+cargo test -p writer-api                                                       # contract-fake handler, DTO, SSE, Problem, conventions, and OpenAPI tests
 cargo test -p writer-storage-fs                                                # conformance suites, fault/kill tests, and filesystem backend
 cargo test -p writer-storage-sql                                               # conformance suites, migration checks, and SQLite backend
 cargo test -p writer-storage-fs --test conformance                             # filesystem conformance suites only
