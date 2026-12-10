@@ -616,9 +616,9 @@ deployments (`disableLocalAuth: true`, keyless Entra ID via `az login`):
 * `evals/`, `service/`, and the development container stay completely free
   of Azure credentials, provider-specific wire translation, and LiteLLM's
   Python dependency tree.
-* Adding a new `/openai/v1` cloud model in backlog 45 or backlog 43 is a
-  Bicep deployment parameter and one `model_list` entry in
-  `proxy/config.yaml` with explicit per-token pricing.
+* Adding a new `/openai/v1` cloud model is a Bicep deployment parameter and
+  one `model_list` entry in `proxy/config.yaml` with explicit per-token
+  pricing.
 * Carrying LiteLLM's 118-package Python dependency graph on the host
   introduces ongoing supply-chain diligence: every update to `proxy/uv.lock`
   must respect the 7-day release-age cooldown and pass dependency review and

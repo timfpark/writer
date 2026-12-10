@@ -27,7 +27,14 @@ writers have used it, so the case for a cloud model rests on the gaps they
 felt rather than on gaps assumed in advance.
 Item 43 ([evals/cloud-models.md](../../evals/cloud-models.md)) has measured
 inexpensive and frontier cloud models on the same cases, with their price per
-task, latency, and data terms.
+task, latency, and data terms. On 2026-12-10 the maintainer waived item 43's
+offline blind-score criterion in favor of in-app local-vs-cloud blind A/B
+trials on writers' own prose in
+[backlog 78](./0078-cloud-ab-trials-and-service-evals.md). Because backlog 78
+depends on [backlog 77](./0077-webapp-cloud-model-settings-and-consent.md),
+[backlog 76](./0076-service-cloud-model-proxy-provider.md), and this ADR, this
+decision weighs deterministic metrics, cross-family LLM judges, and real use
+of the local pair writer without human blind cloud scores.
 
 A cloud fallback changes the promise
 [ADR 0012](../adrs/0012-pair-writing-experience.md) makes that text never

@@ -24,6 +24,7 @@ from .prompts import (CONTINUITY_SCHEMA, PAUSE_COMBINED_SCHEMA, REVIEW_SCHEMA, S
                       TIMELINE_SCHEMA, Template, agent_schema, case_values, chapter_values,
                       continuity_values, is_combined_pause_prompt, render_story_notes,
                       render_timeline)
+from .runtimes import GenerationFailed, RuntimeUnavailable
 from .scoring import (apply_review_pass, deduplicate_findings, merge_story_notes, merge_timeline,
                       parse_findings, parse_story_notes, parse_timeline, score_conversation,
                       score_findings_list, score_review, score_story_notes, score_timeline,
@@ -258,39 +259,30 @@ def now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def _load_proxy_pricing(repo_root: Path, alias: str) -> Optional[Dict[str, Any]]:
-    """Read published deployment pricing metadata from proxy/config.yaml (JSON subset) if present."""
-    config_path = repo_root / "proxy" / "config.yaml"
-    if not config_path.is_file():
+def _load_proxy_pricing(env: Environment, alias: str) -> Optional[Dict[str, Any]]:
+    """Fetch published deployment pricing metadata from the proxy's HTTP API, warning on failure."""
+    fetcher = getattr(env.runtime, "pricing", None)
+    if not callable(fetcher):
+        env.log(
+            f"{alias}: warning: proxy runtime does not expose pricing metadata; "
+            f"summary will omit pricing"
+        )
         return None
     try:
-        data = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        pricing = fetcher(alias)
+    except (RuntimeUnavailable, GenerationFailed, json.JSONDecodeError, ValueError) as err:
+        env.log(
+            f"{alias}: warning: could not load proxy pricing metadata ({err}); "
+            f"summary will omit pricing"
+        )
         return None
-    for entry in data.get("model_list") or []:
-        if not isinstance(entry, dict) or entry.get("model_name") != alias:
-            continue
-        info = entry.get("model_info")
-        if not isinstance(info, dict):
-            return None
-        inp = info.get("input_cost_per_token")
-        out = info.get("output_cost_per_token")
-        if not isinstance(inp, (int, float)) or not isinstance(out, (int, float)):
-            return None
-        return {
-            "currency": "USD",
-            "inputCostPerToken": float(inp),
-            "outputCostPerToken": float(out),
-            "pricingDate": str(info.get("pricing_date") or ""),
-            "pricingSource": str(info.get("pricing_source") or ""),
-            "provider": str(info.get("provider") or ""),
-            "tier": str(info.get("writer_tier") or ""),
-            "deployment": str(info.get("deployment") or ""),
-            "modelVersion": str(info.get("model_version") or ""),
-            "region": str(info.get("region") or ""),
-            "sku": str(info.get("sku") or ""),
-        }
-    return None
+    if not isinstance(pricing, dict):
+        env.log(
+            f"{alias}: warning: proxy returned no pricing metadata; "
+            f"summary will omit pricing"
+        )
+        return None
+    return pricing
 
 
 def _round(value: Optional[float], places: int = 2) -> Optional[float]:
@@ -616,7 +608,7 @@ def run_config(env: Environment, config: Config, cases: List[Case],
         cfg_block[task] = _task_summary(config, task, env.templates)
     result["config"] = cfg_block
     if env.runtime.name == "proxy":
-        pricing = _load_proxy_pricing(env.repo_root, config.model)
+        pricing = _load_proxy_pricing(env, config.model)
         if pricing is not None:
             result["pricing"] = pricing
     env.log(f"{config.name}: unloading models, then loading {config.model}")
@@ -860,7 +852,7 @@ def run_continuity(env: Environment, config: Config, cases: List[Case],
     if use_timeline:
         result["config"]["timeline"] = _task_summary(config, "timeline", env.templates)
     if env.runtime.name == "proxy":
-        pricing = _load_proxy_pricing(env.repo_root, config.model)
+        pricing = _load_proxy_pricing(env, config.model)
         if pricing is not None:
             result["pricing"] = pricing
     env.log(f"{config.name}: unloading models, then loading {config.model} for continuity")

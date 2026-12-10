@@ -157,17 +157,10 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding the
 * Measure with the committed `evals/` harness, cases, and result summaries,
   and rerun them when a model, runtime, or prompt changes.
 * Keep local Ollama models as Writer's shipped default while recording the
-  measured cloud-vs-local trade-off in
-  [evals/cloud-models.md](../../evals/cloud-models.md) for
-  [backlog 40](../backlog/0040-cloud-model-fallback-adr.md). Across six Azure
-  AI Foundry models (OpenAI and DeepSeek, inexpensive and frontier tiers),
-  cloud models cut 20,000-token manuscript TTFT from 93.9 s locally to 0.71 s
-  to 5.80 s, lifted 8-chapter continuity recall from 5/12 locally to 10/12
-  (21/24 overall chained at `$0.025`/8-chapter book on `foundry-gpt-6-luna`
-  and 22/24 at `$1.46`/book on `foundry-gpt-5.5`), and closed the local
-  `Open questions` pause-agent gap (`foundry-gpt-5.5` hit 40/40 with 0 false
-  alarms), while local `gemma4:31b-mlx` stayed competitive on everyday
-  short-context conversation and timeline extraction at `$0` per call.
+  measured cloud-versus-local comparison across six Azure AI Foundry models
+  in [evals/cloud-models.md](../../evals/cloud-models.md) (summarized in
+  [Cloud model comparison (2026-12-09)](#cloud-model-comparison-2026-12-09))
+  for [backlog 40](../backlog/0040-cloud-model-fallback-adr.md).
 
 ## Context
 
@@ -1205,32 +1198,38 @@ Decision from the sweep:
 Item 43 measured six Azure AI Foundry deployments across two providers (OpenAI
 and DeepSeek) and two pricing tiers (inexpensive and frontier) through
 [ADR 0016](./0016-cloud-model-proxy.md)'s host-loopback proxy beside
-`gemma4:31b-mlx` and `muse-glimmer:30b-mlx` on the same shipped prompts and
+`gemma4:31b-mlx` and `muse-glimmer:30b-mlx` on the same prompts and
 expanded synthetic corpus (digest `63605de0a607`, including two 8-chapter
 12,000-word capability manuscripts). The full breakdown of token counts,
 published prices (verified `2026-12-04`), per-length costs, monthly writer
 projections, cross-family judge agreement, and Foundry data terms is in
-[evals/cloud-models.md](../../evals/cloud-models.md), backed by 37 committed
-summaries under `evals/results/2026-12-09-*.json`.
+[evals/cloud-models.md](../../evals/cloud-models.md), backed by 38 committed
+summaries under `evals/results/` (`2026-12-09-*.json` plus the `2026-12-10`
+local `muse-glimmer-30b-mlx` timeline baseline).
 
-| Config                        | Tier        | Conv TTFT ms (s) | Conv judge | Pause (40) / FA | Cont chain (24) / FA | Steady / mo | Hybrid / mo |
-|-------------------------------|-------------|------------------|------------|-----------------|----------------------|-------------|-------------|
-| `foundry-gpt-6-luna`          | Inexpensive | 5.80             | 4.54       | 35/40 / 0       | 21/24 / 2            | `$0.19`     | `$0.11`     |
-| `foundry-gpt-5.4-nano`        | Inexpensive | 0.71             | 4.51       | 24/40 / 9       | 15/24 / 4            | `$0.54`     | `$0.26`     |
-| `foundry-deepseek-v4.1-flash` | Inexpensive | 0.95             | 4.43       | 34/40 / 2       | 22/24 / 37           | `$0.61`     | `$0.36`     |
-| `foundry-deepseek-v3.2`       | Inexpensive | 2.96             | 4.38       | 30/40 / 5       | 15/24 / 18           | `$0.87`     | `$0.51`     |
-| `foundry-deepseek-v4-pro`     | Frontier    | 1.71             | 4.47       | 34/40 / 2       | 17/24 / 9            | `$2.43`     | `$1.53`     |
-| `foundry-gpt-5.5`             | Frontier    | 2.24             | 4.59       | 40/40 / 0       | 22/24 / 2            | `$10.35`    | `$5.84`     |
-| `gemma4-31b-mlx`              | Local       | 93.86            | 4.49       | 36/40 / 0       | n/a                  | `$0.00`     | `$0.00`     |
-| `muse-glimmer-30b-mlx`        | Local       | n/a              | n/a        | n/a             | 15/24 / 5            | `$0.00`     | `$0.00`     |
+| Config                        | Tier        | Manuscript TTFT s | Conv judge | Pause (40) / FA | Cont chain (24) / FA | Steady / mo | Hybrid / mo |
+|-------------------------------|-------------|-------------------|------------|-----------------|----------------------|-------------|-------------|
+| `foundry-gpt-6-luna`          | Inexpensive | 5.80              | 4.54       | 35/40 / 0       | 21/24 / 2            | `$0.19`     | `$0.11`     |
+| `foundry-gpt-5.4-nano`        | Inexpensive | 0.71              | 4.51       | 24/40 / 9       | 15/24 / 4            | `$0.54`     | `$0.26`     |
+| `foundry-deepseek-v4.1-flash` | Inexpensive | 0.95              | 4.43       | 34/40 / 2       | 22/24 / 37           | `$0.61`     | `$0.36`     |
+| `foundry-deepseek-v3.2`       | Inexpensive | 2.96              | 4.38       | 30/40 / 5       | 15/24 / 18           | `$0.87`     | `$0.51`     |
+| `foundry-deepseek-v4-pro`     | Frontier    | 1.71              | 4.47       | 34/40 / 2       | 17/24 / 9            | `$2.43`     | `$1.53`     |
+| `foundry-gpt-5.5`             | Frontier    | 2.24              | 4.59       | 40/40 / 0       | 22/24 / 2            | `$10.35`    | `$5.84`     |
+| `gemma4-31b-mlx`              | Local       | 93.86             | 4.49       | 36/40 / 0       | n/a                  | `$0.00`     | `$0.00`     |
+| `muse-glimmer-30b-mlx`        | Local       | n/a               | n/a        | n/a             | 15/24 / 5            | `$0.00`     | `$0.00`     |
 
 This measurement does not change Writer's local-first default; it supplies the
 cost, latency, quality, and data-terms evidence for
-[backlog 40](../backlog/0040-cloud-model-fallback-adr.md). Per maintainer
-direction, human preference between local and cloud models moves directly to
+[backlog 40](../backlog/0040-cloud-model-fallback-adr.md). On 2026-12-10 the
+maintainer waived story 0043's offline blind-score criterion in favor of
 in-app blind A/B trials on writers' own prose
-([backlog 78](../backlog/0078-cloud-ab-trials-and-service-evals.md)) rather
-than an offline blind sheet on synthetic text.
+([backlog 78](../backlog/0078-cloud-ab-trials-and-service-evals.md)). Because
+backlog 78 depends on
+[backlog 77](../backlog/0077-webapp-cloud-model-settings-and-consent.md),
+[backlog 76](../backlog/0076-service-cloud-model-proxy-provider.md), and
+[backlog 40](../backlog/0040-cloud-model-fallback-adr.md), backlog 40 will
+decide on cloud fallback using deterministic metrics, cross-family LLM judges,
+and local pair-writer usage without human blind scores.
 
 ### Two models together
 

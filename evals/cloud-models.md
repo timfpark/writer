@@ -19,8 +19,8 @@ Six cloud models deployed in Azure AI Foundry across two providers (OpenAI and
 DeepSeek) and two pricing tiers (inexpensive and frontier) were measured on
 2026-12-09 through the host-loopback [cloud model proxy](../proxy/README.md)
 beside [ADR 0010](../docs/adrs/0010-pair-writing-models.md)'s chosen local
-models (`gemma4:31b-mlx` and `muse-glimmer:30b-mlx`). Every model ran on the
-same shipped prompts and cleaned synthetic corpus (case digest `63605de0a607`)
+models (`gemma4:31b-mlx` and `muse-glimmer:30b-mlx`). Every model ran unmodified on the
+same prompts and cleaned synthetic corpus (case digest `63605de0a607`)
 with no cloud-specific prompt retuning, under the proxy's `$5.00` per-run
 spending cap (`$11.55` total spend across 31 cloud runs and 570 cases).
 
@@ -53,16 +53,20 @@ Writer's local-first default. Key findings:
 * Local models already hold their own on everyday short-context tasks. On
   standard scene and chapter conversation, `gemma4:31b-mlx` led deterministic
   pass rate (28/30, 98.9% quote grounding, 4.49 judge mean, 2.32 s scene TTFT)
-  at `$0` per call; on timeline extraction, every model including
-  `gemma4:31b-mlx` hit 28/28 with 0 false alarms.
+  at `$0` per call; on timeline extraction, every cloud model and
+  `gemma4:31b-mlx` hit 28/28 with 0 false alarms, while ADR 0010's
+  chapter-settled reviewer `muse-glimmer:30b-mlx` hit 27/28 with 100%
+  anchoring and 0 false alarms.
 * `foundry-gpt-6-luna` is the clear quality-per-dollar leader across all tasks,
   costing `$0.19`/month for a steady all-cloud writer or `$0.11`/month for a
   hybrid cloud-fallback writer (versus `$10.35`/month and `$5.84`/month on
   frontier `foundry-gpt-5.5`).
-* Human evaluation moves directly to in-app local-vs-cloud blind A/B trials on
-  writers' own prose ([backlog 78](../docs/backlog/0078-cloud-ab-trials-and-service-evals.md))
-  rather than an offline blind sheet on synthetic text, matching
-  [ADR 0010](../docs/adrs/0010-pair-writing-models.md)'s model-selection cycle.
+* The maintainer waived story 0043's offline blind-score criterion on
+  2026-12-10 in favor of in-app local-vs-cloud blind A/B trials on writers'
+  own prose ([backlog 78](../docs/backlog/0078-cloud-ab-trials-and-service-evals.md)).
+  Because backlog 78 depends on backlog 77, backlog 76, and backlog 40,
+  backlog 40 will decide on cloud fallback using deterministic metrics and
+  LLM judges without human blind scores.
 
 ## Deployments, pricing, and spending controls
 
@@ -132,20 +136,31 @@ two operational details against the production Azure subscription:
 
 ## Prompts and evaluation scope
 
-Every cloud and local model ran unmodified on the prompts the service ships,
-against the post-backlog-67/68/69 synthetic corpus (digest `63605de0a607`):
+Every cloud and local model ran unmodified on the exact same prompts against
+the post-backlog-67/68/69 synthetic corpus (digest `63605de0a607`), keeping
+all cloud-versus-local comparisons apples-to-apples. Five prompts are
+byte-identical to the templates shipped in `service/prompts/`
+(`conversation-grounded`, `pause-combined-focused`, `story-notes-focused`,
+`timeline-focused`, and `continuity-focused`); general review uses the
+harness-only [review.txt](./prompts/review.txt) prompt, and the intermediate
+timeline step inside the continuity chain used the harness default
+[timeline.txt](./prompts/timeline.txt) rather than the shipped
+[timeline-focused.txt](./prompts/timeline-focused.txt) used on the standalone
+timeline task.
 
-| Task         | Prompt(s)                                                                                                                                                        | Prompt digest(s)                               | Cases | Local baseline(s)                        |
-|--------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------|-------|------------------------------------------|
-| Conversation | [conversation-grounded.txt](./prompts/conversation-grounded.txt)                                                                                                 | `c0a3c0b9f874`                                 | 30    | `gemma4-31b-mlx`                         |
-| Review       | [review.txt](./prompts/review.txt)                                                                                                                               | `1edf7c91d081`                                 | 9     | `gemma4-31b-mlx`, `muse-glimmer-30b-mlx` |
-| Pause agents | [pause-combined-focused.txt](./prompts/pause-combined-focused.txt)                                                                                               | `f0900ff22d82`                                 | 40    | `gemma4-31b-mlx`                         |
-| Timeline     | [timeline-focused.txt](./prompts/timeline-focused.txt)                                                                                                           | `f01d24ddbffe`                                 | 6     | `gemma4-31b-mlx`                         |
-| Continuity   | [story-notes-focused.txt](./prompts/story-notes-focused.txt), [continuity-focused.txt](./prompts/continuity-focused.txt), [timeline.txt](./prompts/timeline.txt) | `a7c6944a9f95`, `ff05b68c6d2a`, `5be018836624` | 10    | `muse-glimmer-30b-mlx`                   |
+| Task         | Prompt(s)                                                                                                                                                        | Prompt source                                               | Prompt digest(s)                               | Cases | Local baseline(s)                        |
+|--------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------|------------------------------------------------|-------|------------------------------------------|
+| Conversation | [conversation-grounded.txt](./prompts/conversation-grounded.txt)                                                                                                 | Shipped (`service/prompts/`)                                | `c0a3c0b9f874`                                 | 30    | `gemma4-31b-mlx`                         |
+| Review       | [review.txt](./prompts/review.txt)                                                                                                                               | Harness (`evals/prompts/`)                                  | `1edf7c91d081`                                 | 9     | `gemma4-31b-mlx`, `muse-glimmer-30b-mlx` |
+| Pause agents | [pause-combined-focused.txt](./prompts/pause-combined-focused.txt)                                                                                               | Shipped (`service/prompts/`)                                | `f0900ff22d82`                                 | 40    | `gemma4-31b-mlx`                         |
+| Timeline     | [timeline-focused.txt](./prompts/timeline-focused.txt)                                                                                                           | Shipped (`service/prompts/`)                                | `f01d24ddbffe`                                 | 6     | `gemma4-31b-mlx`, `muse-glimmer-30b-mlx` |
+| Continuity   | [story-notes-focused.txt](./prompts/story-notes-focused.txt), [continuity-focused.txt](./prompts/continuity-focused.txt), [timeline.txt](./prompts/timeline.txt) | Shipped (`story-notes`, `continuity`); harness (`timeline`) | `a7c6944a9f95`, `ff05b68c6d2a`, `5be018836624` | 10    | `muse-glimmer-30b-mlx`                   |
 
-All 37 result summaries are committed under [results/](./results/) with prefix
-`2026-12-09-`, carrying per-item token counts, latencies, scores, and pricing
-metadata, while raw outputs remain in ignored `.local/evals/raw/`.
+All 38 result summaries (31 cloud runs and 7 local baselines) are committed
+under [results/](./results/) (`2026-12-09-*` plus the `2026-12-10` local
+`muse-glimmer-30b-mlx` timeline baseline), carrying per-item token counts,
+latencies, scores, and pricing metadata, while raw outputs remain in ignored
+`.local/evals/raw/`.
 
 ## Conversation quality, latency, and price per length
 
@@ -298,7 +313,10 @@ fiction controls, and 10 technical nonfiction controls):
   alarms) and missed 16 of 40 planted issues.
 
 On the 6-case timeline extraction suite (`timeline-focused`, `f01d24ddbffe`,
-28 expected events), every model reached 100% recall with 0 false alarms:
+28 expected events), every cloud model and `gemma4-31b-mlx` reached 28/28
+with 0 false alarms, while ADR 0010's chapter-settled reviewer
+`muse-glimmer-30b-mlx` reached 27/28 (missing one event on
+`timeline-harvest-orchard`) with 100.0% anchoring and 0 false alarms:
 
 | Config                        | Valid | Anchored % | Matched | False alarms | Med s | 6-case total s | 6-case cost |
 |-------------------------------|-------|------------|---------|--------------|-------|----------------|-------------|
@@ -309,6 +327,7 @@ On the 6-case timeline extraction suite (`timeline-focused`, `f01d24ddbffe`,
 | `foundry-deepseek-v4-pro`     | 6/6   | 100.0%     | 28/28   | 0            | 6.12  | 27.0           | `$0.0302`   |
 | `foundry-gpt-5.5`             | 6/6   | 100.0%     | 28/28   | 0            | 11.12 | 50.9           | `$0.2390`   |
 | `gemma4-31b-mlx`              | 6/6   | 100.0%     | 28/28   | 0            | 25.41 | 121.0          | `$0.0000`   |
+| `muse-glimmer-30b-mlx`        | 6/6   | 100.0%     | 27/28   | 0            | 23.84 | 137.8          | `$0.0000`   |
 
 ## Continuity checking: closing the disconnect gap
 
@@ -392,10 +411,12 @@ writing days from the measured average cost per call on each model:
 | `foundry-deepseek-v4-pro`     | Frontier    | `$0.00337`    | `$0.04027`      | `$0.00360`    | `$0.01807`  | `$0.3279`    | `$0.55`    | `$2.43`     | `$7.15`    | `$1.53`     |
 | `foundry-gpt-5.5`             | Frontier    | `$0.02225`    | `$0.14250`      | `$0.01318`    | `$0.05244`  | `$1.4576`    | `$2.34`    | `$10.35`    | `$30.43`   | `$5.84`     |
 
-Using single-pass whole-manuscript continuity instead of chained 8-chapter
-rebuilds lowers the Hybrid profile further to `$0.08`/month on
-`foundry-gpt-6-luna` and `$4.19`/month on `foundry-gpt-5.5` (trading 2 to 3
-disconnects of recall for ~10x faster runtime).
+Replacing both the 15 incremental updates and the 2 chained 8-chapter
+rebuilds with 15 single-pass whole-manuscript checks lowers the Hybrid
+profile to `$0.08`/month on `foundry-gpt-6-luna` and `$4.19`/month on
+`foundry-gpt-5.5` (or `$0.06`/month and `$3.20`/month when replacing only
+the 2 full rebuilds while keeping the 15 incremental updates), trading 2 to
+3 disconnects of recall for ~10x faster runtime.
 
 ## Out-of-candidate judging, cross-family check, and human evaluation
 
@@ -447,15 +468,20 @@ checks and a cross-family judge must sit beside any single LLM judge. Both
 judges agreed closely on the top review leaders (`foundry-gpt-6-luna`,
 `gemma4-31b-mlx`, and `foundry-deepseek-v4.1-flash`).
 
-Human evaluation does not use an offline blind sheet on synthetic prose. As the
-maintainer noted during this evaluation (matching
-[ADR 0010](../docs/adrs/0010-pair-writing-models.md)'s 2026-11-26 removal of
-offline blind sheets), judging editorial tone and usefulness on text you did
-not write is unreliable. Human preference between local and cloud models is
-therefore collected through in-app local-vs-cloud blind A/B trials on writers'
+The maintainer waived story 0043's offline blind-score criterion on
+2026-12-10 in favor of in-app local-vs-cloud blind A/B trials on writers'
 own manuscripts in
 [backlog 78](../docs/backlog/0078-cloud-ab-trials-and-service-evals.md),
-exporting zero-prose win-rate and act/dismiss statistics into `report`.
+exporting zero-prose win-rate and act/dismiss statistics into `report`
+(matching [ADR 0010](../docs/adrs/0010-pair-writing-models.md)'s 2026-11-26
+removal of offline blind sheets on synthetic text). Because backlog 78
+depends on
+[backlog 77](../docs/backlog/0077-webapp-cloud-model-settings-and-consent.md),
+[backlog 76](../docs/backlog/0076-service-cloud-model-proxy-provider.md),
+and [backlog 40](../docs/backlog/0040-cloud-model-fallback-adr.md),
+backlog 40 will decide on cloud fallback using deterministic metrics,
+cross-family LLM judges, and local pair-writer usage without human blind
+scores.
 
 ## Quality per dollar and inputs for the cloud fallback ADR
 
@@ -463,24 +489,36 @@ Comparing tiers against local models points to a clear shortlist for
 [backlog 40](../docs/backlog/0040-cloud-model-fallback-adr.md):
 
 * Best inexpensive tier and overall value: `foundry-gpt-6-luna` (OpenAI,
-  `DataZoneStandard`). It matched or beat local models on every task except
-  scene TTFT (3.16 s vs. 2.32 s local), cut manuscript TTFT by 16x, doubled
-  8-chapter continuity recall (10/12 vs. 5/12 local) with 100% anchoring and
-  low false alarms (0 whole, 2 chained), kept 0 pause-agent false alarms, and
-  costs `$0.11` to `$0.19` per writer-month (`$0.0026` per 8-chapter whole
-  check, `$0.0254` per 8-chapter chained rebuild).
+  `DataZoneStandard`). It stayed within one case of local `gemma4-31b-mlx` on
+  conversation deterministic pass (27/30 vs. 28/30), general review planted
+  recall (9/13 vs. 10/13, while leading review judge mean at 4.78 vs. 4.69),
+  and pause-agent recall (35/40 vs. 36/40, with 6/8 vs. 4/8 on
+  `Open questions` and 95.2% vs. 100% anchoring), trailed on scene
+  conversation TTFT (3.16 s vs. 2.32 s), and beat local everywhere else:
+  cutting manuscript TTFT by 16x, doubling 8-chapter continuity recall (10/12
+  vs. 5/12 local) with 100% anchoring and low false alarms (0 whole, 2
+  chained), keeping 0 pause-agent false alarms, and costing `$0.11` to
+  `$0.19` per writer-month (`$0.0026` per 8-chapter whole check, `$0.0254`
+  per 8-chapter chained rebuild).
 * Best frontier ceiling: `foundry-gpt-5.5` (OpenAI, `DataZoneStandard`). It
   delivered the highest capability conversation score (4.57), perfect 40/40
   pause-agent recall (8/8 `Open questions`, 0 false alarms), and 22/24 chained
-  continuity recall (2 false alarms, 100% anchored), at roughly 55x to 59x the
+  continuity recall (2 false alarms, 100% anchored), at roughly 53x to 57x the
   price of `foundry-gpt-6-luna` (`$5.84`/month hybrid, `$10.35`/month steady).
 * Leading second-provider option: `foundry-deepseek-v4.1-flash` (DeepSeek,
-  `GlobalStandard`). It was the fastest model on every task (0.48 s scene TTFT,
-  0.95 s manuscript TTFT, 1.08 s pause pass, 3.8 s 8-chapter whole continuity)
-  and led raw continuity recall (21/24 whole, 22/24 chained), at `$0.36` to
-  `$0.61`/month, but needs prompt restraint tuning and stricter JSON validation
-  (38/40 valid on pause agents; 8 whole and 37 chained continuity false alarms)
-  plus `DataZoneStandard` availability if backlog 40 requires a US boundary.
+  `GlobalStandard`). It delivered the fastest end-to-end times on
+  conversation (0.48 s scene TTFT, 1.84 s median total, 2.47 s manuscript
+  total), pause checks (1.08 s median), timeline median (4.49 s; 23.1 s total
+  vs. 22.5 s on `foundry-deepseek-v3.2`), and continuity (3.8 s 8-chapter
+  whole, 56.2 s chained), while trailing `foundry-gpt-5.4-nano` on manuscript
+  conversation TTFT (0.95 s vs. 0.71 s) and review median TTFT (0.67 s vs.
+  0.38 s), and `foundry-deepseek-v4-pro` on manuscript review (4.12 s vs.
+  2.17 s, where `v4-pro` returned an empty findings array). It led
+  whole-manuscript continuity recall (21/24) and tied `foundry-gpt-5.5` on
+  chained continuity recall (22/24), at `$0.36` to `$0.61`/month, but needs
+  prompt restraint tuning and stricter JSON validation (38/40 valid on pause
+  agents; 8 whole and 37 chained continuity false alarms) plus
+  `DataZoneStandard` availability if backlog 40 requires a US boundary.
 * Not recommended on current shared prompts: `foundry-gpt-5.4-nano` (weak
   continuity recall at 4/24 whole and poor restraint, including 4 technical
   nonfiction false alarms), `foundry-deepseek-v3.2` (79.5% conversation quote
@@ -496,10 +534,10 @@ Comparing tiers against local models points to a clear shortlist for
 
 ## Committed result summaries
 
-Every table above is computed from the 37 summaries committed in
+Every table above is computed from the 38 summaries committed in
 [results/](./results/):
 
-| Config                        | Committed 2026-12-09 summaries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Config                        | Committed summaries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 |-------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `foundry-gpt-6-luna`          | [review](./results/2026-12-09-foundry-gpt-6-luna-c3cd.json), [conversation](./results/2026-12-09-foundry-gpt-6-luna-conversation-grounded-ff85.json), [pause](./results/2026-12-09-foundry-gpt-6-luna-pause-agents-6af1.json), [timeline](./results/2026-12-09-foundry-gpt-6-luna-timeline-focused-f700.json), [continuity](./results/2026-12-09-foundry-gpt-6-luna-continuity-story-notes-focused-continuity-focused-876e.json)                                                                                                                  |
 | `foundry-gpt-5.4-nano`        | [review](./results/2026-12-09-foundry-gpt-5.4-nano-7301.json), [conversation](./results/2026-12-09-foundry-gpt-5.4-nano-conversation-grounded-b46c.json), [pause](./results/2026-12-09-foundry-gpt-5.4-nano-pause-agents-b6d8.json), [timeline](./results/2026-12-09-foundry-gpt-5.4-nano-timeline-focused-1a5e.json), [continuity](./results/2026-12-09-foundry-gpt-5.4-nano-continuity-story-notes-focused-continuity-focused-1e38.json)                                                                                                        |
@@ -508,4 +546,4 @@ Every table above is computed from the 37 summaries committed in
 | `foundry-deepseek-v4-pro`     | [review](./results/2026-12-09-foundry-deepseek-v4-pro-36f4.json), [conversation](./results/2026-12-09-foundry-deepseek-v4-pro-conversation-grounded-189b.json), [pause](./results/2026-12-09-foundry-deepseek-v4-pro-pause-agents-a1c4.json), [timeline](./results/2026-12-09-foundry-deepseek-v4-pro-timeline-focused-3a68.json), [continuity](./results/2026-12-09-foundry-deepseek-v4-pro-continuity-story-notes-focused-continuity-focused-0e8c.json)                                                                                         |
 | `foundry-gpt-5.5`             | [review](./results/2026-12-09-foundry-gpt-5.5-48c4.json), [conversation](./results/2026-12-09-foundry-gpt-5.5-conversation-grounded-dd89.json), [pause](./results/2026-12-09-foundry-gpt-5.5-pause-agents-e776.json), [timeline](./results/2026-12-09-foundry-gpt-5.5-timeline-focused-4396.json), [continuity batch 1](./results/2026-12-09-foundry-gpt-5.5-continuity-story-notes-focused-continuity-focused-a4c4.json), [continuity batch 2](./results/2026-12-09-foundry-gpt-5.5-continuity-story-notes-focused-continuity-focused-f76d.json) |
 | `gemma4-31b-mlx`              | [review](./results/2026-12-09-gemma4-31b-mlx-ce22.json), [conversation](./results/2026-12-09-gemma4-31b-mlx-conversation-grounded-6ce1.json), [pause](./results/2026-12-09-gemma4-31b-mlx-pause-agents-42b9.json), [timeline](./results/2026-12-09-gemma4-31b-mlx-timeline-focused-ca77.json)                                                                                                                                                                                                                                                     |
-| `muse-glimmer-30b-mlx`        | [review](./results/2026-12-09-muse-glimmer-30b-mlx-3600.json), [continuity](./results/2026-12-09-muse-glimmer-30b-mlx-continuity-story-notes-focused-continuity-focused-bdcc.json)                                                                                                                                                                                                                                                                                                                                                                |
+| `muse-glimmer-30b-mlx`        | [review](./results/2026-12-09-muse-glimmer-30b-mlx-3600.json), [timeline](./results/2026-12-10-muse-glimmer-30b-mlx-timeline-focused-cc3d.json), [continuity](./results/2026-12-09-muse-glimmer-30b-mlx-continuity-story-notes-focused-continuity-focused-bdcc.json)                                                                                                                                                                                                                                                                              |
