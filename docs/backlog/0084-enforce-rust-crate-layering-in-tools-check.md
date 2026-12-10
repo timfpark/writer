@@ -27,8 +27,7 @@ crates.
 `[dev-dependencies]` with no exceptions or allowlists, and confine axum/Tower
 to `writer-api` and `writer-server` and utoipa to `writer-api`.
 
-Stories [81](./0081-split-agent-contracts-providers-and-monitors.md),
-[82](./0082-decouple-api-and-extract-snapshots.md), and
+Stories [82](./0082-decouple-api-and-extract-snapshots.md) and
 [83](./0083-trim-writer-server-to-wiring-only.md) remediate the remaining
 pre-existing violations in the workspace and annotate every crate's `Cargo.toml`
 with `[package.metadata.writer] kind = "..."`. Once those stories land, this story

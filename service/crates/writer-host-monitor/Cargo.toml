@@ -1,0 +1,17 @@
+[package]
+name = "writer-host-monitor"
+description = "OS power/battery and physical memory monitors for the Writer service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.writer]
+kind = "implementation"
+
+[dependencies]
+tokio = { workspace = true, features = ["process"] }
+writer-agent-contract.workspace = true
+
+[lints]
+workspace = true

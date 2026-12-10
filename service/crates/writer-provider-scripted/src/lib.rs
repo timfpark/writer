@@ -1,24 +1,32 @@
 //! Deterministic scripted pair-writer provider for tests and demonstrations.
 //!
-//! Derives advice-only numbered notes from the request, quoting verbatim
-//! sentences from the document or selection with brief italicized
-//! alternatives, paced like ADR 0010's local model by default.
+//! Derives advice-only numbered chat notes and schema-conformant structured
+//! JSON completions (pause review, story notes, timeline, and continuity)
+//! without requiring a live model runtime.
 
+pub mod artifacts;
+pub mod review;
+
+use std::cmp::Reverse;
 use std::time::Duration;
 
+use serde_json::json;
 use tokio::sync::mpsc;
-
-use crate::coordinator::{
-    ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent, ModelStructuredRequest,
-    StructuredCompletion,
+use writer_agent_contract::{
+    AgentFuture, AssembledReading, CONVERSATION_GROUNDED_NAME, InstalledModel, ModeReadiness,
+    ModelChatRequest, ModelProvider, ModelReplyStream, ModelSettings, ModelStreamEvent,
+    ModelStructuredRequest, PairWriterIssue, PairWriterModes, PairWriterStatus, RawPowerReading,
+    ReplyError, ReplyErrorKind, ScriptedStructuredHint, StructuredCompletion, agent_prompt_slug,
+    model_matches,
 };
-use crate::models::{InstalledModel, ModelSettings};
-use crate::ollama::model_matches;
-use crate::power::RawPowerReading;
-use crate::reading::{AssembledReading, strip_markdown_inline};
-use crate::{
-    AgentFuture, ModeReadiness, PairWriterIssue, PairWriterModes, PairWriterStatus, ReplyError,
-    ReplyErrorKind,
+
+pub use artifacts::{
+    ScriptedContinuityCandidate, scripted_check_continuity, scripted_check_continuity_for_variant,
+    scripted_continuity_json, scripted_story_notes_json, scripted_timeline_json,
+};
+pub use review::{
+    SCRIPTED_REVIEW_PROMPT_VERSION, scripted_review, scripted_review_for_variant,
+    scripted_review_json,
 };
 
 /// Default model name reported in `What it read` by the scripted provider.
@@ -114,6 +122,7 @@ impl ScriptedConfig {
             }
         }
     }
+
     /// Computes the delay before the first token for a reading.
     pub fn first_token_wait(&self, total_words: usize, is_followup: bool) -> Duration {
         if is_followup {
@@ -362,8 +371,40 @@ impl ModelProvider for ScriptedProvider {
                         .to_owned(),
                 });
             }
+
+            let content = match request.scripted_hint {
+                Some(ScriptedStructuredHint::PauseReview {
+                    request: review_req,
+                    prompt_name,
+                }) => {
+                    scripted_review_json(&review_req, &model, &config.model, prompt_name.as_deref())
+                }
+                Some(ScriptedStructuredHint::StoryNotes { markdown, .. }) => {
+                    scripted_story_notes_json(&markdown)
+                }
+                Some(ScriptedStructuredHint::Timeline { markdown, .. }) => {
+                    scripted_timeline_json(&markdown)
+                }
+                Some(ScriptedStructuredHint::Continuity {
+                    book_root_id,
+                    document_id,
+                    markdown,
+                    merged_entries,
+                    prompt_name,
+                }) => scripted_continuity_json(
+                    &book_root_id,
+                    &document_id,
+                    &markdown,
+                    &merged_entries,
+                    &model,
+                    &config.model,
+                    prompt_name.as_deref(),
+                ),
+                None => "{\"findings\":[]}".to_owned(),
+            };
+
             Ok(StructuredCompletion {
-                content: "{\"findings\":[]}".to_owned(),
+                content,
                 model,
                 metrics: None,
             })
@@ -372,10 +413,6 @@ impl ModelProvider for ScriptedProvider {
 
     fn uses_prompt_template(&self) -> bool {
         false
-    }
-
-    fn scripted_review_delay(&self) -> Option<Duration> {
-        Some(self.config.review_delay)
     }
 }
 
@@ -429,6 +466,64 @@ async fn sleep_or_closed(tx: &mpsc::Sender<ModelStreamEvent>, delay: Duration) -
     }
 }
 
+/// Strips simple Markdown inline emphasis/link markers so scripted quotes
+/// match rendered editor plain text verbatim.
+pub(crate) fn strip_markdown_inline(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '[' => {
+                if let Some(close_bracket) = chars[i + 1..].iter().position(|&c| c == ']') {
+                    let close_bracket = i + 1 + close_bracket;
+                    if chars.get(close_bracket + 1) == Some(&'(')
+                        && let Some(close_paren) =
+                            chars[close_bracket + 2..].iter().position(|&c| c == ')')
+                    {
+                        let inner: String = chars[i + 1..close_bracket].iter().collect();
+                        out.push_str(&strip_markdown_inline(&inner));
+                        i = close_bracket + 2 + close_paren + 1;
+                        continue;
+                    }
+                }
+                out.push('[');
+                i += 1;
+            }
+            '*' | '_' | '`' => {
+                i += 1;
+            }
+            '\\' if i + 1 < chars.len() => {
+                out.push(chars[i + 1]);
+                i += 2;
+            }
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Formats a word count with ASCII comma grouping (e.g. `1,200 words`).
+pub(crate) fn format_words(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        let remaining = digits.len() - idx;
+        if idx > 0 && remaining.is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if count == 1 {
+        format!("{out} word")
+    } else {
+        format!("{out} words")
+    }
+}
+
 /// Splits `text` into word-sized tokens while preserving exact whitespace and
 /// newlines so concatenating every token reproduces `text` verbatim.
 fn tokenize_for_stream(text: &str) -> Vec<String> {
@@ -477,8 +572,6 @@ fn extract_sentences(markdown: &str) -> Vec<String> {
 
         for piece in split_sentences(&plain) {
             let candidate = piece.trim();
-            // Skip sentences containing ASCII double quotes so quoting them
-            // inside "..." stays unambiguous for quote links.
             if candidate.len() >= 12
                 && !candidate.contains('"')
                 && !sentences.iter().any(|existing| existing == candidate)
@@ -565,7 +658,7 @@ fn compose_scripted_reply_for_variant(
 ) -> String {
     let is_default_model = model == default_model;
     let is_default_prompt =
-        prompt_name.is_none() || prompt_name == Some(crate::prompt::CONVERSATION_GROUNDED_NAME);
+        prompt_name.is_none() || prompt_name == Some(CONVERSATION_GROUNDED_NAME);
     if is_default_model && is_default_prompt {
         return compose_scripted_reply(message, reading);
     }
@@ -749,14 +842,35 @@ pub fn compose_scripted_reply(message: &str, reading: &AssembledReading) -> Stri
     notes.join("\n")
 }
 
+/// Serializes pause-review findings as schema-conformant JSON for
+/// `ModelProvider::complete_structured`.
+pub(crate) fn serialize_pause_findings(
+    document_id: &str,
+    mut items: Vec<writer_agent_contract::ReviewFinding>,
+) -> String {
+    items.sort_by_key(|item| Reverse(item.confidence));
+    let findings: Vec<serde_json::Value> = items
+        .into_iter()
+        .map(|item| {
+            json!({
+                "kind": agent_prompt_slug(item.agent.background_agent()),
+                "text": item.note,
+                "passages": [{
+                    "document": document_id,
+                    "quote": item.anchor.quote,
+                }],
+            })
+        })
+        .collect();
+    json!({ "findings": findings }).to_string()
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
-    use crate::{
-        AgentCoordinator, ChatTurnRequest, DocumentInput, HistoryMessage, HistoryRole,
-        PromptRegistry, ReplyEvent,
+    use writer_agent_contract::{
+        HistoryMessage, HistoryRole, ReadingScope, ReviewPassageInput, ReviewRequest,
+        ScriptedChatHint, ScriptedStreamOverride,
     };
 
     fn fast_config(mode: ScriptedMode) -> ScriptedConfig {
@@ -772,42 +886,58 @@ mod tests {
         }
     }
 
-    fn coordinator(provider: ScriptedProvider) -> AgentCoordinator {
-        AgentCoordinator::new(Arc::new(provider), PromptRegistry::embedded())
-    }
-
-    fn sample_request() -> ChatTurnRequest {
-        ChatTurnRequest {
-            message: "Give me some ideas about how I can improve this text".to_owned(),
-            document: DocumentInput {
-                document_id: "doc-1".to_owned(),
-                title: "Chapter 1".to_owned(),
-                content: "The keeper climbed the stairs twice before lighting the lamp.\n\nCold rain ticked against the glass while the harbor went dark.\n".to_owned(),
-                scope: None,
-                cursor_offset: None,
-            },
-            selection: None,
+    fn sample_reading(selection: Option<String>, history: Vec<HistoryMessage>) -> AssembledReading {
+        AssembledReading {
+            document_id: "doc-1".to_owned(),
+            document_title: "Chapter 1".to_owned(),
+            document_text: "The keeper climbed the stairs twice before lighting the lamp.\n\nCold rain ticked against the glass while the harbor went dark.\n".to_owned(),
+            document_scope: ReadingScope::Whole,
+            document_words: 22,
+            selection,
             finding: None,
             artifacts: vec![],
             context_documents: vec![],
-            history: vec![],
+            history,
             revival_diff: None,
+            dropped_history_turns: 0,
+            sources: vec![],
+            total_words: 22,
+        }
+    }
+
+    fn sample_chat_request(
+        selection: Option<String>,
+        history: Vec<HistoryMessage>,
+    ) -> ModelChatRequest {
+        ModelChatRequest {
+            model: None,
+            messages: vec![],
+            num_ctx: 8_192,
+            scripted_hint: Some(ScriptedChatHint {
+                message: "Give me some ideas about how I can improve this text".to_owned(),
+                reading: sample_reading(selection, history),
+                prompt_name: None,
+            }),
+            scripted_override: None,
         }
     }
 
     #[tokio::test]
     async fn streams_deterministic_advice_quoting_the_document() {
-        let coord = coordinator(ScriptedProvider::new(fast_config(ScriptedMode::Ready)));
-        assert!(coord.status().await.ready);
+        let provider = ScriptedProvider::new(fast_config(ScriptedMode::Ready));
+        assert!(provider.status().await.ready);
 
-        let mut stream = coord.test_reply(sample_request()).await.unwrap();
+        let mut stream = provider
+            .stream_chat(sample_chat_request(None, vec![]))
+            .await
+            .unwrap();
         let mut text = String::new();
-        let mut done = None;
+        let mut done_model = None;
         while let Some(event) = stream.recv().await {
             match event {
-                ReplyEvent::Delta(chunk) => text.push_str(&chunk),
-                ReplyEvent::Done(summary) => done = Some(summary),
-                ReplyEvent::Error(err) => panic!("unexpected error: {err:?}"),
+                ModelStreamEvent::Delta(chunk) => text.push_str(&chunk),
+                ModelStreamEvent::Done { model, .. } => done_model = Some(model),
+                ModelStreamEvent::Error(err) => panic!("unexpected error: {err:?}"),
             }
         }
 
@@ -823,38 +953,38 @@ mod tests {
             text.contains('*'),
             "expected italicized alternative: {text}"
         );
-        let done = done.expect("done event");
-        assert_eq!(done.model, DEFAULT_SCRIPTED_MODEL);
-        assert_eq!(done.prompt_version, None);
-        assert_eq!(done.sources.len(), 1);
+        assert_eq!(done_model.as_deref(), Some(DEFAULT_SCRIPTED_MODEL));
     }
 
     #[tokio::test]
     async fn missing_model_mode_reports_not_ready_and_rejects_reply() {
-        let coord = coordinator(ScriptedProvider::new(fast_config(
-            ScriptedMode::MissingModel,
-        )));
-        let status = coord.status().await;
+        let provider = ScriptedProvider::new(fast_config(ScriptedMode::MissingModel));
+        let status = provider.status().await;
         assert!(!status.ready);
         assert_eq!(status.issue, Some(PairWriterIssue::ModelMissing));
 
-        let err = coord.test_reply(sample_request()).await.err().unwrap();
+        let err = provider
+            .stream_chat(sample_chat_request(None, vec![]))
+            .await
+            .err()
+            .unwrap();
         assert_eq!(err.kind, ReplyErrorKind::Unavailable);
     }
 
     #[tokio::test]
     async fn fail_mid_stream_emits_deltas_then_error() {
-        let coord = coordinator(ScriptedProvider::new(fast_config(
-            ScriptedMode::FailMidStream,
-        )));
-        let mut stream = coord.test_reply(sample_request()).await.unwrap();
+        let provider = ScriptedProvider::new(fast_config(ScriptedMode::FailMidStream));
+        let mut stream = provider
+            .stream_chat(sample_chat_request(None, vec![]))
+            .await
+            .unwrap();
         let mut deltas = 0usize;
         let mut error = None;
         while let Some(event) = stream.recv().await {
             match event {
-                ReplyEvent::Delta(_) => deltas += 1,
-                ReplyEvent::Error(err) => error = Some(err),
-                ReplyEvent::Done(_) => panic!("expected error before done"),
+                ModelStreamEvent::Delta(_) => deltas += 1,
+                ModelStreamEvent::Error(err) => error = Some(err),
+                ModelStreamEvent::Done { .. } => panic!("expected error before done"),
             }
         }
         assert!(deltas >= 1);
@@ -882,39 +1012,38 @@ mod tests {
             first_token_delay: Duration::from_secs(60),
             ..ScriptedConfig::default()
         });
-        let provider_handle = provider.clone();
-        let coord = coordinator(provider);
-        let stream = coord.test_reply(sample_request()).await.unwrap();
-        assert_eq!(provider_handle.active_generations(), 1);
-        // Dropping the stream closes the channel and wakes the sleeper without
-        // waiting 60 seconds.
+        let stream = provider
+            .stream_chat(sample_chat_request(None, vec![]))
+            .await
+            .unwrap();
+        assert_eq!(provider.active_generations(), 1);
         drop(stream);
         tokio::time::timeout(Duration::from_millis(500), async {
-            while provider_handle.active_generations() > 0 {
+            while provider.active_generations() > 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
         .expect("producer task should exit immediately when stream is dropped");
 
-        // Also verify dropping mid-stream cancels immediately between tokens.
         let mid_provider = ScriptedProvider::new(ScriptedConfig {
             first_token_delay: Duration::ZERO,
             per_1000_words_delay: Duration::ZERO,
             tokens_per_second: 1,
             ..ScriptedConfig::default()
         });
-        let mid_handle = mid_provider.clone();
-        let mid_coord = coordinator(mid_provider);
-        let mut mid_stream = mid_coord.test_reply(sample_request()).await.unwrap();
+        let mut mid_stream = mid_provider
+            .stream_chat(sample_chat_request(None, vec![]))
+            .await
+            .unwrap();
         assert!(matches!(
             mid_stream.recv().await,
-            Some(ReplyEvent::Delta(_))
+            Some(ModelStreamEvent::Delta(_))
         ));
-        assert_eq!(mid_handle.active_generations(), 1);
+        assert_eq!(mid_provider.active_generations(), 1);
         drop(mid_stream);
         tokio::time::timeout(Duration::from_millis(500), async {
-            while mid_handle.active_generations() > 0 {
+            while mid_provider.active_generations() > 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -924,17 +1053,20 @@ mod tests {
 
     #[tokio::test]
     async fn followup_turn_uses_history_and_selection() {
-        let coord = coordinator(ScriptedProvider::new(fast_config(ScriptedMode::Ready)));
-        let mut req = sample_request();
-        req.selection = Some("Cold rain ticked against the glass".to_owned());
-        req.history = vec![HistoryMessage {
-            role: HistoryRole::Writer,
-            text: "Earlier question".to_owned(),
-        }];
-        let mut stream = coord.test_reply(req).await.unwrap();
+        let provider = ScriptedProvider::new(fast_config(ScriptedMode::Ready));
+        let mut stream = provider
+            .stream_chat(sample_chat_request(
+                Some("Cold rain ticked against the glass".to_owned()),
+                vec![HistoryMessage {
+                    role: HistoryRole::Writer,
+                    text: "Earlier question".to_owned(),
+                }],
+            ))
+            .await
+            .unwrap();
         let mut text = String::new();
         while let Some(event) = stream.recv().await {
-            if let ReplyEvent::Delta(chunk) = event {
+            if let ModelStreamEvent::Delta(chunk) = event {
                 text.push_str(&chunk);
             }
         }
@@ -954,7 +1086,7 @@ mod tests {
                 messages: vec![],
                 num_ctx: 4096,
                 scripted_hint: None,
-                scripted_override: Some(crate::ScriptedStreamOverride {
+                scripted_override: Some(ScriptedStreamOverride {
                     first_token_delay: Some(Duration::from_millis(60)),
                     tokens_per_second: Some(0),
                 }),
@@ -971,7 +1103,6 @@ mod tests {
         );
         while throttled.recv().await.is_some() {}
 
-        // Provider defaults are untouched and subsequent default requests stay fast.
         assert_eq!(
             provider.config.first_token_delay,
             base_config.first_token_delay
@@ -998,5 +1129,40 @@ mod tests {
             "expected subsequent default request to stay unthrottled, elapsed {:?}",
             default_started.elapsed()
         );
+    }
+
+    #[tokio::test]
+    async fn complete_structured_returns_schema_conformant_pause_review_json() {
+        let provider = ScriptedProvider::new(fast_config(ScriptedMode::Ready));
+        let completion = provider
+            .complete_structured(ModelStructuredRequest {
+                model: None,
+                messages: vec![],
+                schema: serde_json::json!({}),
+                num_ctx: 4096,
+                num_predict: 2048,
+                think_override: None,
+                scripted_hint: Some(ScriptedStructuredHint::PauseReview {
+                    request: ReviewRequest {
+                        document_id: "doc-1".to_owned(),
+                        title: "Chapter 1".to_owned(),
+                        passages: vec![ReviewPassageInput {
+                            passage_id: "p1".to_owned(),
+                            index: 0,
+                            text: "The harbor felt very dark beneath the low pier.".to_owned(),
+                            content_hash: "h-0".to_owned(),
+                        }],
+                        document_word_count: Some(9),
+                    },
+                    prompt_name: None,
+                }),
+            })
+            .await
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&completion.content).unwrap();
+        let findings = parsed["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0]["kind"], "weak-prose");
+        assert_eq!(findings[0]["passages"][0]["quote"], "very dark");
     }
 }

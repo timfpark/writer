@@ -10,7 +10,6 @@ use writer_domain::{
 };
 use writer_storage::Created;
 
-use crate::AgentStoreHandle;
 use crate::commits::SnapshotTracker;
 use crate::extract::{Json, Path};
 use crate::pair_writer::Agent;
@@ -298,7 +297,6 @@ pub(crate) async fn get_document_content(
 )]
 pub(crate) async fn replace_document_content(
     State(store): State<Store>,
-    State(agent_store): State<AgentStoreHandle>,
     State(agent): State<Agent>,
     State(snapshots): State<SnapshotTracker>,
     Path(document_id): Path<String>,
@@ -312,40 +310,13 @@ pub(crate) async fn replace_document_content(
         .replace_content(id.clone(), markdown, Revision::new(body.base_revision))
         .await?;
     snapshots.record_mutation();
-    // Passively detect any active findings whose cited passage was edited or
-    // removed in the saved content and record durable zero-prose `acted` counts
-    // (idempotent per findingId so live editor reports never double-count).
-    if let Ok(doc_findings) = agent_store.list_document_findings(id.clone()).await
-        && !doc_findings.items.is_empty()
-    {
-        let current_hashes: std::collections::HashSet<String> =
-            writer_agent::review::split_document_blocks(&updated_text)
-                .into_iter()
-                .map(|b| b.content_hash)
-                .collect();
-        let prompts_snap = agent.prompts_snapshot().settings;
-        let fallback = domain::FindingFallbackPrompts {
-            pause_review: Some((
-                prompts_snap.pause_review.prompt,
-                prompts_snap.pause_review.digest,
-            )),
-            review: Some((prompts_snap.review.prompt, prompts_snap.review.digest)),
-        };
-        for finding in doc_findings.items {
-            let primary_missing = finding
-                .passages
-                .iter()
-                .find(|p| p.document_id == id)
-                .or_else(|| finding.passages.first())
-                .is_some_and(|p| !current_hashes.contains(&p.content_hash));
-            if primary_missing {
-                let _ = agent_store
-                    .record_finding_acted(finding.id, fallback.clone())
-                    .await;
-            }
-        }
-    }
-    agent.notify_document_saved(id, document.revision.as_str().to_owned(), &updated_text);
+    writer_agent_contract::ReviewEngine::notify_document_saved(
+        agent.as_ref(),
+        id,
+        document.revision.as_str().to_owned(),
+        updated_text,
+    )
+    .await;
     Ok(Json(document.into()))
 }
 

@@ -17,14 +17,17 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
-use writer_agent::{
-    AgentCoordinator, DEFAULT_CONVERSATION_MODEL, DEFAULT_SCRIPTED_MODEL, FixedMemoryMonitor,
-    FixedPowerMonitor, ModelProvider, OllamaConfig, OllamaProvider, PromptRegistry, ScriptedConfig,
-    ScriptedMode, ScriptedProvider, UnconfiguredProvider,
+use writer_agent::{AgentCoordinator, PromptRegistry};
+use writer_agent_contract::{
+    FixedMemoryMonitor, FixedPowerMonitor, ModelProvider, UnconfiguredProvider,
 };
 use writer_api::{
     ChatReplyDelta, PairWriterIssue, PairWriterModelsResponse, PairWriterStatus as ApiStatus,
     Problem, ProblemCode, ThreadAudit, TurnDoneEvent,
+};
+use writer_provider_ollama::{DEFAULT_CONVERSATION_MODEL, OllamaConfig, OllamaProvider};
+use writer_provider_scripted::{
+    DEFAULT_SCRIPTED_MODEL, ScriptedConfig, ScriptedMode, ScriptedProvider,
 };
 use writer_storage::AgentStore;
 use writer_storage_fs::FilesystemStore;
@@ -68,7 +71,12 @@ async fn router_for(provider: Arc<dyn ModelProvider>) -> (TempDir, Router) {
     capture_logs();
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
-    let coordinator = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let coordinator = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
+        provider,
+        PromptRegistry::embedded(),
+    ));
     let router = writer_api::router_with_agent(store.clone(), store, coordinator);
     (dir, router)
 }
@@ -962,6 +970,8 @@ async fn ollama_model_settings_lists_measured_models_switches_at_runtime_and_cle
         .unwrap(),
     );
     let coordinator = Arc::new(AgentCoordinator::new_with_monitors(
+        store.clone(),
+        store.clone(),
         provider.clone(),
         PromptRegistry::embedded(),
         Arc::new(FixedPowerMonitor::ac()),
@@ -1228,7 +1238,12 @@ async fn ollama_model_settings_lists_measured_models_switches_at_runtime_and_cle
         Some("qwen3.8:27b-mlx")
     );
     assert_eq!(persisted.review_model.as_deref(), Some("gemma4:31b-mlx"));
-    let restored_coord = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let restored_coord = Arc::new(AgentCoordinator::new(
+        reopened.clone(),
+        reopened.clone(),
+        provider,
+        PromptRegistry::embedded(),
+    ));
     restored_coord.initialize_settings(&persisted);
     let restored_status = restored_coord.status().await;
     assert_eq!(restored_status.model.as_deref(), Some("qwen3.8:27b-mlx"));
@@ -1269,6 +1284,8 @@ async fn concurrent_pause_and_model_updates_preserve_all_persisted_settings() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
     let coordinator = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
         fast_scripted(ScriptedMode::Ready),
         PromptRegistry::embedded(),
     ));

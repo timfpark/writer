@@ -7,7 +7,6 @@
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -18,9 +17,10 @@ use axum::response::{IntoResponse, Response, Sse};
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use writer_agent::{
-    AgentFuture, ConversationRepository, CoordinatorError, RepositoryError, ScriptedStreamOverride,
-    StartThreadTurnRequest, StartTurnContextDocument, ThreadTurnEvent, ThreadTurnStream,
+use writer_agent_contract::{
+    self as agent, AbTrialService, ConversationEngine, CoordinatorError, PairWriterRuntime,
+    ReviewEngine, ScriptedStreamOverride, StartThreadTurnRequest, StartTurnContextDocument,
+    ThreadTurnEvent, ThreadTurnStream,
 };
 use writer_domain::{
     self as domain, Conflict, FindingId, ItemId, MAX_CONTENT_BYTES, MAX_MESSAGE_BYTES, Markdown,
@@ -36,112 +36,10 @@ use crate::pair_writer::{
 };
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 use crate::snapshots::TextSnapshot;
-use crate::workspace::Store;
 
 const MAX_CONTEXT_DOCUMENTS: usize = 20;
 const MAX_FINDING_TEXT_BYTES: usize = 16 * 1024;
 const MAX_FINDING_AGENT_BYTES: usize = 256;
-
-/// Adapts `Arc<dyn AgentStore>` to `writer-agent`'s narrow
-/// [`ConversationRepository`] port without coupling `writer-agent` to
-/// `writer-storage`.
-struct AgentStoreAdapter(AgentStoreHandle);
-
-fn map_store_to_repo_err(error: StoreError) -> RepositoryError {
-    match error {
-        StoreError::NotFound => RepositoryError::NotFound,
-        StoreError::Conflict(Conflict::StreamActive) => RepositoryError::StreamActive,
-        StoreError::Conflict(Conflict::DuplicateTurn) => RepositoryError::DuplicateTurn,
-        _ => RepositoryError::Internal,
-    }
-}
-
-impl ConversationRepository for AgentStoreAdapter {
-    fn put_snapshot(
-        &self,
-        content: Markdown,
-    ) -> AgentFuture<'_, Result<domain::TextSnapshot, RepositoryError>> {
-        Box::pin(async move {
-            self.0
-                .put_snapshot(content)
-                .await
-                .map_err(map_store_to_repo_err)
-        })
-    }
-
-    fn get_snapshot(
-        &self,
-        id: &SnapshotId,
-    ) -> AgentFuture<'_, Result<domain::TextSnapshot, RepositoryError>> {
-        let id = id.clone();
-        Box::pin(async move {
-            self.0
-                .get_snapshot(&id)
-                .await
-                .map_err(map_store_to_repo_err)
-        })
-    }
-
-    fn get_thread(&self, id: ThreadId) -> AgentFuture<'_, Result<domain::Thread, RepositoryError>> {
-        Box::pin(async move { self.0.get_thread(id).await.map_err(map_store_to_repo_err) })
-    }
-
-    fn list_turns(
-        &self,
-        id: ThreadId,
-        page: PageQuery,
-    ) -> AgentFuture<'_, Result<domain::Page<domain::Turn>, RepositoryError>> {
-        Box::pin(async move {
-            self.0
-                .list_turns(id, page)
-                .await
-                .map_err(map_store_to_repo_err)
-        })
-    }
-
-    fn begin_turn(
-        &self,
-        turn: domain::NewTurn,
-    ) -> AgentFuture<'_, Result<domain::Turn, RepositoryError>> {
-        Box::pin(async move { self.0.begin_turn(turn).await.map_err(map_store_to_repo_err) })
-    }
-
-    fn finish_turn(
-        &self,
-        update: domain::TurnCompletion,
-    ) -> AgentFuture<'_, Result<domain::Turn, RepositoryError>> {
-        Box::pin(async move {
-            self.0
-                .finish_turn(update)
-                .await
-                .map_err(map_store_to_repo_err)
-        })
-    }
-
-    fn expire_ab_trial(
-        &self,
-        trial_id: String,
-        reason: domain::AbTrialEndedReason,
-        ended_at: String,
-    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
-        Box::pin(async move {
-            let mut settings = self.0.get_settings().await.map_err(map_store_to_repo_err)?;
-            if let Some(ref mut trial) = settings.active_ab_trial
-                && trial.trial_id == trial_id
-                && trial.active
-            {
-                trial.active = false;
-                trial.ended_reason = Some(reason);
-                trial.ended_at = Some(ended_at);
-                self.0
-                    .replace_settings(settings)
-                    .await
-                    .map_err(map_store_to_repo_err)?;
-            }
-            Ok(())
-        })
-    }
-}
 
 // --- Transport types ---
 
@@ -1137,11 +1035,11 @@ pub enum AbSlot {
     B,
 }
 
-impl From<writer_agent::AbSlot> for AbSlot {
-    fn from(slot: writer_agent::AbSlot) -> Self {
+impl From<agent::AbSlot> for AbSlot {
+    fn from(slot: agent::AbSlot) -> Self {
         match slot {
-            writer_agent::AbSlot::A => Self::A,
-            writer_agent::AbSlot::B => Self::B,
+            agent::AbSlot::A => Self::A,
+            agent::AbSlot::B => Self::B,
         }
     }
 }
@@ -1155,7 +1053,7 @@ pub enum AbChoice {
     Tie,
 }
 
-impl From<AbChoice> for writer_agent::AbChoice {
+impl From<AbChoice> for agent::AbChoice {
     fn from(choice: AbChoice) -> Self {
         match choice {
             AbChoice::A => Self::A,
@@ -1205,8 +1103,8 @@ pub struct PendingAbComparison {
     pub reply_b: String,
 }
 
-impl From<writer_agent::PendingAbComparison> for PendingAbComparison {
-    fn from(c: writer_agent::PendingAbComparison) -> Self {
+impl From<agent::PendingAbComparison> for PendingAbComparison {
+    fn from(c: agent::PendingAbComparison) -> Self {
         Self {
             comparison_id: c.comparison_id,
             thread_id: c.thread_id.as_str().to_owned(),
@@ -1395,7 +1293,6 @@ fn parse_scripted_stream_override(
     )
 )]
 pub(crate) async fn create_thread_turn(
-    State(store): State<Store>,
     State(agent_store): State<AgentStoreHandle>,
     State(agent): State<Agent>,
     Path(thread_id): Path<String>,
@@ -1498,13 +1395,13 @@ pub(crate) async fn create_thread_turn(
     // Include the active book's merged Story notes and Timeline in what the turn reads (ADR 0012).
     let artifacts = match agent_store.get_thread(thread_id.clone()).await {
         Ok(thread) => {
-            crate::artifacts::load_chat_living_artifacts(&store, &agent_store, &thread.document_id)
-                .await
+            ReviewEngine::load_chat_living_artifacts(agent.as_ref(), thread.document_id).await
         }
         Err(_) => Vec::new(),
     };
 
-    let scripted_override = parse_scripted_stream_override(&headers, agent.is_scripted());
+    let scripted_override =
+        parse_scripted_stream_override(&headers, PairWriterRuntime::is_scripted(agent.as_ref()));
 
     let request = StartThreadTurnRequest {
         thread_id,
@@ -1521,9 +1418,7 @@ pub(crate) async fn create_thread_turn(
         scripted_override,
     };
 
-    let repo: Arc<dyn ConversationRepository> = Arc::new(AgentStoreAdapter(agent_store));
-    let stream = agent
-        .start_thread_turn(repo, request)
+    let stream = ConversationEngine::start_thread_turn(agent.as_ref(), request)
         .await
         .map_err(|err| match err {
             CoordinatorError::NotFound => Problem::from(StoreError::NotFound),
@@ -1572,23 +1467,8 @@ pub(crate) async fn delete_thread_stream(
     let id = path_thread_id(&thread_id)?;
     // Verify the thread exists first.
     let _ = agent_store.get_thread(id.clone()).await?;
-    agent.stop_thread_stream(&id).await;
-    if let Some(pending) = agent.cancel_pending_comparison(&id) {
-        let _ = agent_store
-            .finish_turn(domain::TurnCompletion {
-                thread_id: pending.thread_id,
-                turn_id: pending.turn_id,
-                assistant_reply: String::new(),
-                status: domain::TurnStatus::Stopped,
-                error_code: None,
-                what_it_read: pending.pending_what_it_read,
-                prompt_digest: None,
-                metrics: None,
-                document_snapshot_id: pending.document_snapshot_id,
-                draft_snapshot_id: pending.draft_snapshot_id,
-            })
-            .await;
-    }
+    ConversationEngine::stop_thread_stream(agent.as_ref(), &id).await;
+    let _ = AbTrialService::cancel_pending_comparison(agent.as_ref(), &id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1628,7 +1508,7 @@ pub(crate) async fn get_thread_pending_comparison(
     let id = path_thread_id(&thread_id)?;
     let _ = agent_store.get_thread(id.clone()).await?;
     Ok(Json(PendingAbComparisonResponse {
-        comparison: agent.pending_comparison(&id).map(Into::into),
+        comparison: AbTrialService::pending_comparison(agent.as_ref(), &id).map(Into::into),
     }))
 }
 
@@ -1667,133 +1547,25 @@ pub(crate) async fn get_thread_pending_comparison(
     )
 )]
 pub(crate) async fn replace_thread_turn_choice(
-    State(agent_store): State<AgentStoreHandle>,
     State(agent): State<Agent>,
     Path((thread_id, turn_id)): Path<(String, String)>,
     Json(body): Json<ReplaceThreadTurnChoiceRequest>,
 ) -> Result<Json<ThreadTurnChoiceResponse>, Problem> {
     let thread_id = path_thread_id(&thread_id)?;
     let turn_id = TurnId::parse(&turn_id).map_err(|_| Problem::from(StoreError::NotFound))?;
-    let thread = agent_store.get_thread(thread_id.clone()).await?;
-
-    let Some(record) = agent.take_pending_comparison(&thread_id, &turn_id) else {
-        return Err(Problem::from(StoreError::NotFound));
-    };
-
-    let choice: writer_agent::AbChoice = body.choice.into();
-    let outcome = record.resolve_outcome(choice);
-    let winning_slot = record.winning_slot(choice);
-
-    let (winning_reply, winning_what_it_read, winning_prompt_digest, winning_metrics) =
-        match winning_slot {
-            writer_agent::AbSlot::A => (
-                record.reply_a.clone(),
-                record.what_it_read_a.clone(),
-                record.prompt_digest_a.clone(),
-                record.metrics_a.clone(),
-            ),
-            writer_agent::AbSlot::B => (
-                record.reply_b.clone(),
-                record.what_it_read_b.clone(),
-                record.prompt_digest_b.clone(),
-                record.metrics_b.clone(),
-            ),
-        };
-
-    let (baseline_metrics, challenger_metrics) = if record.slot_a_is_baseline {
-        (&record.metrics_a, &record.metrics_b)
-    } else {
-        (&record.metrics_b, &record.metrics_a)
-    };
-
-    let completion = domain::TurnCompletion {
-        thread_id: thread_id.clone(),
-        turn_id: turn_id.clone(),
-        assistant_reply: winning_reply,
-        status: domain::TurnStatus::Completed,
-        error_code: None,
-        what_it_read: winning_what_it_read,
-        prompt_digest: winning_prompt_digest,
-        metrics: winning_metrics,
-        document_snapshot_id: record.document_snapshot_id.clone(),
-        draft_snapshot_id: record.draft_snapshot_id.clone(),
-    };
-
-    let finished = match agent_store.finish_turn(completion).await {
-        Ok(turn) => turn,
-        Err(err) => {
-            agent.restore_pending_comparison(record);
-            return Err(Problem::from(err));
-        }
-    };
-
-    let (trial_completed, trial_active) = {
-        let _guard = agent.lock_settings().await;
-        let was_active = agent
-            .ab_trial_config()
-            .as_ref()
-            .is_some_and(|t| t.active && Some(&t.trial_id) == record.trial_id.as_ref());
-        let outcome_input = domain::NewAbOutcome {
-            trial_id: record.trial_id.clone(),
-            mode: domain::AbTrialMode::Conversation,
-            baseline: record.baseline.clone(),
-            challenger: record.challenger.clone(),
-            outcome,
-            baseline_first_token_ms: baseline_metrics.as_ref().and_then(|m| m.first_token_ms),
-            baseline_total_ms: baseline_metrics.as_ref().and_then(|m| m.total_ms),
-            challenger_first_token_ms: challenger_metrics.as_ref().and_then(|m| m.first_token_ms),
-            challenger_total_ms: challenger_metrics.as_ref().and_then(|m| m.total_ms),
-        };
-        // The winning reply is already committed to thread history above; if
-        // persisting statistics fails transiently, retry once and return 200
-        // rather than stranding the client with an unrecoverable 404 retry.
-        let mut stats_res = agent_store.record_ab_outcome(outcome_input.clone()).await;
-        if stats_res.is_err() {
-            stats_res = agent_store.record_ab_outcome(outcome_input).await;
-        }
-        if let Err(err) = stats_res {
-            tracing::warn!(
-                operation = "record_ab_outcome",
-                error = ?err,
-                "committed blind choice reply but failed to persist A/B statistics"
-            );
-            let still_active = agent.ab_trial_config().as_ref().is_some_and(|t| t.active);
-            (false, still_active)
-        } else {
-            match agent_store.get_settings().await {
-                Ok(updated_settings) => {
-                    let now_active = updated_settings
-                        .active_ab_trial
-                        .as_ref()
-                        .is_some_and(|t| t.active);
-                    agent.set_ab_trial_config(updated_settings.active_ab_trial);
-                    (was_active && !now_active, now_active)
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        operation = "get_settings",
-                        error = ?err,
-                        "recorded A/B statistics but failed to reload trial settings"
-                    );
-                    let still_active = agent.ab_trial_config().as_ref().is_some_and(|t| t.active);
-                    (false, still_active)
-                }
-            }
-        }
-    };
-
-    agent.notify_thread_activity(
+    let resolution = AbTrialService::resolve_thread_turn_choice(
+        agent.as_ref(),
         thread_id,
-        thread.document_id,
-        true,
-        domain::TurnStatus::Completed,
-    );
+        turn_id,
+        body.choice.into(),
+    )
+    .await?;
 
     Ok(Json(ThreadTurnChoiceResponse {
-        turn: finished.into(),
-        outcome: outcome.into(),
-        trial_completed,
-        trial_active,
+        turn: resolution.turn.into(),
+        outcome: resolution.outcome.into(),
+        trial_completed: resolution.trial_completed,
+        trial_active: resolution.trial_active,
     }))
 }
 

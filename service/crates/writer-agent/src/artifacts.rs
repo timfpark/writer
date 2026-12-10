@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use writer_domain::{
     ArtifactCitation, ArtifactEntry, ArtifactEntryId, ArtifactKind, ArtifactOverlays,
     ArtifactOverride, ArtifactProvenance, ArtifactSlice, ArtifactSliceEntry, ArtifactSuppression,
@@ -1220,581 +1219,6 @@ pub fn deduplicate_continuity_candidates(
     out
 }
 
-// --- Deterministic scripted extraction and continuity rules for offline tests ---
-
-/// Deterministic offline Story notes extractor used by `ScriptedProvider` for
-/// tests and Playwright E2E runs without requiring Ollama.
-pub fn scripted_extract_story_notes(
-    book_root_id: &ItemId,
-    document_id: &ItemId,
-    markdown: &str,
-) -> Vec<ArtifactSliceEntry> {
-    let blocks = split_document_blocks(markdown);
-    let mut entries: Vec<RawStoryNoteEntry> = Vec::new();
-
-    for block in &blocks {
-        for sentence in split_sentences(&block.plain_text) {
-            let trimmed = sentence.trim();
-            if trimmed.split_whitespace().count() < 4 {
-                continue;
-            }
-            let lower = trimmed.to_lowercase();
-
-            // Detect brass lantern / lantern glass color (ADR 0011 canonical example).
-            if lower.contains("lantern")
-                && let Some(color) = find_glass_color(&lower)
-            {
-                entries.push(RawStoryNoteEntry {
-                    category: "object".to_owned(),
-                    entity: "Brass Lantern".to_owned(),
-                    fact: format!("{color} glass lantern"),
-                    quote: trim_quote(trimmed),
-                });
-            }
-
-            // Detect Harbor Bell / bronze bell state.
-            if lower.contains("harbor bell") {
-                let fact = if lower.contains("melted") || lower.contains("scrap") {
-                    "Cracked Harbor Bell melted down for scrap bronze".to_owned()
-                } else if lower.contains("hung")
-                    || lower.contains("belfry")
-                    || lower.contains("ringing")
-                {
-                    "Cracked Harbor Bell still hangs intact in the timber belfry".to_owned()
-                } else {
-                    "Cracked Harbor Bell".to_owned()
-                };
-                entries.push(RawStoryNoteEntry {
-                    category: "object".to_owned(),
-                    entity: "Harbor Bell".to_owned(),
-                    fact,
-                    quote: trim_quote(trimmed),
-                });
-            }
-
-            // Detect foundry bank location.
-            if lower.contains("foundry")
-                && (lower.contains("north bank") || lower.contains("south bank"))
-            {
-                let fact = if lower.contains("north bank") {
-                    "Located on the north bank of the river".to_owned()
-                } else {
-                    "Located on the south bank on the salt tide".to_owned()
-                };
-                entries.push(RawStoryNoteEntry {
-                    category: "place".to_owned(),
-                    entity: "Foundry".to_owned(),
-                    fact,
-                    quote: trim_quote(trimmed),
-                });
-            }
-
-            // Detect explicit hair or eye color traits tied to a capitalized name.
-            if (lower.contains("hair") || lower.contains("eyes"))
-                && let Some(color) = find_trait_color(&lower)
-                && let Some(name) = first_proper_name(trimmed)
-            {
-                let trait_kind = if lower.contains("hair") {
-                    "hair"
-                } else {
-                    "eyes"
-                };
-                entries.push(RawStoryNoteEntry {
-                    category: "character".to_owned(),
-                    entity: name,
-                    fact: format!("Has {color} {trait_kind}"),
-                    quote: trim_quote(trimmed),
-                });
-            }
-
-            // Detect explicit ages ("twenty-four", "thirty-one", "24 years old", etc.) tied to a name.
-            let norm_num = normalize_numbers_simple(trimmed);
-            let nums = extract_numbers(&norm_num);
-            if !nums.is_empty()
-                && (lower.contains("twenty-")
-                    || lower.contains("thirty-")
-                    || lower.contains("years old")
-                    || lower.contains("turned "))
-                && let Some(name) = first_proper_name(trimmed)
-                && let Some(&age) = nums.iter().find(|&&n| (10..=110).contains(&n))
-            {
-                entries.push(RawStoryNoteEntry {
-                    category: "character".to_owned(),
-                    entity: name,
-                    fact: format!("Age {age}"),
-                    quote: trim_quote(trimmed),
-                });
-            }
-        }
-    }
-
-    let raw = serde_json::json!({ "entries": entries.iter().map(|e| json!({
-        "category": e.category,
-        "entity": e.entity,
-        "fact": e.fact,
-        "quote": e.quote,
-    })).collect::<Vec<_>>() })
-    .to_string();
-    parse_story_notes_response(&raw, book_root_id, document_id, markdown).unwrap_or_default()
-}
-
-/// Deterministic offline Timeline extractor used by `ScriptedProvider`.
-pub fn scripted_extract_timeline(
-    book_root_id: &ItemId,
-    document_id: &ItemId,
-    markdown: &str,
-) -> Vec<ArtifactSliceEntry> {
-    let blocks = split_document_blocks(markdown);
-    let mut entries: Vec<serde_json::Value> = Vec::new();
-    const DAYS: &[&str] = &[
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-        "Sunday",
-    ];
-    const MONTHS: &[&str] = &[
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-
-    for block in &blocks {
-        for sentence in split_sentences(&block.plain_text) {
-            let trimmed = sentence.trim();
-            if trimmed.split_whitespace().count() < 5 {
-                continue;
-            }
-            let day = DAYS.iter().copied().find(|d| trimmed.contains(d));
-            let month = MONTHS.iter().copied().find(|m| trimmed.contains(m));
-            let tod = [
-                "dawn",
-                "morning",
-                "noon",
-                "afternoon",
-                "dusk",
-                "evening",
-                "night",
-                "midnight",
-            ]
-            .iter()
-            .copied()
-            .find(|t| contains_word(&trimmed.to_lowercase(), t));
-
-            if day.is_none() && month.is_none() {
-                continue;
-            }
-            let mut when_parts = Vec::new();
-            if let Some(d) = day {
-                when_parts.push(d);
-            }
-            if let Some(m) = month {
-                when_parts.push(m);
-            }
-            if let Some(t) = tod {
-                when_parts.push(t);
-            }
-            let when = when_parts.join(" ");
-            entries.push(json!({
-                "when": when,
-                "event": trim_quote(trimmed),
-                "quote": trim_quote(trimmed),
-            }));
-        }
-    }
-
-    let raw = json!({ "entries": entries }).to_string();
-    parse_timeline_response(&raw, book_root_id, document_id, markdown).unwrap_or_default()
-}
-
-/// Deterministic offline Continuity checker that subtly varies note phrasing
-/// across distinct `(model, prompt_name)` variants without revealing identity,
-/// so blind chapter-review A/B comparisons remain genuinely blind.
-pub fn scripted_check_continuity_for_variant(
-    book_root_id: &ItemId,
-    document_id: &ItemId,
-    markdown: &str,
-    merged: &[ArtifactEntry],
-    model: &str,
-    default_model: &str,
-    prompt_name: Option<&str>,
-) -> Vec<ResolvedContinuityCandidate> {
-    let mut items = scripted_check_continuity(book_root_id, document_id, markdown, merged);
-    let is_default_model = model == default_model;
-    let is_default_prompt =
-        prompt_name.is_none() || prompt_name == Some(crate::prompt::CONTINUITY_PROMPT_NAME);
-    if is_default_model && is_default_prompt {
-        return items;
-    }
-
-    let mut hasher = Sha256::new();
-    hasher.update(model.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(prompt_name.unwrap_or("default").as_bytes());
-    let variant_hash = hasher.finalize()[0];
-
-    let suffix = match variant_hash % 3 {
-        0 => " Reconcile these two details so the chapter stays consistent.",
-        1 => " Confirm which version of this fact the book should follow.",
-        _ => " These two statements conflict directly across the draft.",
-    };
-    for item in &mut items {
-        item.note.push_str(suffix);
-    }
-    items
-}
-
-/// Deterministic offline Continuity checker used by `ScriptedProvider`.
-/// Compares the chapter's extracted facts against merged Story notes & Timeline
-/// (strictly respecting `Edited by you` overrides!) and also checks within-chapter conflicts.
-pub fn scripted_check_continuity(
-    book_root_id: &ItemId,
-    document_id: &ItemId,
-    markdown: &str,
-    merged_entries: &[ArtifactEntry],
-) -> Vec<ResolvedContinuityCandidate> {
-    let local_notes = scripted_extract_story_notes(book_root_id, document_id, markdown);
-    let local_timeline = scripted_extract_timeline(book_root_id, document_id, markdown);
-    let mut candidates = Vec::new();
-
-    // 1. Check each local story-note fact against merged entries (both cross-chapter and overrides!).
-    for local in &local_notes {
-        let local_fact = local
-            .fields
-            .get("fact")
-            .map(String::as_str)
-            .unwrap_or_default();
-        let Some(local_cite) = local.citations.first() else {
-            continue;
-        };
-
-        // Within-chapter conflict on the same entity.
-        let local_lines: Vec<String> = local_fact.lines().map(str::to_owned).collect();
-        if local_lines.len() >= 2
-            && facts_indicate_conflict(&local_lines)
-            && local.citations.len() >= 2
-        {
-            candidates.push(ResolvedContinuityCandidate {
-                note: format!(
-                    "{} has conflicting details within this chapter ({}).",
-                    local.title,
-                    local_lines.join(" vs. ")
-                ),
-                passages: vec![
-                    (
-                        local.citations[0].document_id.clone(),
-                        local.citations[0].content_hash.clone(),
-                        local.citations[0].quote.clone(),
-                    ),
-                    (
-                        local.citations[1].document_id.clone(),
-                        local.citations[1].content_hash.clone(),
-                        local.citations[1].quote.clone(),
-                    ),
-                ],
-            });
-        }
-
-        // Compare against merged StoryNotes entries.
-        for merged in merged_entries
-            .iter()
-            .filter(|e| e.artifact_kind == ArtifactKind::StoryNotes)
-        {
-            let same_entity = merged.entry_id == local.entry_id
-                || normalize_text(&merged.title) == normalize_text(&local.title)
-                || normalize_text(&merged.title).split_whitespace().next()
-                    == normalize_text(&local.title).split_whitespace().next();
-            if !same_entity || merged.category != local.category {
-                continue;
-            }
-            let merged_fact = merged
-                .fields
-                .get("fact")
-                .map(String::as_str)
-                .unwrap_or_default();
-
-            if merged.provenance == ArtifactProvenance::EditedByYou {
-                // Compare this chapter's fact directly against the writer's authoritative override!
-                let pair = vec![local_fact.to_owned(), merged_fact.to_owned()];
-                if facts_indicate_conflict(&pair) {
-                    let mut passages = vec![(
-                        local_cite.document_id.clone(),
-                        local_cite.content_hash.clone(),
-                        local_cite.quote.clone(),
-                    )];
-                    if let Some(other) = merged
-                        .citations
-                        .iter()
-                        .find(|c| &c.document_id != document_id)
-                    {
-                        passages.push((
-                            other.document_id.clone(),
-                            other.content_hash.clone(),
-                            other.quote.clone(),
-                        ));
-                    }
-                    candidates.push(ResolvedContinuityCandidate {
-                        note: format!(
-                            "{} conflicts with your Story notes ({merged_fact}).",
-                            merged.title
-                        ),
-                        passages,
-                    });
-                }
-            } else {
-                // Cross-chapter comparison against citations from OTHER chapters.
-                let other_cites: Vec<&ArtifactCitation> = merged
-                    .citations
-                    .iter()
-                    .filter(|c| &c.document_id != document_id)
-                    .collect();
-                if other_cites.is_empty() {
-                    continue;
-                }
-                let mut combined_facts: Vec<String> =
-                    merged_fact.lines().map(str::to_owned).collect();
-                combined_facts.push(local_fact.to_owned());
-                if facts_indicate_conflict(&combined_facts) {
-                    let other = other_cites[0];
-                    candidates.push(ResolvedContinuityCandidate {
-                        note: format!(
-                            "{} conflicts with an earlier chapter in Story notes ({}).",
-                            merged.title,
-                            merged_fact.replace('\n', " vs. ")
-                        ),
-                        passages: vec![
-                            (
-                                other.document_id.clone(),
-                                other.content_hash.clone(),
-                                other.quote.clone(),
-                            ),
-                            (
-                                local_cite.document_id.clone(),
-                                local_cite.content_hash.clone(),
-                                local_cite.quote.clone(),
-                            ),
-                        ],
-                    });
-                }
-            }
-        }
-    }
-
-    // 2. Check within-chapter and cross-chapter timeline season/month contradictions
-    //    (e.g. November frost vs August humidity on the same day).
-    if local_timeline.len() >= 2 {
-        let events: Vec<String> = local_timeline
-            .iter()
-            .filter_map(|e| e.fields.get("event").cloned())
-            .collect();
-        if facts_indicate_conflict(&events)
-            && let (Some(c1), Some(c2)) = (
-                local_timeline[0].citations.first(),
-                local_timeline[1].citations.first(),
-            )
-        {
-            candidates.push(ResolvedContinuityCandidate {
-                note:
-                    "The chapter's timeline states incompatible months or seasons on the same day."
-                        .to_owned(),
-                passages: vec![
-                    (
-                        c1.document_id.clone(),
-                        c1.content_hash.clone(),
-                        c1.quote.clone(),
-                    ),
-                    (
-                        c2.document_id.clone(),
-                        c2.content_hash.clone(),
-                        c2.quote.clone(),
-                    ),
-                ],
-            });
-        }
-    }
-    for local_tl in &local_timeline {
-        let Some(local_cite) = local_tl.citations.first() else {
-            continue;
-        };
-        let local_event = local_tl
-            .fields
-            .get("event")
-            .map(String::as_str)
-            .unwrap_or_default();
-        let local_when = normalize_text(&local_tl.title);
-        for merged in merged_entries
-            .iter()
-            .filter(|e| e.artifact_kind == ArtifactKind::Timeline)
-        {
-            if normalize_text(&merged.title) != local_when {
-                continue;
-            }
-            let Some(other_cite) = merged
-                .citations
-                .iter()
-                .find(|c| &c.document_id != document_id)
-            else {
-                continue;
-            };
-            let other_event = merged
-                .fields
-                .get("event")
-                .map(String::as_str)
-                .unwrap_or_default();
-            if facts_indicate_conflict(&[local_event.to_owned(), other_event.to_owned()]) {
-                candidates.push(ResolvedContinuityCandidate {
-                    note: format!(
-                        "Timeline entry ({}) conflicts with another chapter's timeline.",
-                        local_tl.title
-                    ),
-                    passages: vec![
-                        (
-                            other_cite.document_id.clone(),
-                            other_cite.content_hash.clone(),
-                            other_cite.quote.clone(),
-                        ),
-                        (
-                            local_cite.document_id.clone(),
-                            local_cite.content_hash.clone(),
-                            local_cite.quote.clone(),
-                        ),
-                    ],
-                });
-            }
-        }
-    }
-
-    deduplicate_continuity_candidates(candidates)
-}
-
-fn split_sentences(text: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    let bytes = text.as_bytes();
-    for (i, ch) in text.char_indices() {
-        if matches!(ch, '.' | '!' | '?') {
-            let next = i + ch.len_utf8();
-            if next == bytes.len() || bytes[next].is_ascii_whitespace() {
-                let s = text[start..next].trim();
-                if !s.is_empty() {
-                    out.push(s);
-                }
-                start = next;
-            }
-        }
-    }
-    let tail = text[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail);
-    }
-    out
-}
-
-fn trim_quote(sentence: &str) -> String {
-    let words: Vec<&str> = sentence.split_whitespace().collect();
-    if words.len() <= 24 {
-        sentence.to_owned()
-    } else {
-        words[..24].join(" ")
-    }
-}
-
-fn find_glass_color(lower: &str) -> Option<&'static str> {
-    ["green", "blue", "amber", "red", "white", "clear"]
-        .iter()
-        .copied()
-        .find(|&c| contains_word(lower, c))
-}
-
-fn find_trait_color(lower: &str) -> Option<&'static str> {
-    [
-        "red", "black", "blonde", "brown", "green", "blue", "grey", "gray", "silver", "white",
-    ]
-    .iter()
-    .copied()
-    .find(|&c| contains_word(lower, c))
-}
-
-fn first_proper_name(sentence: &str) -> Option<String> {
-    const SKIP: &[&str] = &[
-        "The",
-        "A",
-        "An",
-        "In",
-        "On",
-        "At",
-        "By",
-        "When",
-        "While",
-        "After",
-        "Before",
-        "Her",
-        "His",
-        "Their",
-        "She",
-        "He",
-        "They",
-        "It",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-        "Sunday",
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-        "Only",
-        "Around",
-        "Dusk",
-        "Dawn",
-    ];
-    let tokens: Vec<&str> = sentence.split_whitespace().collect();
-    let mut i = 0;
-    while i < tokens.len() {
-        let clean = tokens[i].trim_matches(|c: char| !c.is_alphabetic() && c != '-');
-        if clean.len() >= 3
-            && clean.chars().next().is_some_and(char::is_uppercase)
-            && !SKIP.contains(&clean)
-        {
-            // Include an immediately following capitalized surname if present.
-            if let Some(next_raw) = tokens.get(i + 1) {
-                let next = next_raw.trim_matches(|c: char| !c.is_alphabetic() && c != '-');
-                if next.len() >= 3
-                    && next.chars().next().is_some_and(char::is_uppercase)
-                    && !SKIP.contains(&next)
-                {
-                    return Some(format!("{clean} {next}"));
-                }
-            }
-            return Some(clean.to_owned());
-        }
-        i += 1;
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1815,7 +1239,7 @@ mod tests {
             sources: vec![],
             reason: "Chapter settled".to_owned(),
             trigger: TriggerKind::ChapterSettled,
-            model: "scripted".to_owned(),
+            model: "test-model".to_owned(),
             prompt_version: Some("story-notes-focused@test".to_owned()),
             total_words: 450,
             dropped_history_turns: 0,
@@ -1848,19 +1272,54 @@ mod tests {
         let md1 = "Maren Lind had bright red hair braided down her back.\n\nThe brass lantern glowed with green glass.\n";
         let md2 = "Maren tucked her jet-black hair behind her ear.\n\nThe brass lantern glowed with blue glass.\n";
 
+        let raw1 = json!({
+            "entries": [
+                {
+                    "category": "character",
+                    "entity": "Maren Lind",
+                    "fact": "Has red hair",
+                    "quote": "Maren Lind had bright red hair braided down her back."
+                },
+                {
+                    "category": "object",
+                    "entity": "Brass Lantern",
+                    "fact": "green glass lantern",
+                    "quote": "The brass lantern glowed with green glass."
+                }
+            ]
+        })
+        .to_string();
+        let raw2 = json!({
+            "entries": [
+                {
+                    "category": "character",
+                    "entity": "Maren",
+                    "fact": "Has black hair",
+                    "quote": "Maren tucked her jet-black hair behind her ear."
+                },
+                {
+                    "category": "object",
+                    "entity": "Brass Lantern",
+                    "fact": "blue glass lantern",
+                    "quote": "The brass lantern glowed with blue glass."
+                }
+            ]
+        })
+        .to_string();
+
         let s1 = make_slice(
             &book,
             &ch1,
             ArtifactKind::StoryNotes,
             "rev1",
-            scripted_extract_story_notes(&book, &ch1, md1),
+            parse_story_notes_response(&raw1, &book, &ch1, md1).unwrap(),
         );
         let s2 = make_slice(
             &book,
             &ch2,
             ArtifactKind::StoryNotes,
             "rev2",
-            scripted_extract_story_notes(&book, &ch2, md2),
+            parse_story_notes_response(&raw2, &book, &ch2, md2).unwrap(),
         );
 
         let order = HashMap::from([(ch1.clone(), 0), (ch2.clone(), 1)]);
@@ -1918,20 +1377,6 @@ mod tests {
             lantern_ov.fields.get("fact").map(String::as_str),
             Some("blue glass lantern")
         );
-
-        // Continuity check against the override flags Chapter 1 (green) and clears Chapter 2 (blue)!
-        let ch1_findings = scripted_check_continuity(&book, &ch1, md1, &merged_with_ov);
-        assert!(
-            ch1_findings
-                .iter()
-                .any(|f| f.note.contains("Brass Lantern"))
-        );
-        let ch2_findings = scripted_check_continuity(&book, &ch2, md2, &merged_with_ov);
-        assert!(
-            !ch2_findings
-                .iter()
-                .any(|f| f.note.contains("Brass Lantern"))
-        );
     }
 
     #[test]
@@ -1944,7 +1389,26 @@ mod tests {
         let md1_cited_edit =
             "The brass lantern glowed with amber glass.\n\nRain tapped on the harbor window.\n";
 
-        let entries = scripted_extract_story_notes(&book, &ch1, md1);
+        let raw1 = json!({
+            "entries": [{
+                "category": "object",
+                "entity": "Brass Lantern",
+                "fact": "green glass lantern",
+                "quote": "The brass lantern glowed with green glass."
+            }]
+        })
+        .to_string();
+        let raw_edited = json!({
+            "entries": [{
+                "category": "object",
+                "entity": "Brass Lantern",
+                "fact": "amber glass lantern",
+                "quote": "The brass lantern glowed with amber glass."
+            }]
+        })
+        .to_string();
+
+        let entries = parse_story_notes_response(&raw1, &book, &ch1, md1).unwrap();
         let lantern = &entries[0];
         let cite = &lantern.citations[0];
         let slice = make_slice(
@@ -2015,7 +1479,7 @@ mod tests {
             &ch1,
             ArtifactKind::StoryNotes,
             "rev-new",
-            scripted_extract_story_notes(&book, &ch1, md1_cited_edit),
+            parse_story_notes_response(&raw_edited, &book, &ch1, md1_cited_edit).unwrap(),
         );
         let lifted = merge_book_artifacts(
             &book,
@@ -2084,19 +1548,35 @@ mod tests {
         // Two distinct non-conflicting events sharing the label "Monday morning".
         let md1 = "Monday morning broke grey over the harbor pier as Maren opened the lockhouse.";
         let md2 = "Monday morning arrived while Jonah unloaded the timber crates along the wharf.";
+        let raw_t1 = json!({
+            "entries": [{
+                "when": "Monday morning",
+                "event": md1,
+                "quote": md1
+            }]
+        })
+        .to_string();
+        let raw_t2 = json!({
+            "entries": [{
+                "when": "Monday morning",
+                "event": md2,
+                "quote": md2
+            }]
+        })
+        .to_string();
         let slice1 = make_slice(
             &book,
             &ch1,
             ArtifactKind::Timeline,
             "rev1",
-            scripted_extract_timeline(&book, &ch1, md1),
+            parse_timeline_response(&raw_t1, &book, &ch1, md1).unwrap(),
         );
         let slice2 = make_slice(
             &book,
             &ch2,
             ArtifactKind::Timeline,
             "rev2",
-            scripted_extract_timeline(&book, &ch2, md2),
+            parse_timeline_response(&raw_t2, &book, &ch2, md2).unwrap(),
         );
         assert_eq!(slice1.entries.len(), 1);
         assert_eq!(slice2.entries.len(), 1);

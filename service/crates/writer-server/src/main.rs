@@ -12,14 +12,19 @@ use std::time::Duration;
 
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
-use writer_agent::{
-    AgentCoordinator, DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, DEFAULT_PAUSE_REVIEW_MODEL,
-    DEFAULT_REVIEW_MODEL, FixedMemoryMonitor, FixedPowerMonitor, HostMemoryMonitor, ModelProvider,
-    OllamaConfig, OllamaProvider, OsMemoryMonitor, OsPowerMonitor, PowerMonitor, PromptRegistry,
-    RawPowerReading, ScriptedConfig, ScriptedMode, ScriptedProvider, UnconfiguredProvider,
-    normalize_ollama_host, ollama_host_is_loopback,
+use writer_agent::{AgentCoordinator, PromptRegistry};
+use writer_agent_contract::{
+    FixedMemoryMonitor, FixedPowerMonitor, HostMemoryMonitor, ModelProvider, PowerMonitor,
+    RawPowerReading, UnconfiguredProvider,
 };
 use writer_api::SnapshotCoordinator;
+use writer_host_monitor::{OsMemoryMonitor, OsPowerMonitor};
+use writer_provider_ollama::{
+    DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, DEFAULT_PAUSE_REVIEW_MODEL,
+    DEFAULT_REVIEW_MODEL, OllamaConfig, OllamaProvider, normalize_ollama_host,
+    ollama_host_is_loopback,
+};
+use writer_provider_scripted::{ScriptedConfig, ScriptedMode, ScriptedProvider};
 use writer_storage::{AgentStore, CopyError, CopyOptions, WorkspaceStore, copy_workspace};
 use writer_storage_fs::FilesystemStore;
 use writer_storage_sql::{DATABASE_FILE as SQLITE_DATABASE_FILE, SqliteStore};
@@ -281,7 +286,15 @@ impl AgentLogKind {
     }
 }
 
-fn agent_from_env() -> Result<(Arc<AgentCoordinator>, AgentLogKind), String> {
+struct AgentComponents {
+    provider: Arc<dyn ModelProvider>,
+    prompts: PromptRegistry,
+    power: Arc<dyn PowerMonitor>,
+    memory: Arc<dyn HostMemoryMonitor>,
+    log_kind: AgentLogKind,
+}
+
+fn agent_from_env() -> Result<AgentComponents, String> {
     let prompts = prompts_from_env()?;
     let invalid = || format!("{PAIR_WRITER_VAR} must be 'ollama', 'scripted', 'none', or unset");
     let provider_kind = match std::env::var(PAIR_WRITER_VAR) {
@@ -291,16 +304,10 @@ fn agent_from_env() -> Result<(Arc<AgentCoordinator>, AgentLogKind), String> {
         Err(std::env::VarError::NotUnicode(_)) => return Err(invalid()),
     };
 
-    struct AgentComponents {
-        provider: Arc<dyn ModelProvider>,
-        power: Arc<dyn PowerMonitor>,
-        memory: Arc<dyn HostMemoryMonitor>,
-        log_kind: AgentLogKind,
-    }
-
     let components = match provider_kind.as_str() {
         "none" => AgentComponents {
             provider: Arc::new(UnconfiguredProvider),
+            prompts,
             power: Arc::new(FixedPowerMonitor::ac()),
             memory: Arc::new(FixedMemoryMonitor::new(None)),
             log_kind: AgentLogKind::None,
@@ -322,6 +329,7 @@ fn agent_from_env() -> Result<(Arc<AgentCoordinator>, AgentLogKind), String> {
             let memory = ollama_memory_monitor(&host, host_memory_gb);
             AgentComponents {
                 provider: Arc::new(provider),
+                prompts,
                 power: Arc::new(OsPowerMonitor::new()),
                 memory,
                 log_kind: AgentLogKind::Ollama { host },
@@ -361,6 +369,7 @@ fn agent_from_env() -> Result<(Arc<AgentCoordinator>, AgentLogKind), String> {
 
             AgentComponents {
                 provider: Arc::new(ScriptedProvider::new(config)),
+                prompts,
                 power: Arc::new(
                     FixedPowerMonitor::new(power_reading)
                         .with_pause_window_override_ms(pause_window_ms),
@@ -372,15 +381,7 @@ fn agent_from_env() -> Result<(Arc<AgentCoordinator>, AgentLogKind), String> {
         _ => return Err(invalid()),
     };
 
-    Ok((
-        Arc::new(AgentCoordinator::new_with_monitors(
-            components.provider,
-            prompts,
-            components.power,
-            components.memory,
-        )),
-        components.log_kind,
-    ))
+    Ok(components)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -799,30 +800,25 @@ async fn main() -> ExitCode {
         }
     }
 
-    let (
-        port,
-        data_dir,
-        storage_backend,
-        snapshot_idle_secs,
-        snapshot_max_secs,
-        (agent, agent_log_kind),
-    ) = match port_from_env()
-        .and_then(|port| Ok((port, data_dir_from_env()?)))
-        .and_then(|(port, data_dir)| Ok((port, data_dir, storage_from_env()?)))
-        .and_then(|(port, data_dir, storage)| {
-            let idle = optional_u64_env(SNAPSHOT_IDLE_SECONDS_VAR, DEFAULT_SNAPSHOT_IDLE_SECONDS)?;
-            let max = optional_u64_env(SNAPSHOT_MAX_SECONDS_VAR, DEFAULT_SNAPSHOT_MAX_SECONDS)?;
-            Ok((port, data_dir, storage, idle, max))
-        })
-        .and_then(|(port, data_dir, storage, idle, max)| {
-            Ok((port, data_dir, storage, idle, max, agent_from_env()?))
-        }) {
-        Ok(settings) => settings,
-        Err(message) => {
-            tracing::error!("{message}");
-            return ExitCode::from(2);
-        }
-    };
+    let (port, data_dir, storage_backend, snapshot_idle_secs, snapshot_max_secs, agent_components) =
+        match port_from_env()
+            .and_then(|port| Ok((port, data_dir_from_env()?)))
+            .and_then(|(port, data_dir)| Ok((port, data_dir, storage_from_env()?)))
+            .and_then(|(port, data_dir, storage)| {
+                let idle =
+                    optional_u64_env(SNAPSHOT_IDLE_SECONDS_VAR, DEFAULT_SNAPSHOT_IDLE_SECONDS)?;
+                let max = optional_u64_env(SNAPSHOT_MAX_SECONDS_VAR, DEFAULT_SNAPSHOT_MAX_SECONDS)?;
+                Ok((port, data_dir, storage, idle, max))
+            })
+            .and_then(|(port, data_dir, storage, idle, max)| {
+                Ok((port, data_dir, storage, idle, max, agent_from_env()?))
+            }) {
+            Ok(settings) => settings,
+            Err(message) => {
+                tracing::error!("{message}");
+                return ExitCode::from(2);
+            }
+        };
 
     // Register signal handlers before accepting connections, so a signal that
     // arrives during startup still shuts down gracefully.
@@ -846,10 +842,20 @@ async fn main() -> ExitCode {
     };
     let workspace_store = store.workspace();
     let agent_store = store.agent();
+    let agent_log_kind = agent_components.log_kind;
+    let agent = Arc::new(AgentCoordinator::new_with_monitors(
+        Arc::clone(&workspace_store),
+        Arc::clone(&agent_store),
+        agent_components.provider,
+        agent_components.prompts,
+        agent_components.power,
+        agent_components.memory,
+    ));
     match agent_store.get_settings().await {
         Ok(settings) => agent.initialize_settings(&settings),
         Err(error) => tracing::warn!(%error, "could not load persisted agent settings"),
     }
+    agent.start_chapter_worker();
     let agent_label = agent_log_kind.format_effective(&agent);
     tracing::info!("storage: {}", storage_backend.as_str());
     match storage_backend {

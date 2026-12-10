@@ -1880,14 +1880,24 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 name = "writer-agent"
 version = "0.1.0"
 dependencies = [
- "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
  "tracing",
+ "writer-agent-contract",
  "writer-domain",
  "writer-kit",
+ "writer-storage",
+]
+
+[[package]]
+name = "writer-agent-contract"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "writer-domain",
 ]
 
 [[package]]
@@ -1905,6 +1915,7 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "writer-agent",
+ "writer-agent-contract",
  "writer-domain",
  "writer-storage",
 ]
@@ -1919,10 +1930,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "writer-host-monitor"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "writer-agent-contract",
+]
+
+[[package]]
 name = "writer-kit"
 version = "0.1.0"
 dependencies = [
  "sha2",
+]
+
+[[package]]
+name = "writer-provider-ollama"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "writer-agent-contract",
+ "writer-domain",
+]
+
+[[package]]
+name = "writer-provider-scripted"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "tokio",
+ "writer-agent-contract",
+ "writer-domain",
+ "writer-kit",
 ]
 
 [[package]]
@@ -1938,9 +1982,13 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "writer-agent",
+ "writer-agent-contract",
  "writer-api",
  "writer-domain",
+ "writer-host-monitor",
  "writer-kit",
+ "writer-provider-ollama",
+ "writer-provider-scripted",
  "writer-storage",
  "writer-storage-fs",
  "writer-storage-sql",
