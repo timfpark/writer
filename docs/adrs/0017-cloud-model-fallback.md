@@ -116,8 +116,9 @@ credentials to `service/`, `webapp/`, or `.devcontainer/`.
   writing via a separate `WRITER_PROXY_ENV_FILE` when switching from `proxy/`'s
   `$5.00` / `$700.00` evaluation defaults over the shared rolling ledger).
 * Implement `ProxyProvider` in a dedicated `writer-provider-proxy` crate
-  against `writer-agent-contract` (planned in
-  [backlog 84](../backlog/0084-enforce-rust-crate-layering-in-tools-check.md)),
+  (planned, following the four-kind crate layering enforced by
+  [backlog 84](../backlog/0084-enforce-rust-crate-layering-in-tools-check.md))
+  against [writer-agent-contract](../../service/crates/writer-agent-contract/),
   sending `Authorization: Bearer $WRITER_PROXY_API_KEY` from the environment
   and `X-Writer-Run-Id` over loopback HTTP (`WRITER_PROXY_URL`, `.no_proxy()`)
   with zero prose in logs or errors. Decouple cloud calls from Ollama's local

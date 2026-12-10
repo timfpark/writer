@@ -47,7 +47,8 @@ endpoints.
 ## Scope
 
 * Implement `ProxyProvider` in a dedicated `writer-provider-proxy`
-  (`implementation`, planned) crate against `writer-agent-contract` (planned)
+  (`implementation`, planned) crate against
+  [writer-agent-contract](../../service/crates/writer-agent-contract/)
   over `reqwest` (`.no_proxy()`) targeting `WRITER_PROXY_URL` (following the
   four-kind crate layering enforced by
   [backlog 84](./0084-enforce-rust-crate-layering-in-tools-check.md)):
