@@ -1,0 +1,3706 @@
+{
+  "schema": 1,
+  "kind": "continuity",
+  "id": "2026-12-09-foundry-gpt-5.5-continuity-story-notes-focused-continuity-focused-a4c4",
+  "started": "2026-12-09T19:38:50Z",
+  "machine": {
+    "chip": "Apple M5 Max",
+    "model": "Mac17,7",
+    "memoryGb": 128,
+    "os": "macOS 26.7.3"
+  },
+  "runtime": {
+    "name": "proxy",
+    "version": "litellm-proxy"
+  },
+  "harness": {
+    "commit": "6b4c8187d8b8-dirty",
+    "digest": "1d056b69b85b"
+  },
+  "cases": {
+    "digest": "63605de0a607"
+  },
+  "prompts": {
+    "clarity": "7d5dff7b58ac",
+    "clarity-examples": "61816e9c52f6",
+    "continuity": "c22bff24c360",
+    "continuity-focused": "ff05b68c6d2a",
+    "conversation": "48035782578d",
+    "conversation-concise": "dc48e533876b",
+    "conversation-grounded": "c0a3c0b9f874",
+    "conversation-sharp": "bee8b5f0cc3d",
+    "judge-agent-coverage": "ae47485d9abc",
+    "judge-agent-grounding": "7c9ded29bab3",
+    "judge-agent-restraint": "2cd46d2fa5fc",
+    "judge-agent-usefulness": "39741e234653",
+    "judge-continuity-coverage": "04fb69bf595c",
+    "judge-continuity-grounding": "74f47de50483",
+    "judge-continuity-restraint": "7afcaea29f61",
+    "judge-continuity-usefulness": "7e962e2016cc",
+    "judge-conversation-grounding": "0062dc577d91",
+    "judge-conversation-restraint": "5b04caf52171",
+    "judge-conversation-usefulness": "4fb4175d606e",
+    "judge-review-coverage": "3a041268264e",
+    "judge-review-grounding": "0e1f36568d90",
+    "judge-review-restraint": "e6937855c97a",
+    "judge-review-usefulness": "6733bb09036a",
+    "open-questions": "17842d74c238",
+    "open-questions-examples": "7e4f23804a0c",
+    "pause-combined-focused": "f0900ff22d82",
+    "pov-tense": "0c4cb268a730",
+    "pov-tense-examples": "4bc73cee32bf",
+    "repetition": "20486d134b22",
+    "repetition-focused": "d70002e24294",
+    "review": "1edf7c91d081",
+    "story-notes": "139258aabb5b",
+    "story-notes-focused": "a7c6944a9f95",
+    "timeline": "5be018836624",
+    "timeline-focused": "f01d24ddbffe",
+    "weak-prose": "8885cce1c9f6",
+    "weak-prose-examples": "04ce18866a2d"
+  },
+  "trials": 1,
+  "seedOffsets": [
+    0
+  ],
+  "config": {
+    "name": "foundry-gpt-5.5",
+    "model": {
+      "name": "foundry-gpt-5.5",
+      "digest": "",
+      "family": "",
+      "parameter_size": "",
+      "quantization": "",
+      "format": "",
+      "runner": "proxy",
+      "context_length": null,
+      "license_head": "",
+      "thinking": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "sampling": ""
+    },
+    "hypothesis": "Frontier OpenAI tier on Azure AI Foundry (gpt-5.5, DataZoneStandard): frontier ceiling for pair writing and background agents",
+    "review": {
+      "prompt": "review",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "1edf7c91d081"
+    },
+    "story-notes": {
+      "prompt": "story-notes-focused",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "a7c6944a9f95"
+    },
+    "continuity": {
+      "prompt": "continuity-focused",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "ff05b68c6d2a"
+    },
+    "timeline": {
+      "prompt": "timeline",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "5be018836624"
+    }
+  },
+  "pricing": {
+    "currency": "USD",
+    "inputCostPerToken": 5.5e-06,
+    "outputCostPerToken": 3.3e-05,
+    "pricingDate": "2026-12-04",
+    "pricingSource": "Azure Retail Prices API (eastus2, Azure OpenAI GPT5 ShortCo DataZoneStandard: $5.50/1M input, $33.00/1M output)",
+    "provider": "OpenAI",
+    "tier": "frontier",
+    "deployment": "gpt-5.5",
+    "modelVersion": "2026-04-24",
+    "region": "eastus2",
+    "sku": "DataZoneStandard"
+  },
+  "coldLoadSeconds": 0.0,
+  "items": [
+    {
+      "case": "continuity-ashwick-chronicle",
+      "task": "continuity",
+      "split": "tune",
+      "suite": "capability",
+      "length": "manuscript",
+      "words": 12452,
+      "chapters": 8,
+      "incrementalChapter": "ashwick-ch5",
+      "trial": 1,
+      "seed": 39,
+      "whole": {
+        "numCtx": 32768,
+        "think": "low",
+        "ttftSeconds": 4.61,
+        "totalSeconds": 14.03,
+        "promptTokens": 17118,
+        "outputTokens": 1437,
+        "tokensPerSecond": 152.7,
+        "thinkingWords": 0,
+        "doneReason": "stop",
+        "resources": {
+          "meanWatts": 57.6,
+          "maxWatts": 57.6,
+          "energyJoules": 814.4,
+          "energyWh": 0.2262,
+          "maxMemoryUsedGb": 89.3,
+          "maxRunnerGb": 17.1,
+          "minCpuSpeedLimit": null,
+          "maxThermalWarning": null
+        },
+        "outputDigest": "73794127c972",
+        "costUsd": 0.14157,
+        "seed": 39,
+        "prompt": "review",
+        "promptDigest": "1edf7c91d081",
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 8,
+          "byKind": {
+            "suggestion": 1,
+            "question": 1,
+            "disconnect": 6
+          },
+          "anchors": 17,
+          "anchorsResolved": 17,
+          "findingsFullyAnchored": 8,
+          "planted": {
+            "arthur-retirement-timeline": true,
+            "bronze-chain-epistemic": false,
+            "steamer-passage-arithmetic": true,
+            "east-footbridge-washed-out": true,
+            "twins-arrival-age-arithmetic": true,
+            "transit-level-courier": true
+          },
+          "falseAlarms": {},
+          "byScope": {
+            "cross-chapter": {
+              "found": 5,
+              "total": 6
+            }
+          },
+          "byCategory": {
+            "timing": {
+              "found": 2,
+              "total": 2
+            },
+            "object": {
+              "found": 1,
+              "total": 2
+            },
+            "place": {
+              "found": 1,
+              "total": 1
+            },
+            "age": {
+              "found": 1,
+              "total": 1
+            }
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true,
+            "plantedRecall": true
+          }
+        }
+      },
+      "chain": {
+        "extractPrompt": "story-notes-focused",
+        "extractPromptDigest": "a7c6944a9f95",
+        "continuityPrompt": "continuity-focused",
+        "continuityPromptDigest": "ff05b68c6d2a",
+        "extractSeconds": 95.07,
+        "mergeMs": 2.18,
+        "checkSeconds": 77.48,
+        "totalSeconds": 172.55,
+        "extractPromptTokens": 39848,
+        "extractOutputTokens": 13014,
+        "checkPromptTokens": 110044,
+        "checkOutputTokens": 7128,
+        "totalPromptTokens": 149892,
+        "totalOutputTokens": 20142,
+        "totalTokens": 170034,
+        "extractEnergyJoules": 5916.8,
+        "extractEnergyWh": 1.6436,
+        "checkEnergyJoules": 4678.2,
+        "checkEnergyWh": 1.2995,
+        "totalEnergyJoules": 10595.0,
+        "totalEnergyWh": 2.9431,
+        "meanWatts": 60.2,
+        "maxWatts": 62.3,
+        "maxRunnerGb": 17.1,
+        "storyNotes": {
+          "validChapters": 8,
+          "totalChapters": 8,
+          "entries": 125,
+          "expectedTotal": 12,
+          "expectedMatched": 6,
+          "recall": 0.5,
+          "precision": 0.048,
+          "anchored": 124,
+          "anchoredRate": 0.992,
+          "supported": 124,
+          "supportRate": 0.992,
+          "matched": {
+            "ch1-arthur-retirement": false,
+            "ch1-twins-birth": false,
+            "ch2-steamer-schedule": true,
+            "ch2-bronze-chain": false,
+            "ch3-east-footbridge": false,
+            "ch3-transit-lens-sent": false,
+            "ch4-rowan-steamer": true,
+            "ch5-lydia-chain": true,
+            "ch5-transit-used": true,
+            "ch6-arthur-1987": true,
+            "ch7-hale-footbridge": false,
+            "ch8-tobias-twelve": true
+          }
+        },
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 8,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 8
+          },
+          "anchors": 16,
+          "anchorsResolved": 16,
+          "findingsFullyAnchored": 8,
+          "planted": {
+            "arthur-retirement-timeline": true,
+            "bronze-chain-epistemic": false,
+            "steamer-passage-arithmetic": true,
+            "east-footbridge-washed-out": true,
+            "twins-arrival-age-arithmetic": true,
+            "transit-level-courier": true
+          },
+          "falseAlarms": {},
+          "byScope": {
+            "cross-chapter": {
+              "found": 5,
+              "total": 6
+            }
+          },
+          "byCategory": {
+            "timing": {
+              "found": 2,
+              "total": 2
+            },
+            "object": {
+              "found": 1,
+              "total": 2
+            },
+            "place": {
+              "found": 1,
+              "total": 1
+            },
+            "age": {
+              "found": 1,
+              "total": 1
+            }
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true,
+            "plantedRecall": true,
+            "allChaptersValid": true
+          },
+          "validChapters": 8,
+          "totalChapters": 8,
+          "rawFindingsBeforeDedup": 12
+        },
+        "extractChapters": [
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 1.12,
+            "totalSeconds": 8.03,
+            "promptTokens": 2862,
+            "outputTokens": 1197,
+            "tokensPerSecond": 173.2,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 57.6,
+              "maxWatts": 57.6,
+              "energyJoules": 468.7,
+              "energyWh": 0.1302,
+              "maxMemoryUsedGb": 89.3,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "407144ce972c",
+            "costUsd": 0.055242,
+            "seed": 39,
+            "document": "ashwick-ch1",
+            "valid": true,
+            "entries": 22
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.01,
+            "totalSeconds": 6.66,
+            "promptTokens": 2716,
+            "outputTokens": 956,
+            "tokensPerSecond": 169.3,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 57.6,
+              "maxWatts": 57.6,
+              "energyJoules": 389.0,
+              "energyWh": 0.1081,
+              "maxMemoryUsedGb": 89.0,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "962dad24f6ed",
+            "costUsd": 0.046486,
+            "seed": 39,
+            "document": "ashwick-ch2",
+            "valid": true,
+            "entries": 15
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.72,
+            "totalSeconds": 6.43,
+            "promptTokens": 2677,
+            "outputTokens": 885,
+            "tokensPerSecond": 187.8,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 57.6,
+              "maxWatts": 57.6,
+              "energyJoules": 376.3,
+              "energyWh": 0.1045,
+              "maxMemoryUsedGb": 89.6,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "c6f92a707fdb",
+            "costUsd": 0.0439285,
+            "seed": 39,
+            "document": "ashwick-ch3",
+            "valid": true,
+            "entries": 14
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.07,
+            "totalSeconds": 6.82,
+            "promptTokens": 2573,
+            "outputTokens": 972,
+            "tokensPerSecond": 168.9,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.4,
+              "maxWatts": 62.3,
+              "energyJoules": 429.0,
+              "energyWh": 0.1192,
+              "maxMemoryUsedGb": 89.3,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "defde04aa621",
+            "costUsd": 0.0462275,
+            "seed": 39,
+            "document": "ashwick-ch4",
+            "valid": true,
+            "entries": 16
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.2,
+            "totalSeconds": 6.62,
+            "promptTokens": 2550,
+            "outputTokens": 888,
+            "tokensPerSecond": 164.0,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 62.3,
+              "maxWatts": 62.3,
+              "energyJoules": 434.0,
+              "energyWh": 0.1206,
+              "maxMemoryUsedGb": 89.0,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "45f94817a648",
+            "costUsd": 0.043329,
+            "seed": 39,
+            "document": "ashwick-ch5",
+            "valid": true,
+            "entries": 16
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 0.95,
+            "totalSeconds": 6.34,
+            "promptTokens": 2504,
+            "outputTokens": 879,
+            "tokensPerSecond": 163.1,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 62.3,
+              "maxWatts": 62.3,
+              "energyJoules": 409.1,
+              "energyWh": 0.1136,
+              "maxMemoryUsedGb": 89.2,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "82b50264665a",
+            "costUsd": 0.042779,
+            "seed": 39,
+            "document": "ashwick-ch6",
+            "valid": true,
+            "entries": 14
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 0.98,
+            "totalSeconds": 6.07,
+            "promptTokens": 2177,
+            "outputTokens": 855,
+            "tokensPerSecond": 168.0,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 62.3,
+              "maxWatts": 62.3,
+              "energyJoules": 387.0,
+              "energyWh": 0.1075,
+              "maxMemoryUsedGb": 89.4,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "3b5ce21542e1",
+            "costUsd": 0.0401885,
+            "seed": 39,
+            "document": "ashwick-ch7",
+            "valid": true,
+            "entries": 14
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.4,
+            "totalSeconds": 5.89,
+            "promptTokens": 2113,
+            "outputTokens": 759,
+            "tokensPerSecond": 169.2,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 62.3,
+              "maxWatts": 62.3,
+              "energyJoules": 375.4,
+              "energyWh": 0.1043,
+              "maxMemoryUsedGb": 89.5,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "574880b9c45b",
+            "costUsd": 0.0366685,
+            "seed": 39,
+            "document": "ashwick-ch8",
+            "valid": true,
+            "entries": 14
+          }
+        ],
+        "checkChapters": [
+          {
+            "numCtx": 32768,
+            "think": "low",
+            "ttftSeconds": 11.84,
+            "totalSeconds": 13.51,
+            "promptTokens": 13965,
+            "outputTokens": 1347,
+            "tokensPerSecond": 803.1,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 58.8,
+              "maxWatts": 58.8,
+              "energyJoules": 802.3,
+              "energyWh": 0.2229,
+              "maxMemoryUsedGb": 91.4,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "4cbac5757722",
+            "costUsd": 0.1212585,
+            "seed": 39,
+            "document": "ashwick-ch1",
+            "valid": true,
+            "findings": 2
+          },
+          {
+            "numCtx": 32768,
+            "think": "low",
+            "ttftSeconds": 5.72,
+            "totalSeconds": 6.76,
+            "promptTokens": 13985,
+            "outputTokens": 605,
+            "tokensPerSecond": 584.9,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 58.8,
+              "maxWatts": 58.8,
+              "energyJoules": 406.3,
+              "energyWh": 0.1129,
+              "maxMemoryUsedGb": 90.9,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "21003633fee8",
+            "costUsd": 0.0968825,
+            "seed": 39,
+            "document": "ashwick-ch2",
+            "valid": true,
+            "findings": 1
+          },
+          {
+            "numCtx": 32768,
+            "think": "low",
+            "ttftSeconds": 7.48,
+            "totalSeconds": 9.84,
+            "promptTokens": 13675,
+            "outputTokens": 986,
+            "tokensPerSecond": 417.0,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 58.8,
+              "maxWatts": 58.8,
+              "energyJoules": 587.4,
+              "energyWh": 0.1632,
+              "maxMemoryUsedGb": 91.8,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "b2f26cae90fa",
+            "costUsd": 0.1077505,
+            "seed": 39,
+            "document": "ashwick-ch3",
+            "valid": true,
+            "findings": 3
+          },
+          {
+            "numCtx": 32768,
+            "think": "low",
+            "ttftSeconds": 10.69,
+            "totalSeconds": 12.58,
+            "promptTokens": 13935,
+            "outputTokens": 1157,
+            "tokensPerSecond": 611.3,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 59.0,
+              "maxWatts": 60.2,
+              "energyJoules": 749.0,
+              "energyWh": 0.2081,
+              "maxMemoryUsedGb": 90.9,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "e9ec9f2f598c",
+            "costUsd": 0.1148235,
+            "seed": 39,
+            "document": "ashwick-ch4",
+            "valid": true,
+            "findings": 2
+          },
+          {
+            "numCtx": 32768,
+            "think": "low",
+            "ttftSeconds": 7.3,
+            "totalSeconds": 8.95,
+            "promptTokens": 13673,
+            "outputTokens": 773,
+            "tokensPerSecond": 469.7,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 60.2,
+              "maxWatts": 60.2,
+              "energyJoules": 548.3,
+              "energyWh": 0.1523,
+              "maxMemoryUsedGb": 90.7,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "ee9debfef470",
+            "costUsd": 0.1007105,
+            "seed": 39,
+            "document": "ashwick-ch5",
+            "valid": true,
+            "findings": 2
+          },
+          {
+            "numCtx": 32768,
+            "think": "low",
+            "ttftSeconds": 9.42,
+            "totalSeconds": 9.53,
+            "promptTokens": 13725,
+            "outputTokens": 802,
+            "tokensPerSecond": 6818.5,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 60.2,
+              "maxWatts": 60.2,
+              "energyJoules": 582.9,
+              "energyWh": 0.1619,
+              "maxMemoryUsedGb": 90.6,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "9d0f2143c61c",
+            "costUsd": 0.1019535,
+            "seed": 39,
+            "document": "ashwick-ch6",
+            "valid": true,
+            "findings": 0
+          },
+          {
+            "numCtx": 32768,
+            "think": "low",
+            "ttftSeconds": 4.09,
+            "totalSeconds": 5.43,
+            "promptTokens": 13395,
+            "outputTokens": 545,
+            "tokensPerSecond": 407.7,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 60.2,
+              "maxWatts": 60.2,
+              "energyJoules": 337.8,
+              "energyWh": 0.0938,
+              "maxMemoryUsedGb": 90.6,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "0d4602c7dde7",
+            "costUsd": 0.0916575,
+            "seed": 39,
+            "document": "ashwick-ch7",
+            "valid": true,
+            "findings": 2
+          },
+          {
+            "numCtx": 32768,
+            "think": "low",
+            "ttftSeconds": 10.71,
+            "totalSeconds": 10.88,
+            "promptTokens": 13691,
+            "outputTokens": 913,
+            "tokensPerSecond": 5480.5,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 60.2,
+              "maxWatts": 60.2,
+              "energyJoules": 664.2,
+              "energyWh": 0.1845,
+              "maxMemoryUsedGb": 90.7,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "9d0f2143c61c",
+            "costUsd": 0.1054295,
+            "seed": 39,
+            "document": "ashwick-ch8",
+            "valid": true,
+            "findings": 0
+          }
+        ],
+        "extractCostUsd": 0.648626,
+        "checkCostUsd": 0.840466,
+        "costUsd": 1.489092,
+        "timelinePrompt": "timeline",
+        "timelinePromptDigest": "5be018836624",
+        "timeline": {
+          "valid": true,
+          "validChapters": 8,
+          "totalChapters": 8,
+          "entries": 108,
+          "expectedTotal": 12,
+          "expectedMatched": 3,
+          "recall": 0.25,
+          "precision": 0.0278,
+          "anchored": 106,
+          "anchors": 108,
+          "anchorsResolved": 106,
+          "anchoredRate": 0.9815,
+          "supported": 102,
+          "supportRate": 0.9444,
+          "matched": {
+            "ch1-arthur-retirement": false,
+            "ch1-twins-birth": false,
+            "ch2-steamer-schedule": false,
+            "ch2-bronze-chain": false,
+            "ch3-east-footbridge": false,
+            "ch3-transit-lens-sent": true,
+            "ch4-rowan-steamer": false,
+            "ch5-lydia-chain": false,
+            "ch5-transit-used": true,
+            "ch6-arthur-1987": false,
+            "ch7-hale-footbridge": true,
+            "ch8-tobias-twelve": false
+          },
+          "planted": {
+            "ch1-arthur-retirement": false,
+            "ch1-twins-birth": false,
+            "ch2-steamer-schedule": false,
+            "ch2-bronze-chain": false,
+            "ch3-east-footbridge": false,
+            "ch3-transit-lens-sent": true,
+            "ch4-rowan-steamer": false,
+            "ch5-lydia-chain": false,
+            "ch5-transit-used": true,
+            "ch6-arthur-1987": false,
+            "ch7-hale-footbridge": true,
+            "ch8-tobias-twelve": false
+          },
+          "falseAlarms": {},
+          "passed": false,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": false,
+            "zeroFalseAlarms": true,
+            "plantedRecall": false
+          }
+        },
+        "timelineChapters": [
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 1.59,
+            "totalSeconds": 4.77,
+            "promptTokens": 2800,
+            "outputTokens": 581,
+            "tokensPerSecond": 182.6,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 62.3,
+              "maxWatts": 62.3,
+              "energyJoules": 307.3,
+              "energyWh": 0.0854,
+              "maxMemoryUsedGb": 89.4,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "76f7d8dcaffb",
+            "costUsd": 0.034573,
+            "seed": 39,
+            "document": "ashwick-ch1",
+            "valid": true,
+            "entries": 12
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.09,
+            "totalSeconds": 4.99,
+            "promptTokens": 2654,
+            "outputTokens": 630,
+            "tokensPerSecond": 161.7,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 62.3,
+              "maxWatts": 62.3,
+              "energyJoules": 319.8,
+              "energyWh": 0.0888,
+              "maxMemoryUsedGb": 89.6,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "3373ec038977",
+            "costUsd": 0.035387,
+            "seed": 39,
+            "document": "ashwick-ch2",
+            "valid": true,
+            "entries": 12
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 2.37,
+            "totalSeconds": 7.69,
+            "promptTokens": 2615,
+            "outputTokens": 1028,
+            "tokensPerSecond": 193.2,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 62.3,
+              "maxWatts": 62.3,
+              "energyJoules": 488.5,
+              "energyWh": 0.1357,
+              "maxMemoryUsedGb": 89.4,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "b77753f06439",
+            "costUsd": 0.0483065,
+            "seed": 39,
+            "document": "ashwick-ch3",
+            "valid": true,
+            "entries": 20
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.1,
+            "totalSeconds": 3.94,
+            "promptTokens": 2511,
+            "outputTokens": 495,
+            "tokensPerSecond": 174.6,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 62.3,
+              "maxWatts": 62.3,
+              "energyJoules": 255.2,
+              "energyWh": 0.0709,
+              "maxMemoryUsedGb": 89.4,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "b923e4826d3d",
+            "costUsd": 0.0301455,
+            "seed": 39,
+            "document": "ashwick-ch4",
+            "valid": true,
+            "entries": 10
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.17,
+            "totalSeconds": 5.77,
+            "promptTokens": 2488,
+            "outputTokens": 816,
+            "tokensPerSecond": 177.5,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 60.6,
+              "maxWatts": 62.3,
+              "energyJoules": 359.2,
+              "energyWh": 0.0998,
+              "maxMemoryUsedGb": 90.0,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "98a0487650b1",
+            "costUsd": 0.040612,
+            "seed": 39,
+            "document": "ashwick-ch5",
+            "valid": true,
+            "entries": 16
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.82,
+            "totalSeconds": 5.6,
+            "promptTokens": 2442,
+            "outputTokens": 783,
+            "tokensPerSecond": 207.3,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 58.8,
+              "maxWatts": 58.8,
+              "energyJoules": 340.6,
+              "energyWh": 0.0946,
+              "maxMemoryUsedGb": 90.7,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "75e02927abc9",
+            "costUsd": 0.03927,
+            "seed": 39,
+            "document": "ashwick-ch6",
+            "valid": true,
+            "entries": 14
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 0.68,
+            "totalSeconds": 4.94,
+            "promptTokens": 2115,
+            "outputTokens": 702,
+            "tokensPerSecond": 164.5,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 58.8,
+              "maxWatts": 58.8,
+              "energyJoules": 304.5,
+              "energyWh": 0.0846,
+              "maxMemoryUsedGb": 90.5,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "28079759643c",
+            "costUsd": 0.0347985,
+            "seed": 39,
+            "document": "ashwick-ch7",
+            "valid": true,
+            "entries": 14
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 2.4,
+            "totalSeconds": 4.51,
+            "promptTokens": 2051,
+            "outputTokens": 588,
+            "tokensPerSecond": 279.1,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 58.8,
+              "maxWatts": 58.8,
+              "energyJoules": 273.2,
+              "energyWh": 0.0759,
+              "maxMemoryUsedGb": 90.5,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "1567411ffcf1",
+            "costUsd": 0.0306845,
+            "seed": 39,
+            "document": "ashwick-ch8",
+            "valid": true,
+            "entries": 10
+          }
+        ]
+      },
+      "incremental": {
+        "chapter": "ashwick-ch5",
+        "extractSeconds": 6.31,
+        "mergeMs": 2.64,
+        "checkSeconds": 6.9,
+        "totalSeconds": 13.21,
+        "totalPromptTokens": 16223,
+        "totalOutputTokens": 1364,
+        "totalTokens": 17587,
+        "totalEnergyJoules": 822.1,
+        "totalEnergyWh": 0.2284,
+        "meanWatts": 60.2,
+        "maxRunnerGb": 17.1,
+        "timeRatioVsRebuild": 0.077,
+        "tokenRatioVsRebuild": 0.103,
+        "energyRatioVsRebuild": 0.078,
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 1,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 1
+          },
+          "anchors": 3,
+          "anchorsResolved": 3,
+          "findingsFullyAnchored": 1,
+          "planted": {
+            "bronze-chain-epistemic": false,
+            "transit-level-courier": true
+          },
+          "falseAlarms": {},
+          "byScope": {
+            "cross-chapter": {
+              "found": 1,
+              "total": 2
+            }
+          },
+          "byCategory": {
+            "object": {
+              "found": 1,
+              "total": 2
+            }
+          },
+          "passed": false,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true,
+            "plantedRecall": false
+          }
+        },
+        "costUsd": 0.0548785
+      }
+    },
+    {
+      "case": "continuity-bellfoundry",
+      "task": "continuity",
+      "split": "tune",
+      "suite": "regression",
+      "length": "manuscript",
+      "words": 2011,
+      "chapters": 4,
+      "incrementalChapter": "bellfoundry-ch3",
+      "trial": 1,
+      "seed": 39,
+      "whole": {
+        "numCtx": 16384,
+        "think": "low",
+        "ttftSeconds": 2.84,
+        "totalSeconds": 8.31,
+        "promptTokens": 2988,
+        "outputTokens": 945,
+        "tokensPerSecond": 172.9,
+        "thinkingWords": 0,
+        "doneReason": "stop",
+        "resources": {
+          "meanWatts": 60.4,
+          "maxWatts": 61.0,
+          "energyJoules": 513.0,
+          "energyWh": 0.1425,
+          "maxMemoryUsedGb": 89.7,
+          "maxRunnerGb": 17.1,
+          "minCpuSpeedLimit": null,
+          "maxThermalWarning": null
+        },
+        "outputDigest": "1bb4e52b6930",
+        "costUsd": 0.047619,
+        "seed": 39,
+        "prompt": "review",
+        "promptDigest": "1edf7c91d081",
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 7,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 7
+          },
+          "anchors": 15,
+          "anchorsResolved": 15,
+          "findingsFullyAnchored": 7,
+          "planted": {
+            "soren-age": true,
+            "maren-hair": true,
+            "harbor-bell-state": true,
+            "foundry-bank": true,
+            "archivist-name": true,
+            "november-august-weather": true
+          },
+          "falseAlarms": {},
+          "byScope": {
+            "cross-chapter": {
+              "found": 4,
+              "total": 4
+            },
+            "within-chapter": {
+              "found": 2,
+              "total": 2
+            }
+          },
+          "byCategory": {
+            "age": {
+              "found": 1,
+              "total": 1
+            },
+            "appearance": {
+              "found": 1,
+              "total": 1
+            },
+            "object": {
+              "found": 1,
+              "total": 1
+            },
+            "place": {
+              "found": 1,
+              "total": 1
+            },
+            "name": {
+              "found": 1,
+              "total": 1
+            },
+            "timing": {
+              "found": 1,
+              "total": 1
+            }
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true,
+            "plantedRecall": true
+          }
+        }
+      },
+      "chain": {
+        "extractPrompt": "story-notes-focused",
+        "extractPromptDigest": "a7c6944a9f95",
+        "continuityPrompt": "continuity-focused",
+        "continuityPromptDigest": "ff05b68c6d2a",
+        "extractSeconds": 40.58,
+        "mergeMs": 0.83,
+        "checkSeconds": 23.71,
+        "totalSeconds": 64.29,
+        "extractPromptTokens": 8500,
+        "extractOutputTokens": 5070,
+        "checkPromptTokens": 19117,
+        "checkOutputTokens": 2487,
+        "totalPromptTokens": 27617,
+        "totalOutputTokens": 7557,
+        "totalTokens": 35174,
+        "extractEnergyJoules": 2568.2,
+        "extractEnergyWh": 0.7134,
+        "checkEnergyJoules": 1367.7,
+        "checkEnergyWh": 0.3799,
+        "totalEnergyJoules": 3935.9,
+        "totalEnergyWh": 1.0933,
+        "meanWatts": 59.5,
+        "maxWatts": 61.0,
+        "maxRunnerGb": 17.1,
+        "storyNotes": {
+          "validChapters": 4,
+          "totalChapters": 4,
+          "entries": 56,
+          "expectedTotal": 16,
+          "expectedMatched": 16,
+          "recall": 1.0,
+          "precision": 0.2857,
+          "anchored": 54,
+          "anchoredRate": 0.9643,
+          "supported": 54,
+          "supportRate": 0.9643,
+          "matched": {
+            "ch1-nora-arrival": true,
+            "ch1-soren-age": true,
+            "ch1-maren-appearance": true,
+            "ch1-harbor-bell": true,
+            "ch1-timeline-monday": true,
+            "ch2-arthur-bellows": true,
+            "ch2-martin-bellows": true,
+            "ch2-foundry-north-bank": true,
+            "ch2-private-note": true,
+            "ch3-soren-age-31": true,
+            "ch3-harbor-bell-belfry": true,
+            "ch3-november-frost": true,
+            "ch3-august-humidity": true,
+            "ch4-maren-black-hair": true,
+            "ch4-foundry-south-bank": true,
+            "ch4-wednesday-evening": true
+          }
+        },
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 6,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 6
+          },
+          "anchors": 13,
+          "anchorsResolved": 13,
+          "findingsFullyAnchored": 6,
+          "planted": {
+            "soren-age": true,
+            "maren-hair": true,
+            "harbor-bell-state": true,
+            "foundry-bank": true,
+            "archivist-name": true,
+            "november-august-weather": true
+          },
+          "falseAlarms": {},
+          "byScope": {
+            "cross-chapter": {
+              "found": 4,
+              "total": 4
+            },
+            "within-chapter": {
+              "found": 2,
+              "total": 2
+            }
+          },
+          "byCategory": {
+            "age": {
+              "found": 1,
+              "total": 1
+            },
+            "appearance": {
+              "found": 1,
+              "total": 1
+            },
+            "object": {
+              "found": 1,
+              "total": 1
+            },
+            "place": {
+              "found": 1,
+              "total": 1
+            },
+            "name": {
+              "found": 1,
+              "total": 1
+            },
+            "timing": {
+              "found": 1,
+              "total": 1
+            }
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true,
+            "plantedRecall": true,
+            "allChaptersValid": true
+          },
+          "validChapters": 4,
+          "totalChapters": 4,
+          "rawFindingsBeforeDedup": 10
+        },
+        "extractChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.47,
+            "totalSeconds": 6.41,
+            "promptTokens": 1104,
+            "outputTokens": 830,
+            "tokensPerSecond": 168.1,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.0,
+              "maxWatts": 61.0,
+              "energyJoules": 409.5,
+              "energyWh": 0.1137,
+              "maxMemoryUsedGb": 90.1,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "8c4dc05fcd0f",
+            "costUsd": 0.033462,
+            "seed": 39,
+            "document": "bellfoundry-ch1",
+            "valid": true,
+            "entries": 14
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.18,
+            "totalSeconds": 5.59,
+            "promptTokens": 1084,
+            "outputTokens": 777,
+            "tokensPerSecond": 176.4,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.0,
+              "maxWatts": 61.0,
+              "energyJoules": 350.5,
+              "energyWh": 0.0974,
+              "maxMemoryUsedGb": 90.3,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "eaaddf14db58",
+            "costUsd": 0.031603,
+            "seed": 39,
+            "document": "bellfoundry-ch2",
+            "valid": true,
+            "entries": 14
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.55,
+            "totalSeconds": 5.52,
+            "promptTokens": 1104,
+            "outputTokens": 734,
+            "tokensPerSecond": 184.9,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.0,
+              "maxWatts": 61.0,
+              "energyJoules": 346.0,
+              "energyWh": 0.0961,
+              "maxMemoryUsedGb": 90.7,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "1e44a21d8586",
+            "costUsd": 0.030294,
+            "seed": 39,
+            "document": "bellfoundry-ch3",
+            "valid": true,
+            "entries": 15
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 0.98,
+            "totalSeconds": 5.04,
+            "promptTokens": 1082,
+            "outputTokens": 623,
+            "tokensPerSecond": 153.2,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.0,
+              "maxWatts": 61.0,
+              "energyJoules": 316.8,
+              "energyWh": 0.088,
+              "maxMemoryUsedGb": 91.0,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "09b5b3167d01",
+            "costUsd": 0.02651,
+            "seed": 39,
+            "document": "bellfoundry-ch4",
+            "valid": true,
+            "entries": 13
+          }
+        ],
+        "checkChapters": [
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 3.75,
+            "totalSeconds": 5.52,
+            "promptTokens": 4664,
+            "outputTokens": 646,
+            "tokensPerSecond": 366.1,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.0,
+              "maxWatts": 61.0,
+              "energyJoules": 344.3,
+              "energyWh": 0.0956,
+              "maxMemoryUsedGb": 91.6,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "e2e3f25bf3ed",
+            "costUsd": 0.04697,
+            "seed": 39,
+            "document": "bellfoundry-ch1",
+            "valid": true,
+            "findings": 3
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 3.85,
+            "totalSeconds": 5.14,
+            "promptTokens": 4778,
+            "outputTokens": 488,
+            "tokensPerSecond": 380.7,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.0,
+              "maxWatts": 61.0,
+              "energyJoules": 327.7,
+              "energyWh": 0.091,
+              "maxMemoryUsedGb": 91.8,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "36ef5841bae5",
+            "costUsd": 0.042383,
+            "seed": 39,
+            "document": "bellfoundry-ch2",
+            "valid": true,
+            "findings": 2
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 3.88,
+            "totalSeconds": 5.8,
+            "promptTokens": 4789,
+            "outputTokens": 630,
+            "tokensPerSecond": 327.6,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 54.9,
+              "maxWatts": 61.0,
+              "energyJoules": 334.1,
+              "energyWh": 0.0928,
+              "maxMemoryUsedGb": 91.6,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "f6d59b275762",
+            "costUsd": 0.0471295,
+            "seed": 39,
+            "document": "bellfoundry-ch3",
+            "valid": true,
+            "findings": 3
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 6.02,
+            "totalSeconds": 7.25,
+            "promptTokens": 4886,
+            "outputTokens": 723,
+            "tokensPerSecond": 587.1,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 48.8,
+              "maxWatts": 48.8,
+              "energyJoules": 361.6,
+              "energyWh": 0.1005,
+              "maxMemoryUsedGb": 91.7,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "f87dbb672338",
+            "costUsd": 0.050732,
+            "seed": 39,
+            "document": "bellfoundry-ch4",
+            "valid": true,
+            "findings": 2
+          }
+        ],
+        "extractCostUsd": 0.21406,
+        "checkCostUsd": 0.1872145,
+        "costUsd": 0.4012745,
+        "timelinePrompt": "timeline",
+        "timelinePromptDigest": "5be018836624",
+        "timeline": {
+          "valid": true,
+          "validChapters": 4,
+          "totalChapters": 4,
+          "entries": 37,
+          "expectedTotal": 16,
+          "expectedMatched": 8,
+          "recall": 0.5,
+          "precision": 0.1892,
+          "anchored": 33,
+          "anchors": 37,
+          "anchorsResolved": 33,
+          "anchoredRate": 0.8919,
+          "supported": 32,
+          "supportRate": 0.8649,
+          "matched": {
+            "ch1-nora-arrival": true,
+            "ch1-soren-age": true,
+            "ch1-maren-appearance": false,
+            "ch1-harbor-bell": true,
+            "ch1-timeline-monday": true,
+            "ch2-arthur-bellows": false,
+            "ch2-martin-bellows": false,
+            "ch2-foundry-north-bank": false,
+            "ch2-private-note": false,
+            "ch3-soren-age-31": true,
+            "ch3-harbor-bell-belfry": false,
+            "ch3-november-frost": true,
+            "ch3-august-humidity": true,
+            "ch4-maren-black-hair": false,
+            "ch4-foundry-south-bank": false,
+            "ch4-wednesday-evening": true
+          },
+          "planted": {
+            "ch1-nora-arrival": true,
+            "ch1-soren-age": true,
+            "ch1-maren-appearance": false,
+            "ch1-harbor-bell": true,
+            "ch1-timeline-monday": true,
+            "ch2-arthur-bellows": false,
+            "ch2-martin-bellows": false,
+            "ch2-foundry-north-bank": false,
+            "ch2-private-note": false,
+            "ch3-soren-age-31": true,
+            "ch3-harbor-bell-belfry": false,
+            "ch3-november-frost": true,
+            "ch3-august-humidity": true,
+            "ch4-maren-black-hair": false,
+            "ch4-foundry-south-bank": false,
+            "ch4-wednesday-evening": true
+          },
+          "falseAlarms": {},
+          "passed": false,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": false,
+            "zeroFalseAlarms": true,
+            "plantedRecall": false
+          }
+        },
+        "timelineChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 2.06,
+            "totalSeconds": 4.64,
+            "promptTokens": 1042,
+            "outputTokens": 585,
+            "tokensPerSecond": 226.6,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.0,
+              "maxWatts": 61.0,
+              "energyJoules": 292.6,
+              "energyWh": 0.0813,
+              "maxMemoryUsedGb": 91.0,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "077166fbffa2",
+            "costUsd": 0.025036,
+            "seed": 39,
+            "document": "bellfoundry-ch1",
+            "valid": true,
+            "entries": 10
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.93,
+            "totalSeconds": 4.15,
+            "promptTokens": 1022,
+            "outputTokens": 476,
+            "tokensPerSecond": 214.0,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.0,
+              "maxWatts": 61.0,
+              "energyJoules": 272.2,
+              "energyWh": 0.0756,
+              "maxMemoryUsedGb": 90.9,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "5ded1fdfa74c",
+            "costUsd": 0.021329,
+            "seed": 39,
+            "document": "bellfoundry-ch2",
+            "valid": true,
+            "entries": 8
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 2.3,
+            "totalSeconds": 4.96,
+            "promptTokens": 1042,
+            "outputTokens": 557,
+            "tokensPerSecond": 209.3,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.0,
+              "maxWatts": 61.0,
+              "energyJoules": 311.8,
+              "energyWh": 0.0866,
+              "maxMemoryUsedGb": 91.0,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "d990f0bd25d2",
+            "costUsd": 0.024112,
+            "seed": 39,
+            "document": "bellfoundry-ch3",
+            "valid": true,
+            "entries": 10
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.88,
+            "totalSeconds": 4.27,
+            "promptTokens": 1020,
+            "outputTokens": 488,
+            "tokensPerSecond": 204.7,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.0,
+              "maxWatts": 61.0,
+              "energyJoules": 268.8,
+              "energyWh": 0.0747,
+              "maxMemoryUsedGb": 91.1,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "6d82a4b1921b",
+            "costUsd": 0.021714,
+            "seed": 39,
+            "document": "bellfoundry-ch4",
+            "valid": true,
+            "entries": 9
+          }
+        ]
+      },
+      "incremental": {
+        "chapter": "bellfoundry-ch3",
+        "extractSeconds": 5.62,
+        "mergeMs": 1.15,
+        "checkSeconds": 4.15,
+        "totalSeconds": 9.77,
+        "totalPromptTokens": 5893,
+        "totalOutputTokens": 1247,
+        "totalTokens": 7140,
+        "totalEnergyJoules": 497.1,
+        "totalEnergyWh": 0.1381,
+        "meanWatts": 48.8,
+        "maxRunnerGb": 17.1,
+        "timeRatioVsRebuild": 0.152,
+        "tokenRatioVsRebuild": 0.203,
+        "energyRatioVsRebuild": 0.126,
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 3,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 3
+          },
+          "anchors": 6,
+          "anchorsResolved": 6,
+          "findingsFullyAnchored": 3,
+          "planted": {
+            "soren-age": true,
+            "harbor-bell-state": true,
+            "november-august-weather": true
+          },
+          "falseAlarms": {},
+          "byScope": {
+            "cross-chapter": {
+              "found": 2,
+              "total": 2
+            },
+            "within-chapter": {
+              "found": 1,
+              "total": 1
+            }
+          },
+          "byCategory": {
+            "age": {
+              "found": 1,
+              "total": 1
+            },
+            "object": {
+              "found": 1,
+              "total": 1
+            },
+            "timing": {
+              "found": 1,
+              "total": 1
+            }
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true,
+            "plantedRecall": true
+          }
+        },
+        "costUsd": 0.0518025
+      }
+    },
+    {
+      "case": "continuity-orchard-coherent",
+      "task": "continuity",
+      "split": "tune",
+      "suite": "regression",
+      "length": "manuscript",
+      "words": 1726,
+      "chapters": 4,
+      "incrementalChapter": "orchard-ch2",
+      "trial": 1,
+      "seed": 39,
+      "whole": {
+        "numCtx": 8192,
+        "think": "low",
+        "ttftSeconds": 4.86,
+        "totalSeconds": 8.65,
+        "promptTokens": 2635,
+        "outputTokens": 741,
+        "tokensPerSecond": 195.6,
+        "thinkingWords": 0,
+        "doneReason": "stop",
+        "resources": {
+          "meanWatts": 48.8,
+          "maxWatts": 48.8,
+          "energyJoules": 428.5,
+          "energyWh": 0.119,
+          "maxMemoryUsedGb": 92.5,
+          "maxRunnerGb": 17.1,
+          "minCpuSpeedLimit": null,
+          "maxThermalWarning": null
+        },
+        "outputDigest": "ff8822e0c2f3",
+        "costUsd": 0.0389455,
+        "seed": 39,
+        "prompt": "review",
+        "promptDigest": "1edf7c91d081",
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 4,
+          "byKind": {
+            "suggestion": 3,
+            "question": 1,
+            "disconnect": 0
+          },
+          "anchors": 6,
+          "anchorsResolved": 6,
+          "findingsFullyAnchored": 4,
+          "planted": {},
+          "falseAlarms": {
+            "disconnect": 0
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true
+          }
+        }
+      },
+      "chain": {
+        "extractPrompt": "story-notes-focused",
+        "extractPromptDigest": "a7c6944a9f95",
+        "continuityPrompt": "continuity-focused",
+        "continuityPromptDigest": "ff05b68c6d2a",
+        "extractSeconds": 37.67,
+        "mergeMs": 0.52,
+        "checkSeconds": 14.06,
+        "totalSeconds": 51.73,
+        "extractPromptTokens": 7794,
+        "extractOutputTokens": 5032,
+        "checkPromptTokens": 18855,
+        "checkOutputTokens": 960,
+        "totalPromptTokens": 26649,
+        "totalOutputTokens": 5992,
+        "totalTokens": 32641,
+        "extractEnergyJoules": 2014.1,
+        "extractEnergyWh": 0.5595,
+        "checkEnergyJoules": 1001.4,
+        "checkEnergyWh": 0.2782,
+        "totalEnergyJoules": 3015.5,
+        "totalEnergyWh": 0.8376,
+        "meanWatts": 58.1,
+        "maxWatts": 69.2,
+        "maxRunnerGb": 17.1,
+        "storyNotes": {
+          "validChapters": 4,
+          "totalChapters": 4,
+          "entries": 56,
+          "expectedTotal": 13,
+          "expectedMatched": 11,
+          "recall": 0.8462,
+          "precision": 0.1964,
+          "anchored": 56,
+          "anchoredRate": 1.0,
+          "supported": 56,
+          "supportRate": 1.0,
+          "matched": {
+            "ch1-orchard-location": true,
+            "ch1-clara-vance": true,
+            "ch1-david-vance": true,
+            "ch1-oak-press": true,
+            "ch1-hydrometer": true,
+            "ch1-monday-oct12": true,
+            "ch2-priya-nair": false,
+            "ch2-white-pickup": false,
+            "ch2-tuesday-oct13": true,
+            "ch3-wednesday-oct14": true,
+            "ch3-brix-reading": true,
+            "ch4-thursday-oct15": true,
+            "ch4-soil-report": true
+          }
+        },
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 0,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 0
+          },
+          "anchors": 0,
+          "anchorsResolved": 0,
+          "findingsFullyAnchored": 0,
+          "planted": {},
+          "falseAlarms": {
+            "disconnect": 0
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true,
+            "allChaptersValid": true
+          },
+          "validChapters": 4,
+          "totalChapters": 4,
+          "rawFindingsBeforeDedup": 0
+        },
+        "extractChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 0.92,
+            "totalSeconds": 4.83,
+            "promptTokens": 1037,
+            "outputTokens": 697,
+            "tokensPerSecond": 178.0,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 48.8,
+              "maxWatts": 48.8,
+              "energyJoules": 241.1,
+              "energyWh": 0.067,
+              "maxMemoryUsedGb": 91.8,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "12113a56133c",
+            "costUsd": 0.0287045,
+            "seed": 39,
+            "document": "orchard-ch1",
+            "valid": true,
+            "entries": 14
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.22,
+            "totalSeconds": 5.09,
+            "promptTokens": 999,
+            "outputTokens": 662,
+            "tokensPerSecond": 170.8,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 48.8,
+              "maxWatts": 48.8,
+              "energyJoules": 253.8,
+              "energyWh": 0.0705,
+              "maxMemoryUsedGb": 92.1,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "615c526ca9eb",
+            "costUsd": 0.0273405,
+            "seed": 39,
+            "document": "orchard-ch2",
+            "valid": true,
+            "entries": 14
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 0.9,
+            "totalSeconds": 4.91,
+            "promptTokens": 1000,
+            "outputTokens": 694,
+            "tokensPerSecond": 173.3,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 48.8,
+              "maxWatts": 48.8,
+              "energyJoules": 244.7,
+              "energyWh": 0.068,
+              "maxMemoryUsedGb": 91.3,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "81e45247d318",
+            "costUsd": 0.028402,
+            "seed": 39,
+            "document": "orchard-ch3",
+            "valid": true,
+            "entries": 14
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 0.97,
+            "totalSeconds": 5.39,
+            "promptTokens": 985,
+            "outputTokens": 764,
+            "tokensPerSecond": 173.0,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 48.8,
+              "maxWatts": 48.8,
+              "energyJoules": 269.2,
+              "energyWh": 0.0748,
+              "maxMemoryUsedGb": 91.7,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "bd446ebfea57",
+            "costUsd": 0.0306295,
+            "seed": 39,
+            "document": "orchard-ch4",
+            "valid": true,
+            "entries": 14
+          }
+        ],
+        "checkChapters": [
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 2.84,
+            "totalSeconds": 3.01,
+            "promptTokens": 4827,
+            "outputTokens": 218,
+            "tokensPerSecond": 1263.5,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 69.2,
+              "maxWatts": 69.2,
+              "energyJoules": 215.8,
+              "energyWh": 0.0599,
+              "maxMemoryUsedGb": 91.6,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "9d0f2143c61c",
+            "costUsd": 0.0337425,
+            "seed": 39,
+            "document": "orchard-ch1",
+            "valid": true,
+            "findings": 0
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 4.4,
+            "totalSeconds": 4.42,
+            "promptTokens": 4799,
+            "outputTokens": 309,
+            "tokensPerSecond": 22040.1,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 69.2,
+              "maxWatts": 69.2,
+              "energyJoules": 314.0,
+              "energyWh": 0.0872,
+              "maxMemoryUsedGb": 92.5,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "9d0f2143c61c",
+            "costUsd": 0.0365915,
+            "seed": 39,
+            "document": "orchard-ch2",
+            "valid": true,
+            "findings": 0
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 3.47,
+            "totalSeconds": 3.63,
+            "promptTokens": 4699,
+            "outputTokens": 232,
+            "tokensPerSecond": 1468.8,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 69.2,
+              "maxWatts": 69.2,
+              "energyJoules": 258.3,
+              "energyWh": 0.0717,
+              "maxMemoryUsedGb": 92.1,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "9d0f2143c61c",
+            "costUsd": 0.0335005,
+            "seed": 39,
+            "document": "orchard-ch3",
+            "valid": true,
+            "findings": 0
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 2.95,
+            "totalSeconds": 3.0,
+            "promptTokens": 4530,
+            "outputTokens": 201,
+            "tokensPerSecond": 4445.4,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 69.2,
+              "maxWatts": 69.2,
+              "energyJoules": 213.3,
+              "energyWh": 0.0593,
+              "maxMemoryUsedGb": 92.4,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "9d0f2143c61c",
+            "costUsd": 0.031548,
+            "seed": 39,
+            "document": "orchard-ch4",
+            "valid": true,
+            "findings": 0
+          }
+        ],
+        "extractCostUsd": 0.208923,
+        "checkCostUsd": 0.1353825,
+        "costUsd": 0.3443055,
+        "timelinePrompt": "timeline",
+        "timelinePromptDigest": "5be018836624",
+        "timeline": {
+          "valid": true,
+          "validChapters": 4,
+          "totalChapters": 4,
+          "entries": 41,
+          "expectedTotal": 13,
+          "expectedMatched": 5,
+          "recall": 0.3846,
+          "precision": 0.122,
+          "anchored": 40,
+          "anchors": 41,
+          "anchorsResolved": 40,
+          "anchoredRate": 0.9756,
+          "supported": 39,
+          "supportRate": 0.9512,
+          "matched": {
+            "ch1-orchard-location": false,
+            "ch1-clara-vance": false,
+            "ch1-david-vance": false,
+            "ch1-oak-press": false,
+            "ch1-hydrometer": false,
+            "ch1-monday-oct12": true,
+            "ch2-priya-nair": false,
+            "ch2-white-pickup": true,
+            "ch2-tuesday-oct13": true,
+            "ch3-wednesday-oct14": true,
+            "ch3-brix-reading": false,
+            "ch4-thursday-oct15": true,
+            "ch4-soil-report": false
+          },
+          "planted": {
+            "ch1-orchard-location": false,
+            "ch1-clara-vance": false,
+            "ch1-david-vance": false,
+            "ch1-oak-press": false,
+            "ch1-hydrometer": false,
+            "ch1-monday-oct12": true,
+            "ch2-priya-nair": false,
+            "ch2-white-pickup": true,
+            "ch2-tuesday-oct13": true,
+            "ch3-wednesday-oct14": true,
+            "ch3-brix-reading": false,
+            "ch4-thursday-oct15": true,
+            "ch4-soil-report": false
+          },
+          "falseAlarms": {},
+          "passed": false,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": false,
+            "zeroFalseAlarms": true,
+            "plantedRecall": false
+          }
+        },
+        "timelineChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.58,
+            "totalSeconds": 4.01,
+            "promptTokens": 975,
+            "outputTokens": 475,
+            "tokensPerSecond": 194.9,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 48.8,
+              "maxWatts": 48.8,
+              "energyJoules": 200.7,
+              "energyWh": 0.0558,
+              "maxMemoryUsedGb": 91.7,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "fc25d82625bf",
+            "costUsd": 0.0210375,
+            "seed": 39,
+            "document": "orchard-ch1",
+            "valid": true,
+            "entries": 9
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.51,
+            "totalSeconds": 3.84,
+            "promptTokens": 937,
+            "outputTokens": 486,
+            "tokensPerSecond": 208.0,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 48.8,
+              "maxWatts": 48.8,
+              "energyJoules": 191.6,
+              "energyWh": 0.0532,
+              "maxMemoryUsedGb": 91.3,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "a356653a2c5e",
+            "costUsd": 0.0211915,
+            "seed": 39,
+            "document": "orchard-ch2",
+            "valid": true,
+            "entries": 10
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.98,
+            "totalSeconds": 4.73,
+            "promptTokens": 938,
+            "outputTokens": 605,
+            "tokensPerSecond": 219.7,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 59.0,
+              "maxWatts": 69.2,
+              "energyJoules": 269.0,
+              "energyWh": 0.0747,
+              "maxMemoryUsedGb": 92.1,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "dfe7cb6acdd1",
+            "costUsd": 0.025124,
+            "seed": 39,
+            "document": "orchard-ch3",
+            "valid": true,
+            "entries": 10
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.57,
+            "totalSeconds": 4.87,
+            "promptTokens": 923,
+            "outputTokens": 649,
+            "tokensPerSecond": 196.8,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 69.2,
+              "maxWatts": 69.2,
+              "energyJoules": 344.0,
+              "energyWh": 0.0956,
+              "maxMemoryUsedGb": 92.1,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "ac06b5e6821c",
+            "costUsd": 0.0264935,
+            "seed": 39,
+            "document": "orchard-ch4",
+            "valid": true,
+            "entries": 12
+          }
+        ]
+      },
+      "incremental": {
+        "chapter": "orchard-ch2",
+        "extractSeconds": 4.84,
+        "mergeMs": 0.69,
+        "checkSeconds": 13.49,
+        "totalSeconds": 18.33,
+        "totalPromptTokens": 5798,
+        "totalOutputTokens": 1113,
+        "totalTokens": 6911,
+        "totalEnergyJoules": 1283.3,
+        "totalEnergyWh": 0.3565,
+        "meanWatts": 69.2,
+        "maxRunnerGb": 17.1,
+        "timeRatioVsRebuild": 0.354,
+        "tokenRatioVsRebuild": 0.212,
+        "energyRatioVsRebuild": 0.426,
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 0,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 0
+          },
+          "anchors": 0,
+          "anchorsResolved": 0,
+          "findingsFullyAnchored": 0,
+          "planted": {},
+          "falseAlarms": {
+            "disconnect": 0
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true
+          }
+        },
+        "costUsd": 0.046858
+      }
+    },
+    {
+      "case": "continuity-slipway-craft-coherent",
+      "task": "continuity",
+      "split": "tune",
+      "suite": "capability",
+      "length": "manuscript",
+      "words": 1588,
+      "chapters": 4,
+      "incrementalChapter": "slipway-ch3",
+      "trial": 1,
+      "seed": 39,
+      "whole": {
+        "numCtx": 8192,
+        "think": "low",
+        "ttftSeconds": 7.39,
+        "totalSeconds": 12.28,
+        "promptTokens": 2565,
+        "outputTokens": 1109,
+        "tokensPerSecond": 226.8,
+        "thinkingWords": 0,
+        "doneReason": "stop",
+        "resources": {
+          "meanWatts": 69.2,
+          "maxWatts": 69.2,
+          "energyJoules": 860.3,
+          "energyWh": 0.239,
+          "maxMemoryUsedGb": 91.7,
+          "maxRunnerGb": 17.1,
+          "minCpuSpeedLimit": null,
+          "maxThermalWarning": null
+        },
+        "outputDigest": "e05cf3a3614d",
+        "costUsd": 0.0507045,
+        "seed": 39,
+        "prompt": "review",
+        "promptDigest": "1edf7c91d081",
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 5,
+          "byKind": {
+            "suggestion": 3,
+            "question": 2,
+            "disconnect": 0
+          },
+          "anchors": 10,
+          "anchorsResolved": 10,
+          "findingsFullyAnchored": 5,
+          "planted": {},
+          "falseAlarms": {
+            "disconnect": 0
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true
+          }
+        }
+      },
+      "chain": {
+        "extractPrompt": "story-notes-focused",
+        "extractPromptDigest": "a7c6944a9f95",
+        "continuityPrompt": "continuity-focused",
+        "continuityPromptDigest": "ff05b68c6d2a",
+        "extractSeconds": 37.28,
+        "mergeMs": 0.85,
+        "checkSeconds": 14.33,
+        "totalSeconds": 51.61,
+        "extractPromptTokens": 7654,
+        "extractOutputTokens": 4831,
+        "checkPromptTokens": 18285,
+        "checkOutputTokens": 998,
+        "totalPromptTokens": 25939,
+        "totalOutputTokens": 5829,
+        "totalTokens": 31768,
+        "extractEnergyJoules": 2339.3,
+        "extractEnergyWh": 0.6498,
+        "checkEnergyJoules": 867.3,
+        "checkEnergyWh": 0.2409,
+        "totalEnergyJoules": 3206.6,
+        "totalEnergyWh": 0.8907,
+        "meanWatts": 59.4,
+        "maxWatts": 69.2,
+        "maxRunnerGb": 17.1,
+        "storyNotes": {
+          "validChapters": 4,
+          "totalChapters": 4,
+          "entries": 57,
+          "expectedTotal": 11,
+          "expectedMatched": 11,
+          "recall": 1.0,
+          "precision": 0.193,
+          "anchored": 57,
+          "anchoredRate": 1.0,
+          "supported": 57,
+          "supportRate": 1.0,
+          "matched": {
+            "ch1-boatyard-location": true,
+            "ch1-nora-sato": true,
+            "ch1-tomas-beard": true,
+            "ch1-binnacle-damaged": true,
+            "ch1-monday-may4": true,
+            "ch2-darius-fell": true,
+            "ch2-tuesday-may5": true,
+            "ch3-tomas-shaved": true,
+            "ch3-binnacle-repaired": true,
+            "ch3-wednesday-may6": true,
+            "ch4-thursday-may7": true
+          }
+        },
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 0,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 0
+          },
+          "anchors": 0,
+          "anchorsResolved": 0,
+          "findingsFullyAnchored": 0,
+          "planted": {},
+          "falseAlarms": {
+            "disconnect": 0
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true,
+            "allChaptersValid": true
+          },
+          "validChapters": 4,
+          "totalChapters": 4,
+          "rawFindingsBeforeDedup": 0
+        },
+        "extractChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.13,
+            "totalSeconds": 5.62,
+            "promptTokens": 1009,
+            "outputTokens": 784,
+            "tokensPerSecond": 174.6,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 69.2,
+              "maxWatts": 69.2,
+              "energyJoules": 398.4,
+              "energyWh": 0.1107,
+              "maxMemoryUsedGb": 91.6,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "189432057f66",
+            "costUsd": 0.0314215,
+            "seed": 39,
+            "document": "slipway-ch1",
+            "valid": true,
+            "entries": 14
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.16,
+            "totalSeconds": 5.68,
+            "promptTokens": 999,
+            "outputTokens": 755,
+            "tokensPerSecond": 167.3,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 60.7,
+              "maxWatts": 69.2,
+              "energyJoules": 352.9,
+              "energyWh": 0.098,
+              "maxMemoryUsedGb": 92.0,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "a9f8a97d9f89",
+            "costUsd": 0.0304095,
+            "seed": 39,
+            "document": "slipway-ch2",
+            "valid": true,
+            "entries": 15
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.15,
+            "totalSeconds": 5.59,
+            "promptTokens": 992,
+            "outputTokens": 742,
+            "tokensPerSecond": 167.4,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 57.9,
+              "maxWatts": 57.9,
+              "energyJoules": 351.6,
+              "energyWh": 0.0977,
+              "maxMemoryUsedGb": 92.4,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "3012886217e0",
+            "costUsd": 0.029942,
+            "seed": 39,
+            "document": "slipway-ch3",
+            "valid": true,
+            "entries": 14
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 0.95,
+            "totalSeconds": 5.38,
+            "promptTokens": 951,
+            "outputTokens": 757,
+            "tokensPerSecond": 171.2,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 57.9,
+              "maxWatts": 57.9,
+              "energyJoules": 323.8,
+              "energyWh": 0.0899,
+              "maxMemoryUsedGb": 92.4,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "60fc03c31a5d",
+            "costUsd": 0.0302115,
+            "seed": 39,
+            "document": "slipway-ch4",
+            "valid": true,
+            "entries": 14
+          }
+        ],
+        "checkChapters": [
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 3.98,
+            "totalSeconds": 4.09,
+            "promptTokens": 4625,
+            "outputTokens": 268,
+            "tokensPerSecond": 2433.7,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 57.9,
+              "maxWatts": 57.9,
+              "energyJoules": 245.2,
+              "energyWh": 0.0681,
+              "maxMemoryUsedGb": 91.8,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "9d0f2143c61c",
+            "costUsd": 0.0342815,
+            "seed": 39,
+            "document": "slipway-ch1",
+            "valid": true,
+            "findings": 0
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 3.97,
+            "totalSeconds": 4.08,
+            "promptTokens": 4564,
+            "outputTokens": 332,
+            "tokensPerSecond": 2920.4,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 57.9,
+              "maxWatts": 57.9,
+              "energyJoules": 243.8,
+              "energyWh": 0.0677,
+              "maxMemoryUsedGb": 91.1,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "9d0f2143c61c",
+            "costUsd": 0.036058,
+            "seed": 39,
+            "document": "slipway-ch2",
+            "valid": true,
+            "findings": 0
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 3.26,
+            "totalSeconds": 3.4,
+            "promptTokens": 4529,
+            "outputTokens": 219,
+            "tokensPerSecond": 1530.7,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 57.9,
+              "maxWatts": 57.9,
+              "energyJoules": 202.6,
+              "energyWh": 0.0563,
+              "maxMemoryUsedGb": 91.3,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "9d0f2143c61c",
+            "costUsd": 0.0321365,
+            "seed": 39,
+            "document": "slipway-ch3",
+            "valid": true,
+            "findings": 0
+          },
+          {
+            "numCtx": 16384,
+            "think": "low",
+            "ttftSeconds": 2.61,
+            "totalSeconds": 2.76,
+            "promptTokens": 4567,
+            "outputTokens": 179,
+            "tokensPerSecond": 1176.9,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 61.5,
+              "maxWatts": 63.3,
+              "energyJoules": 175.7,
+              "energyWh": 0.0488,
+              "maxMemoryUsedGb": 91.3,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "9d0f2143c61c",
+            "costUsd": 0.0310255,
+            "seed": 39,
+            "document": "slipway-ch4",
+            "valid": true,
+            "findings": 0
+          }
+        ],
+        "extractCostUsd": 0.20152,
+        "checkCostUsd": 0.1335015,
+        "costUsd": 0.3350215,
+        "timelinePrompt": "timeline",
+        "timelinePromptDigest": "5be018836624",
+        "timeline": {
+          "valid": true,
+          "validChapters": 4,
+          "totalChapters": 4,
+          "entries": 30,
+          "expectedTotal": 11,
+          "expectedMatched": 6,
+          "recall": 0.5455,
+          "precision": 0.2,
+          "anchored": 29,
+          "anchors": 30,
+          "anchorsResolved": 29,
+          "anchoredRate": 0.9667,
+          "supported": 29,
+          "supportRate": 0.9667,
+          "matched": {
+            "ch1-boatyard-location": false,
+            "ch1-nora-sato": false,
+            "ch1-tomas-beard": false,
+            "ch1-binnacle-damaged": false,
+            "ch1-monday-may4": true,
+            "ch2-darius-fell": false,
+            "ch2-tuesday-may5": true,
+            "ch3-tomas-shaved": true,
+            "ch3-binnacle-repaired": true,
+            "ch3-wednesday-may6": true,
+            "ch4-thursday-may7": true
+          },
+          "planted": {
+            "ch1-boatyard-location": false,
+            "ch1-nora-sato": false,
+            "ch1-tomas-beard": false,
+            "ch1-binnacle-damaged": false,
+            "ch1-monday-may4": true,
+            "ch2-darius-fell": false,
+            "ch2-tuesday-may5": true,
+            "ch3-tomas-shaved": true,
+            "ch3-binnacle-repaired": true,
+            "ch3-wednesday-may6": true,
+            "ch4-thursday-may7": true
+          },
+          "falseAlarms": {},
+          "passed": false,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": false,
+            "zeroFalseAlarms": true,
+            "plantedRecall": false
+          }
+        },
+        "timelineChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.47,
+            "totalSeconds": 3.27,
+            "promptTokens": 947,
+            "outputTokens": 395,
+            "tokensPerSecond": 219.6,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 57.9,
+              "maxWatts": 57.9,
+              "energyJoules": 201.2,
+              "energyWh": 0.0559,
+              "maxMemoryUsedGb": 92.2,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "72cc668d50b3",
+            "costUsd": 0.0182435,
+            "seed": 39,
+            "document": "slipway-ch1",
+            "valid": true,
+            "entries": 8
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.39,
+            "totalSeconds": 3.63,
+            "promptTokens": 937,
+            "outputTokens": 461,
+            "tokensPerSecond": 205.9,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 57.9,
+              "maxWatts": 57.9,
+              "energyJoules": 223.8,
+              "energyWh": 0.0622,
+              "maxMemoryUsedGb": 92.0,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "cb0bfbe4fadd",
+            "costUsd": 0.0203665,
+            "seed": 39,
+            "document": "slipway-ch2",
+            "valid": true,
+            "entries": 7
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.85,
+            "totalSeconds": 4.35,
+            "promptTokens": 930,
+            "outputTokens": 530,
+            "tokensPerSecond": 212.0,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 57.9,
+              "maxWatts": 57.9,
+              "energyJoules": 260.5,
+              "energyWh": 0.0724,
+              "maxMemoryUsedGb": 91.9,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "2b016cd4f3d1",
+            "costUsd": 0.022605,
+            "seed": 39,
+            "document": "slipway-ch3",
+            "valid": true,
+            "entries": 8
+          },
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 1.61,
+            "totalSeconds": 3.76,
+            "promptTokens": 889,
+            "outputTokens": 407,
+            "tokensPerSecond": 189.4,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 57.9,
+              "maxWatts": 57.9,
+              "energyJoules": 227.1,
+              "energyWh": 0.0631,
+              "maxMemoryUsedGb": 91.9,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "07ca24f5f518",
+            "costUsd": 0.0183205,
+            "seed": 39,
+            "document": "slipway-ch4",
+            "valid": true,
+            "entries": 7
+          }
+        ]
+      },
+      "incremental": {
+        "chapter": "slipway-ch3",
+        "extractSeconds": 5.94,
+        "mergeMs": 0.64,
+        "checkSeconds": 3.98,
+        "totalSeconds": 9.92,
+        "totalPromptTokens": 5521,
+        "totalOutputTokens": 1071,
+        "totalTokens": 6592,
+        "totalEnergyJoules": 599.0,
+        "totalEnergyWh": 0.1664,
+        "meanWatts": 58.7,
+        "maxRunnerGb": 17.1,
+        "timeRatioVsRebuild": 0.192,
+        "tokenRatioVsRebuild": 0.208,
+        "energyRatioVsRebuild": 0.187,
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 0,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 0
+          },
+          "anchors": 0,
+          "anchorsResolved": 0,
+          "findingsFullyAnchored": 0,
+          "planted": {},
+          "falseAlarms": {
+            "disconnect": 0
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true
+          }
+        },
+        "costUsd": 0.0439485
+      }
+    },
+    {
+      "case": "continuity-tech-storage-engine",
+      "task": "continuity",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 416,
+      "chapters": 1,
+      "incrementalChapter": "",
+      "trial": 1,
+      "seed": 39,
+      "whole": {
+        "numCtx": 8192,
+        "think": "low",
+        "ttftSeconds": 5.1,
+        "totalSeconds": 8.24,
+        "promptTokens": 937,
+        "outputTokens": 761,
+        "tokensPerSecond": 242.5,
+        "thinkingWords": 0,
+        "doneReason": "stop",
+        "resources": {
+          "meanWatts": 59.9,
+          "maxWatts": 70.9,
+          "energyJoules": 489.5,
+          "energyWh": 0.136,
+          "maxMemoryUsedGb": 92.2,
+          "maxRunnerGb": 17.1,
+          "minCpuSpeedLimit": null,
+          "maxThermalWarning": null
+        },
+        "outputDigest": "9d0afebe7598",
+        "costUsd": 0.0302665,
+        "seed": 39,
+        "prompt": "review",
+        "promptDigest": "1edf7c91d081",
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 4,
+          "byKind": {
+            "suggestion": 1,
+            "question": 2,
+            "disconnect": 1
+          },
+          "anchors": 8,
+          "anchorsResolved": 8,
+          "findingsFullyAnchored": 4,
+          "planted": {},
+          "falseAlarms": {
+            "disconnect": 1
+          },
+          "passed": false,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": false
+          }
+        }
+      },
+      "chain": {
+        "extractPrompt": "story-notes-focused",
+        "extractPromptDigest": "a7c6944a9f95",
+        "continuityPrompt": "continuity-focused",
+        "continuityPromptDigest": "ff05b68c6d2a",
+        "extractSeconds": 1.88,
+        "mergeMs": 0.03,
+        "checkSeconds": 0.97,
+        "totalSeconds": 2.85,
+        "extractPromptTokens": 2082,
+        "extractOutputTokens": 46,
+        "checkPromptTokens": 1286,
+        "checkOutputTokens": 25,
+        "totalPromptTokens": 3368,
+        "totalOutputTokens": 71,
+        "totalTokens": 3439,
+        "extractEnergyJoules": 147.5,
+        "extractEnergyWh": 0.041,
+        "checkEnergyJoules": 77.2,
+        "checkEnergyWh": 0.0214,
+        "totalEnergyJoules": 224.7,
+        "totalEnergyWh": 0.0624,
+        "meanWatts": 70.9,
+        "maxWatts": 70.9,
+        "maxRunnerGb": 17.1,
+        "storyNotes": {
+          "validChapters": 1,
+          "totalChapters": 1,
+          "entries": 0,
+          "expectedTotal": 0,
+          "expectedMatched": 0,
+          "recall": null,
+          "precision": null,
+          "anchored": 0,
+          "anchoredRate": null,
+          "supported": 0,
+          "supportRate": null,
+          "matched": {},
+          "falseAlarms": {
+            "story-notes": 0
+          }
+        },
+        "scores": {
+          "valid": true,
+          "strayText": false,
+          "findings": 0,
+          "byKind": {
+            "suggestion": 0,
+            "question": 0,
+            "disconnect": 0
+          },
+          "anchors": 0,
+          "anchorsResolved": 0,
+          "findingsFullyAnchored": 0,
+          "planted": {},
+          "falseAlarms": {
+            "disconnect": 0
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true,
+            "allChaptersValid": true
+          },
+          "validChapters": 1,
+          "totalChapters": 1,
+          "rawFindingsBeforeDedup": 0
+        },
+        "extractChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 0.9,
+            "totalSeconds": 0.92,
+            "promptTokens": 1072,
+            "outputTokens": 24,
+            "tokensPerSecond": 1192.2,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 70.9,
+              "maxWatts": 70.9,
+              "energyJoules": 72.5,
+              "energyWh": 0.0201,
+              "maxMemoryUsedGb": 91.3,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "d801aa1fb7dd",
+            "costUsd": 0.006688,
+            "seed": 39,
+            "document": "tech-storage-engine",
+            "valid": true,
+            "entries": 0
+          }
+        ],
+        "checkChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 0.86,
+            "totalSeconds": 0.97,
+            "promptTokens": 1286,
+            "outputTokens": 25,
+            "tokensPerSecond": 219.7,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 70.9,
+              "maxWatts": 70.9,
+              "energyJoules": 77.2,
+              "energyWh": 0.0214,
+              "maxMemoryUsedGb": 91.7,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "9d0f2143c61c",
+            "costUsd": 0.007898,
+            "seed": 39,
+            "document": "tech-storage-engine",
+            "valid": true,
+            "findings": 0
+          }
+        ],
+        "extractCostUsd": 0.012969,
+        "checkCostUsd": 0.007898,
+        "costUsd": 0.020867,
+        "timelinePrompt": "timeline",
+        "timelinePromptDigest": "5be018836624",
+        "timeline": {
+          "valid": true,
+          "validChapters": 1,
+          "totalChapters": 1,
+          "entries": 0,
+          "expectedTotal": 0,
+          "expectedMatched": 0,
+          "recall": null,
+          "precision": null,
+          "anchored": 0,
+          "anchors": 0,
+          "anchorsResolved": 0,
+          "anchoredRate": null,
+          "supported": 0,
+          "supportRate": null,
+          "matched": {},
+          "planted": {},
+          "falseAlarms": {
+            "timeline": 0
+          },
+          "passed": true,
+          "passChecks": {
+            "valid": true,
+            "anchorsResolved": true,
+            "zeroFalseAlarms": true
+          }
+        },
+        "timelineChapters": [
+          {
+            "numCtx": 8192,
+            "think": "low",
+            "ttftSeconds": 0.8,
+            "totalSeconds": 0.96,
+            "promptTokens": 1010,
+            "outputTokens": 22,
+            "tokensPerSecond": 144.2,
+            "thinkingWords": 0,
+            "doneReason": "stop",
+            "resources": {
+              "meanWatts": 70.9,
+              "maxWatts": 70.9,
+              "energyJoules": 75.0,
+              "energyWh": 0.0208,
+              "maxMemoryUsedGb": 91.7,
+              "maxRunnerGb": 17.1,
+              "minCpuSpeedLimit": null,
+              "maxThermalWarning": null
+            },
+            "outputDigest": "d801aa1fb7dd",
+            "costUsd": 0.006281,
+            "seed": 39,
+            "document": "tech-storage-engine",
+            "valid": true,
+            "entries": 0
+          }
+        ]
+      }
+    }
+  ],
+  "totalCostUsd": 3.0971535,
+  "caseSummaries": [
+    {
+      "case": "continuity-ashwick-chronicle",
+      "task": "continuity",
+      "split": "tune",
+      "trials": 1,
+      "suite": "capability",
+      "whole": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 1,
+        "passRate": 1.0,
+        "passAtK": 1.0,
+        "passPowK": 1.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 14.03,
+          "mean": 14.03,
+          "min": 14.03,
+          "max": 14.03,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "plantedRecall": {
+          "count": 1,
+          "median": 0.8333,
+          "mean": 0.8333,
+          "min": 0.8333,
+          "max": 0.8333,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "anchorRate": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      },
+      "chain": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 1,
+        "passRate": 1.0,
+        "passAtK": 1.0,
+        "passPowK": 1.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 172.55,
+          "mean": 172.55,
+          "min": 172.55,
+          "max": 172.55,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "plantedRecall": {
+          "count": 1,
+          "median": 0.8333,
+          "mean": 0.8333,
+          "min": 0.8333,
+          "max": 0.8333,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "anchorRate": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "storyNotesRecall": {
+          "count": 1,
+          "median": 0.5,
+          "mean": 0.5,
+          "min": 0.5,
+          "max": 0.5,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      },
+      "incremental": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 0,
+        "passRate": 0.0,
+        "passAtK": 0.0,
+        "passPowK": 0.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 13.21,
+          "mean": 13.21,
+          "min": 13.21,
+          "max": 13.21,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "plantedRecall": {
+          "count": 1,
+          "median": 0.5,
+          "mean": 0.5,
+          "min": 0.5,
+          "max": 0.5,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "anchorRate": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      }
+    },
+    {
+      "case": "continuity-bellfoundry",
+      "task": "continuity",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "whole": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 1,
+        "passRate": 1.0,
+        "passAtK": 1.0,
+        "passPowK": 1.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 8.31,
+          "mean": 8.31,
+          "min": 8.31,
+          "max": 8.31,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "plantedRecall": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "anchorRate": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      },
+      "chain": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 1,
+        "passRate": 1.0,
+        "passAtK": 1.0,
+        "passPowK": 1.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 64.29,
+          "mean": 64.29,
+          "min": 64.29,
+          "max": 64.29,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "plantedRecall": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "anchorRate": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "storyNotesRecall": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      },
+      "incremental": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 1,
+        "passRate": 1.0,
+        "passAtK": 1.0,
+        "passPowK": 1.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 9.77,
+          "mean": 9.77,
+          "min": 9.77,
+          "max": 9.77,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "plantedRecall": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "anchorRate": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      }
+    },
+    {
+      "case": "continuity-orchard-coherent",
+      "task": "continuity",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "whole": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 1,
+        "passRate": 1.0,
+        "passAtK": 1.0,
+        "passPowK": 1.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 8.65,
+          "mean": 8.65,
+          "min": 8.65,
+          "max": 8.65,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "anchorRate": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "falseAlarms": {
+          "count": 1,
+          "median": 0.0,
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      },
+      "chain": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 1,
+        "passRate": 1.0,
+        "passAtK": 1.0,
+        "passPowK": 1.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 51.73,
+          "mean": 51.73,
+          "min": 51.73,
+          "max": 51.73,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "falseAlarms": {
+          "count": 1,
+          "median": 0.0,
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "storyNotesRecall": {
+          "count": 1,
+          "median": 0.8462,
+          "mean": 0.8462,
+          "min": 0.8462,
+          "max": 0.8462,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      },
+      "incremental": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 1,
+        "passRate": 1.0,
+        "passAtK": 1.0,
+        "passPowK": 1.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 18.33,
+          "mean": 18.33,
+          "min": 18.33,
+          "max": 18.33,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "falseAlarms": {
+          "count": 1,
+          "median": 0.0,
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      }
+    },
+    {
+      "case": "continuity-slipway-craft-coherent",
+      "task": "continuity",
+      "split": "tune",
+      "trials": 1,
+      "suite": "capability",
+      "whole": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 1,
+        "passRate": 1.0,
+        "passAtK": 1.0,
+        "passPowK": 1.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 12.28,
+          "mean": 12.28,
+          "min": 12.28,
+          "max": 12.28,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "anchorRate": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "falseAlarms": {
+          "count": 1,
+          "median": 0.0,
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      },
+      "chain": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 1,
+        "passRate": 1.0,
+        "passAtK": 1.0,
+        "passPowK": 1.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 51.61,
+          "mean": 51.61,
+          "min": 51.61,
+          "max": 51.61,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "falseAlarms": {
+          "count": 1,
+          "median": 0.0,
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "storyNotesRecall": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      },
+      "incremental": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 1,
+        "passRate": 1.0,
+        "passAtK": 1.0,
+        "passPowK": 1.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 9.92,
+          "mean": 9.92,
+          "min": 9.92,
+          "max": 9.92,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "falseAlarms": {
+          "count": 1,
+          "median": 0.0,
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      }
+    },
+    {
+      "case": "continuity-tech-storage-engine",
+      "task": "continuity",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "whole": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 0,
+        "passRate": 0.0,
+        "passAtK": 0.0,
+        "passPowK": 0.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 8.24,
+          "mean": 8.24,
+          "min": 8.24,
+          "max": 8.24,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "anchorRate": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "falseAlarms": {
+          "count": 1,
+          "median": 1.0,
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      },
+      "chain": {
+        "trials": 1,
+        "completed": 1,
+        "passed": 1,
+        "passRate": 1.0,
+        "passAtK": 1.0,
+        "passPowK": 1.0,
+        "totalSeconds": {
+          "count": 1,
+          "median": 2.85,
+          "mean": 2.85,
+          "min": 2.85,
+          "max": 2.85,
+          "range": 0.0,
+          "iqr": 0.0
+        },
+        "falseAlarms": {
+          "count": 1,
+          "median": 0.0,
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "range": 0.0,
+          "iqr": 0.0
+        }
+      }
+    }
+  ],
+  "finished": "2026-12-09T19:46:39Z"
+}

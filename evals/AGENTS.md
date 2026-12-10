@@ -10,15 +10,16 @@ description: Purpose, boundaries, operational rules, governing decisions, and ex
 synthetic cases and writes a summary of each run. People start with
 [README.md](./README.md).
 
-| Path                               | Responsibility                                                             |
-|------------------------------------|----------------------------------------------------------------------------|
-| [writer_evals/](./writer_evals/)   | Runtimes, case loading, prompts, scoring, runner, judge, and report        |
-| [cases/](./cases/)                 | Synthetic case files and the documents they read                           |
-| [prompts/](./prompts/)             | Candidate pair-writing prompts and the judge prompts, as `.txt` templates  |
-| [configs.json](./configs.json)     | Named configurations of runtime, model, think setting, and options         |
-| [baselines.json](./baselines.json) | Pinned regression baseline summaries and default `compare` thresholds      |
-| [results/](./results/)             | Committed run summaries that decisions cite                                |
-| [tests/](./tests/)                 | Unit tests against a fake runtime and a fake of Ollama's HTTP API          |
+| Path                                 | Responsibility                                                             |
+|--------------------------------------|----------------------------------------------------------------------------|
+| [writer_evals/](./writer_evals/)     | Runtimes, case loading, prompts, scoring, runner, judge, and report        |
+| [cases/](./cases/)                   | Synthetic case files and the documents they read                           |
+| [prompts/](./prompts/)               | Candidate pair-writing prompts and the judge prompts, as `.txt` templates  |
+| [configs.json](./configs.json)       | Named configurations of runtime, model, think setting, and options         |
+| [baselines.json](./baselines.json)   | Pinned regression baseline summaries and default `compare` thresholds      |
+| [cloud-models.md](./cloud-models.md) | Cloud-versus-local comparison of quality, latency, pricing, and data terms |
+| [results/](./results/)               | Committed run summaries that decisions cite                                |
+| [tests/](./tests/)                   | Unit tests against a fake runtime and a fake of Ollama's HTTP API          |
 
 * The harness reaches models only through runtime adapters in
   [runtimes.py](./writer_evals/runtimes.py), and reaches Writer's own pair

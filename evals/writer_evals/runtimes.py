@@ -791,6 +791,59 @@ class ProxyRuntime:
             thinking=["low", "medium", "high"],
         )
 
+    def pricing(self, model: str) -> Dict[str, Any]:
+        """Fetch deployment pricing metadata from the running proxy's /model/info endpoint."""
+        payload = None
+        last_err: Optional[Exception] = None
+        for path in ("/model/info", "/v1/model/info"):
+            try:
+                payload = self._json("GET", path)
+                break
+            except (GenerationFailed, json.JSONDecodeError) as err:
+                last_err = err
+                if isinstance(err, GenerationFailed) and "returned 404:" in str(err):
+                    continue
+                raise
+        if payload is None:
+            if last_err is not None:
+                raise last_err
+            raise GenerationFailed(f"proxy at {self.base_url} returned empty /model/info response")
+        if not isinstance(payload, dict):
+            raise GenerationFailed("proxy /model/info returned unexpected payload type")
+        for entry in payload.get("data") or []:
+            if not isinstance(entry, dict) or entry.get("model_name") != model:
+                continue
+            info = entry.get("model_info")
+            if not isinstance(info, dict):
+                raise GenerationFailed(f"proxy /model/info entry for '{model}' has no model_info")
+            inp = info.get("input_cost_per_token")
+            out = info.get("output_cost_per_token")
+            if (
+                not isinstance(inp, (int, float))
+                or isinstance(inp, bool)
+                or not isinstance(out, (int, float))
+                or isinstance(out, bool)
+                or inp <= 0
+                or out <= 0
+            ):
+                raise GenerationFailed(
+                    f"proxy /model/info entry for '{model}' is missing positive per-token prices"
+                )
+            return {
+                "currency": "USD",
+                "inputCostPerToken": float(inp),
+                "outputCostPerToken": float(out),
+                "pricingDate": str(info.get("pricing_date") or ""),
+                "pricingSource": str(info.get("pricing_source") or ""),
+                "provider": str(info.get("provider") or ""),
+                "tier": str(info.get("writer_tier") or ""),
+                "deployment": str(info.get("deployment") or ""),
+                "modelVersion": str(info.get("model_version") or ""),
+                "region": str(info.get("region") or ""),
+                "sku": str(info.get("sku") or ""),
+            }
+        raise GenerationFailed(f"model alias '{model}' was not found in proxy /model/info")
+
     def loaded(self) -> List[LoadedModel]:
         return []
 

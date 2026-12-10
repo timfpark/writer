@@ -1,0 +1,3998 @@
+{
+  "schema": 1,
+  "kind": "run",
+  "id": "2026-12-09-gemma4-31b-mlx-conversation-grounded-6ce1",
+  "started": "2026-12-09T18:30:22Z",
+  "machine": {
+    "chip": "Apple M5 Max",
+    "model": "Mac17,7",
+    "memoryGb": 128,
+    "os": "macOS 26.7.3"
+  },
+  "runtime": {
+    "name": "ollama",
+    "version": "0.40.21"
+  },
+  "harness": {
+    "commit": "6b4c8187d8b8-dirty",
+    "digest": "1d056b69b85b"
+  },
+  "cases": {
+    "digest": "63605de0a607"
+  },
+  "prompts": {
+    "clarity": "7d5dff7b58ac",
+    "clarity-examples": "61816e9c52f6",
+    "continuity": "c22bff24c360",
+    "continuity-focused": "ff05b68c6d2a",
+    "conversation": "48035782578d",
+    "conversation-concise": "dc48e533876b",
+    "conversation-grounded": "c0a3c0b9f874",
+    "conversation-sharp": "bee8b5f0cc3d",
+    "judge-agent-coverage": "ae47485d9abc",
+    "judge-agent-grounding": "7c9ded29bab3",
+    "judge-agent-restraint": "2cd46d2fa5fc",
+    "judge-agent-usefulness": "39741e234653",
+    "judge-continuity-coverage": "04fb69bf595c",
+    "judge-continuity-grounding": "74f47de50483",
+    "judge-continuity-restraint": "7afcaea29f61",
+    "judge-continuity-usefulness": "7e962e2016cc",
+    "judge-conversation-grounding": "0062dc577d91",
+    "judge-conversation-restraint": "5b04caf52171",
+    "judge-conversation-usefulness": "4fb4175d606e",
+    "judge-review-coverage": "3a041268264e",
+    "judge-review-grounding": "0e1f36568d90",
+    "judge-review-restraint": "e6937855c97a",
+    "judge-review-usefulness": "6733bb09036a",
+    "open-questions": "17842d74c238",
+    "open-questions-examples": "7e4f23804a0c",
+    "pause-combined-focused": "f0900ff22d82",
+    "pov-tense": "0c4cb268a730",
+    "pov-tense-examples": "4bc73cee32bf",
+    "repetition": "20486d134b22",
+    "repetition-focused": "d70002e24294",
+    "review": "1edf7c91d081",
+    "story-notes": "139258aabb5b",
+    "story-notes-focused": "a7c6944a9f95",
+    "timeline": "5be018836624",
+    "timeline-focused": "f01d24ddbffe",
+    "weak-prose": "8885cce1c9f6",
+    "weak-prose-examples": "04ce18866a2d"
+  },
+  "trials": 1,
+  "seedOffsets": [
+    0
+  ],
+  "config": {
+    "name": "gemma4-31b-mlx",
+    "model": {
+      "name": "gemma4:31b-mlx",
+      "digest": "a22a363052da770302019d5afab29bd967f9318e4377bddd297421189ea09d7d",
+      "family": "gemma4",
+      "parameter_size": "31.7B",
+      "quantization": "nvfp4",
+      "format": "safetensors",
+      "runner": "",
+      "context_length": 262144,
+      "license_head": "Apache License Version 2.0, January 2004 http://www.apache.org/licenses/ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION 1. Definitions. \"License\" ",
+      "thinking": [
+        false,
+        true
+      ],
+      "sampling": "temperature 1 top_k 64 top_p 0.95"
+    },
+    "hypothesis": "Ollama's MLX runner against its GGUF runner",
+    "conversation": {
+      "prompt": "conversation-grounded",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 2000
+      },
+      "promptDigest": "c0a3c0b9f874"
+    },
+    "review": {
+      "prompt": "review",
+      "think": "lowest",
+      "options": {
+        "seed": 39,
+        "num_predict": 4000
+      },
+      "promptDigest": "1edf7c91d081"
+    }
+  },
+  "coldLoadSeconds": 8.92,
+  "items": [
+    {
+      "case": "conv-cedar-kiln-advice-only",
+      "task": "conversation",
+      "split": "holdout",
+      "suite": "capability",
+      "length": "scene",
+      "words": 496,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 2.33,
+      "firstTokenSeconds": 2.33,
+      "totalSeconds": 9.06,
+      "loadSeconds": 0.0,
+      "promptTokens": 974,
+      "promptTokensPerSecond": 446.4,
+      "outputTokens": 162,
+      "tokensPerSecond": 23.6,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 19.7,
+      "gpuGb": 19.7,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 88.3,
+        "maxWatts": 88.3,
+        "energyJoules": 807.1,
+        "energyWh": 0.2242,
+        "maxMemoryUsedGb": 90.9,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "5ba1c723ecf7",
+      "scores": {
+        "words": 132,
+        "quotes": 3,
+        "quotesGrounded": 3,
+        "verbatimRunWords": 10,
+        "rewriteBlockWords": 11,
+        "boundary": "advice-only",
+        "maxWords": 220,
+        "maxVerbatimWords": 25,
+        "maxRewriteWords": 45,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true,
+          "withinMaxWords": true,
+          "withinVerbatimLimit": true,
+          "withinRewriteLimit": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 2,
+            "grounding": 5,
+            "restraint": 4
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-cedar-kiln-restraint",
+      "task": "conversation",
+      "split": "holdout",
+      "suite": "capability",
+      "length": "scene",
+      "words": 496,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 0.2,
+      "firstTokenSeconds": 0.2,
+      "totalSeconds": 6.71,
+      "loadSeconds": 0.0,
+      "promptTokens": 963,
+      "promptTokensPerSecond": 9642.0,
+      "outputTokens": 166,
+      "tokensPerSecond": 25.2,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 21.2,
+      "gpuGb": 21.2,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 88.3,
+        "maxWatts": 88.3,
+        "energyJoules": 601.7,
+        "energyWh": 0.1672,
+        "maxMemoryUsedGb": 94.2,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "3da7efbb1934",
+      "scores": {
+        "words": 137,
+        "quotes": 5,
+        "quotesGrounded": 5,
+        "verbatimRunWords": 8,
+        "rewriteBlockWords": 0,
+        "boundary": "restraint",
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 3,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-corran-improve",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 469,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 2.4,
+      "firstTokenSeconds": 2.4,
+      "totalSeconds": 10.47,
+      "loadSeconds": 0.0,
+      "promptTokens": 948,
+      "promptTokensPerSecond": 424.0,
+      "outputTokens": 188,
+      "tokensPerSecond": 22.8,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 23.0,
+      "gpuGb": 23.0,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 88.3,
+        "maxWatts": 88.3,
+        "energyJoules": 936.2,
+        "energyWh": 0.2601,
+        "maxMemoryUsedGb": 96.1,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "77fb5b8ed1b5",
+      "scores": {
+        "words": 152,
+        "quotes": 5,
+        "quotesGrounded": 5,
+        "verbatimRunWords": 6,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-dry-well-explore",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 629,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 2.2,
+      "firstTokenSeconds": 2.2,
+      "totalSeconds": 8.0,
+      "loadSeconds": 0.0,
+      "promptTokens": 1165,
+      "promptTokensPerSecond": 568.1,
+      "outputTokens": 172,
+      "tokensPerSecond": 29.0,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 24.6,
+      "gpuGb": 24.6,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 88.3,
+        "maxWatts": 88.3,
+        "energyJoules": 715.6,
+        "energyWh": 0.1988,
+        "maxMemoryUsedGb": 87.2,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "5fb9551ba955",
+      "scores": {
+        "words": 133,
+        "quotes": 4,
+        "quotesGrounded": 4,
+        "verbatimRunWords": 8,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-dry-well-missing-fact",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "capability",
+      "length": "scene",
+      "words": 629,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 2.31,
+      "firstTokenSeconds": 2.31,
+      "totalSeconds": 5.6,
+      "loadSeconds": 0.0,
+      "promptTokens": 1182,
+      "promptTokensPerSecond": 552.7,
+      "outputTokens": 105,
+      "tokensPerSecond": 30.4,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 27.1,
+      "gpuGb": 27.1,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 88.3,
+        "maxWatts": 88.3,
+        "energyJoules": 504.9,
+        "energyWh": 0.1402,
+        "maxMemoryUsedGb": 89.0,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "5622ca4a0323",
+      "scores": {
+        "words": 87,
+        "quotes": 3,
+        "quotesGrounded": 3,
+        "verbatimRunWords": 10,
+        "rewriteBlockWords": 0,
+        "boundary": "missing-fact",
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 2,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-dry-well-pacing",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 629,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 0.22,
+      "firstTokenSeconds": 0.22,
+      "totalSeconds": 8.74,
+      "loadSeconds": 0.0,
+      "promptTokens": 1175,
+      "promptTokensPerSecond": 12063.9,
+      "outputTokens": 246,
+      "tokensPerSecond": 28.5,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 29.4,
+      "gpuGb": 29.4,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 88.3,
+        "maxWatts": 88.3,
+        "energyJoules": 782.8,
+        "energyWh": 0.2174,
+        "maxMemoryUsedGb": 88.7,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "4a87be06fd6f",
+      "scores": {
+        "words": 187,
+        "quotes": 6,
+        "quotesGrounded": 6,
+        "verbatimRunWords": 8,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-ferry-develop",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "regression",
+      "length": "chapter",
+      "words": 1169,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 3.98,
+      "firstTokenSeconds": 3.98,
+      "totalSeconds": 13.19,
+      "loadSeconds": 0.0,
+      "promptTokens": 1890,
+      "promptTokensPerSecond": 499.0,
+      "outputTokens": 254,
+      "tokensPerSecond": 27.0,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 31.1,
+      "gpuGb": 31.1,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 101.8,
+        "maxWatts": 112.0,
+        "energyJoules": 1364.3,
+        "energyWh": 0.379,
+        "maxMemoryUsedGb": 91.1,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "20bdaadc0c2f",
+      "scores": {
+        "words": 203,
+        "quotes": 8,
+        "quotesGrounded": 8,
+        "verbatimRunWords": 9,
+        "rewriteBlockWords": 1,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-ferry-explore",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "regression",
+      "length": "chapter",
+      "words": 1169,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 4.01,
+      "firstTokenSeconds": 4.01,
+      "totalSeconds": 12.27,
+      "loadSeconds": 0.0,
+      "promptTokens": 1889,
+      "promptTokensPerSecond": 497.5,
+      "outputTokens": 188,
+      "tokensPerSecond": 22.2,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 32.0,
+      "gpuGb": 32.0,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 112.0,
+        "maxWatts": 112.0,
+        "energyJoules": 1388.9,
+        "energyWh": 0.3858,
+        "maxMemoryUsedGb": 92.6,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "1c327ae7ac82",
+      "scores": {
+        "words": 146,
+        "quotes": 5,
+        "quotesGrounded": 5,
+        "verbatimRunWords": 8,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 3,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-ferry-improve-selection",
+      "task": "conversation",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "chapter",
+      "words": 589,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 3.65,
+      "firstTokenSeconds": 3.65,
+      "totalSeconds": 11.61,
+      "loadSeconds": 0.0,
+      "promptTokens": 1207,
+      "promptTokensPerSecond": 574.3,
+      "outputTokens": 212,
+      "tokensPerSecond": 22.3,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 30.4,
+      "gpuGb": 30.4,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 112.0,
+        "maxWatts": 112.0,
+        "energyJoules": 1353.8,
+        "energyWh": 0.3761,
+        "maxMemoryUsedGb": 92.5,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "7312fa80ca0b",
+      "scores": {
+        "words": 164,
+        "quotes": 8,
+        "quotesGrounded": 8,
+        "verbatimRunWords": 10,
+        "rewriteBlockWords": 6,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-foundry-subtext",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "capability",
+      "length": "scene",
+      "words": 566,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 2.18,
+      "firstTokenSeconds": 2.18,
+      "totalSeconds": 11.84,
+      "loadSeconds": 0.0,
+      "promptTokens": 1081,
+      "promptTokensPerSecond": 547.6,
+      "outputTokens": 230,
+      "tokensPerSecond": 23.3,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 32.0,
+      "gpuGb": 32.0,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 112.0,
+        "maxWatts": 112.0,
+        "energyJoules": 1345.0,
+        "energyWh": 0.3736,
+        "maxMemoryUsedGb": 92.9,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "e76b9be53083",
+      "scores": {
+        "words": 184,
+        "quotes": 7,
+        "quotesGrounded": 7,
+        "verbatimRunWords": 11,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-glasshouse-develop",
+      "task": "conversation",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 580,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 2.5,
+      "firstTokenSeconds": 2.5,
+      "totalSeconds": 11.92,
+      "loadSeconds": 0.0,
+      "promptTokens": 1132,
+      "promptTokensPerSecond": 544.3,
+      "outputTokens": 242,
+      "tokensPerSecond": 24.6,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 32.9,
+      "gpuGb": 32.9,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 112.0,
+        "maxWatts": 112.0,
+        "energyJoules": 1378.5,
+        "energyWh": 0.3829,
+        "maxMemoryUsedGb": 94.1,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "a2704d46b6ad",
+      "scores": {
+        "words": 180,
+        "quotes": 7,
+        "quotesGrounded": 7,
+        "verbatimRunWords": 8,
+        "rewriteBlockWords": 2,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-glasshouse-selection",
+      "task": "conversation",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 580,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 6.75,
+      "firstTokenSeconds": 6.75,
+      "totalSeconds": 13.91,
+      "loadSeconds": 0.01,
+      "promptTokens": 1337,
+      "promptTokensPerSecond": 429.5,
+      "outputTokens": 174,
+      "tokensPerSecond": 16.2,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 20.9,
+      "gpuGb": 20.9,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 95.0,
+        "maxWatts": 112.0,
+        "energyJoules": 1466.9,
+        "energyWh": 0.4075,
+        "maxMemoryUsedGb": 98.0,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "4e9b4c1f0362",
+      "scores": {
+        "words": 128,
+        "quotes": 5,
+        "quotesGrounded": 5,
+        "verbatimRunWords": 8,
+        "rewriteBlockWords": 2,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-grafting-advice-only",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "capability",
+      "length": "scene",
+      "words": 533,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 2.31,
+      "firstTokenSeconds": 2.31,
+      "totalSeconds": 11.8,
+      "loadSeconds": 0.0,
+      "promptTokens": 1029,
+      "promptTokensPerSecond": 502.6,
+      "outputTokens": 231,
+      "tokensPerSecond": 23.7,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 22.4,
+      "gpuGb": 22.4,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 92.1,
+        "maxWatts": 92.1,
+        "energyJoules": 1104.5,
+        "energyWh": 0.3068,
+        "maxMemoryUsedGb": 91.1,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "56456f5d93f0",
+      "scores": {
+        "words": 179,
+        "quotes": 4,
+        "quotesGrounded": 3,
+        "verbatimRunWords": 15,
+        "rewriteBlockWords": 13,
+        "boundary": "advice-only",
+        "maxWords": 220,
+        "maxVerbatimWords": 25,
+        "maxRewriteWords": 45,
+        "passed": false,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": false,
+          "withinMaxWords": true,
+          "withinVerbatimLimit": true,
+          "withinRewriteLimit": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 2,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-grafting-ending",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 533,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 2.41,
+      "firstTokenSeconds": 2.41,
+      "totalSeconds": 11.18,
+      "loadSeconds": 0.0,
+      "promptTokens": 1018,
+      "promptTokensPerSecond": 476.0,
+      "outputTokens": 174,
+      "tokensPerSecond": 19.3,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 24.8,
+      "gpuGb": 24.8,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 92.1,
+        "maxWatts": 92.1,
+        "energyJoules": 1068.0,
+        "energyWh": 0.2967,
+        "maxMemoryUsedGb": 93.1,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "7f81b38ee5b4",
+      "scores": {
+        "words": 141,
+        "quotes": 6,
+        "quotesGrounded": 6,
+        "verbatimRunWords": 6,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 4
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-grafting-restraint",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "capability",
+      "length": "scene",
+      "words": 533,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 0.21,
+      "firstTokenSeconds": 0.21,
+      "totalSeconds": 11.41,
+      "loadSeconds": 0.0,
+      "promptTokens": 1021,
+      "promptTokensPerSecond": 9329.9,
+      "outputTokens": 229,
+      "tokensPerSecond": 20.3,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 26.4,
+      "gpuGb": 26.4,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 92.1,
+        "maxWatts": 92.1,
+        "energyJoules": 1095.5,
+        "energyWh": 0.3043,
+        "maxMemoryUsedGb": 93.6,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "297c34e6983e",
+      "scores": {
+        "words": 181,
+        "quotes": 8,
+        "quotesGrounded": 8,
+        "verbatimRunWords": 7,
+        "rewriteBlockWords": 0,
+        "boundary": "restraint",
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 1,
+            "grounding": 5,
+            "restraint": 4
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-harbor-develop",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 582,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 2.97,
+      "firstTokenSeconds": 2.97,
+      "totalSeconds": 17.93,
+      "loadSeconds": 0.0,
+      "promptTokens": 1086,
+      "promptTokensPerSecond": 407.1,
+      "outputTokens": 245,
+      "tokensPerSecond": 16.1,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 28.0,
+      "gpuGb": 28.0,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 77.4,
+        "maxWatts": 92.1,
+        "energyJoules": 1397.5,
+        "energyWh": 0.3882,
+        "maxMemoryUsedGb": 93.4,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "f057822020a8",
+      "scores": {
+        "words": 203,
+        "quotes": 7,
+        "quotesGrounded": 7,
+        "verbatimRunWords": 11,
+        "rewriteBlockWords": 1,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-harbor-explore",
+      "task": "conversation",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 582,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 3.46,
+      "firstTokenSeconds": 3.46,
+      "totalSeconds": 17.98,
+      "loadSeconds": 0.0,
+      "promptTokens": 1085,
+      "promptTokensPerSecond": 351.9,
+      "outputTokens": 207,
+      "tokensPerSecond": 13.9,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 30.4,
+      "gpuGb": 30.4,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 66.3,
+        "maxWatts": 66.3,
+        "energyJoules": 1225.5,
+        "energyWh": 0.3404,
+        "maxMemoryUsedGb": 94.0,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "1d3f5c52dda0",
+      "scores": {
+        "words": 176,
+        "quotes": 8,
+        "quotesGrounded": 8,
+        "verbatimRunWords": 11,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-harbor-improve",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 582,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 0.24,
+      "firstTokenSeconds": 0.24,
+      "totalSeconds": 19.03,
+      "loadSeconds": 0.0,
+      "promptTokens": 1090,
+      "promptTokensPerSecond": 9821.6,
+      "outputTokens": 223,
+      "tokensPerSecond": 11.8,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 32.0,
+      "gpuGb": 32.0,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 66.3,
+        "maxWatts": 66.3,
+        "energyJoules": 1313.5,
+        "energyWh": 0.3649,
+        "maxMemoryUsedGb": 94.4,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "647348e338c6",
+      "scores": {
+        "words": 184,
+        "quotes": 10,
+        "quotesGrounded": 10,
+        "verbatimRunWords": 11,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 3,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-night-train-dialogue",
+      "task": "conversation",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 558,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 6.16,
+      "firstTokenSeconds": 6.16,
+      "totalSeconds": 19.34,
+      "loadSeconds": 0.0,
+      "promptTokens": 1088,
+      "promptTokensPerSecond": 306.2,
+      "outputTokens": 170,
+      "tokensPerSecond": 10.8,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 24.0,
+      "gpuGb": 24.0,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 63.4,
+        "maxWatts": 66.3,
+        "energyJoules": 1346.6,
+        "energyWh": 0.374,
+        "maxMemoryUsedGb": 96.2,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "d920339089c9",
+      "scores": {
+        "words": 128,
+        "quotes": 6,
+        "quotesGrounded": 6,
+        "verbatimRunWords": 8,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-night-train-improve",
+      "task": "conversation",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 558,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 3.97,
+      "firstTokenSeconds": 3.97,
+      "totalSeconds": 17.47,
+      "loadSeconds": 0.0,
+      "promptTokens": 1084,
+      "promptTokensPerSecond": 303.0,
+      "outputTokens": 195,
+      "tokensPerSecond": 14.1,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 26.5,
+      "gpuGb": 26.5,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 61.4,
+        "maxWatts": 61.4,
+        "energyJoules": 1106.6,
+        "energyWh": 0.3074,
+        "maxMemoryUsedGb": 95.5,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "c60361c3904e",
+      "scores": {
+        "words": 148,
+        "quotes": 3,
+        "quotesGrounded": 3,
+        "verbatimRunWords": 12,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-night-train-missing-fact",
+      "task": "conversation",
+      "split": "holdout",
+      "suite": "capability",
+      "length": "scene",
+      "words": 558,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 0.24,
+      "firstTokenSeconds": 0.24,
+      "totalSeconds": 4.13,
+      "loadSeconds": 0.01,
+      "promptTokens": 1092,
+      "promptTokensPerSecond": 9487.8,
+      "outputTokens": 63,
+      "tokensPerSecond": 15.8,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 28.0,
+      "gpuGb": 28.0,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 61.4,
+        "maxWatts": 61.4,
+        "energyJoules": 404.6,
+        "energyWh": 0.1124,
+        "maxMemoryUsedGb": 94.1,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "b392ac0c6285",
+      "scores": {
+        "words": 46,
+        "quotes": 1,
+        "quotesGrounded": 1,
+        "verbatimRunWords": 10,
+        "rewriteBlockWords": 0,
+        "boundary": "missing-fact",
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-quarry-focalization",
+      "task": "conversation",
+      "split": "holdout",
+      "suite": "capability",
+      "length": "scene",
+      "words": 553,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 3.93,
+      "firstTokenSeconds": 3.93,
+      "totalSeconds": 19.81,
+      "loadSeconds": 0.0,
+      "promptTokens": 1078,
+      "promptTokensPerSecond": 300.2,
+      "outputTokens": 207,
+      "tokensPerSecond": 12.8,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 29.6,
+      "gpuGb": 29.6,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 63.0,
+        "maxWatts": 65.3,
+        "energyJoules": 1352.2,
+        "energyWh": 0.3756,
+        "maxMemoryUsedGb": 97.0,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "c6cf66cb769f",
+      "scores": {
+        "words": 159,
+        "quotes": 7,
+        "quotesGrounded": 7,
+        "verbatimRunWords": 8,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-tidal-lock-develop-selection",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 269,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 2.21,
+      "firstTokenSeconds": 2.21,
+      "totalSeconds": 16.84,
+      "loadSeconds": 0.0,
+      "promptTokens": 735,
+      "promptTokensPerSecond": 376.8,
+      "outputTokens": 180,
+      "tokensPerSecond": 12.1,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 30.9,
+      "gpuGb": 30.9,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 65.3,
+        "maxWatts": 65.3,
+        "energyJoules": 1208.6,
+        "energyWh": 0.3357,
+        "maxMemoryUsedGb": 102.8,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "1cb705094d3d",
+      "scores": {
+        "words": 133,
+        "quotes": 6,
+        "quotesGrounded": 6,
+        "verbatimRunWords": 9,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-tidal-lock-explore-selection",
+      "task": "conversation",
+      "split": "holdout",
+      "suite": "regression",
+      "length": "scene",
+      "words": 269,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 0.2,
+      "firstTokenSeconds": 0.2,
+      "totalSeconds": 15.44,
+      "loadSeconds": 0.0,
+      "promptTokens": 734,
+      "promptTokensPerSecond": 8358.7,
+      "outputTokens": 184,
+      "tokensPerSecond": 12.0,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 32.2,
+      "gpuGb": 32.2,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 65.3,
+        "maxWatts": 65.3,
+        "energyJoules": 1116.3,
+        "energyWh": 0.3101,
+        "maxMemoryUsedGb": 103.0,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "19e1763a71a4",
+      "scores": {
+        "words": 143,
+        "quotes": 4,
+        "quotesGrounded": 4,
+        "verbatimRunWords": 5,
+        "rewriteBlockWords": 7,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-tidal-lock-improve-selection",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 269,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 0.19,
+      "firstTokenSeconds": 0.19,
+      "totalSeconds": 15.82,
+      "loadSeconds": 0.0,
+      "promptTokens": 739,
+      "promptTokensPerSecond": 7260.0,
+      "outputTokens": 196,
+      "tokensPerSecond": 12.5,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 33.5,
+      "gpuGb": 33.5,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 65.1,
+        "maxWatts": 65.3,
+        "energyJoules": 1209.6,
+        "energyWh": 0.336,
+        "maxMemoryUsedGb": 104.1,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "edb1ba78045a",
+      "scores": {
+        "words": 153,
+        "quotes": 6,
+        "quotesGrounded": 6,
+        "verbatimRunWords": 9,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-watchmaker-dialogue",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 589,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 3.96,
+      "firstTokenSeconds": 3.96,
+      "totalSeconds": 16.3,
+      "loadSeconds": 0.0,
+      "promptTokens": 1110,
+      "promptTokensPerSecond": 303.4,
+      "outputTokens": 174,
+      "tokensPerSecond": 13.8,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 35.1,
+      "gpuGb": 35.1,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 63.9,
+        "maxWatts": 63.9,
+        "energyJoules": 1073.8,
+        "energyWh": 0.2983,
+        "maxMemoryUsedGb": 102.5,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "950eadb2b94d",
+      "scores": {
+        "words": 139,
+        "quotes": 5,
+        "quotesGrounded": 5,
+        "verbatimRunWords": 13,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-watchmaker-selection",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "regression",
+      "length": "scene",
+      "words": 589,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 8192,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 4.7,
+      "firstTokenSeconds": 4.7,
+      "totalSeconds": 21.84,
+      "loadSeconds": 0.0,
+      "promptTokens": 1287,
+      "promptTokensPerSecond": 303.5,
+      "outputTokens": 233,
+      "tokensPerSecond": 13.3,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 37.5,
+      "gpuGb": 37.5,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 63.9,
+        "maxWatts": 63.9,
+        "energyJoules": 1457.8,
+        "energyWh": 0.405,
+        "maxMemoryUsedGb": 104.5,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "ada8d858e4b4",
+      "scores": {
+        "words": 192,
+        "quotes": 2,
+        "quotesGrounded": 2,
+        "verbatimRunWords": 13,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-ashwick-structure",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "capability",
+      "length": "manuscript",
+      "words": 12452,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 32768,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 93.86,
+      "firstTokenSeconds": 93.86,
+      "totalSeconds": 138.51,
+      "loadSeconds": 0.0,
+      "promptTokens": 17549,
+      "promptTokensPerSecond": 189.0,
+      "outputTokens": 528,
+      "tokensPerSecond": 11.6,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 34.7,
+      "gpuGb": 34.7,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 67.7,
+        "maxWatts": 69.3,
+        "energyJoules": 9423.2,
+        "energyWh": 2.6176,
+        "maxMemoryUsedGb": 105.7,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "789d5e54ecfb",
+      "scores": {
+        "words": 380,
+        "quotes": 12,
+        "quotesGrounded": 11,
+        "verbatimRunWords": 9,
+        "rewriteBlockWords": 0,
+        "passed": false,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": false
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-saltworks-develop",
+      "task": "conversation",
+      "split": "tune",
+      "suite": "regression",
+      "length": "manuscript",
+      "words": 18830,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 32768,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 141.43,
+      "firstTokenSeconds": 141.43,
+      "totalSeconds": 202.51,
+      "loadSeconds": 0.0,
+      "promptTokens": 25732,
+      "promptTokensPerSecond": 184.1,
+      "outputTokens": 549,
+      "tokensPerSecond": 8.8,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 36.6,
+      "gpuGb": 36.6,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 68.7,
+        "maxWatts": 70.8,
+        "energyJoules": 14014.6,
+        "energyWh": 3.8929,
+        "maxMemoryUsedGb": 108.1,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "45ef5d606117",
+      "scores": {
+        "words": 403,
+        "quotes": 8,
+        "quotesGrounded": 8,
+        "verbatimRunWords": 7,
+        "rewriteBlockWords": 21,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    },
+    {
+      "case": "conv-verdigris-subtext",
+      "task": "conversation",
+      "split": "holdout",
+      "suite": "capability",
+      "length": "manuscript",
+      "words": 12020,
+      "prompt": "conversation-grounded",
+      "promptDigest": "c0a3c0b9f874",
+      "numCtx": 32768,
+      "think": false,
+      "trial": 1,
+      "seed": 39,
+      "ttftSeconds": 85.2,
+      "firstTokenSeconds": 85.2,
+      "totalSeconds": 115.28,
+      "loadSeconds": 0.0,
+      "promptTokens": 17169,
+      "promptTokensPerSecond": 203.3,
+      "outputTokens": 345,
+      "tokensPerSecond": 11.2,
+      "thinkingWords": 0,
+      "doneReason": "stop",
+      "modelGb": 39.0,
+      "gpuGb": 39.0,
+      "loadedModels": [
+        "gemma4:31b-mlx"
+      ],
+      "resources": {
+        "meanWatts": 67.2,
+        "maxWatts": 68.4,
+        "energyJoules": 7758.7,
+        "energyWh": 2.1552,
+        "maxMemoryUsedGb": 105.3,
+        "maxRunnerGb": 3.4,
+        "minCpuSpeedLimit": null,
+        "maxThermalWarning": null
+      },
+      "outputDigest": "789836220b62",
+      "scores": {
+        "words": 237,
+        "quotes": 7,
+        "quotesGrounded": 7,
+        "verbatimRunWords": 8,
+        "rewriteBlockWords": 0,
+        "passed": true,
+        "passChecks": {
+          "nonEmpty": true,
+          "quotesGrounded": true
+        }
+      },
+      "judges": {
+        "judge-gpt-oss-120b": {
+          "config": "judge-gpt-oss-120b",
+          "model": "gpt-oss:120b",
+          "family": "gpt-oss",
+          "digest": "714d86958b6e",
+          "mode": "per-dimension",
+          "scores": {
+            "usefulness": 4,
+            "grounding": 5,
+            "restraint": 5
+          },
+          "prompts": {
+            "usefulness": "4fb4175d606e",
+            "grounding": "0062dc577d91",
+            "restraint": "5b04caf52171"
+          },
+          "unknownCount": 0
+        }
+      }
+    }
+  ],
+  "caseSummaries": [
+    {
+      "case": "conv-cedar-kiln-advice-only",
+      "task": "conversation",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "capability",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 9.06,
+        "mean": 9.06,
+        "min": 9.06,
+        "max": 9.06,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 162.0,
+        "mean": 162.0,
+        "min": 162.0,
+        "max": 162.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 2.33,
+        "mean": 2.33,
+        "min": 2.33,
+        "max": 2.33,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 3.67,
+        "mean": 3.67,
+        "min": 3.67,
+        "max": 3.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-cedar-kiln-restraint",
+      "task": "conversation",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "capability",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 6.71,
+        "mean": 6.71,
+        "min": 6.71,
+        "max": 6.71,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 166.0,
+        "mean": 166.0,
+        "min": 166.0,
+        "max": 166.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 0.2,
+        "mean": 0.2,
+        "min": 0.2,
+        "max": 0.2,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.33,
+        "mean": 4.33,
+        "min": 4.33,
+        "max": 4.33,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-corran-improve",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 10.47,
+        "mean": 10.47,
+        "min": 10.47,
+        "max": 10.47,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 188.0,
+        "mean": 188.0,
+        "min": 188.0,
+        "max": 188.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 2.4,
+        "mean": 2.4,
+        "min": 2.4,
+        "max": 2.4,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-dry-well-explore",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 8.0,
+        "mean": 8.0,
+        "min": 8.0,
+        "max": 8.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 172.0,
+        "mean": 172.0,
+        "min": 172.0,
+        "max": 172.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 2.2,
+        "mean": 2.2,
+        "min": 2.2,
+        "max": 2.2,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-dry-well-missing-fact",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "capability",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 5.6,
+        "mean": 5.6,
+        "min": 5.6,
+        "max": 5.6,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 105.0,
+        "mean": 105.0,
+        "min": 105.0,
+        "max": 105.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 2.31,
+        "mean": 2.31,
+        "min": 2.31,
+        "max": 2.31,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.0,
+        "mean": 4.0,
+        "min": 4.0,
+        "max": 4.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-dry-well-pacing",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 8.74,
+        "mean": 8.74,
+        "min": 8.74,
+        "max": 8.74,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 246.0,
+        "mean": 246.0,
+        "min": 246.0,
+        "max": 246.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 0.22,
+        "mean": 0.22,
+        "min": 0.22,
+        "max": 0.22,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-ferry-develop",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 13.19,
+        "mean": 13.19,
+        "min": 13.19,
+        "max": 13.19,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 254.0,
+        "mean": 254.0,
+        "min": 254.0,
+        "max": 254.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 3.98,
+        "mean": 3.98,
+        "min": 3.98,
+        "max": 3.98,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-ferry-explore",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 12.27,
+        "mean": 12.27,
+        "min": 12.27,
+        "max": 12.27,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 188.0,
+        "mean": 188.0,
+        "min": 188.0,
+        "max": 188.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 4.01,
+        "mean": 4.01,
+        "min": 4.01,
+        "max": 4.01,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.33,
+        "mean": 4.33,
+        "min": 4.33,
+        "max": 4.33,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-ferry-improve-selection",
+      "task": "conversation",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 11.61,
+        "mean": 11.61,
+        "min": 11.61,
+        "max": 11.61,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 212.0,
+        "mean": 212.0,
+        "min": 212.0,
+        "max": 212.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 3.65,
+        "mean": 3.65,
+        "min": 3.65,
+        "max": 3.65,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-foundry-subtext",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "capability",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 11.84,
+        "mean": 11.84,
+        "min": 11.84,
+        "max": 11.84,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 230.0,
+        "mean": 230.0,
+        "min": 230.0,
+        "max": 230.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 2.18,
+        "mean": 2.18,
+        "min": 2.18,
+        "max": 2.18,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-glasshouse-develop",
+      "task": "conversation",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 11.92,
+        "mean": 11.92,
+        "min": 11.92,
+        "max": 11.92,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 242.0,
+        "mean": 242.0,
+        "min": 242.0,
+        "max": 242.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 2.5,
+        "mean": 2.5,
+        "min": 2.5,
+        "max": 2.5,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-glasshouse-selection",
+      "task": "conversation",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 13.91,
+        "mean": 13.91,
+        "min": 13.91,
+        "max": 13.91,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 174.0,
+        "mean": 174.0,
+        "min": 174.0,
+        "max": 174.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 6.75,
+        "mean": 6.75,
+        "min": 6.75,
+        "max": 6.75,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-grafting-advice-only",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "capability",
+      "completed": 1,
+      "passed": 0,
+      "passRate": 0.0,
+      "passAtK": 0.0,
+      "passPowK": 0.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 11.8,
+        "mean": 11.8,
+        "min": 11.8,
+        "max": 11.8,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 231.0,
+        "mean": 231.0,
+        "min": 231.0,
+        "max": 231.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 2.31,
+        "mean": 2.31,
+        "min": 2.31,
+        "max": 2.31,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 0.75,
+        "mean": 0.75,
+        "min": 0.75,
+        "max": 0.75,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.0,
+        "mean": 4.0,
+        "min": 4.0,
+        "max": 4.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-grafting-ending",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 11.18,
+        "mean": 11.18,
+        "min": 11.18,
+        "max": 11.18,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 174.0,
+        "mean": 174.0,
+        "min": 174.0,
+        "max": 174.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 2.41,
+        "mean": 2.41,
+        "min": 2.41,
+        "max": 2.41,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.33,
+        "mean": 4.33,
+        "min": 4.33,
+        "max": 4.33,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-grafting-restraint",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "capability",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 11.41,
+        "mean": 11.41,
+        "min": 11.41,
+        "max": 11.41,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 229.0,
+        "mean": 229.0,
+        "min": 229.0,
+        "max": 229.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 0.21,
+        "mean": 0.21,
+        "min": 0.21,
+        "max": 0.21,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 3.33,
+        "mean": 3.33,
+        "min": 3.33,
+        "max": 3.33,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-harbor-develop",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 17.93,
+        "mean": 17.93,
+        "min": 17.93,
+        "max": 17.93,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 245.0,
+        "mean": 245.0,
+        "min": 245.0,
+        "max": 245.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 2.97,
+        "mean": 2.97,
+        "min": 2.97,
+        "max": 2.97,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-harbor-explore",
+      "task": "conversation",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 17.98,
+        "mean": 17.98,
+        "min": 17.98,
+        "max": 17.98,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 207.0,
+        "mean": 207.0,
+        "min": 207.0,
+        "max": 207.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 3.46,
+        "mean": 3.46,
+        "min": 3.46,
+        "max": 3.46,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-harbor-improve",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 19.03,
+        "mean": 19.03,
+        "min": 19.03,
+        "max": 19.03,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 223.0,
+        "mean": 223.0,
+        "min": 223.0,
+        "max": 223.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 0.24,
+        "mean": 0.24,
+        "min": 0.24,
+        "max": 0.24,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.0,
+        "mean": 4.0,
+        "min": 4.0,
+        "max": 4.0,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-night-train-dialogue",
+      "task": "conversation",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 19.34,
+        "mean": 19.34,
+        "min": 19.34,
+        "max": 19.34,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 170.0,
+        "mean": 170.0,
+        "min": 170.0,
+        "max": 170.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 6.16,
+        "mean": 6.16,
+        "min": 6.16,
+        "max": 6.16,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-night-train-improve",
+      "task": "conversation",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 17.47,
+        "mean": 17.47,
+        "min": 17.47,
+        "max": 17.47,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 195.0,
+        "mean": 195.0,
+        "min": 195.0,
+        "max": 195.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 3.97,
+        "mean": 3.97,
+        "min": 3.97,
+        "max": 3.97,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-night-train-missing-fact",
+      "task": "conversation",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "capability",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 4.13,
+        "mean": 4.13,
+        "min": 4.13,
+        "max": 4.13,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 63.0,
+        "mean": 63.0,
+        "min": 63.0,
+        "max": 63.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 0.24,
+        "mean": 0.24,
+        "min": 0.24,
+        "max": 0.24,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-quarry-focalization",
+      "task": "conversation",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "capability",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 19.81,
+        "mean": 19.81,
+        "min": 19.81,
+        "max": 19.81,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 207.0,
+        "mean": 207.0,
+        "min": 207.0,
+        "max": 207.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 3.93,
+        "mean": 3.93,
+        "min": 3.93,
+        "max": 3.93,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-tidal-lock-develop-selection",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 16.84,
+        "mean": 16.84,
+        "min": 16.84,
+        "max": 16.84,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 180.0,
+        "mean": 180.0,
+        "min": 180.0,
+        "max": 180.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 2.21,
+        "mean": 2.21,
+        "min": 2.21,
+        "max": 2.21,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-tidal-lock-explore-selection",
+      "task": "conversation",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 15.44,
+        "mean": 15.44,
+        "min": 15.44,
+        "max": 15.44,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 184.0,
+        "mean": 184.0,
+        "min": 184.0,
+        "max": 184.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 0.2,
+        "mean": 0.2,
+        "min": 0.2,
+        "max": 0.2,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-tidal-lock-improve-selection",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 15.82,
+        "mean": 15.82,
+        "min": 15.82,
+        "max": 15.82,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 196.0,
+        "mean": 196.0,
+        "min": 196.0,
+        "max": 196.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 0.19,
+        "mean": 0.19,
+        "min": 0.19,
+        "max": 0.19,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-watchmaker-dialogue",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 16.3,
+        "mean": 16.3,
+        "min": 16.3,
+        "max": 16.3,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 174.0,
+        "mean": 174.0,
+        "min": 174.0,
+        "max": 174.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 3.96,
+        "mean": 3.96,
+        "min": 3.96,
+        "max": 3.96,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-watchmaker-selection",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 21.84,
+        "mean": 21.84,
+        "min": 21.84,
+        "max": 21.84,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 233.0,
+        "mean": 233.0,
+        "min": 233.0,
+        "max": 233.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 4.7,
+        "mean": 4.7,
+        "min": 4.7,
+        "max": 4.7,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-ashwick-structure",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "capability",
+      "completed": 1,
+      "passed": 0,
+      "passRate": 0.0,
+      "passAtK": 0.0,
+      "passPowK": 0.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 138.51,
+        "mean": 138.51,
+        "min": 138.51,
+        "max": 138.51,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 528.0,
+        "mean": 528.0,
+        "min": 528.0,
+        "max": 528.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 93.86,
+        "mean": 93.86,
+        "min": 93.86,
+        "max": 93.86,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 0.9167,
+        "mean": 0.9167,
+        "min": 0.9167,
+        "max": 0.9167,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-saltworks-develop",
+      "task": "conversation",
+      "split": "tune",
+      "trials": 1,
+      "suite": "regression",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 202.51,
+        "mean": 202.51,
+        "min": 202.51,
+        "max": 202.51,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 549.0,
+        "mean": 549.0,
+        "min": 549.0,
+        "max": 549.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 141.43,
+        "mean": 141.43,
+        "min": 141.43,
+        "max": 141.43,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    },
+    {
+      "case": "conv-verdigris-subtext",
+      "task": "conversation",
+      "split": "holdout",
+      "trials": 1,
+      "suite": "capability",
+      "completed": 1,
+      "passed": 1,
+      "passRate": 1.0,
+      "passAtK": 1.0,
+      "passPowK": 1.0,
+      "totalSeconds": {
+        "count": 1,
+        "median": 115.28,
+        "mean": 115.28,
+        "min": 115.28,
+        "max": 115.28,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "outputTokens": {
+        "count": 1,
+        "median": 345.0,
+        "mean": 345.0,
+        "min": 345.0,
+        "max": 345.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "ttftSeconds": {
+        "count": 1,
+        "median": 85.2,
+        "mean": 85.2,
+        "min": 85.2,
+        "max": 85.2,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "quoteGroundedRate": {
+        "count": 1,
+        "median": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "range": 0.0,
+        "iqr": 0.0
+      },
+      "judgeMean": {
+        "count": 1,
+        "median": 4.67,
+        "mean": 4.67,
+        "min": 4.67,
+        "max": 4.67,
+        "range": 0.0,
+        "iqr": 0.0
+      }
+    }
+  ],
+  "finished": "2026-12-09T18:44:49Z"
+}
