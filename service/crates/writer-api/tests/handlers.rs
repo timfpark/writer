@@ -2,7 +2,7 @@
 //! mapping, SSE framing, and RFC 9457 `Problem` responses.
 //!
 //! Uses only `writer-storage`'s `test-support` fakes, `NoopSnapshotTracker` /
-//! a fake `SnapshotTracker`, and `writer-agent-contract` fakes and stubs —
+//! a fake `SnapshotTracker`, and `writer-agent-contract` fakes and stubs, with
 //! zero concrete storage, agent, provider, or snapshot implementations.
 
 use std::collections::BTreeMap;
@@ -43,10 +43,11 @@ use writer_storage::{
 
 use writer_api::{
     AbSlot, AbTrialChangedEvent, AbTurnDeltaEvent, ArtifactEntry as ApiArtifactEntry, ArtifactList,
-    ArtifactsUpdatedEvent, ChatReplyDelta, Commit, Document, FindingsUpdatedEvent, Folder, Health,
-    HealthStatus, ModelsChangedEvent, PairWriterAbTrialResponse, PairWriterIssue,
-    PairWriterModelsResponse, PairWriterPromptsResponse, PairWriterStatus as ApiPairWriterStatus,
-    PauseChangedEvent, PendingAbComparison as ApiPendingAbComparison,
+    ArtifactsUpdatedEvent, ChatReplyDelta, Commit, CommitRestoreResult, Document,
+    FindingsUpdatedEvent, Folder, Health, HealthStatus, ModelsChangedEvent,
+    PairWriterAbTrialResponse, PairWriterIssue, PairWriterModelsResponse,
+    PairWriterPromptsResponse, PairWriterStatus as ApiPairWriterStatus, PauseChangedEvent,
+    PendingAbComparison as ApiPendingAbComparison,
     PendingReviewAbComparison as ApiPendingReviewAbComparison, PowerChangedEvent, Problem,
     ProblemCode, PromptsChangedEvent, ReviewAbReadyEvent, ReviewDoneEvent, ReviewDoneStatus,
     ReviewFindingEvent, ThreadActivityEvent, TurnDoneEvent, TurnStartedEvent, Workspace,
@@ -207,6 +208,7 @@ impl SnapshotTracker for FakeSnapshotTracker {
 #[derive(Default)]
 struct FakeReviewEngine {
     saved_docs: Mutex<Vec<(ItemId, String, String)>>,
+    moved_docs: Mutex<Vec<Vec<ItemId>>>,
     cancelled_docs: Mutex<Vec<Vec<ItemId>>>,
     artifacts_updated: Mutex<Vec<ItemId>>,
     reevaluated: Mutex<Vec<(ItemId, Vec<ItemId>)>>,
@@ -245,7 +247,9 @@ impl ReviewEngine for FakeReviewEngine {
         Box::pin(async {})
     }
 
-    fn notify_documents_moved(&self, _document_ids: &[ItemId]) {}
+    fn notify_documents_moved(&self, document_ids: &[ItemId]) {
+        self.moved_docs.lock().unwrap().push(document_ids.to_vec());
+    }
 
     fn notify_chapter_settled(&self, _document_id: ItemId) {}
 
@@ -660,6 +664,216 @@ async fn workspace_handlers_notify_snapshot_tracker_and_review_engine_fakes() {
     assert_eq!(del_res.0, StatusCode::NO_CONTENT);
     assert_eq!(*reviews.cancelled_docs.lock().unwrap(), vec![vec![doc_id]]);
     assert_eq!(tracker.mutations(), 4);
+}
+
+#[tokio::test]
+async fn rename_language_position_and_restore_handlers_notify_tracker_and_reviews() {
+    let ws = Arc::new(FakeWorkspaceStore::new());
+    let agent_store = Arc::new(FakeAgentStore::new());
+    let tracker = Arc::new(FakeSnapshotTracker::default());
+    let reviews = Arc::new(FakeReviewEngine::default());
+    let router = writer_api::router_with_agent_and_snapshots(
+        ws,
+        agent_store,
+        AgentServices::unconfigured().with_reviews(reviews.clone()),
+        tracker.clone(),
+    );
+
+    let book_a = item_id(10);
+    let book_b = item_id(11);
+    let subfolder = item_id(12);
+    let doc_id = item_id(13);
+
+    let _: Folder = decode_json(
+        &send_json(
+            &router,
+            Method::POST,
+            "/api/v1/folders",
+            Some(json!({
+                "folderId": book_a.as_str(),
+                "parentId": null,
+                "beforeId": null,
+                "title": "Book A"
+            })),
+        )
+        .await,
+        StatusCode::CREATED,
+    );
+    let _: Folder = decode_json(
+        &send_json(
+            &router,
+            Method::POST,
+            "/api/v1/folders",
+            Some(json!({
+                "folderId": book_b.as_str(),
+                "parentId": null,
+                "beforeId": null,
+                "title": "Book B"
+            })),
+        )
+        .await,
+        StatusCode::CREATED,
+    );
+    let _: Folder = decode_json(
+        &send_json(
+            &router,
+            Method::POST,
+            "/api/v1/folders",
+            Some(json!({
+                "folderId": subfolder.as_str(),
+                "parentId": book_a.as_str(),
+                "beforeId": null,
+                "title": "Part One"
+            })),
+        )
+        .await,
+        StatusCode::CREATED,
+    );
+    let _: Document = decode_json(
+        &send_json(
+            &router,
+            Method::POST,
+            "/api/v1/documents",
+            Some(json!({
+                "documentId": doc_id.as_str(),
+                "parentId": subfolder.as_str(),
+                "beforeId": null,
+                "title": "Chapter One",
+                "markdown": "Draft text.\n"
+            })),
+        )
+        .await,
+        StatusCode::CREATED,
+    );
+    assert_eq!(tracker.mutations(), 4);
+
+    // Explicit commit establishes a restore target.
+    let baseline: Commit = decode_json(
+        &send_json(
+            &router,
+            Method::POST,
+            "/api/v1/commits",
+            Some(json!({ "message": "Baseline" })),
+        )
+        .await,
+        StatusCode::CREATED,
+    );
+    assert_eq!(tracker.commits(), 1);
+
+    // Renaming a folder, renaming a document, and changing document language each record a mutation.
+    let _: Folder = decode_json(
+        &send_json(
+            &router,
+            Method::PUT,
+            &format!("/api/v1/folders/{subfolder}/title"),
+            Some(json!({ "title": "Part One Revised" })),
+        )
+        .await,
+        StatusCode::OK,
+    );
+    assert_eq!(tracker.mutations(), 5);
+
+    let _: Document = decode_json(
+        &send_json(
+            &router,
+            Method::PUT,
+            &format!("/api/v1/documents/{doc_id}/title"),
+            Some(json!({ "title": "Chapter One Revised" })),
+        )
+        .await,
+        StatusCode::OK,
+    );
+    assert_eq!(tracker.mutations(), 6);
+
+    let _: Document = decode_json(
+        &send_json(
+            &router,
+            Method::PUT,
+            &format!("/api/v1/documents/{doc_id}/language"),
+            Some(json!({ "language": "es" })),
+        )
+        .await,
+        StatusCode::OK,
+    );
+    assert_eq!(tracker.mutations(), 7);
+
+    // Moving a document across book roots records a mutation and notifies moved docs & both books.
+    let _: Document = decode_json(
+        &send_json(
+            &router,
+            Method::PUT,
+            &format!("/api/v1/documents/{doc_id}/position"),
+            Some(json!({
+                "parentId": book_b.as_str(),
+                "beforeId": null
+            })),
+        )
+        .await,
+        StatusCode::OK,
+    );
+    assert_eq!(tracker.mutations(), 8);
+    assert_eq!(
+        *reviews.moved_docs.lock().unwrap(),
+        vec![vec![doc_id.clone()]]
+    );
+    assert_eq!(
+        *reviews.artifacts_updated.lock().unwrap(),
+        vec![book_a.clone(), book_b.clone()]
+    );
+
+    // Move document back into subfolder under book_a, then move the folder into book_b.
+    reviews.moved_docs.lock().unwrap().clear();
+    reviews.artifacts_updated.lock().unwrap().clear();
+    let _: Document = decode_json(
+        &send_json(
+            &router,
+            Method::PUT,
+            &format!("/api/v1/documents/{doc_id}/position"),
+            Some(json!({
+                "parentId": subfolder.as_str(),
+                "beforeId": null
+            })),
+        )
+        .await,
+        StatusCode::OK,
+    );
+    reviews.moved_docs.lock().unwrap().clear();
+    reviews.artifacts_updated.lock().unwrap().clear();
+
+    let _: Folder = decode_json(
+        &send_json(
+            &router,
+            Method::PUT,
+            &format!("/api/v1/folders/{subfolder}/position"),
+            Some(json!({
+                "parentId": book_b.as_str(),
+                "beforeId": null
+            })),
+        )
+        .await,
+        StatusCode::OK,
+    );
+    assert_eq!(tracker.mutations(), 10);
+    assert_eq!(*reviews.moved_docs.lock().unwrap(), vec![vec![doc_id]]);
+    assert_eq!(
+        *reviews.artifacts_updated.lock().unwrap(),
+        vec![book_a, book_b]
+    );
+
+    // Restoring while dirty records both commit_succeeded (for the safety snapshot) and a mutation.
+    let restore: CommitRestoreResult = decode_json(
+        &send_json(
+            &router,
+            Method::POST,
+            &format!("/api/v1/commits/{}/restores", baseline.id),
+            Some(json!({})),
+        )
+        .await,
+        StatusCode::OK,
+    );
+    assert!(restore.safety_snapshot_id.is_some());
+    assert_eq!(tracker.commits(), 2);
+    assert_eq!(tracker.mutations(), 11);
 }
 
 #[tokio::test]

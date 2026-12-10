@@ -298,9 +298,11 @@ fn panic_response(_panic: Box<dyn Any + Send + 'static>) -> Response {
     Problem::internal_error().into_response()
 }
 
-/// The router the service serves with no pair-writer provider configured and a
-/// no-op snapshot tracker, reading and writing workspace and agent state in
-/// `store`.
+/// The router the service serves with null-object [`AgentServices::unconfigured`]
+/// (no pair-writer provider, artifact merging, acted-finding detection, or
+/// prompt catalog) and a no-op snapshot tracker, reading and writing workspace
+/// and agent state in `store`. Callers that need unconfigured coordinator
+/// behavior matching `WRITER_PAIR_WRITER=none` should use [`router_with_agent`].
 pub fn router<S: WorkspaceStore + AgentStore + 'static>(store: Arc<S>) -> Router {
     let workspace_store: Store = store.clone();
     let agent_store: AgentStoreHandle = store;
