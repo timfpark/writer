@@ -17,11 +17,11 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tower::ServiceExt;
 use tracing_subscriber::fmt::MakeWriter;
-use writer_agent::{
-    AgentCoordinator, AgentFuture, FixedPowerMonitor, ModelChatRequest, ModelProvider,
-    ModelReplyStream, ModelStreamEvent, ModelStructuredRequest, OllamaConfig, OllamaProvider,
-    PairWriterStatus, PowerSource, PromptRegistry, RawPowerReading, ReplyError, ScriptedConfig,
-    ScriptedProvider, StructuredCompletion,
+use writer_agent::{AgentCoordinator, PromptRegistry};
+use writer_agent_contract::{
+    AgentFuture, FixedPowerMonitor, ModelChatRequest, ModelProvider, ModelReplyStream,
+    ModelStreamEvent, ModelStructuredRequest, PairWriterStatus, PowerSource, RawPowerReading,
+    ReplyError, StructuredCompletion,
 };
 use writer_api::{
     AuditRecord, Dismissal, DismissalList, Document, DocumentFindings, PairWriterPauseStatus,
@@ -29,6 +29,8 @@ use writer_api::{
     ReviewFindingEvent, router_with_agent,
 };
 use writer_kit::sha256_hex;
+use writer_provider_ollama::{OllamaConfig, OllamaProvider};
+use writer_provider_scripted::{ScriptedConfig, ScriptedProvider};
 use writer_storage_fs::FilesystemStore;
 
 const SYNTHETIC_MARKER: &str = "SYNTHETIC-REVIEW-MARKER-Q7M4";
@@ -276,7 +278,12 @@ async fn reviewing_unchanged_text_makes_zero_model_calls_even_after_restart() {
             review_entered: None,
             review_release: None,
         });
-        let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+        let agent = Arc::new(AgentCoordinator::new(
+            store.clone(),
+            store.clone(),
+            provider,
+            PromptRegistry::embedded(),
+        ));
         let app = router_with_agent(store.clone(), store, agent);
 
         let (status, body) = json_request(
@@ -350,7 +357,12 @@ async fn reviewing_unchanged_text_makes_zero_model_calls_even_after_restart() {
             review_entered: None,
             review_release: None,
         });
-        let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+        let agent = Arc::new(AgentCoordinator::new(
+            store.clone(),
+            store.clone(),
+            provider,
+            PromptRegistry::embedded(),
+        ));
         let app = router_with_agent(store.clone(), store, agent);
 
         let (status, _) = json_request(
@@ -393,7 +405,12 @@ async fn edit_outside_keeps_review_running_edit_inside_cancels_and_chat_preempts
         review_entered: Some(Arc::clone(&review_entered)),
         review_release: Some(Arc::clone(&review_release)),
     });
-    let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let agent = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
+        provider,
+        PromptRegistry::embedded(),
+    ));
     let app = router_with_agent(store.clone(), store, agent);
 
     // Create the document in the workspace store so PUT /content can save edits to it.
@@ -580,6 +597,8 @@ async fn edit_outside_keeps_review_running_edit_inside_cancels_and_chat_preempts
         review_release: Some(Arc::clone(&rev2_release)),
     });
     let agent2 = Arc::new(AgentCoordinator::new(
+        store2.clone(),
+        store2.clone(),
         gated_provider,
         PromptRegistry::embedded(),
     ));
@@ -700,6 +719,8 @@ async fn pause_low_battery_dismissals_and_quietness_gates_work_end_to_end() {
         ..ScriptedConfig::default()
     }));
     let agent = Arc::new(AgentCoordinator::new_with_power(
+        store.clone(),
+        store.clone(),
         provider,
         PromptRegistry::embedded(),
         power.clone(),
@@ -1000,6 +1021,8 @@ async fn ollama_structured_review_anchors_quotes_and_never_logs_or_leaks_marker(
     })
     .unwrap();
     let agent = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
         Arc::new(ollama),
         PromptRegistry::embedded(),
     ));
@@ -1080,7 +1103,12 @@ async fn workspace_events_stream_publishes_pause_and_findings_updates() {
         review_delay: Duration::from_millis(5),
         ..ScriptedConfig::default()
     }));
-    let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let agent = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
+        provider,
+        PromptRegistry::embedded(),
+    ));
     let app = router_with_agent(store.clone(), store, agent.clone());
 
     let response = app
@@ -1156,7 +1184,12 @@ async fn deleting_document_or_folder_cancels_in_flight_review_without_resurrecti
         review_entered: Some(Arc::clone(&review_entered)),
         review_release: Some(Arc::clone(&review_release)),
     });
-    let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let agent = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
+        provider,
+        PromptRegistry::embedded(),
+    ));
     let app = router_with_agent(store.clone(), store, agent);
 
     // 1. Direct document delete cancels in-flight review and leaves no findings or snapshot.
@@ -1318,7 +1351,12 @@ async fn failed_and_cancelled_reviews_count_toward_per_document_cap() {
         review_entered: None,
         review_release: None,
     });
-    let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let agent = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
+        provider,
+        PromptRegistry::embedded(),
+    ));
     let app = router_with_agent(store.clone(), store, agent);
 
     let payload = json!({
@@ -1373,7 +1411,12 @@ async fn two_scene_scripted_review_returns_all_five_pause_agents_under_chapter_c
         review_delay: Duration::ZERO,
         ..ScriptedConfig::default()
     }));
-    let agent = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let agent = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
+        provider,
+        PromptRegistry::embedded(),
+    ));
     let app = router_with_agent(store.clone(), store, agent);
 
     let doc_id = "99999999-9999-4999-8999-999999999999";

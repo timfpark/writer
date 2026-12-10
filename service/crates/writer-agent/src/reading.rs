@@ -2,10 +2,11 @@
 //! up to 2,000 words for living artifacts and recent thread history whenever
 //! the combined reading exceeds 19,000 words (ADR 0013).
 
-use crate::{
-    ChatTurnRequest, ContextDocument, FindingContext, HistoryMessage, LivingArtifactInput,
-    ReadSource, ReadSourceKind, ReadingScope,
+use writer_agent_contract::{
+    AssembledReading, ChatTurnRequest, ReadSource, ReadSourceKind, ReadingScope,
 };
+#[cfg(test)]
+use writer_agent_contract::{ContextDocument, HistoryMessage, LivingArtifactInput};
 
 /// Maximum words read in a single turn, matching ADR 0010's measured context
 /// and ADR 0012's reading limit.
@@ -14,25 +15,6 @@ pub const READING_LIMIT_WORDS: usize = 19_000;
 /// Up to 2,000 words reserved for living artifacts and recent thread history
 /// whenever the combined reading exceeds [`READING_LIMIT_WORDS`] (ADR 0013).
 pub const RESERVE_WORDS: usize = 2_000;
-
-/// The bounded reading produced from a [`ChatTurnRequest`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AssembledReading {
-    pub document_id: String,
-    pub document_title: String,
-    pub document_text: String,
-    pub document_scope: ReadingScope,
-    pub document_words: usize,
-    pub selection: Option<String>,
-    pub finding: Option<FindingContext>,
-    pub artifacts: Vec<LivingArtifactInput>,
-    pub context_documents: Vec<ContextDocument>,
-    pub history: Vec<HistoryMessage>,
-    pub revival_diff: Option<String>,
-    pub dropped_history_turns: usize,
-    pub sources: Vec<ReadSource>,
-    pub total_words: usize,
-}
 
 /// Counts whitespace-delimited words in `text`.
 pub fn count_words(text: &str) -> usize {

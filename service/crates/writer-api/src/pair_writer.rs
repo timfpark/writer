@@ -16,12 +16,12 @@ use axum::response::{IntoResponse, Response, Sse};
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use writer_agent::{
-    self as agent, AgentCoordinator, ReplyError, ReplyErrorKind, WorkspaceAgentEvent,
+use writer_agent::AgentCoordinator;
+use writer_agent_contract::{
+    self as agent, PairWriterRuntime, ReplyError, ReplyErrorKind, WorkspaceAgentEvent,
     WorkspaceEventStream,
 };
 
-use crate::AgentStoreHandle;
 use crate::extract::Json;
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 use crate::threads::TurnStatus;
@@ -662,21 +662,14 @@ pub(crate) async fn get_pair_writer(State(agent): State<Agent>) -> AxumJson<Pair
 )]
 pub(crate) async fn replace_pair_writer_pause(
     State(agent): State<Agent>,
-    State(agent_store): State<AgentStoreHandle>,
     Json(body): Json<ReplacePairWriterPauseRequest>,
 ) -> Result<AxumJson<PairWriterPauseStatus>, Problem> {
-    let state = {
-        let _guard = agent.lock_settings().await;
-        let mut settings = agent_store.get_settings().await?;
-        settings.paused = body.paused;
-        agent_store.replace_settings(settings).await?;
-        agent.set_pause_state(body.paused, body.resume_anyway)
-    };
-    let power = agent.power_status().await.into();
+    let (state, power) =
+        PairWriterRuntime::set_pause_state(agent.as_ref(), body.paused, body.resume_anyway).await?;
     Ok(AxumJson(PairWriterPauseStatus {
         paused: state.paused,
         resume_anyway: state.resume_anyway,
-        power,
+        power: power.into(),
     }))
 }
 
@@ -704,7 +697,11 @@ pub(crate) async fn replace_pair_writer_pause(
 pub(crate) async fn list_pair_writer_models(
     State(agent): State<Agent>,
 ) -> AxumJson<PairWriterModelsResponse> {
-    AxumJson(agent.models_snapshot().await.into())
+    AxumJson(
+        PairWriterRuntime::models_snapshot(agent.as_ref())
+            .await
+            .into(),
+    )
 }
 
 /// Switch the active model for one or more pair-writer modes at run time,
@@ -739,7 +736,6 @@ pub(crate) async fn list_pair_writer_models(
 )]
 pub(crate) async fn replace_pair_writer_models(
     State(agent): State<Agent>,
-    State(agent_store): State<AgentStoreHandle>,
     Json(body): Json<ReplacePairWriterModelsRequest>,
 ) -> Result<AxumJson<PairWriterModelsResponse>, Problem> {
     let update = agent::ModelSettingsUpdate {
@@ -748,8 +744,9 @@ pub(crate) async fn replace_pair_writer_models(
         review: body.review,
     };
 
-    let (normalized, _installed) = agent.validate_model_update(&update).await.map_err(|err| {
-        match err {
+    let snapshot = PairWriterRuntime::update_models(agent.as_ref(), update)
+        .await
+        .map_err(|err| match err {
             agent::ModelUpdateError::EmptyUpdate => {
                 Problem::validation_failed(vec![ProblemFieldError {
                     pointer: String::new(),
@@ -777,37 +774,10 @@ pub(crate) async fn replace_pair_writer_models(
             agent::ModelUpdateError::Unavailable { detail } => {
                 Problem::new(ProblemCode::Unavailable, detail)
             }
-        }
-    })?;
+            agent::ModelUpdateError::Internal => Problem::internal_error(),
+        })?;
 
-    {
-        let _guard = agent.lock_settings().await;
-        let mut persisted = agent_store.get_settings().await?;
-        agent
-            .default_models()
-            .apply_persisted_update(&mut persisted, &normalized);
-        let mut next_models = agent.model_settings();
-        if let Some(ref conv) = normalized.conversation {
-            next_models.conversation = Some(conv.clone());
-        }
-        if let Some(ref pause) = normalized.pause_review {
-            next_models.pause_review = Some(pause.clone());
-        }
-        if let Some(ref rev) = normalized.review {
-            next_models.review = Some(rev.clone());
-        }
-        let prompt_view = agent.prompts_snapshot().settings;
-        let ended_trial =
-            agent::end_ab_trial_if_baseline_changed(&mut persisted, &next_models, &prompt_view);
-        let updated_trial = persisted.active_ab_trial.clone();
-        agent_store.replace_settings(persisted).await?;
-        agent.apply_model_update(&normalized);
-        if ended_trial {
-            agent.set_ab_trial_config(updated_trial);
-        }
-    }
-
-    Ok(AxumJson(agent.models_snapshot().await.into()))
+    Ok(AxumJson(snapshot.into()))
 }
 
 /// Workspace-wide SSE event stream for background findings updates, Pause

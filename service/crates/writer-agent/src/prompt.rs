@@ -8,38 +8,18 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use writer_agent_contract::{
+    AssembledReading, AvailablePromptInfo, CONTINUITY_PROMPT_NAME, CONTINUITY_STRICT_PROMPT_NAME,
+    CONVERSATION_CONCISE_NAME, CONVERSATION_GROUNDED_NAME, CONVERSATION_SHARP_NAME, HistoryRole,
+    ModePromptInfo, PAUSE_REVIEW_PROMPT_NAME, PAUSE_REVIEW_STRICT_PROMPT_NAME,
+    PairWriterPromptsSnapshot, PromptMessage, PromptMode, PromptSettings, PromptSettingsUpdate,
+    PromptSettingsView, PromptSource, PromptUpdateError, STORY_NOTES_PROMPT_NAME,
+    TIMELINE_PROMPT_NAME,
+};
 use writer_domain::AgentSettings;
 use writer_kit::sha256_hex;
 
-use crate::reading::AssembledReading;
-use crate::{HistoryRole, reading::strip_markdown_inline};
-
-/// Name of ADR 0010's chosen conversation prompt.
-pub const CONVERSATION_GROUNDED_NAME: &str = "conversation-grounded";
-
-/// Name of the concise conversation prompt template embedded in `service/prompts/`.
-pub const CONVERSATION_CONCISE_NAME: &str = "conversation-concise";
-
-/// Name of the sharp conversation prompt template embedded in `service/prompts/`.
-pub const CONVERSATION_SHARP_NAME: &str = "conversation-sharp";
-
-/// Name of ADR 0010's chosen short-pause background review prompt.
-pub const PAUSE_REVIEW_PROMPT_NAME: &str = "pause-combined-focused";
-
-/// Name of the stricter high-precision short-pause review prompt embedded in `service/prompts/`.
-pub const PAUSE_REVIEW_STRICT_PROMPT_NAME: &str = "pause-combined-strict";
-
-/// Name of ADR 0010's chosen chapter-settled Story notes extraction prompt.
-pub const STORY_NOTES_PROMPT_NAME: &str = "story-notes-focused";
-
-/// Name of ADR 0010's chosen chapter-settled Timeline extraction prompt.
-pub const TIMELINE_PROMPT_NAME: &str = "timeline-focused";
-
-/// Name of ADR 0010's chosen chapter-settled Continuity check prompt.
-pub const CONTINUITY_PROMPT_NAME: &str = "continuity-focused";
-
-/// Name of the stricter chapter-settled Continuity check prompt embedded in `service/prompts/`.
-pub const CONTINUITY_STRICT_PROMPT_NAME: &str = "continuity-strict";
+use crate::reading::strip_markdown_inline;
 
 const CONVERSATION_GROUNDED_RAW: &str = include_str!("../../../prompts/conversation-grounded.txt");
 const CONVERSATION_CONCISE_RAW: &str = include_str!("../../../prompts/conversation-concise.txt");
@@ -50,13 +30,6 @@ const STORY_NOTES_RAW: &str = include_str!("../../../prompts/story-notes-focused
 const TIMELINE_RAW: &str = include_str!("../../../prompts/timeline-focused.txt");
 const CONTINUITY_RAW: &str = include_str!("../../../prompts/continuity-focused.txt");
 const CONTINUITY_STRICT_RAW: &str = include_str!("../../../prompts/continuity-strict.txt");
-
-/// One message in a chat-completion request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PromptMessage {
-    pub role: &'static str,
-    pub content: String,
-}
 
 /// A parsed prompt template with its content digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,214 +253,12 @@ impl PromptTemplate {
     }
 }
 
-/// Execution mode that a prompt template serves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum PromptMode {
-    Conversation,
-    PauseReview,
-    Review,
-}
-
-impl PromptMode {
-    pub const fn json_pointer(self) -> &'static str {
-        match self {
-            Self::Conversation => "/conversation",
-            Self::PauseReview => "/pauseReview",
-            Self::Review => "/review",
-        }
-    }
-
-    pub const fn default_name(self) -> &'static str {
-        match self {
-            Self::Conversation => CONVERSATION_GROUNDED_NAME,
-            Self::PauseReview => PAUSE_REVIEW_PROMPT_NAME,
-            Self::Review => CONTINUITY_PROMPT_NAME,
-        }
-    }
-}
-
-/// Where a cataloged prompt template was loaded from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PromptSource {
-    Embedded,
-    Directory,
-}
-
 /// One parsed prompt template registered in [`PromptRegistry`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogPrompt {
     pub template: PromptTemplate,
     pub mode: PromptMode,
     pub source: PromptSource,
-}
-
-/// Zero-prose metadata for one available prompt template exposed via the API.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AvailablePromptInfo {
-    pub name: String,
-    pub digest: String,
-    pub version: String,
-    pub mode: PromptMode,
-    pub source: PromptSource,
-    pub is_default: bool,
-}
-
-/// Active per-mode prompt names held behind `Arc<RwLock<PromptSettings>>` in
-/// [`crate::AgentCoordinator`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PromptSettings {
-    pub conversation: String,
-    pub pause_review: String,
-    pub review: String,
-}
-
-impl Default for PromptSettings {
-    fn default() -> Self {
-        Self {
-            conversation: CONVERSATION_GROUNDED_NAME.to_owned(),
-            pause_review: PAUSE_REVIEW_PROMPT_NAME.to_owned(),
-            review: CONTINUITY_PROMPT_NAME.to_owned(),
-        }
-    }
-}
-
-impl PromptSettings {
-    pub fn for_mode(&self, mode: PromptMode) -> &str {
-        match mode {
-            PromptMode::Conversation => &self.conversation,
-            PromptMode::PauseReview => &self.pause_review,
-            PromptMode::Review => &self.review,
-        }
-    }
-
-    pub fn set_mode(&mut self, mode: PromptMode, name: String) {
-        match mode {
-            PromptMode::Conversation => self.conversation = name,
-            PromptMode::PauseReview => self.pause_review = name,
-            PromptMode::Review => self.review = name,
-        }
-    }
-
-    /// Merges persisted [`AgentSettings`] prompt overrides over registry
-    /// defaults, ignoring any override whose prompt name is not registered for
-    /// that mode.
-    pub fn with_persisted_overrides(
-        &self,
-        persisted: &AgentSettings,
-        registry: &PromptRegistry,
-    ) -> Self {
-        let pick = |override_val: &Option<String>, default_val: &str, mode: PromptMode| -> String {
-            override_val
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| {
-                    !name.is_empty() && registry.get(name).is_some_and(|entry| entry.mode == mode)
-                })
-                .map(str::to_owned)
-                .unwrap_or_else(|| default_val.to_owned())
-        };
-        Self {
-            conversation: pick(
-                &persisted.conversation_prompt,
-                &self.conversation,
-                PromptMode::Conversation,
-            ),
-            pause_review: pick(
-                &persisted.pause_review_prompt,
-                &self.pause_review,
-                PromptMode::PauseReview,
-            ),
-            review: pick(&persisted.review_prompt, &self.review, PromptMode::Review),
-        }
-    }
-
-    /// Updates persisted [`AgentSettings`] prompt overrides, clearing a mode
-    /// back to `None` whenever it matches the default prompt.
-    pub fn apply_persisted_update(
-        &self,
-        persisted: &mut AgentSettings,
-        update: &PromptSettingsUpdate,
-    ) {
-        let override_value = |requested: &str, default: &str| -> Option<String> {
-            if requested == default {
-                None
-            } else {
-                Some(requested.to_owned())
-            }
-        };
-        if let Some(ref prompt) = update.conversation {
-            persisted.conversation_prompt = override_value(prompt, &self.conversation);
-        }
-        if let Some(ref prompt) = update.pause_review {
-            persisted.pause_review_prompt = override_value(prompt, &self.pause_review);
-        }
-        if let Some(ref prompt) = update.review {
-            persisted.review_prompt = override_value(prompt, &self.review);
-        }
-    }
-}
-
-/// Partial runtime prompt update submitted to `PUT /api/v1/pair-writer/prompts`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PromptSettingsUpdate {
-    pub conversation: Option<String>,
-    pub pause_review: Option<String>,
-    pub review: Option<String>,
-}
-
-impl PromptSettingsUpdate {
-    pub fn is_empty(&self) -> bool {
-        self.conversation.is_none() && self.pause_review.is_none() && self.review.is_none()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (PromptMode, &str)> {
-        [
-            self.conversation
-                .as_deref()
-                .map(|p| (PromptMode::Conversation, p)),
-            self.pause_review
-                .as_deref()
-                .map(|p| (PromptMode::PauseReview, p)),
-            self.review.as_deref().map(|p| (PromptMode::Review, p)),
-        ]
-        .into_iter()
-        .flatten()
-    }
-}
-
-/// Active prompt metadata for one pair-writer mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModePromptInfo {
-    pub prompt: String,
-    pub default_prompt: String,
-    pub digest: String,
-    pub version: String,
-    pub customized: bool,
-}
-
-/// All three modes' active prompt metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PromptSettingsView {
-    pub conversation: ModePromptInfo,
-    pub pause_review: ModePromptInfo,
-    pub review: ModePromptInfo,
-}
-
-/// Snapshot returned by `GET /api/v1/pair-writer/prompts` and
-/// `PUT /api/v1/pair-writer/prompts`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PairWriterPromptsSnapshot {
-    pub settings: PromptSettingsView,
-    pub items: Vec<AvailablePromptInfo>,
-}
-
-/// Validation failure when updating active prompts at runtime.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PromptUpdateError {
-    EmptyUpdate,
-    InvalidPromptName { mode: PromptMode },
-    PromptNotFound { mode: PromptMode },
-    WrongMode { mode: PromptMode },
 }
 
 /// Central registry of product prompts (ADR 0013), embedded at compile time by
@@ -736,6 +507,42 @@ impl PromptRegistry {
             }
         }
         Ok(normalized)
+    }
+
+    /// Merges persisted [`AgentSettings`] prompt overrides over `defaults`,
+    /// ignoring any override whose prompt name is not registered for that mode.
+    pub fn resolve_persisted_settings(
+        &self,
+        defaults: &PromptSettings,
+        persisted: &AgentSettings,
+    ) -> PromptSettings {
+        let pick = |override_val: &Option<String>, default_val: &str, mode: PromptMode| -> String {
+            override_val
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| {
+                    !name.is_empty() && self.get(name).is_some_and(|entry| entry.mode == mode)
+                })
+                .map(str::to_owned)
+                .unwrap_or_else(|| default_val.to_owned())
+        };
+        PromptSettings {
+            conversation: pick(
+                &persisted.conversation_prompt,
+                &defaults.conversation,
+                PromptMode::Conversation,
+            ),
+            pause_review: pick(
+                &persisted.pause_review_prompt,
+                &defaults.pause_review,
+                PromptMode::PauseReview,
+            ),
+            review: pick(
+                &persisted.review_prompt,
+                &defaults.review,
+                PromptMode::Review,
+            ),
+        }
     }
 
     /// Builds a [`PairWriterPromptsSnapshot`] from the active prompt settings.

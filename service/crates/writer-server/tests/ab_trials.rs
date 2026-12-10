@@ -14,9 +14,9 @@ use axum::http::{Request, StatusCode, header};
 use serde_json::json;
 use tempfile::TempDir;
 use tower::ServiceExt;
-use writer_agent::{
-    AgentCoordinator, DEFAULT_SCRIPTED_MODEL, FixedMemoryMonitor, FixedPowerMonitor, ModelProvider,
-    PromptRegistry, RawPowerReading, ScriptedConfig, ScriptedMode, ScriptedProvider,
+use writer_agent::{AgentCoordinator, PromptRegistry};
+use writer_agent_contract::{
+    FixedMemoryMonitor, FixedPowerMonitor, ModelProvider, RawPowerReading,
 };
 use writer_api::{
     AbChoice, AbOutcome, AbSlot, AbStatsExport, AbStatsExportKind, AbTrialEndedReason, AbTrialMode,
@@ -25,6 +25,9 @@ use writer_api::{
     PairWriterPromptsResponse, PendingAbComparison, PendingAbComparisonResponse,
     PendingReviewAbComparison, PendingReviewAbComparisonResponse, Problem, ProblemCode, PromptMode,
     PromptSource, ThreadTurnChoiceResponse, TurnList,
+};
+use writer_provider_scripted::{
+    DEFAULT_SCRIPTED_MODEL, ScriptedConfig, ScriptedMode, ScriptedProvider,
 };
 use writer_storage::AgentStore;
 use writer_storage_fs::FilesystemStore;
@@ -91,6 +94,8 @@ async fn setup_router(
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
     let coordinator = Arc::new(AgentCoordinator::new_with_monitors(
+        store.clone(),
+        store.clone(),
         provider,
         prompts,
         Arc::new(FixedPowerMonitor::new(power)),
@@ -262,7 +267,12 @@ async fn prompt_catalog_lists_embedded_and_dir_templates_and_persists_runtime_sw
         persisted.conversation_prompt.as_deref(),
         Some("conversation-editorial")
     );
-    let new_coord = Arc::new(AgentCoordinator::new(provider, registry));
+    let new_coord = Arc::new(AgentCoordinator::new(
+        reopened.clone(),
+        reopened.clone(),
+        provider,
+        registry,
+    ));
     new_coord.initialize_settings(&persisted);
     assert_eq!(
         new_coord.prompt_settings().conversation,
@@ -903,6 +913,8 @@ async fn changing_baseline_or_prompt_digest_stops_trial_and_stop_preserves_blind
     let reopened = Arc::new(FilesystemStore::open(dir.path()).await.unwrap());
     let persisted = reopened.get_settings().await.unwrap();
     let new_coord = Arc::new(AgentCoordinator::new_with_monitors(
+        reopened.clone(),
+        reopened.clone(),
         provider,
         registry_v2,
         Arc::new(FixedPowerMonitor::ac()),

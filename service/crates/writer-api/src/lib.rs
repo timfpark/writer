@@ -300,11 +300,11 @@ fn panic_response(_panic: Box<dyn Any + Send + 'static>) -> Response {
 pub fn router<S: WorkspaceStore + AgentStore + 'static>(store: Arc<S>) -> Router {
     let workspace_store: Store = store.clone();
     let agent_store: AgentStoreHandle = store;
-    router_with_agent(
-        workspace_store,
-        agent_store,
-        Arc::new(AgentCoordinator::unconfigured()),
-    )
+    let agent = Arc::new(AgentCoordinator::unconfigured(
+        Arc::clone(&workspace_store),
+        Arc::clone(&agent_store),
+    ));
+    router_with_agent(workspace_store, agent_store, agent)
 }
 
 /// The router the service serves, reading and writing workspace items in
@@ -327,10 +327,6 @@ pub fn router_with_agent_and_snapshots(
     agent: Agent,
     snapshots: SnapshotTracker,
 ) -> Router {
-    agent.attach_chapter_context(artifacts::StoreChapterArtifactsContext::new(
-        Arc::clone(&store),
-        Arc::clone(&agent_store),
-    ));
     with_problem_fallbacks(parts().0.with_state(AppState {
         store,
         agent_store,

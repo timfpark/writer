@@ -6,7 +6,6 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::Json as AxumJson;
@@ -17,137 +16,26 @@ use axum::response::{IntoResponse, Response, Sse};
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use writer_agent::{
-    AgentFuture, DocumentReviewDoneStatus, DocumentReviewEvent, DocumentReviewPassageInput,
-    DocumentReviewStream, FindingsRepository, RepositoryError, StartDocumentReviewRequest,
+use writer_agent_contract::{
+    self as agent, AbTrialService, DocumentReviewDoneStatus, DocumentReviewEvent,
+    DocumentReviewPassageInput, DocumentReviewStream, PairWriterRuntime, ReviewEngine,
+    StartDocumentReviewRequest,
 };
 use writer_domain::{
-    self as domain, Conflict, DismissalId, FindingId, ItemId, MAX_CONTENT_BYTES, Markdown,
-    NewDismissal, Title,
+    self as domain, DismissalId, FindingId, ItemId, MAX_CONTENT_BYTES, Markdown, NewDismissal,
+    Title,
 };
-use writer_storage::{StoreError, quote_sha256_of};
+use writer_storage::quote_sha256_of;
 
 use crate::AgentStoreHandle;
 use crate::extract::{Json, Path};
 use crate::pair_writer::Agent;
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 use crate::threads::{AuditRecord, WhatItRead};
-use crate::workspace::Store;
 
 const MAX_REVIEW_PASSAGES: usize = 500;
 const MAX_PASSAGE_ID_BYTES: usize = 256;
 const MAX_QUOTE_BYTES: usize = 16 * 1024;
-
-struct FindingsStoreAdapter(AgentStoreHandle);
-
-fn map_store_to_repo_err(error: StoreError) -> RepositoryError {
-    match error {
-        StoreError::NotFound => RepositoryError::NotFound,
-        StoreError::Conflict(Conflict::StreamActive) => RepositoryError::StreamActive,
-        StoreError::Conflict(Conflict::DuplicateTurn) => RepositoryError::DuplicateTurn,
-        _ => RepositoryError::Internal,
-    }
-}
-
-impl FindingsRepository for FindingsStoreAdapter {
-    fn put_snapshot(
-        &self,
-        content: Markdown,
-    ) -> AgentFuture<'_, Result<domain::TextSnapshot, RepositoryError>> {
-        Box::pin(async move {
-            self.0
-                .put_snapshot(content)
-                .await
-                .map_err(map_store_to_repo_err)
-        })
-    }
-
-    fn list_document_findings(
-        &self,
-        document_id: ItemId,
-    ) -> AgentFuture<'_, Result<domain::DocumentFindings, RepositoryError>> {
-        Box::pin(async move {
-            self.0
-                .list_document_findings(document_id)
-                .await
-                .map_err(map_store_to_repo_err)
-        })
-    }
-
-    fn replace_document_findings(
-        &self,
-        update: domain::FindingsUpdate,
-    ) -> AgentFuture<'_, Result<Vec<domain::Finding>, RepositoryError>> {
-        Box::pin(async move {
-            self.0
-                .replace_document_findings(update)
-                .await
-                .map_err(map_store_to_repo_err)
-        })
-    }
-
-    fn list_dismissals(
-        &self,
-        document_id: ItemId,
-    ) -> AgentFuture<'_, Result<Vec<domain::Dismissal>, RepositoryError>> {
-        Box::pin(async move {
-            self.0
-                .list_dismissals(document_id)
-                .await
-                .map_err(map_store_to_repo_err)
-        })
-    }
-
-    fn reviewed_hashes(
-        &self,
-        document_id: ItemId,
-    ) -> AgentFuture<'_, Result<Vec<domain::ReviewedPassageHash>, RepositoryError>> {
-        Box::pin(async move {
-            self.0
-                .reviewed_hashes(document_id)
-                .await
-                .map_err(map_store_to_repo_err)
-        })
-    }
-
-    fn record_reviewed_hashes(
-        &self,
-        document_id: ItemId,
-        hashes: Vec<domain::ReviewedPassageHash>,
-        active_passage_hashes: Option<Vec<String>>,
-    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
-        Box::pin(async move {
-            self.0
-                .record_reviewed_hashes(document_id, hashes, active_passage_hashes)
-                .await
-                .map_err(map_store_to_repo_err)
-        })
-    }
-
-    fn expire_ab_trial(
-        &self,
-        trial_id: String,
-        reason: domain::AbTrialEndedReason,
-        ended_at: String,
-    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
-        Box::pin(async move {
-            let mut settings = self.0.get_settings().await.map_err(map_store_to_repo_err)?;
-            if let Some(ref mut trial) = settings.active_ab_trial
-                && trial.trial_id == trial_id
-                && trial.active
-            {
-                trial.active = false;
-                trial.ended_reason = Some(reason);
-                trial.ended_at = Some(ended_at);
-                self.0
-                    .replace_settings(settings)
-                    .await
-                    .map_err(map_store_to_repo_err)?;
-            }
-            Ok(())
-        })
-    }
-}
 
 // --- Transport types ---
 
@@ -324,8 +212,8 @@ pub struct LiveFindingAnchor {
     pub snapshot_id: String,
 }
 
-impl From<writer_agent::LiveFindingAnchor> for LiveFindingAnchor {
-    fn from(a: writer_agent::LiveFindingAnchor) -> Self {
+impl From<agent::LiveFindingAnchor> for LiveFindingAnchor {
+    fn from(a: agent::LiveFindingAnchor) -> Self {
         Self {
             document_id: a.document_id.as_str().to_owned(),
             passage_id: a.passage_id,
@@ -539,7 +427,6 @@ pub struct CreateDocumentDismissalRequest {
 )]
 pub(crate) async fn create_document_review(
     State(agent): State<Agent>,
-    State(agent_store): State<AgentStoreHandle>,
     Path(document_id): Path<String>,
     Json(body): Json<CreateDocumentReviewRequest>,
 ) -> Result<Response, Problem> {
@@ -613,9 +500,8 @@ pub(crate) async fn create_document_review(
         .agents
         .map(|list| list.into_iter().map(Into::into).collect());
 
-    let repo = Arc::new(FindingsStoreAdapter(agent_store));
-    let stream = agent.start_document_review(
-        repo,
+    let stream = ReviewEngine::start_document_review(
+        agent.as_ref(),
         StartDocumentReviewRequest {
             document_id: doc_id,
             title: title.expect("validated"),
@@ -955,8 +841,8 @@ pub struct BlindReviewPassage {
     pub quote: String,
 }
 
-impl From<writer_agent::BlindReviewPassage> for BlindReviewPassage {
-    fn from(p: writer_agent::BlindReviewPassage) -> Self {
+impl From<agent::BlindReviewPassage> for BlindReviewPassage {
+    fn from(p: agent::BlindReviewPassage) -> Self {
         Self {
             document_id: p.document_id.as_str().to_owned(),
             quote: p.quote,
@@ -977,8 +863,8 @@ pub struct BlindReviewFinding {
     pub passages: Vec<BlindReviewPassage>,
 }
 
-impl From<writer_agent::BlindReviewFinding> for BlindReviewFinding {
-    fn from(f: writer_agent::BlindReviewFinding) -> Self {
+impl From<agent::BlindReviewFinding> for BlindReviewFinding {
+    fn from(f: agent::BlindReviewFinding) -> Self {
         Self {
             agent: f.agent.into(),
             agent_label: f.agent.label().to_owned(),
@@ -1002,8 +888,8 @@ pub struct PendingReviewAbComparison {
     pub findings_b: Vec<BlindReviewFinding>,
 }
 
-impl From<writer_agent::PendingReviewAbComparison> for PendingReviewAbComparison {
-    fn from(p: writer_agent::PendingReviewAbComparison) -> Self {
+impl From<agent::PendingReviewAbComparison> for PendingReviewAbComparison {
+    fn from(p: agent::PendingReviewAbComparison) -> Self {
         Self {
             comparison_id: p.comparison_id,
             document_id: p.document_id.as_str().to_owned(),
@@ -1079,7 +965,8 @@ pub(crate) async fn get_document_pending_review_comparison(
     Path(document_id): Path<String>,
 ) -> Result<AxumJson<PendingReviewAbComparisonResponse>, Problem> {
     let doc_id = ItemId::parse(&document_id).map_err(|_| Problem::not_found())?;
-    let comparison = agent.pending_review_comparison(&doc_id).map(Into::into);
+    let comparison =
+        AbTrialService::pending_review_comparison(agent.as_ref(), &doc_id).map(Into::into);
     Ok(AxumJson(PendingReviewAbComparisonResponse { comparison }))
 }
 
@@ -1118,197 +1005,24 @@ pub(crate) async fn get_document_pending_review_comparison(
     )
 )]
 pub(crate) async fn replace_document_review_ab_choice(
-    State(store): State<Store>,
     State(agent): State<Agent>,
-    State(agent_store): State<AgentStoreHandle>,
     Path((document_id, comparison_id)): Path<(String, String)>,
     Json(body): Json<ReplaceDocumentReviewAbChoiceRequest>,
 ) -> Result<AxumJson<DocumentReviewAbChoiceResponse>, Problem> {
     let doc_id = ItemId::parse(&document_id).map_err(|_| Problem::not_found())?;
-    let Some(record) = agent.take_pending_review_comparison(&doc_id, &comparison_id) else {
-        return Err(Problem::not_found());
-    };
-
-    let choice: writer_agent::AbChoice = body.choice.into();
-    let outcome = record.resolve_outcome(choice);
-    let winning_slot = record.winning_slot(choice);
-
-    let (mut chosen_findings, chosen_snapshots, chosen_hashes) = match winning_slot {
-        writer_agent::AbSlot::A => (
-            record.findings_a.clone(),
-            record.snapshots_a.clone(),
-            record.reviewed_hashes_a.clone(),
-        ),
-        writer_agent::AbSlot::B => (
-            record.findings_b.clone(),
-            record.snapshots_b.clone(),
-            record.reviewed_hashes_b.clone(),
-        ),
-    };
-
-    // Enforce single-owner continuity deduplication across sibling chapters
-    // before persisting the chosen chapter-review set so a sibling-owned
-    // finding is either displaced (when this chapter comes later in book order)
-    // or skipped (when a later chapter already owns it).
-    let mut displaced_siblings: Vec<(ItemId, usize)> = Vec::new();
-    if record.mode == domain::AbTrialMode::Review && !chosen_findings.is_empty() {
-        let doc_order: std::collections::HashMap<ItemId, usize> = store
-            .workspace()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .enumerate()
-            .filter(|(_, item)| item.kind == domain::ItemKind::Document)
-            .map(|(idx, item)| (item.id, idx))
-            .collect();
-        let doc_rank = |id: &ItemId| -> (usize, ItemId) {
-            (doc_order.get(id).copied().unwrap_or(usize::MAX), id.clone())
-        };
-        let mut sibling_findings_cache: std::collections::HashMap<ItemId, Vec<domain::Finding>> =
-            std::collections::HashMap::new();
-        let mut kept_chosen = Vec::with_capacity(chosen_findings.len());
-        for entry in chosen_findings {
-            let mut skip = false;
-            let mut to_displace: Vec<ItemId> = Vec::new();
-            for passage in &entry.finding.passages {
-                let pid = &passage.document_id;
-                if pid == &doc_id {
-                    continue;
-                }
-                if !sibling_findings_cache.contains_key(pid) {
-                    let list = agent_store
-                        .list_document_findings(pid.clone())
-                        .await
-                        .map(|df| df.items)
-                        .unwrap_or_default();
-                    sibling_findings_cache.insert(pid.clone(), list);
-                }
-                if sibling_findings_cache
-                    .get(pid)
-                    .is_some_and(|list| list.iter().any(|f| f.id == entry.finding.id))
-                {
-                    if doc_rank(&doc_id) > doc_rank(pid) {
-                        to_displace.push(pid.clone());
-                    } else {
-                        skip = true;
-                        break;
-                    }
-                }
-            }
-            if skip {
-                continue;
-            }
-            for old_owner in to_displace {
-                if agent_store
-                    .delete_finding(entry.finding.id.clone())
-                    .await
-                    .is_ok()
-                    && let Some(cached) = sibling_findings_cache.get_mut(&old_owner)
-                {
-                    cached.retain(|f| f.id != entry.finding.id);
-                    displaced_siblings.push((old_owner, cached.len()));
-                }
-            }
-            kept_chosen.push(entry);
-        }
-        chosen_findings = kept_chosen;
-    }
-
-    let persisted_findings = match agent_store
-        .replace_document_findings(domain::FindingsUpdate {
-            document_id: doc_id.clone(),
-            replaced_agents: record.replaced_agents.clone(),
-            replaced_passage_hashes: record.replaced_passage_hashes.clone(),
-            active_passage_hashes: record.active_passage_hashes.clone(),
-            findings: chosen_findings,
-            snapshots: chosen_snapshots,
-        })
-        .await
-    {
-        Ok(items) => items,
-        Err(err) => {
-            agent.restore_pending_review_comparison(record);
-            return Err(err.into());
-        }
-    };
-
-    for (sibling_doc_id, count) in displaced_siblings {
-        agent.notify_findings_updated(sibling_doc_id, count);
-    }
-
-    if !chosen_hashes.is_empty() {
-        let _ = agent_store
-            .record_reviewed_hashes(
-                doc_id.clone(),
-                chosen_hashes,
-                record.active_passage_hashes.clone(),
-            )
-            .await;
-    }
-
-    let (baseline_total_ms, challenger_total_ms) = if record.slot_a_is_baseline {
-        (record.total_ms_a, record.total_ms_b)
-    } else {
-        (record.total_ms_b, record.total_ms_a)
-    };
-
-    let (trial_completed, trial_active) = {
-        let _guard = agent.lock_settings().await;
-        let was_active = agent
-            .ab_trial_config()
-            .as_ref()
-            .is_some_and(|t| t.active && record.trial_id.as_deref() == Some(t.trial_id.as_str()));
-        let record_res = agent_store
-            .record_ab_outcome(domain::NewAbOutcome {
-                trial_id: record.trial_id.clone(),
-                mode: record.mode,
-                baseline: record.baseline.clone(),
-                challenger: record.challenger.clone(),
-                outcome,
-                baseline_first_token_ms: None,
-                baseline_total_ms,
-                challenger_first_token_ms: None,
-                challenger_total_ms,
-            })
-            .await;
-        if let Err(ref err) = record_res {
-            tracing::error!(
-                operation = "record_ab_outcome",
-                error = ?err,
-                "activated chosen review finding set but failed to record A/B statistics"
-            );
-            let still_active = agent.ab_trial_config().as_ref().is_some_and(|t| t.active);
-            (false, still_active)
-        } else {
-            match agent_store.get_settings().await {
-                Ok(persisted) => {
-                    let next_trial = persisted.active_ab_trial;
-                    let is_active = next_trial.as_ref().is_some_and(|t| t.active);
-                    let completed_now = was_active && !is_active;
-                    agent.set_ab_trial_config(next_trial);
-                    (completed_now, is_active)
-                }
-                Err(err) => {
-                    tracing::error!(
-                        operation = "get_settings",
-                        error = ?err,
-                        "recorded review A/B statistics but failed to reload trial settings"
-                    );
-                    let still_active = agent.ab_trial_config().as_ref().is_some_and(|t| t.active);
-                    (false, still_active)
-                }
-            }
-        }
-    };
-
-    let findings_count = persisted_findings.len();
-    agent.notify_findings_updated(doc_id, findings_count);
+    let resolution = AbTrialService::resolve_document_review_choice(
+        agent.as_ref(),
+        doc_id,
+        comparison_id,
+        body.choice.into(),
+    )
+    .await?;
 
     Ok(AxumJson(DocumentReviewAbChoiceResponse {
-        findings: persisted_findings.into_iter().map(Into::into).collect(),
-        outcome: outcome.into(),
-        trial_completed,
-        trial_active,
+        findings: resolution.findings.into_iter().map(Into::into).collect(),
+        outcome: resolution.outcome.into(),
+        trial_completed: resolution.trial_completed,
+        trial_active: resolution.trial_active,
     }))
 }
 
@@ -1352,7 +1066,7 @@ pub(crate) async fn replace_finding_outcome(
                 .to_owned(),
         }]));
     }
-    let prompts_snap = agent.prompts_snapshot().settings;
+    let prompts_snap = PairWriterRuntime::prompts_snapshot(agent.as_ref()).settings;
     let fallback = domain::FindingFallbackPrompts {
         pause_review: Some((
             prompts_snap.pause_review.prompt,

@@ -20,22 +20,14 @@ storage, agent, snapshot, and provider implementations.
 ## Context
 
 With `writer-api`'s ten cross-implementation router integration tests already
-under `writer-server/tests/`, once
-[backlog 81](./0081-split-agent-contracts-providers-and-monitors.md) splits
-`writer-agent-contract` and deletes the storage-to-agent adapter structs, two
-layering violations remain in
+under `writer-server/tests/`, and `writer-agent-contract` extracted with
+storage-to-agent adapter structs deleted, two layering violations remain in
 [writer-api](../../service/crates/writer-api/Cargo.toml):
 
 * [writer-api/src/lib.rs](../../service/crates/writer-api/src/lib.rs) still
   depends on concrete `AgentCoordinator` (calling
-  `AgentCoordinator::unconfigured()` in `router`), and handlers reach into
-  concrete `writer-agent` helpers (`split_document_blocks` in
-  [documents.rs](../../service/crates/writer-api/src/documents.rs),
-  `merge_book_artifacts` and `living_artifacts_for_chat` in
-  [artifacts.rs](../../service/crates/writer-api/src/artifacts.rs), and
-  `end_ab_trial_if_baseline_changed` plus `lock_settings` in
-  [pair_writer.rs](../../service/crates/writer-api/src/pair_writer.rs) and
-  [ab.rs](../../service/crates/writer-api/src/ab.rs)).
+  `AgentCoordinator::unconfigured(...)` in `router` and embedding
+  `Arc<AgentCoordinator>` in router state).
 * [commits.rs](../../service/crates/writer-api/src/commits.rs) defines
   `SnapshotCoordinator` (idle/max timer background loop and unconditional
   shutdown snapshot runner), mixing background task orchestration into the HTTP
@@ -103,4 +95,4 @@ layering violations remain in
 
 ## Prerequisites
 
-* [Split agent contracts, model providers, and host monitors from writer-agent](./0081-split-agent-contracts-providers-and-monitors.md)
+None.

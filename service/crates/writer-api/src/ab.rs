@@ -9,7 +9,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use writer_agent::{self as agent};
+use writer_agent_contract::{self as agent, AbTrialService, PairWriterRuntime};
 use writer_domain::{self as domain, utc_rfc3339_now};
 
 use crate::AgentStoreHandle;
@@ -731,7 +731,6 @@ pub(crate) async fn list_pair_writer_prompts(
 )]
 pub(crate) async fn replace_pair_writer_prompts(
     State(agent): State<Agent>,
-    State(agent_store): State<AgentStoreHandle>,
     Json(body): Json<ReplacePairWriterPromptsRequest>,
 ) -> Result<AxumJson<PairWriterPromptsResponse>, Problem> {
     let update = agent::PromptSettingsUpdate {
@@ -740,8 +739,8 @@ pub(crate) async fn replace_pair_writer_prompts(
         review: body.review,
     };
 
-    let normalized = agent
-        .validate_prompt_update(&update)
+    let snapshot = PairWriterRuntime::update_prompts(agent.as_ref(), update)
+        .await
         .map_err(|err| match err {
             agent::PromptUpdateError::EmptyUpdate => {
                 Problem::validation_failed(vec![ProblemFieldError {
@@ -768,40 +767,10 @@ pub(crate) async fn replace_pair_writer_prompts(
                     detail: "The selected prompt does not match this execution mode.".to_owned(),
                 }])
             }
+            agent::PromptUpdateError::Internal => Problem::internal_error(),
         })?;
 
-    {
-        let _guard = agent.lock_settings().await;
-        let mut persisted = agent_store.get_settings().await?;
-        agent
-            .default_prompts()
-            .apply_persisted_update(&mut persisted, &normalized);
-        let active_models = agent.model_settings();
-        let mut next_prompts = agent.prompt_settings();
-        if let Some(ref conv) = normalized.conversation {
-            next_prompts.conversation = conv.clone();
-        }
-        if let Some(ref pause) = normalized.pause_review {
-            next_prompts.pause_review = pause.clone();
-        }
-        if let Some(ref rev) = normalized.review {
-            next_prompts.review = rev.clone();
-        }
-        let next_prompt_view = agent.prompts_snapshot_for(&next_prompts).settings;
-        let ended_trial = agent::end_ab_trial_if_baseline_changed(
-            &mut persisted,
-            &active_models,
-            &next_prompt_view,
-        );
-        let updated_trial = persisted.active_ab_trial.clone();
-        agent_store.replace_settings(persisted).await?;
-        agent.apply_prompt_update(&normalized);
-        if ended_trial {
-            agent.set_ab_trial_config(updated_trial);
-        }
-    }
-
-    Ok(AxumJson(agent.prompts_snapshot().into()))
+    Ok(AxumJson(snapshot.into()))
 }
 
 /// Inspect the current opt-in Chat A/B trial configuration, progress, and
@@ -828,7 +797,11 @@ pub(crate) async fn replace_pair_writer_prompts(
 pub(crate) async fn get_pair_writer_ab_trial(
     State(agent): State<Agent>,
 ) -> AxumJson<PairWriterAbTrialResponse> {
-    AxumJson(agent.ab_trial_snapshot().await.into())
+    AxumJson(
+        AbTrialService::ab_trial_snapshot(agent.as_ref())
+            .await
+            .into(),
+    )
 }
 
 /// Configure and start an opt-in blind Chat A/B trial varying the model, the
@@ -863,7 +836,6 @@ pub(crate) async fn get_pair_writer_ab_trial(
 )]
 pub(crate) async fn replace_pair_writer_ab_trial(
     State(agent): State<Agent>,
-    State(agent_store): State<AgentStoreHandle>,
     Json(body): Json<ReplacePairWriterAbTrialRequest>,
 ) -> Result<AxumJson<PairWriterAbTrialResponse>, Problem> {
     let req = agent::AbTrialConfigureRequest {
@@ -879,8 +851,7 @@ pub(crate) async fn replace_pair_writer_ab_trial(
         ends_at: body.ends_at,
     };
 
-    let trial = agent
-        .validate_ab_trial_config(&req)
+    let snapshot = AbTrialService::configure_ab_trial(agent.as_ref(), req)
         .await
         .map_err(|err| match err {
             agent::AbTrialConfigureError::Unavailable { detail } => {
@@ -892,17 +863,10 @@ pub(crate) async fn replace_pair_writer_ab_trial(
                     detail,
                 }])
             }
+            agent::AbTrialConfigureError::Internal => Problem::internal_error(),
         })?;
 
-    {
-        let _guard = agent.lock_settings().await;
-        let mut persisted = agent_store.get_settings().await?;
-        persisted.active_ab_trial = Some(trial.clone());
-        agent_store.replace_settings(persisted).await?;
-        agent.set_ab_trial_config(Some(trial));
-    }
-
-    Ok(AxumJson(agent.ab_trial_snapshot().await.into()))
+    Ok(AxumJson(snapshot.into()))
 }
 
 /// Stop the active Chat A/B trial so subsequent turns return to single-reply
@@ -924,20 +888,8 @@ pub(crate) async fn replace_pair_writer_ab_trial(
 )]
 pub(crate) async fn delete_pair_writer_ab_trial(
     State(agent): State<Agent>,
-    State(agent_store): State<AgentStoreHandle>,
 ) -> Result<StatusCode, Problem> {
-    let _guard = agent.lock_settings().await;
-    let mut persisted = agent_store.get_settings().await?;
-    if let Some(ref mut trial) = persisted.active_ab_trial
-        && trial.active
-    {
-        trial.active = false;
-        trial.ended_reason = Some(domain::AbTrialEndedReason::Stopped);
-        trial.ended_at = Some(utc_rfc3339_now());
-    }
-    let updated_trial = persisted.active_ab_trial.clone();
-    agent_store.replace_settings(persisted).await?;
-    agent.set_ab_trial_config(updated_trial);
+    AbTrialService::end_ab_trial(agent.as_ref()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
