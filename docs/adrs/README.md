@@ -2,7 +2,7 @@
 title: Architecture Decision Records
 description: Index of architectural decisions for the Writer service and its clients
 author: Tim Park
-ms.date: 2026-12-03
+ms.date: 2026-12-10
 ms.topic: reference
 keywords:
   - adr
@@ -50,3 +50,4 @@ name it in a Governing decisions section, as
 | [0014](./0014-agent-conversations.md)             | Agent conversations, snapshots, living artifacts, and audit      | `service`, `webapp`                                 | `AgentStore` trait and conformance suite, SHA-256 text snapshots, `.writer/agent/` atomic files and SQL tables, cursor pagination, bounded revival diffs, GC.  | Accepted |
 | [0015](./0015-change-control.md)                  | Change control, version history, and writing progress            | `service`, `webapp`                                 | Shared content-addressed hash tree, explicit commits and permanent auto-snapshots, restore, opaque cursor pagination, and stripped-Markdown progress stats.    | Accepted |
 | [0016](./0016-cloud-model-proxy.md)               | Local proxy for cloud models in Azure AI Foundry                 | `repository`, `evals`, `service`, `proxy`           | Host-loopback LiteLLM Proxy on `:4100`, keyless Entra ID auth, local JSONL spend ledger and caps, no-prose logging, direct Ollama, `proxy/` subsystem.         | Accepted |
+| [0017](./0017-cloud-model-fallback.md)            | Cloud model fallback                                             | `service`, `webapp`                                 | Opt-in per-mode cloud fallback via local proxy (`foundry-gpt-6-luna`/`foundry-gpt-5.5` + SKU-disclosed aliases), server-enforced consent, caps, local default. | Accepted |

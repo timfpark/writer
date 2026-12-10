@@ -2,7 +2,7 @@
 title: "ADR 0013: Pair-writing agent architecture"
 description: Keeps the pair-writing agent inside the Rust service in writer-agent using direct async reqwest providers on Tokio without a third-party framework, defines multi-stage agent chaining, quietness gates, passage anchors, SSE findings and event streams, OS power-state reporting, compile-time embedded prompts with an override, and service-level evaluation through evals/
 author: Tim Park
-ms.date: 2026-12-02
+ms.date: 2026-12-10
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -26,7 +26,14 @@ estimated_reading_time: 18
 Accepted on 2026-11-29; amended on 2026-12-02 after
 [ADR 0010](./0010-pair-writing-models.md#pause-triggered-background-agents-2026-12-02)'s
 pause-agent evaluation to separate Tier 1 short-pause review configuration
-from Tier 2 chapter-settled review and record Tier 1 latency status.
+from Tier 2 chapter-settled review and record Tier 1 latency status; and
+amended on 2026-12-10 by [ADR 0017](./0017-cloud-model-fallback.md) to add
+`ProxyProvider` in `writer-provider-proxy` alongside direct `OllamaProvider`,
+side-by-side per-mode local/cloud routing, decoupling of cloud calls from
+local GPU permits and battery duty-cycle budgets, server-side fail-closed
+consent enforcement (`consentRequired` 403), `budgetExceeded` (429) mapping,
+non-prose `X-Writer-Run-Id` scoping, and independent Ollama vs. proxy
+readiness.
 
 This record settles the agent follow-up left open in
 [ADR 0002](./0002-service-architecture.md#follow-up-decisions) ("Agent
@@ -56,10 +63,11 @@ Persistence schemas and conversation resources are settled in
   async `ModelProvider` trait, rather than adopting a third-party Rust agent
   framework (`rig-core`, `genai`, `ollama-rs`) or a Python framework
   (PydanticAI, LangGraph). Keep `ScriptedProvider` and `UnconfiguredProvider`
-  for deterministic offline tests, and keep the provider trait open to a future
-  OpenAI-compatible cloud-proxy adapter when
-  [backlog 40](../backlog/0040-cloud-model-fallback-adr.md) decides cloud
-  fallback.
+  for deterministic offline tests, and add `ProxyProvider` in a dedicated
+  `writer-provider-proxy` crate alongside direct `OllamaProvider` per
+  [ADR 0017](./0017-cloud-model-fallback.md) so opted-in cloud modes route
+  through [ADR 0016](./0016-cloud-model-proxy.md)'s local proxy without
+  acquiring Ollama's local GPU permit or holding Azure credentials.
 * Run background review and multi-stage agent chains as managed Tokio tasks
   under a single `AgentCoordinator` inside `writer-agent` with a single GPU
   execution permit per Ollama host. Starting a chat turn cancels any active
@@ -173,9 +181,9 @@ under `#![forbid(unsafe_code)]`.
   extension seams without over-engineering unneeded ReAct tool machinery.
 * Keep local deployment, development container maintenance, and `tools/check`
   simple, fast, deterministic, and completely offline.
-* Preserve a clean boundary to add cloud fallback through
-  [ADR 0016](./0016-cloud-model-proxy.md)'s local proxy later
-  if [backlog 40](../backlog/0040-cloud-model-fallback-adr.md) approves it.
+* Preserve a clean boundary for opt-in cloud fallback through
+  [ADR 0016](./0016-cloud-model-proxy.md)'s local proxy under
+  [ADR 0017](./0017-cloud-model-fallback.md).
 
 ## Where the agent runs and capability comparison
 
@@ -337,13 +345,15 @@ We weighed four options inside Rust:
 
 `OllamaProvider` implements `ModelProvider` against Ollama's `/api/tags`,
 `/api/show`, and `/api/chat` endpoints over plain local `http://` with
-`.no_proxy()`. To stay open to [backlog 40](../backlog/0040-cloud-model-fallback-adr.md)'s
-potential cloud fallback through
-[ADR 0016](./0016-cloud-model-proxy.md)'s local Azure AI Foundry
-proxy, `ModelProvider` carries no Ollama wire types; adding a cloud proxy later
-requires only a second `OpenAiCompatibleProvider` implementation of
-`ModelProvider` (enabling `reqwest`'s `rustls` feature only if HTTPS is ever
-needed) plus per-mode routing in `AgentCoordinator`.
+`.no_proxy()`. Under [ADR 0017](./0017-cloud-model-fallback.md),
+`ProxyProvider` (in a dedicated `writer-provider-proxy` implementation crate)
+implements `ModelProvider` against [ADR 0016](./0016-cloud-model-proxy.md)'s
+local OpenAI-compatible proxy (`WRITER_PROXY_URL`, `WRITER_PROXY_API_KEY`,
+`X-Writer-Run-Id`), while `writer-server` composes both providers behind
+`Arc<dyn ModelProvider>` routing so local Ollama stays direct, cloud calls
+bypass Ollama's local `gpu_permit` and local battery duty-cycle budget, and
+`AgentCoordinator` fails closed with `403` (`consentRequired`) whenever
+workspace cloud consent is absent or withdrawn.
 
 ### What stays, changes, or goes from backlog 60 to 62
 
@@ -417,19 +427,25 @@ honoring every rule of [ADR 0002](./0002-service-architecture.md#crate-layout):
   the choice, clears any cached `/api/show` thinking metadata for that mode,
   and applies on the very next turn or review without restarting `writer-server`.
 * Readiness (`GET /api/v1/pair-writer`): probes `OLLAMA_HOST` via `/api/tags`
-  within a short bounded timeout (5 s) and reports overall readiness, active
-  provider, per-mode model readiness (`ready`, `notConfigured`,
-  `runtimeUnreachable`, `modelMissing` with the exact `ollama pull <model>`
-  remedy), global Pause state, and current OS power/battery policy so the
-  webapp renders ADR 0012's setup notice and ADR 0011's power state accurately
-  and rechecks without reload.
+  and (when `WRITER_PROXY_URL` is configured under
+  [ADR 0017](./0017-cloud-model-fallback.md)) probes `WRITER_PROXY_URL` via
+  `/v1/models` independently within a short bounded timeout (5 s), reporting
+  overall readiness, independent Ollama and proxy status, per-mode model
+  readiness (`ready`, `notConfigured`, `runtimeUnreachable`, `authFailed`,
+  `modelMissing`), cloud consent status, global Pause state, and current OS
+  power/battery policy so the webapp renders ADR 0012's setup notice and
+  ADR 0011's power state accurately and rechecks without reload.
 * Error mapping to [ADR 0004](./0004-api-conventions.md):
-  * Before an SSE stream begins: `notConfigured`, `runtimeUnreachable`, and
-    `modelMissing` return HTTP 503 with `ProblemCode::Unavailable`.
-  * Once an SSE stream has opened: upstream HTTP/network errors emit an `error`
-    event carrying `ProblemCode::UpstreamFailed` (502), and first-chunk (180 s)
-    or inter-chunk idle (60 s) timeouts emit `ProblemCode::UpstreamTimeout`
-    (504), then close the stream cleanly.
+  * Before an SSE stream begins: missing or revoked cloud consent returns
+    HTTP 403 with `ProblemCode::ConsentRequired`; `notConfigured`,
+    `runtimeUnreachable`, and `modelMissing` return HTTP 503 with
+    `ProblemCode::Unavailable`; and proxy HTTP `429` spending-cap rejections
+    return HTTP 429 with `ProblemCode::BudgetExceeded`.
+  * Once an SSE stream has opened: proxy spending-cap rejections emit an
+    `error` event carrying `ProblemCode::BudgetExceeded` (429), upstream
+    HTTP/network or proxy auth errors emit `ProblemCode::UpstreamFailed`
+    (502), and first-chunk (180 s) or inter-chunk idle (60 s) timeouts emit
+    `ProblemCode::UpstreamTimeout` (504), then close the stream cleanly.
   * Every `Problem.detail` is service-authored and never quotes manuscript
     prose, user messages, or raw upstream response bodies.
 

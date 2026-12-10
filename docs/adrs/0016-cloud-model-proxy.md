@@ -28,9 +28,9 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding a
 top-level developer subsystem, [proxy/](../../proxy/README.md), delivered
 in item 45. It does
 not add cloud models to Writer's shipped pair writer; local models on Ollama
-remain the default under [ADR 0010](./0010-pair-writing-models.md), and any
-cloud fallback for writers waits on
-[backlog 40](../backlog/0040-cloud-model-fallback-adr.md).
+remain the default under [ADR 0010](./0010-pair-writing-models.md), and
+opt-in cloud fallback for writers is governed by
+[ADR 0017](./0017-cloud-model-fallback.md).
 
 ## Decision summary
 
@@ -102,7 +102,7 @@ ran without while this proxy was not yet built),
 item 43 measured inexpensive and
 frontier cloud models beside local ones for quality, latency, and price
 ([evals/cloud-models.md](../../evals/cloud-models.md)), and
-[backlog 40](../backlog/0040-cloud-model-fallback-adr.md) may later let
+[ADR 0017](./0017-cloud-model-fallback.md) lets
 writers opt into a cloud fallback.
 
 A single Foundry resource (`Microsoft.CognitiveServices/accounts`,

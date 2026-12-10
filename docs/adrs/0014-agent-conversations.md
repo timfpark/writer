@@ -2,7 +2,7 @@
 title: "ADR 0014: Agent conversations, snapshots, living artifacts, and audit storage"
 description: Stores pair-writer chat threads, turns, background findings, dismissals, living artifacts, writer rules, session recaps, and audit records in the service, links every turn and finding to content-addressed immutable text snapshots, defines plain atomic filesystem storage and SQL migrations, settles ADR 0004's cursor pagination, and sets deletion, copy, commit, export, and privacy rules
 author: Tim Park
-ms.date: 2026-11-30
+ms.date: 2026-12-10
 ms.topic: reference
 status: Accepted
 subsystems:
@@ -23,7 +23,13 @@ estimated_reading_time: 22
 
 ## Status
 
-Accepted on 2026-11-30.
+Accepted on 2026-11-30; amended on 2026-12-10 by
+[ADR 0017](./0017-cloud-model-fallback.md) to extend `AgentSettings` with
+versioned cloud consent state (`cloudConsent`: `granted`,
+`disclosureVersion`, `grantedAt`, `revokedAt`, defaulting to `granted = false`)
+and to extend `WhatItRead` and `AuditRecord` additively with provider
+locality (`local` vs. `cloud`), provider name, SKU data boundary, and
+reported USD cost metadata.
 
 This record settles the persistence, text-version reference, API, audit,
 retention, and export design required by
@@ -1166,9 +1172,10 @@ model and resources above:
   content-addressed object store: evaluate unifying `snapshots/` with commit
   blobs behind shared reference tracking without weakening permanent thread
   deletion.
-* [Backlog 40](../backlog/0040-cloud-model-fallback-adr.md) introduces a
-  cloud model fallback: extend `WhatItRead` and `AuditRecord` additively with
-  provider locality (`local` vs. `cloud`) and consent metadata.
+* [ADR 0017](./0017-cloud-model-fallback.md) (settled on 2026-12-10): added
+  versioned `cloudConsent` state in `AgentSettings` and extended `WhatItRead`
+  and `AuditRecord` additively with provider locality (`local` vs. `cloud`),
+  provider name, SKU data boundary, and reported USD cost metadata.
 * [Backlog 54](../backlog/0054-agent-settings-tree.md) adds tree-inherited
   per-folder and per-document agent settings: store those settings alongside
   `settings.json` / `agent_settings` and wire `WriterRule.scopeId` to the same

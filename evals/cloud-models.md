@@ -24,8 +24,8 @@ same prompts and cleaned synthetic corpus (case digest `63605de0a607`)
 with no cloud-specific prompt retuning, under the proxy's `$5.00` per-run
 spending cap (`$11.55` total spend across 31 cloud runs and 570 cases).
 
-These measurements inform
-[backlog 40](../docs/backlog/0040-cloud-model-fallback-adr.md) without changing
+These measurements informed
+[ADR 0017](../docs/adrs/0017-cloud-model-fallback.md) without changing
 Writer's local-first default. Key findings:
 
 * Cloud models close the local manuscript latency gap by 16x to 132x. On
@@ -64,8 +64,8 @@ Writer's local-first default. Key findings:
 * The maintainer waived story 0043's offline blind-score criterion on
   2026-12-10 in favor of in-app local-vs-cloud blind A/B trials on writers'
   own prose ([backlog 78](../docs/backlog/0078-cloud-ab-trials-and-service-evals.md)).
-  Because backlog 78 depends on backlog 77, backlog 76, and backlog 40,
-  backlog 40 will decide on cloud fallback using deterministic metrics and
+  Because backlog 78 depends on backlog 77, backlog 76, and ADR 0017,
+  ADR 0017 decided on cloud fallback using deterministic metrics and
   LLM judges without human blind scores.
 
 ## Deployments, pricing, and spending controls
@@ -112,7 +112,7 @@ runs (570 cases) was `$11.5530`:
 These terms come from each deployment's Foundry SKU in
 [proxy/config.yaml](../proxy/config.yaml) and
 [proxy/README.md](../proxy/README.md#data-terms-and-anthropic-claude-deferral)
-for [backlog 40](../docs/backlog/0040-cloud-model-fallback-adr.md):
+for [ADR 0017](../docs/adrs/0017-cloud-model-fallback.md):
 
 | Alias                         | Provider | Region  | SKU              | Data boundary      | Retention and training terms                                                                                                         |
 |-------------------------------|----------|---------|------------------|--------------------|--------------------------------------------------------------------------------------------------------------------------------------|
@@ -124,8 +124,8 @@ for [backlog 40](../docs/backlog/0040-cloud-model-fallback-adr.md):
 | `foundry-deepseek-v3.2`       | DeepSeek | eastus2 | GlobalStandard   | Any Azure region   | Hosted on Azure AI Foundry infrastructure under Microsoft Azure privacy terms; prompts are not shared with DeepSeek or used to train |
 
 Before any writer text leaves the machine,
-[backlog 40](../docs/backlog/0040-cloud-model-fallback-adr.md) should verify
-two operational details against the production Azure subscription:
+[ADR 0017](../docs/adrs/0017-cloud-model-fallback.md) records how Writer
+handles two operational details against the production Azure subscription:
 
 * Whether Azure AI Foundry's default 30-day abuse-monitoring log retention
   applies to the chosen deployments, or whether Modified Content Filtering
@@ -478,15 +478,15 @@ removal of offline blind sheets on synthetic text). Because backlog 78
 depends on
 [backlog 77](../docs/backlog/0077-webapp-cloud-model-settings-and-consent.md),
 [backlog 76](../docs/backlog/0076-service-cloud-model-proxy-provider.md),
-and [backlog 40](../docs/backlog/0040-cloud-model-fallback-adr.md),
-backlog 40 will decide on cloud fallback using deterministic metrics,
+and [ADR 0017](../docs/adrs/0017-cloud-model-fallback.md),
+ADR 0017 decided on cloud fallback using deterministic metrics,
 cross-family LLM judges, and local pair-writer usage without human blind
 scores.
 
 ## Quality per dollar and inputs for the cloud fallback ADR
 
 Comparing tiers against local models points to a clear shortlist for
-[backlog 40](../docs/backlog/0040-cloud-model-fallback-adr.md):
+[ADR 0017](../docs/adrs/0017-cloud-model-fallback.md):
 
 * Best inexpensive tier and overall value: `foundry-gpt-6-luna` (OpenAI,
   `DataZoneStandard`). It stayed within one case of local `gemma4-31b-mlx` on

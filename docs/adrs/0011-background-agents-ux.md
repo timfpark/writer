@@ -55,7 +55,7 @@ nonfiction agents follow in
   tree-scoped session recaps at any depth. Every shipping agent starts on for every
   document until backlog 54 adds tree-inherited settings.
 * Defer candidate 16 (anachronisms and facts) until after backlog 54 allows
-  opt-in per book or [backlog 40](../backlog/0040-cloud-model-fallback-adr.md)
+  opt-in per book or [ADR 0017](./0017-cloud-model-fallback.md)
   adds stronger factual grounding; defer candidates 17 through 21 (the five
   nonfiction agents) to backlog 58. None of the 21 candidates is permanently
   cut; generative rewrites and synopses stay on request in conversation.
