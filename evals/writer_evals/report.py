@@ -255,6 +255,12 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None,
     if not filtered:
         return []
     multi_trial = any(t > 1 for _, _, t in filtered)
+    has_cost = any(
+        isinstance(i.get(phase), dict) and isinstance(i[phase].get("costUsd"), (int, float))
+        for _, items, _ in filtered
+        for i in items
+        for phase in ("whole", "chain")
+    )
 
     def _per_case_median_sum(grouped_blocks: List[List[Dict]], fn) -> Optional[float]:
         medians = []
@@ -310,6 +316,7 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None,
                 tot_time = _per_case_median_sum(list(grouped.values()), lambda b: b.get(time_key))
                 tot_tok = _per_case_median_sum(list(grouped.values()), tok_fn)
                 tot_energy = _per_case_median_sum(list(grouped.values()), energy_fn)
+                tot_cost = _per_case_median_sum(list(grouped.values()), lambda b: b.get("costUsd"))
                 case_count = len(grouped)
             else:
                 planted_hits = sum(sum(1 for v in s.get("planted", {}).values() if v) for s in scored)
@@ -322,9 +329,11 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None,
                 times = [b.get(time_key) for b in blocks if isinstance(b.get(time_key), (int, float))]
                 toks = [tok_fn(b) for b in blocks if tok_fn(b) is not None]
                 energies = [energy_fn(b) for b in blocks if energy_fn(b) is not None]
+                costs = [b.get("costUsd") for b in blocks if isinstance(b.get("costUsd"), (int, float))]
                 tot_time = sum(times) if times else None
                 tot_tok = sum(toks) if toks else None
                 tot_energy = sum(energies) if energies else None
+                tot_cost = sum(costs) if costs else None
                 case_count = len(blocks)
             row = [
                 cfg_name, label, str(case_count),
@@ -338,6 +347,8 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None,
                 _fmt(tot_energy, 3),
                 _fmt(judge_mean, 1),
             ]
+            if has_cost:
+                row.append(_fmt(tot_cost, 4))
             if multi_trial:
                 phase_summaries = [cs[phase] for cs in case_summaries if isinstance(cs.get(phase), dict)]
                 row.extend([
@@ -436,6 +447,8 @@ def _continuity_sections(results: List[Dict], split: Optional[str] = None,
     if comp_rows:
         header = ["Config", "Mode", "Cases", "Disconnects", "Within-ch", "Cross-ch", "False alarms",
                   "Anchored %", "Total s", "Tokens", "Energy Wh", "Judge"]
+        if has_cost:
+            header.append("Cost $")
         if multi_trial:
             header.extend(["Trials", "Pass rate %", "pass@k %", "pass^k %", "IQR s"])
         sections.append(_table(header, comp_rows))
@@ -487,6 +500,11 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
     if not filtered:
         return []
     multi_trial = any(t > 1 for _, _, t in filtered)
+    has_cost = any(
+        isinstance(i.get("costUsd"), (int, float))
+        for _, cfg_items, _ in filtered
+        for i in cfg_items
+    )
 
     def _pause_counts(items: List[Dict], trials: int) -> tuple:
         scored = [i["scores"] for i in items if "scores" in i]
@@ -562,6 +580,8 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
                 per_agent_med_wh.append(med_wh)
             judge_scores = [_container_judge_mean(i) for i in items]
             prompts = sorted({_item_prompt(result, i) for i in raw_items})
+            cost_vals = [float(i["costUsd"]) for i in items if isinstance(i.get("costUsd"), (int, float))]
+            agent_cost = sum(cost_vals) if cost_vals else None
             row = [
                 cfg_name, agent, ", ".join(prompts),
                 str(case_count),
@@ -572,6 +592,8 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
                 _fmt(med_s, 1), _fmt(med_tok, 0), _fmt(mean_w, 1), _fmt(med_wh, 4),
                 _fmt(_mean(judge_scores), 1),
             ]
+            if has_cost:
+                row.append(_fmt(agent_cost, 4))
             if multi_trial:
                 controls = [cs for cs in case_summaries if cs.get("isControl")]
                 row.extend([
@@ -594,6 +616,8 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
             )
             mean_w = _mean((i.get("resources") or {}).get("meanWatts") for i in items)
             judge_scores = [_container_judge_mean(i) for i in items]
+            rollup_cost_vals = [float(i["costUsd"]) for i in items if isinstance(i.get("costUsd"), (int, float))]
+            rollup_cost = sum(rollup_cost_vals) if rollup_cost_vals else None
             row = [
                 cfg_name, str(len(present_agents)),
                 str(case_count),
@@ -606,6 +630,8 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
                 _fmt(sum(per_agent_med_wh) if per_agent_med_wh else None, 4),
                 _fmt(_mean(judge_scores), 1),
             ]
+            if has_cost:
+                row.append(_fmt(rollup_cost, 4))
             if multi_trial:
                 controls = [cs for cs in all_case_summaries if cs.get("isControl")]
                 row.extend([
@@ -622,12 +648,16 @@ def _pause_agent_sections(runs: List[Dict], split: Optional[str] = None,
     if agent_rows:
         header = ["Config", "Agent", "Prompt", "Cases", "Valid", "Anchored %", "Planted",
                   "Coherent FA findings", "Tech NF FA findings", "Med s", "Med tok", "Mean W", "Med Wh", "Judge"]
+        if has_cost:
+            header.append("Cost $")
         if multi_trial:
             header.extend(["Trials", "Pass rate %", "pass@k %", "pass^k %", "Control pass^k %", "IQR s"])
         sections.append(_table(header, agent_rows))
     if rollup_rows:
         header = ["Config", "Agents", "Cases", "Valid", "Anchored %", "Planted",
                   "Coherent FA findings", "Tech NF FA findings", "Pause s", "Mean W", "Pause Wh", "Judge"]
+        if has_cost:
+            header.append("Cost $")
         if multi_trial:
             header.extend(["Trials", "Pass rate %", "pass@k %", "pass^k %", "Control pass^k %", "IQR s"])
         sections.append(_table(header, rollup_rows))

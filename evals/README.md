@@ -15,7 +15,9 @@ cases:
   improve the results?
 
 The [pair-writing model ADR](../docs/adrs/0010-pair-writing-models.md) made
-the first measurements with it. Nothing here ships to writers, and
+the first local measurements with it, and
+[cloud-models.md](./cloud-models.md) compares six Azure AI Foundry cloud
+models against those chosen local models. Nothing here ships to writers, and
 `tools/check` runs only the harness's unit tests, never a model.
 
 ## Requirements

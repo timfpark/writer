@@ -99,8 +99,9 @@ cloud models hosted in Azure AI Foundry:
 [backlog 63](../backlog/0063-remaining-background-agent-evals.md) uses a
 frontier cloud model as a ceiling for local background agents (which item 48
 ran without while this proxy was not yet built),
-[backlog 43](../backlog/0043-cloud-model-evals.md) measures inexpensive and
-frontier cloud models beside local ones for quality, latency, and price, and
+item 43 measured inexpensive and
+frontier cloud models beside local ones for quality, latency, and price
+([evals/cloud-models.md](../../evals/cloud-models.md)), and
 [backlog 40](../backlog/0040-cloud-model-fallback-adr.md) may later let
 writers opt into a cloud fallback.
 
@@ -615,9 +616,9 @@ deployments (`disableLocalAuth: true`, keyless Entra ID via `az login`):
 * `evals/`, `service/`, and the development container stay completely free
   of Azure credentials, provider-specific wire translation, and LiteLLM's
   Python dependency tree.
-* Adding a new `/openai/v1` cloud model in backlog 45 or backlog 43 is a
-  Bicep deployment parameter and one `model_list` entry in
-  `proxy/config.yaml` with explicit per-token pricing.
+* Adding a new `/openai/v1` cloud model is a Bicep deployment parameter and
+  one `model_list` entry in `proxy/config.yaml` with explicit per-token
+  pricing.
 * Carrying LiteLLM's 118-package Python dependency graph on the host
   introduces ongoing supply-chain diligence: every update to `proxy/uv.lock`
   must respect the 7-day release-age cooldown and pass dependency review and

@@ -25,8 +25,16 @@ backlog 61 and
 backlog 36. This decision waits until
 writers have used it, so the case for a cloud model rests on the gaps they
 felt rather than on gaps assumed in advance.
-[Backlog 43](./0043-cloud-model-evals.md) has by then measured inexpensive and
-frontier cloud models on the same cases, with their price per task.
+Item 43 ([evals/cloud-models.md](../../evals/cloud-models.md)) has measured
+inexpensive and frontier cloud models on the same cases, with their price per
+task, latency, and data terms. On 2026-12-10 the maintainer waived item 43's
+offline blind-score criterion in favor of in-app local-vs-cloud blind A/B
+trials on writers' own prose in
+[backlog 78](./0078-cloud-ab-trials-and-service-evals.md). Because backlog 78
+depends on [backlog 77](./0077-webapp-cloud-model-settings-and-consent.md),
+[backlog 76](./0076-service-cloud-model-proxy-provider.md), and this ADR, this
+decision weighs deterministic metrics, cross-family LLM judges, and real use
+of the local pair writer without human blind cloud scores.
 
 A cloud fallback changes the promise
 [ADR 0012](../adrs/0012-pair-writing-experience.md) makes that text never
@@ -40,14 +48,17 @@ network dependency to the service
   recorded gaps and from use of the delivered conversation and background
   review, and decide whether any justify a cloud model. If none do, record
   that and close the decision.
-* Weigh backlog 43's measurements of cloud models against the chosen local
-  models, and rerun them if prices or models have changed since.
+* Weigh item 43's measurements
+  ([evals/cloud-models.md](../../evals/cloud-models.md)) of cloud models
+  against the chosen local models, and rerun them if prices or models have
+  changed since.
 * Decide which journeys, modes, and kinds of finding may use a cloud model,
   and what writers on machines below the model ADR's smallest machine get.
 * Decide how the writer is told and asked before any text leaves their
   machine, what they can withdraw, and what the default is.
 * Confirm each chosen provider's terms for data retention, training on
-  submitted text, and use by Writer, starting from those backlog 43 records.
+  submitted text, and use by Writer, starting from those item 43 records in
+  [evals/cloud-models.md](../../evals/cloud-models.md).
 * Set targets for cloud cost and latency, and how the service stays within
   them.
 * Decide how the service reaches cloud models through the
@@ -68,9 +79,10 @@ network dependency to the service
 ## Acceptance criteria
 
 * [ ] The ADR is accepted and listed in the ADR index.
-* [ ] The ADR records the local shortfalls it weighed and cites backlog 43's
-  comparison, and either chooses no cloud model or names the cloud models
-  and the journeys that may use them.
+* [ ] The ADR records the local shortfalls it weighed and cites item 43's
+  comparison ([evals/cloud-models.md](../../evals/cloud-models.md)), and either
+  chooses no cloud model or names the cloud models and the journeys that may
+  use them.
 * [ ] If a cloud model is chosen, the ADR defines the writer's consent, the
   provider terms, the cost targets, and how the service reaches the proxy,
   and the backlog stories
@@ -82,4 +94,4 @@ network dependency to the service
 
 ## Prerequisites
 
-* [Measure cloud models for pair writing](./0043-cloud-model-evals.md)
+None.

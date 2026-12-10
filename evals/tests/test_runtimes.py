@@ -396,6 +396,9 @@ class ServiceRuntimeTest(unittest.TestCase):
 class FakeProxy(BaseHTTPRequestHandler):
     expected_key = "sk-test-proxy"
     models = ["foundry-gpt-6-luna", "foundry-deepseek-v4-pro"]
+    model_info_entries = []
+    model_info_status = 200
+    model_info_raw = None
     budget_exceeded = False
     sse_chunks = []
 
@@ -421,6 +424,18 @@ class FakeProxy(BaseHTTPRequestHandler):
             return
         if self.path == "/v1/models":
             self._send_json({"data": [{"id": m, "object": "model"} for m in self.models]})
+            return
+        if self.path in ("/model/info", "/v1/model/info"):
+            if self.model_info_raw is not None:
+                self.send_response(self.model_info_status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(self.model_info_raw)
+                return
+            if self.model_info_status != 200:
+                self._send_json({"error": "unavailable"}, self.model_info_status)
+                return
+            self._send_json({"data": list(self.model_info_entries)})
             return
         self._send_json({"error": "not found"}, 404)
 
@@ -459,6 +474,9 @@ class ProxyRuntimeTest(unittest.TestCase):
     def setUp(self):
         FakeProxy.expected_key = "sk-test-proxy"
         FakeProxy.models = ["foundry-gpt-6-luna", "foundry-deepseek-v4-pro"]
+        FakeProxy.model_info_entries = []
+        FakeProxy.model_info_status = 200
+        FakeProxy.model_info_raw = None
         FakeProxy.budget_exceeded = False
         FakeProxy.sse_chunks = [
             {"id": "c1", "model": "foundry-gpt-6-luna",
@@ -615,4 +633,159 @@ class ProxyRuntimeTest(unittest.TestCase):
             self.assertIn("Cost $", md)
             self.assertIn("0.0000", md)
 
+    def test_runner_records_proxy_pricing_metadata_and_aggregates_continuity_and_timeline_costs(self):
+        import tempfile
+        from pathlib import Path
+        from writer_evals.prompts import Template
+        from writer_evals.report import report
+        from writer_evals.runner import Config, Environment, run_config, run_continuity
+
+        FakeProxy.model_info_entries = [{
+            "model_name": "foundry-gpt-6-luna",
+            "model_info": {
+                "input_cost_per_token": 0.00000011,
+                "output_cost_per_token": 0.00000055,
+                "pricing_date": "2026-12-04",
+                "pricing_source": "Azure Retail Prices API",
+                "provider": "OpenAI",
+                "writer_tier": "inexpensive",
+                "deployment": "gpt-6-luna",
+                "model_version": "2026-09-22",
+                "region": "eastus2",
+                "sku": "DataZoneStandard",
+            },
+        }]
+        FakeProxy.sse_chunks = [
+            {"id": "c1", "model": "foundry-gpt-6-luna",
+             "choices": [{"delta": {"content": '{"entries": [], "findings": []}'}, "finish_reason": "stop"}]},
+            {"id": "c1", "model": "foundry-gpt-6-luna", "choices": [],
+             "usage": {"prompt_tokens": 100, "completion_tokens": 20, "cost": 0.0001}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            templates = {
+                "conversation": Template("conversation", "sys", "{{documents}}\n{{request}}", "c1"),
+                "review": Template("review", "sys", "{{documents}}", "r1"),
+                "story-notes": Template("story-notes", "sys", "{{document}}", "sn1"),
+                "timeline": Template("timeline", "sys", "{{document}}", "tl1"),
+                "continuity": Template("continuity", "sys", "{{document}}\n{{story_notes}}", "ct1"),
+                "weak-prose": Template("weak-prose", "sys", "{{documents}}", "wp1"),
+            }
+            logs = []
+            env = Environment(
+                runtime=self.runtime,
+                templates=templates,
+                cases_digest="casesdigest1",
+                results_dir=root / "results",
+                raw_dir=root / "raw",
+                repo_root=root,
+                log=logs.append,
+            )
+            config = Config(
+                name="foundry-gpt-6-luna",
+                runtime="proxy",
+                model="foundry-gpt-6-luna",
+                hypothesis="proxy pricing test",
+                tasks={
+                    t: {"prompt": t, "think": "lowest", "options": {"num_predict": 500}}
+                    for t in ("conversation", "review", "story-notes", "timeline", "continuity", "weak-prose")
+                },
+            )
+            tl_case = Case(
+                id="tl-test", task="timeline", split="tune", length="chapter",
+                documents=[Document("ch1", "Ch 1", "Dawn."), Document("ch2", "Ch 2", "Noon.")],
+            )
+            tl_path = run_config(env, config, [tl_case])
+            tl_summary = json.loads(tl_path.read_text(encoding="utf-8"))
+            self.assertEqual(tl_summary["pricing"]["pricingDate"], "2026-12-04")
+            self.assertEqual(tl_summary["pricing"]["deployment"], "gpt-6-luna")
+            self.assertAlmostEqual(tl_summary["items"][0]["costUsd"], 0.0002)
+            self.assertAlmostEqual(tl_summary["totalCostUsd"], 0.0002)
+            self.assertTrue(any(p == "/model/info" for m, p, _, _ in self.server.requests if m == "GET"))
+            self.assertFalse(any("warning:" in msg for msg in logs))
+
+            wp_case = Case(
+                id="wp-test", task="weak-prose", split="tune", length="scene",
+                documents=[Document("d1", "Scene", "Rain fell.")],
+            )
+            wp_path = run_config(env, config, [wp_case])
+            wp_md = report([wp_path], task="weak-prose")
+            self.assertIn("Cost $", wp_md)
+
+            cont_case = Case(
+                id="cont-test", task="continuity", split="tune", length="manuscript",
+                documents=[Document("ch1", "Ch 1", "Dawn."), Document("ch2", "Ch 2", "Noon.")],
+                incremental_chapter="ch2",
+            )
+            cont_path = run_continuity(env, config, [cont_case])
+            cont_summary = json.loads(cont_path.read_text(encoding="utf-8"))
+            self.assertEqual(cont_summary["pricing"]["provider"], "OpenAI")
+            item = cont_summary["items"][0]
+            self.assertAlmostEqual(item["whole"]["costUsd"], 0.0001)
+            self.assertAlmostEqual(item["chain"]["costUsd"], 0.0004)
+            self.assertAlmostEqual(item["incremental"]["costUsd"], 0.0002)
+            self.assertAlmostEqual(cont_summary["totalCostUsd"], 0.0007)
+            cont_md = report([cont_path])
+            self.assertIn("Cost $", cont_md)
+
+    def test_runner_warns_when_proxy_pricing_unavailable_or_invalid(self):
+        import tempfile
+        from pathlib import Path
+        from writer_evals.prompts import Template
+        from writer_evals.runner import Config, Environment, run_config
+
+        cases = [
+            ("missing_endpoint_404", 404, None, []),
+            ("unparseable_json", 200, b"{not json", []),
+            ("missing_alias", 200, None, [{"model_name": "other-model", "model_info": {}}]),
+            (
+                "missing_prices",
+                200,
+                None,
+                [{"model_name": "foundry-gpt-6-luna", "model_info": {"pricing_date": "2026-12-04"}}],
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            templates = {
+                "conversation": Template("conversation", "sys", "{{documents}}\n{{request}}", "c1"),
+                "review": Template("review", "sys", "{{documents}}", "r1"),
+            }
+            config = Config(
+                name="foundry-gpt-6-luna",
+                runtime="proxy",
+                model="foundry-gpt-6-luna",
+                hypothesis="proxy pricing warning test",
+                tasks={
+                    "conversation": {"prompt": "conversation", "think": "lowest", "options": {"num_predict": 500}},
+                    "review": {"prompt": "review", "think": "lowest", "options": {"num_predict": 500}},
+                },
+            )
+            case = Case(
+                id="conv-test", task="conversation", split="tune", length="scene",
+                documents=[Document("d1", "Harbor", "The signal lamp flickered.")],
+                request="improve",
+            )
+            for label, status, raw, entries in cases:
+                with self.subTest(label=label):
+                    FakeProxy.model_info_status = status
+                    FakeProxy.model_info_raw = raw
+                    FakeProxy.model_info_entries = entries
+                    logs = []
+                    env = Environment(
+                        runtime=self.runtime,
+                        templates=templates,
+                        cases_digest="casesdigest1",
+                        results_dir=root / label / "results",
+                        raw_dir=root / label / "raw",
+                        repo_root=root,
+                        log=logs.append,
+                    )
+                    summary_path = run_config(env, config, [case])
+                    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+                    self.assertNotIn("pricing", summary)
+                    self.assertTrue(
+                        any("warning: could not load proxy pricing metadata" in msg for msg in logs),
+                        f"expected warning log for {label}, got {logs!r}",
+                    )
 

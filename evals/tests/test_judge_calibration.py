@@ -97,6 +97,10 @@ class AgreementMetricsTest(unittest.TestCase):
         self.assertEqual(model_family("gemma4:31b-mlx", ""), "gemma")
         self.assertEqual(model_family("gpt-oss:120b", "gpt-oss"), "gpt-oss")
         self.assertEqual(model_family("mistral-medium-3.5:128b-q4_K_M", "mistral3"), "mistral")
+        self.assertEqual(model_family("foundry-gpt-6-luna", ""), "gpt")
+        self.assertEqual(model_family("foundry-gpt-5.5", ""), "gpt")
+        self.assertEqual(model_family("foundry-deepseek-v4-pro", ""), "deepseek")
+        self.assertEqual(model_family("foundry-deepseek-v4.1-flash", ""), "deepseek")
 
     def test_inter_judge_agreement_buckets_same_as_both_and_excludes_legacy(self):
         units = [
