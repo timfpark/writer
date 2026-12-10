@@ -198,6 +198,15 @@ impl From<StoreError> for Problem {
     }
 }
 
+impl From<writer_agent_contract::AgentServiceError> for Problem {
+    fn from(error: writer_agent_contract::AgentServiceError) -> Self {
+        match error {
+            writer_agent_contract::AgentServiceError::NotFound => Self::not_found(),
+            writer_agent_contract::AgentServiceError::Internal => Self::internal_error(),
+        }
+    }
+}
+
 /// The failures every operation with a request body documents, besides 500.
 #[derive(IntoResponses)]
 #[expect(dead_code, reason = "only documents responses")]

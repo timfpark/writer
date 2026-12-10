@@ -1,23 +1,27 @@
 [package]
 name = "writer-agent"
-description = "Pair-writer provider interface, reading assembly, prompt templates, and Ollama and scripted providers"
+description = "Pair-writer coordinator, 19,000-word reading assembly, prompt registry, review anchoring, and living-artifact merging"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[package.metadata.writer]
+kind = "implementation"
+
 [dependencies]
-reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+writer-agent-contract.workspace = true
 writer-domain.workspace = true
 writer-kit.workspace = true
+writer-storage.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util"] }
+writer-storage = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "writer-provider-scripted"
+description = "Deterministic scripted model provider for Writer tests and demonstrations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.writer]
+kind = "implementation"
+
+[dependencies]
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+writer-agent-contract.workspace = true
+writer-domain.workspace = true
+writer-kit.workspace = true
+
+[lints]
+workspace = true

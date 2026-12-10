@@ -16,16 +16,18 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::Notify;
 use tower::ServiceExt;
-use writer_agent::{
-    AgentCoordinator, AgentFuture, DEFAULT_SCRIPTED_MODEL, ModelChatRequest, ModelProvider,
-    ModelReplyStream, ModelStreamEvent, PairWriterStatus, PromptMessage, PromptRegistry,
-    ReplyError, ScriptedConfig, ScriptedMode, ScriptedProvider, ScriptedStreamOverride,
-    UnconfiguredProvider,
+use writer_agent::{AgentCoordinator, PromptRegistry};
+use writer_agent_contract::{
+    AgentFuture, ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent,
+    PairWriterStatus, PromptMessage, ReplyError, ScriptedStreamOverride, UnconfiguredProvider,
 };
 use writer_api::{
     AuditOutcome, ChatReplyDelta, Problem, ProblemCode, ReadSourceKind, TextSnapshot, Thread,
     ThreadAudit, ThreadExport, ThreadExportFormat, ThreadList, TurnDoneEvent, TurnList,
     TurnStartedEvent, TurnStatus,
+};
+use writer_provider_scripted::{
+    DEFAULT_SCRIPTED_MODEL, ScriptedConfig, ScriptedMode, ScriptedProvider,
 };
 use writer_storage_fs::FilesystemStore;
 
@@ -80,7 +82,12 @@ fn fast_scripted(mode: ScriptedMode) -> Arc<dyn ModelProvider> {
 async fn open_router(dir: &std::path::Path, provider: Arc<dyn ModelProvider>) -> Router {
     capture_logs();
     let store = Arc::new(FilesystemStore::open(dir).await.unwrap());
-    let coordinator = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+    let coordinator = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
+        provider,
+        PromptRegistry::embedded(),
+    ));
     writer_api::router_with_agent(store.clone(), store, coordinator)
 }
 

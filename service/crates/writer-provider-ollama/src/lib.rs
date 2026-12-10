@@ -10,17 +10,11 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
-
-use crate::coordinator::{
-    ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent, ModelStructuredRequest,
-    StructuredCompletion,
-};
-use crate::models::{InstalledModel, ModelSettings};
-use crate::power::RawPowerReading;
-use crate::prompt::PromptMessage;
-use crate::{
-    AgentFuture, ModeReadiness, PairWriterIssue, PairWriterModes, PairWriterStatus, ReplyError,
-    ReplyErrorKind, ReplyMetrics,
+use writer_agent_contract::{
+    AgentFuture, InstalledModel, ModeReadiness, ModelChatRequest, ModelProvider, ModelReplyStream,
+    ModelSettings, ModelStreamEvent, ModelStructuredRequest, PairWriterIssue, PairWriterModes,
+    PairWriterStatus, PromptMessage, RawPowerReading, ReplyError, ReplyErrorKind, ReplyMetrics,
+    StructuredCompletion, model_matches,
 };
 
 /// Default Ollama base URL on the writer's machine, per ADR 0010.
@@ -1073,20 +1067,6 @@ fn ns_to_ms(ns: u64) -> u64 {
     ns.saturating_add(500_000) / 1_000_000
 }
 
-/// Checks whether an installed Ollama model tag matches `configured`,
-/// treating an untagged name like `gemma4` as matching `gemma4:latest`.
-pub(crate) fn model_matches(installed: &str, configured: &str) -> bool {
-    if installed == configured {
-        return true;
-    }
-    if !configured.contains(':')
-        && let Some(stem) = installed.strip_suffix(":latest")
-    {
-        return stem == configured;
-    }
-    false
-}
-
 /// Matches `evals/writer_evals/runner.py`'s `resolve_think("lowest", info)`:
 /// prefers the lowest named string level (such as `"low"`), otherwise `false`
 /// when the model supports boolean thinking, or `None` when unsupported.
@@ -1254,17 +1234,32 @@ struct OllamaChunkMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        AgentCoordinator, ChatTurnRequest, DocumentInput, HistoryMessage, HistoryRole,
-        PromptRegistry, ReplyDone, ReplyEvent,
-    };
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::Notify;
 
-    fn coordinator_for(provider: OllamaProvider) -> AgentCoordinator {
-        AgentCoordinator::new(Arc::new(provider), PromptRegistry::embedded())
+    fn sample_chat_request(messages: Vec<PromptMessage>) -> ModelChatRequest {
+        ModelChatRequest {
+            model: None,
+            messages,
+            num_ctx: 8_192,
+            scripted_hint: None,
+            scripted_override: None,
+        }
+    }
+
+    fn base_messages() -> Vec<PromptMessage> {
+        vec![
+            PromptMessage {
+                role: "system",
+                content: "You are a pair writer.".to_owned(),
+            },
+            PromptMessage {
+                role: "user",
+                content: "<document id=\"doc-1\" title=\"Chapter 1\">\nThe lantern swayed above the harbor stones.\n</document>\nThe writer asks: Give me some ideas about how I can improve this text".to_owned(),
+            },
+        ]
     }
 
     #[test]
@@ -1601,65 +1596,40 @@ mod tests {
         format!("http://{addr}")
     }
 
-    fn sample_request(history: Vec<HistoryMessage>) -> ChatTurnRequest {
-        ChatTurnRequest {
-            message: "Give me some ideas about how I can improve this text".to_owned(),
-            document: DocumentInput {
-                document_id: "doc-1".to_owned(),
-                title: "Chapter 1".to_owned(),
-                content: "The lantern swayed above the harbor stones.".to_owned(),
-                scope: None,
-                cursor_offset: None,
-            },
-            selection: None,
-            finding: None,
-            artifacts: vec![],
-            context_documents: vec![],
-            history,
-            revival_diff: None,
-        }
-    }
-
     #[tokio::test]
-    async fn streams_deltas_prompt_version_and_ollama_metrics() {
+    async fn streams_deltas_and_ollama_metrics() {
         let state = FakeOllamaState::new(FakeChatBehavior::StreamSuccess);
         let host = spawn_fake_ollama(state.clone()).await;
-        let coordinator = coordinator_for(
-            OllamaProvider::new(OllamaConfig {
-                host,
-                ..OllamaConfig::default()
-            })
-            .unwrap(),
-        );
+        let provider = OllamaProvider::new(OllamaConfig {
+            host,
+            ..OllamaConfig::default()
+        })
+        .unwrap();
 
-        let status = coordinator.status().await;
+        let status = provider.status().await;
         assert!(status.ready);
         assert_eq!(status.provider.as_deref(), Some("ollama"));
         assert_eq!(status.model.as_deref(), Some("gemma4:31b-mlx"));
         assert_eq!(status.issue, None);
 
-        let mut stream = coordinator
-            .test_reply(sample_request(vec![]))
+        let mut stream = provider
+            .stream_chat(sample_chat_request(base_messages()))
             .await
             .unwrap();
         let mut text = String::new();
-        let mut done: Option<ReplyDone> = None;
+        let mut done: Option<(String, Option<ReplyMetrics>)> = None;
         while let Some(event) = stream.recv().await {
             match event {
-                ReplyEvent::Delta(chunk) => text.push_str(&chunk),
-                ReplyEvent::Done(d) => done = Some(d),
-                ReplyEvent::Error(err) => panic!("unexpected error: {err:?}"),
+                ModelStreamEvent::Delta(chunk) => text.push_str(&chunk),
+                ModelStreamEvent::Done { model, metrics } => done = Some((model, metrics)),
+                ModelStreamEvent::Error(err) => panic!("unexpected error: {err:?}"),
             }
         }
 
         assert_eq!(text, "1. Tighten \"The lantern swayed.\"");
-        let done = done.expect("done event");
-        assert_eq!(done.model, "gemma4:31b-mlx");
-        assert_eq!(
-            done.prompt_version.as_deref(),
-            Some("conversation-grounded@c0a3c0b9f874")
-        );
-        let metrics = done.metrics.expect("metrics from Ollama");
+        let (model, metrics) = done.expect("done event");
+        assert_eq!(model, "gemma4:31b-mlx");
+        let metrics = metrics.expect("metrics from Ollama");
         assert!(metrics.first_token_ms.is_some());
         assert_eq!(metrics.total_ms, Some(2_500));
         assert_eq!(metrics.load_ms, Some(100));
@@ -1678,31 +1648,30 @@ mod tests {
     async fn followup_preserves_document_prefix_in_ollama_messages() {
         let state = FakeOllamaState::new(FakeChatBehavior::StreamSuccess);
         let host = spawn_fake_ollama(state.clone()).await;
-        let coordinator = coordinator_for(
-            OllamaProvider::new(OllamaConfig {
-                host,
-                ..OllamaConfig::default()
-            })
-            .unwrap(),
-        );
+        let provider = OllamaProvider::new(OllamaConfig {
+            host,
+            ..OllamaConfig::default()
+        })
+        .unwrap();
 
-        let mut first = coordinator
-            .test_reply(sample_request(vec![]))
+        let first_msgs = base_messages();
+        let mut first = provider
+            .stream_chat(sample_chat_request(first_msgs.clone()))
             .await
             .unwrap();
         while first.recv().await.is_some() {}
 
-        let mut followup = coordinator
-            .test_reply(sample_request(vec![
-                HistoryMessage {
-                    role: HistoryRole::Writer,
-                    text: "Give me some ideas about how I can improve this text".to_owned(),
-                },
-                HistoryMessage {
-                    role: HistoryRole::Assistant,
-                    text: "1. Tighten \"The lantern swayed.\"".to_owned(),
-                },
-            ]))
+        let mut followup_msgs = first_msgs;
+        followup_msgs.push(PromptMessage {
+            role: "assistant",
+            content: "1. Tighten \"The lantern swayed.\"".to_owned(),
+        });
+        followup_msgs.push(PromptMessage {
+            role: "user",
+            content: "The writer asks: Can you focus on pacing?".to_owned(),
+        });
+        let mut followup = provider
+            .stream_chat(sample_chat_request(followup_msgs))
             .await
             .unwrap();
         while followup.recv().await.is_some() {}
@@ -1721,19 +1690,20 @@ mod tests {
         let closed_port = listener.local_addr().unwrap().port();
         drop(listener);
 
-        let unreachable = coordinator_for(
-            OllamaProvider::new(OllamaConfig {
-                host: format!("http://127.0.0.1:{closed_port}"),
-                connect_timeout: Duration::from_millis(500),
-                readiness_timeout: Duration::from_millis(500),
-                ..OllamaConfig::default()
-            })
-            .unwrap(),
-        );
+        let unreachable = OllamaProvider::new(OllamaConfig {
+            host: format!("http://127.0.0.1:{closed_port}"),
+            connect_timeout: Duration::from_millis(500),
+            readiness_timeout: Duration::from_millis(500),
+            ..OllamaConfig::default()
+        })
+        .unwrap();
         let status = unreachable.status().await;
         assert!(!status.ready);
         assert_eq!(status.issue, Some(PairWriterIssue::RuntimeUnreachable));
-        let err = match unreachable.test_reply(sample_request(vec![])).await {
+        let err = match unreachable
+            .stream_chat(sample_chat_request(base_messages()))
+            .await
+        {
             Err(err) => err,
             Ok(_) => panic!("expected Unavailable when Ollama is unreachable"),
         };
@@ -1743,17 +1713,18 @@ mod tests {
         let mut state = FakeOllamaState::new(FakeChatBehavior::StreamSuccess);
         state.models = vec![("other:7b".to_owned(), "digest-other".to_owned())];
         let host = spawn_fake_ollama(state).await;
-        let missing = coordinator_for(
-            OllamaProvider::new(OllamaConfig {
-                host,
-                ..OllamaConfig::default()
-            })
-            .unwrap(),
-        );
+        let missing = OllamaProvider::new(OllamaConfig {
+            host,
+            ..OllamaConfig::default()
+        })
+        .unwrap();
         let status = missing.status().await;
         assert!(!status.ready);
         assert_eq!(status.issue, Some(PairWriterIssue::ModelMissing));
-        let err = match missing.test_reply(sample_request(vec![])).await {
+        let err = match missing
+            .stream_chat(sample_chat_request(base_messages()))
+            .await
+        {
             Err(err) => err,
             Ok(_) => panic!("expected Unavailable when model is missing"),
         };
@@ -1769,20 +1740,18 @@ mod tests {
         ] {
             let state = FakeOllamaState::new(behavior);
             let host = spawn_fake_ollama(state).await;
-            let coordinator = coordinator_for(
-                OllamaProvider::new(OllamaConfig {
-                    host,
-                    ..OllamaConfig::default()
-                })
-                .unwrap(),
-            );
-            let mut stream = coordinator
-                .test_reply(sample_request(vec![]))
+            let provider = OllamaProvider::new(OllamaConfig {
+                host,
+                ..OllamaConfig::default()
+            })
+            .unwrap();
+            let mut stream = provider
+                .stream_chat(sample_chat_request(base_messages()))
                 .await
                 .unwrap();
             let mut saw_error = None;
             while let Some(event) = stream.recv().await {
-                if let ReplyEvent::Error(err) = event {
+                if let ModelStreamEvent::Error(err) = event {
                     saw_error = Some(err);
                 }
             }
@@ -1795,24 +1764,22 @@ mod tests {
     async fn emits_upstream_timeout_when_ollama_stops_sending() {
         let state = FakeOllamaState::new(FakeChatBehavior::StallAfterFirstChunk);
         let host = spawn_fake_ollama(state).await;
-        let coordinator = coordinator_for(
-            OllamaProvider::new(OllamaConfig {
-                host,
-                idle_timeout: Duration::from_millis(120),
-                ..OllamaConfig::default()
-            })
-            .unwrap(),
-        );
+        let provider = OllamaProvider::new(OllamaConfig {
+            host,
+            idle_timeout: Duration::from_millis(120),
+            ..OllamaConfig::default()
+        })
+        .unwrap();
 
-        let mut stream = coordinator
-            .test_reply(sample_request(vec![]))
+        let mut stream = provider
+            .stream_chat(sample_chat_request(base_messages()))
             .await
             .unwrap();
         let first = stream.recv().await;
-        assert!(matches!(first, Some(ReplyEvent::Delta(_))));
+        assert!(matches!(first, Some(ModelStreamEvent::Delta(_))));
         let second = stream.recv().await;
         match second {
-            Some(ReplyEvent::Error(err)) => {
+            Some(ModelStreamEvent::Error(err)) => {
                 assert_eq!(err.kind, ReplyErrorKind::UpstreamTimeout);
             }
             other => panic!("expected UpstreamTimeout error, got {other:?}"),
@@ -1824,16 +1791,14 @@ mod tests {
         // 1. Cancel before the first token arrives (while Ollama evaluates prompt).
         let state = FakeOllamaState::new(FakeChatBehavior::HoldHeadersUntilClosed);
         let host = spawn_fake_ollama(state.clone()).await;
-        let coordinator = coordinator_for(
-            OllamaProvider::new(OllamaConfig {
-                host,
-                ..OllamaConfig::default()
-            })
-            .unwrap(),
-        );
+        let provider = OllamaProvider::new(OllamaConfig {
+            host,
+            ..OllamaConfig::default()
+        })
+        .unwrap();
 
-        let stream = coordinator
-            .test_reply(sample_request(vec![]))
+        let stream = provider
+            .stream_chat(sample_chat_request(base_messages()))
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), state.chat_started.notified())
@@ -1847,20 +1812,18 @@ mod tests {
         // 2. Cancel mid-stream after the first delta arrives.
         let state = FakeOllamaState::new(FakeChatBehavior::StreamThenHoldUntilClosed);
         let host = spawn_fake_ollama(state.clone()).await;
-        let coordinator = coordinator_for(
-            OllamaProvider::new(OllamaConfig {
-                host,
-                ..OllamaConfig::default()
-            })
-            .unwrap(),
-        );
+        let provider = OllamaProvider::new(OllamaConfig {
+            host,
+            ..OllamaConfig::default()
+        })
+        .unwrap();
 
-        let mut stream = coordinator
-            .test_reply(sample_request(vec![]))
+        let mut stream = provider
+            .stream_chat(sample_chat_request(base_messages()))
             .await
             .unwrap();
         let first = stream.recv().await;
-        assert!(matches!(first, Some(ReplyEvent::Delta(_))));
+        assert!(matches!(first, Some(ModelStreamEvent::Delta(_))));
         drop(stream);
         tokio::time::timeout(Duration::from_secs(2), state.chat_disconnected.notified())
             .await

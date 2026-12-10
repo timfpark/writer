@@ -1,362 +1,70 @@
-//! Low-level [`ModelProvider`] transport trait, narrow
-//! [`ConversationRepository`] persistence port, and [`AgentCoordinator`]
-//! orchestration engine (ADR 0013 and ADR 0014).
+//! [`AgentCoordinator`] orchestration engine (ADR 0013 and ADR 0014):
+//! GPU preemption, quietness gates, dual-layer passage anchoring, chapter-settled
+//! living artifacts, A/B trials, and direct [`WorkspaceStore`] / [`AgentStore`]
+//! persistence.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot, watch};
+use writer_agent_contract::{
+    AbChoice, AbChoiceResolution, AbSlot, AbTrialConfigureError, AbTrialConfigureRequest,
+    AbTrialService, AgentFuture, AgentServiceError, AssembledReading, BATTERY_DUTY_BUDGET,
+    BATTERY_DUTY_WINDOW, ChatTurnRequest, ContextDocument, ConversationEngine, CoordinatorError,
+    DocumentInput, DocumentReviewDoneStatus, DocumentReviewEvent, DocumentReviewPassageInput,
+    DocumentReviewStream, FindingContext, FixedMemoryMonitor, FixedPowerMonitor, HistoryMessage,
+    HistoryRole, HostMemoryMonitor, InstalledModel, LiveFindingAnchor, LiveReviewFinding,
+    LivingArtifactInput, ModelChatRequest, ModelMode, ModelProvider, ModelSettings,
+    ModelSettingsUpdate, ModelStreamEvent, ModelStructuredRequest, ModelUpdateError,
+    PairWriterAbTrialSnapshot, PairWriterModelsSnapshot, PairWriterPromptsSnapshot,
+    PairWriterRuntime, PairWriterStatus, PauseState, PendingAbComparison,
+    PendingAbComparisonRecord, PendingReviewAbComparison, PendingReviewAbComparisonRecord,
+    PowerMonitor, PowerPolicyStatus, PowerSource, PromptMode, PromptSettings, PromptSettingsUpdate,
+    PromptUpdateError, ReadSource, ReadSourceKind, ReadingScope, ReplyError, ReplyErrorKind,
+    ReplyMetrics, ReviewAbChoiceResolution, ReviewEngine, ReviewPassageInput, ReviewRequest,
+    SampleDecision, ScriptedChatHint, ScriptedStructuredHint, StartDocumentReviewRequest,
+    StartThreadTurnRequest, ThreadTurnEvent, ThreadTurnStarted, ThreadTurnStream,
+    UnconfiguredProvider, WorkspaceAgentEvent, WorkspaceEventStream, available_model_memory_gb,
+    build_models_snapshot, model_matches, normalize_requested_model,
+};
 use writer_domain::{
     AbTrialConfig, AbTrialEndedReason, AbTrialMode, AbVariant, AgentSettings, ArtifactEntry,
-    ArtifactKind, ArtifactOverlays, ArtifactSlice, AuditErrorCode, AuditOutcome, AuditRecord,
-    BackgroundAgent, BlockKind, Dismissal, DocumentContent, DocumentFindings, Finding,
-    FindingCategory as DomainFindingCategory, FindingId, FindingPassage, FindingWithAudit,
-    FindingsUpdate, ItemId, ItemKind, Markdown, NewTurn, Page, PageQuery,
-    ReadSource as DomainReadSource, ReadSourceKind as DomainReadSourceKind,
-    ReadingScope as DomainReadingScope, ReplyMetrics as DomainReplyMetrics, ReviewedPassageHash,
-    SnapshotId, TextSnapshot, Thread, ThreadId, Title, TriggerKind, Turn, TurnAddedDocument,
-    TurnCompletion, TurnId, TurnInitiator, TurnSelection, TurnStatus, WhatItRead, WorkspaceItem,
-    book_root_map, resolve_book_root_id, utc_rfc3339_now,
+    ArtifactKind, ArtifactSlice, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent,
+    BlockKind, Conflict, Dismissal, Finding, FindingCategory as DomainFindingCategory,
+    FindingFallbackPrompts, FindingId, FindingPassage, FindingWithAudit, FindingsUpdate, Item,
+    ItemId, ItemKind, Markdown, NewAbOutcome, NewTurn, PageQuery, ReadSource as DomainReadSource,
+    ReadSourceKind as DomainReadSourceKind, ReadingScope as DomainReadingScope,
+    ReplyMetrics as DomainReplyMetrics, ReviewedPassageHash, SnapshotId, ThreadId, TriggerKind,
+    Turn, TurnAddedDocument, TurnCompletion, TurnId, TurnInitiator, TurnSelection, TurnStatus,
+    WhatItRead, WorkspaceItem, book_root_map, resolve_book_root_id, utc_rfc3339_now,
 };
 use writer_kit::sha256_hex;
+use writer_storage::{AgentStore, StoreError, WorkspaceStore};
 
 use crate::ab::{
-    AbSlot, AbTrialConfigureError, AbTrialConfigureRequest, PairWriterAbTrialSnapshot,
-    PendingAbComparison, PendingAbComparisonRecord, PendingReviewAbComparison,
-    PendingReviewAbComparisonRecord, SampleDecision, build_trial_view, evaluate_trial_sampling,
-    random_bool, random_uuid_v4, validate_and_build_ab_trial,
+    build_trial_view, end_ab_trial_if_baseline_changed, evaluate_trial_sampling, random_bool,
+    random_uuid_v4, validate_and_build_ab_trial,
 };
 use crate::artifacts::{
     ResolvedContinuityCandidate, anchor_quote_in_blocks, compute_entry_id, continuity_finding_id,
     continuity_schema, deduplicate_continuity_candidates, format_story_notes_for_prompt,
-    format_timeline_for_prompt, merge_book_artifacts, parse_continuity_response,
-    parse_story_notes_response, parse_timeline_response, scripted_check_continuity_for_variant,
-    scripted_extract_story_notes, scripted_extract_timeline, story_notes_schema, timeline_schema,
+    format_timeline_for_prompt, living_artifacts_for_chat, merge_book_artifacts,
+    parse_continuity_response, parse_story_notes_response, parse_timeline_response,
+    story_notes_schema, timeline_schema,
 };
 use crate::diff::compute_revival_diff;
-use crate::models::{
-    FixedMemoryMonitor, HostMemoryMonitor, InstalledModel, ModelMode, ModelSettings,
-    ModelSettingsUpdate, ModelUpdateError, PairWriterModelsSnapshot, available_model_memory_gb,
-    build_models_snapshot, normalize_requested_model,
-};
-use crate::ollama::model_matches;
-use crate::power::{
-    BATTERY_DUTY_BUDGET, BATTERY_DUTY_WINDOW, FixedPowerMonitor, PowerMonitor, PowerPolicyStatus,
-    PowerSource,
-};
-use crate::prompt::{
-    PairWriterPromptsSnapshot, PromptMessage, PromptMode, PromptRegistry, PromptSettings,
-    PromptSettingsUpdate, PromptUpdateError,
-};
+use crate::prompt::PromptRegistry;
 use crate::quietness::{
     CHAPTER_MIN_WORDS, CapCandidate, MAX_FINDINGS_PER_CHAPTER, MAX_PAUSE_FINDINGS_PER_SCENE,
     apply_scene_density_caps, detect_document_shape, pause_quietness_skip_reason,
 };
-use crate::reading::{AssembledReading, assemble_reading, count_words, format_words};
+use crate::reading::{assemble_reading, count_words, format_words};
 use crate::review::{
-    DocumentBlock, ReviewAgentKind, ReviewPassageInput, ReviewRequest, deterministic_uuid_v5,
-    parse_structured_findings, pause_findings_schema, resolve_quote_in_text,
-    scripted_review_for_variant, split_document_blocks,
+    DocumentBlock, deterministic_uuid_v5, parse_structured_findings, pause_findings_schema,
+    resolve_quote_in_text, split_document_blocks,
 };
-use crate::{
-    AgentFuture, ChatTurnRequest, ContextDocument, DocumentInput, FindingContext, HistoryMessage,
-    HistoryRole, LivingArtifactInput, PairWriterStatus, ReadSource, ReadSourceKind, ReadingScope,
-    ReplyError, ReplyErrorKind, ReplyMetrics, UnconfiguredProvider,
-};
-#[cfg(test)]
-use crate::{ReplyDone, ReplyEvent, ReplyStream};
-
-/// Context passed alongside rendered prompt messages so [`crate::ScriptedProvider`]
-/// can synthesize deterministic replies without parsing XML prompt blocks.
-#[derive(Debug, Clone)]
-pub struct ScriptedChatHint {
-    pub message: String,
-    pub reading: AssembledReading,
-    pub prompt_name: Option<String>,
-}
-
-/// Optional per-request streaming pacing override honored only by
-/// [`crate::ScriptedProvider`] (ignored by Ollama and unconfigured providers)
-/// so mid-stream stop and concurrent-streaming tests can keep one turn in
-/// flight without slowing the rest of the browser test suite.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ScriptedStreamOverride {
-    pub first_token_delay: Option<Duration>,
-    pub tokens_per_second: Option<u32>,
-}
-
-/// Low-level chat completion request sent by [`AgentCoordinator`] to a
-/// [`ModelProvider`].
-#[derive(Debug, Clone)]
-pub struct ModelChatRequest {
-    pub model: Option<String>,
-    pub messages: Vec<PromptMessage>,
-    pub num_ctx: u32,
-    pub scripted_hint: Option<ScriptedChatHint>,
-    pub scripted_override: Option<ScriptedStreamOverride>,
-}
-
-/// Events emitted by a [`ModelProvider::stream_chat`] call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ModelStreamEvent {
-    Delta(String),
-    Done {
-        model: String,
-        metrics: Option<ReplyMetrics>,
-    },
-    Error(ReplyError),
-}
-
-/// Stream of [`ModelStreamEvent`] items that cancels upstream generation on drop.
-pub struct ModelReplyStream {
-    rx: mpsc::Receiver<ModelStreamEvent>,
-}
-
-impl ModelReplyStream {
-    pub fn from_receiver(rx: mpsc::Receiver<ModelStreamEvent>) -> Self {
-        Self { rx }
-    }
-
-    pub async fn recv(&mut self) -> Option<ModelStreamEvent> {
-        self.rx.recv().await
-    }
-}
-
-/// Low-level schema-constrained JSON completion request sent to a [`ModelProvider`].
-#[derive(Debug, Clone)]
-pub struct ModelStructuredRequest {
-    pub model: Option<String>,
-    pub messages: Vec<PromptMessage>,
-    pub schema: serde_json::Value,
-    pub num_ctx: u32,
-    pub num_predict: u32,
-    pub think_override: Option<serde_json::Value>,
-}
-
-/// Completed schema-constrained JSON response and runtime metrics.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StructuredCompletion {
-    pub content: String,
-    pub model: String,
-    pub metrics: Option<ReplyMetrics>,
-}
-
-/// Low-level model runtime transport (ADR 0013), decoupled from prompt loading,
-/// reading assembly, GPU scheduling, and conversation storage.
-pub trait ModelProvider: Send + Sync {
-    /// Short provider identifier (`"ollama"`, `"scripted"`, or `None` when unconfigured).
-    fn provider_name(&self) -> Option<&'static str> {
-        None
-    }
-
-    /// Initial per-mode default model names for this provider.
-    fn default_models(&self) -> ModelSettings {
-        ModelSettings::default()
-    }
-
-    /// Checks whether the provider can answer turns right now.
-    fn status(&self) -> AgentFuture<'_, PairWriterStatus>;
-
-    /// Checks per-mode readiness against the active [`ModelSettings`].
-    fn status_for<'a>(&'a self, _models: &'a ModelSettings) -> AgentFuture<'a, PairWriterStatus> {
-        self.status()
-    }
-
-    /// Lists models available on this runtime (for readiness and settings).
-    fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>>;
-
-    /// Lists pulled models with runtime metadata (such as Ollama `/api/tags`
-    /// size and quantization details).
-    fn list_installed_models(&self) -> AgentFuture<'_, Result<Vec<InstalledModel>, ReplyError>> {
-        Box::pin(async move {
-            let names = self.list_models().await?;
-            Ok(names
-                .into_iter()
-                .map(|name| InstalledModel {
-                    name,
-                    size_bytes: None,
-                    family: None,
-                    parameter_size: None,
-                    quantization: None,
-                })
-                .collect())
-        })
-    }
-
-    /// Clears cached model capability/thinking metadata (such as Ollama
-    /// `/api/show`) when a mode's active model switches at runtime (ADR 0013).
-    fn clear_model_metadata_cache(&self, _models: &[&str]) {}
-
-    /// Starts streaming a chat completion. Errors detected before the stream
-    /// starts return `Err`. Dropping the returned [`ModelReplyStream`] cancels
-    /// generation immediately.
-    fn stream_chat(
-        &self,
-        request: ModelChatRequest,
-    ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>>;
-
-    /// Runs a schema-constrained JSON completion (Ollama `/api/chat` `format`).
-    /// Dropping the returned future cancels generation immediately.
-    fn complete_structured(
-        &self,
-        request: ModelStructuredRequest,
-    ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>>;
-
-    /// Whether this provider renders the product prompt template (true for
-    /// Ollama and real LLM providers, false for scripted/unconfigured).
-    fn uses_prompt_template(&self) -> bool {
-        true
-    }
-
-    /// Returns `Some(delay)` for [`crate::ScriptedProvider`] so the coordinator
-    /// can run deterministic pause-review detectors with simulated latency.
-    fn scripted_review_delay(&self) -> Option<Duration> {
-        None
-    }
-}
-
-/// Narrow async persistence port for background findings, dismissals, and
-/// reviewed-passage hashes (ADR 0013 / ADR 0014).
-pub trait FindingsRepository: Send + Sync {
-    fn put_snapshot(
-        &self,
-        content: Markdown,
-    ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>>;
-    fn list_document_findings(
-        &self,
-        document_id: ItemId,
-    ) -> AgentFuture<'_, Result<DocumentFindings, RepositoryError>>;
-    fn replace_document_findings(
-        &self,
-        update: FindingsUpdate,
-    ) -> AgentFuture<'_, Result<Vec<Finding>, RepositoryError>>;
-    fn list_dismissals(
-        &self,
-        document_id: ItemId,
-    ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>>;
-    fn reviewed_hashes(
-        &self,
-        document_id: ItemId,
-    ) -> AgentFuture<'_, Result<Vec<ReviewedPassageHash>, RepositoryError>>;
-    fn record_reviewed_hashes(
-        &self,
-        document_id: ItemId,
-        hashes: Vec<ReviewedPassageHash>,
-        active_passage_hashes: Option<Vec<String>>,
-    ) -> AgentFuture<'_, Result<(), RepositoryError>>;
-    fn expire_ab_trial(
-        &self,
-        _trial_id: String,
-        _reason: AbTrialEndedReason,
-        _ended_at: String,
-    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
-        Box::pin(async { Ok(()) })
-    }
-}
-
-/// One changed passage submitted to `POST /api/v1/documents/{documentId}/reviews`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DocumentReviewPassageInput {
-    pub passage_id: String,
-    pub index: u32,
-    pub block_kind: BlockKind,
-    pub text: String,
-    pub content_hash: String,
-}
-
-/// Request to run a pause-triggered SSE background review on one document.
-#[derive(Debug, Clone)]
-pub struct StartDocumentReviewRequest {
-    pub document_id: ItemId,
-    pub title: Title,
-    pub content: Markdown,
-    pub passages: Vec<DocumentReviewPassageInput>,
-    pub active_passage_hashes: Option<Vec<String>>,
-    pub agents: Option<Vec<BackgroundAgent>>,
-}
-
-/// Live-session dual-layer passage anchor (ADR 0013): UTF-16 block offsets
-/// plus durable `documentId`, `blockKind`, `contentHash`, `quote`, `snapshotId`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveFindingAnchor {
-    pub document_id: ItemId,
-    pub passage_id: Option<String>,
-    pub block_kind: BlockKind,
-    pub content_hash: String,
-    pub start_offset: u32,
-    pub end_offset: u32,
-    pub quote: String,
-    pub snapshot_id: SnapshotId,
-}
-
-/// One persisted finding paired with its live-session UTF-16 anchor.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LiveReviewFinding {
-    pub finding: Finding,
-    pub anchor: LiveFindingAnchor,
-}
-
-/// Terminal status of an SSE pause-review stream (ADR 0013 / ADR 0014).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DocumentReviewDoneStatus {
-    Completed,
-    Preempted,
-    Paused,
-}
-
-/// Events streamed by `POST /api/v1/documents/{documentId}/reviews`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DocumentReviewEvent {
-    Finding(Box<LiveReviewFinding>),
-    AbReady(Box<PendingReviewAbComparison>),
-    Done {
-        status: DocumentReviewDoneStatus,
-        findings_count: usize,
-    },
-    Error(ReplyError),
-}
-
-/// SSE subscriber stream for one pause review; dropping it cancels any
-/// in-flight model call immediately.
-pub struct DocumentReviewStream {
-    rx: mpsc::Receiver<DocumentReviewEvent>,
-}
-
-impl DocumentReviewStream {
-    pub async fn recv(&mut self) -> Option<DocumentReviewEvent> {
-        self.rx.recv().await
-    }
-
-    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<DocumentReviewEvent>> {
-        self.rx.poll_recv(cx)
-    }
-}
-
-/// Global Pause state plus per-session `resumeAnyway` low-battery override.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PauseState {
-    pub paused: bool,
-    pub resume_anyway: bool,
-}
-
-/// Stream of [`WorkspaceAgentEvent`] items for `GET /api/v1/pair-writer/events`.
-/// Dropping the stream ends its subscription cleanly.
-pub struct WorkspaceEventStream {
-    rx: mpsc::Receiver<WorkspaceAgentEvent>,
-}
-
-impl WorkspaceEventStream {
-    pub async fn recv(&mut self) -> Option<WorkspaceAgentEvent> {
-        self.rx.recv().await
-    }
-
-    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<WorkspaceAgentEvent>> {
-        self.rx.poll_recv(cx)
-    }
-}
 
 /// Default AC settle idle window after substantive edits before chapter-settled
 /// extraction runs (5 minutes, per ADR 0011 and ADR 0013).
@@ -365,206 +73,32 @@ pub const DEFAULT_CHAPTER_SETTLE_DELAY: Duration = Duration::from_secs(300);
 /// Maximum number of queued chapter-settled / continuity jobs held at once.
 const MAX_CHAPTER_QUEUE: usize = 64;
 
-/// Narrow async workspace + artifact + findings persistence port used by
-/// [`AgentCoordinator`]'s chapter-settled background worker (ADR 0013 / ADR 0014),
-/// keeping `writer-agent` decoupled from `writer-storage`.
-pub trait ChapterArtifactsContext: Send + Sync {
-    fn workspace_items(&self) -> AgentFuture<'_, Result<Vec<WorkspaceItem>, RepositoryError>>;
-    fn document_content(
-        &self,
-        document_id: ItemId,
-    ) -> AgentFuture<'_, Result<DocumentContent, RepositoryError>>;
-    fn list_artifact_slices(
-        &self,
-        book_root_id: ItemId,
-        kind: Option<ArtifactKind>,
-    ) -> AgentFuture<'_, Result<Vec<ArtifactSlice>, RepositoryError>>;
-    fn replace_artifact_slice(
-        &self,
-        slice: ArtifactSlice,
-    ) -> AgentFuture<'_, Result<(), RepositoryError>>;
-    fn list_artifact_overlays(
-        &self,
-        book_root_id: ItemId,
-    ) -> AgentFuture<'_, Result<ArtifactOverlays, RepositoryError>>;
-    fn list_document_findings(
-        &self,
-        document_id: ItemId,
-    ) -> AgentFuture<'_, Result<DocumentFindings, RepositoryError>>;
-    fn replace_document_findings(
-        &self,
-        update: FindingsUpdate,
-    ) -> AgentFuture<'_, Result<Vec<Finding>, RepositoryError>>;
-    fn list_dismissals(
-        &self,
-        document_id: ItemId,
-    ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>>;
-    fn delete_finding(&self, id: FindingId) -> AgentFuture<'_, Result<(), RepositoryError>>;
-    fn expire_ab_trial(
-        &self,
-        _trial_id: String,
-        _reason: AbTrialEndedReason,
-        _ended_at: String,
-    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
-        Box::pin(async { Ok(()) })
+/// Marks an expired A/B trial inactive in persisted settings when its count or
+/// period boundary is crossed at turn or review time.
+async fn expire_ab_trial_in_store(
+    agent_store: &Arc<dyn AgentStore>,
+    trial_id: String,
+    reason: AbTrialEndedReason,
+    ended_at: String,
+) {
+    let Ok(mut settings) = agent_store.get_settings().await else {
+        return;
+    };
+    if let Some(ref mut trial) = settings.active_ab_trial
+        && trial.trial_id == trial_id
+        && trial.active
+    {
+        trial.active = false;
+        trial.ended_reason = Some(reason);
+        trial.ended_at = Some(ended_at);
+        let _ = agent_store.replace_settings(settings).await;
     }
 }
 
-/// Workspace-wide asynchronous events broadcast on `GET /api/v1/pair-writer/events`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkspaceAgentEvent {
-    FindingsUpdated {
-        document_id: ItemId,
-        count: usize,
-    },
-    ReviewAbReady {
-        document_id: ItemId,
-        comparison_id: String,
-        mode: AbTrialMode,
-    },
-    ArtifactsUpdated {
-        book_root_id: ItemId,
-    },
-    PauseChanged {
-        paused: bool,
-        resume_anyway: bool,
-    },
-    PowerChanged {
-        power: PowerPolicyStatus,
-    },
-    ThreadActivity {
-        thread_id: ThreadId,
-        document_id: ItemId,
-        unread: bool,
-        status: TurnStatus,
-    },
-    ModelsChanged {
-        conversation: Option<String>,
-        pause_review: Option<String>,
-        review: Option<String>,
-    },
-    PromptsChanged {
-        conversation: String,
-        pause_review: String,
-        review: String,
-    },
-    AbTrialChanged {
-        active: bool,
-    },
-}
-
-/// Narrow storage error returned by [`ConversationRepository`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RepositoryError {
-    NotFound,
-    StreamActive,
-    DuplicateTurn,
-    Internal,
-}
-
-/// Narrow async persistence port for persisted conversations (ADR 0013 / ADR 0014),
-/// keeping `writer-agent` independent of `writer-storage`.
-pub trait ConversationRepository: Send + Sync {
-    fn put_snapshot(
-        &self,
-        content: Markdown,
-    ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>>;
-    fn get_snapshot(
-        &self,
-        id: &SnapshotId,
-    ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>>;
-    fn get_thread(&self, id: ThreadId) -> AgentFuture<'_, Result<Thread, RepositoryError>>;
-    fn list_turns(
-        &self,
-        id: ThreadId,
-        page: PageQuery,
-    ) -> AgentFuture<'_, Result<Page<Turn>, RepositoryError>>;
-    fn begin_turn(&self, turn: NewTurn) -> AgentFuture<'_, Result<Turn, RepositoryError>>;
-    fn finish_turn(&self, update: TurnCompletion)
-    -> AgentFuture<'_, Result<Turn, RepositoryError>>;
-
-    /// Marks an expired A/B trial inactive in persisted settings when its
-    /// count or period boundary is crossed at turn time.
-    fn expire_ab_trial(
-        &self,
-        _trial_id: String,
-        _reason: AbTrialEndedReason,
-        _ended_at: String,
-    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
-        Box::pin(async { Ok(()) })
-    }
-}
-
-/// Input to start a persisted turn in an existing thread.
-#[derive(Debug, Clone)]
-pub struct StartThreadTurnRequest {
-    pub thread_id: ThreadId,
-    pub turn_id: TurnId,
-    pub initiator: TurnInitiator,
-    pub message: String,
-    pub document_title: Title,
-    pub document_content: Markdown,
-    pub document_scope: Option<ReadingScope>,
-    pub cursor_offset: Option<usize>,
-    pub selection: Option<String>,
-    pub artifacts: Vec<LivingArtifactInput>,
-    pub context_documents: Vec<StartTurnContextDocument>,
-    pub scripted_override: Option<ScriptedStreamOverride>,
-}
-
-/// One `+ Context` document submitted with a persisted turn.
-#[derive(Debug, Clone)]
-pub struct StartTurnContextDocument {
-    pub document_id: ItemId,
-    pub title: Title,
-    pub content: Markdown,
-}
-
-/// Pre-stream errors returned by [`AgentCoordinator::start_thread_turn`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CoordinatorError {
-    NotFound,
-    StreamActive,
-    DuplicateTurn,
-    Reply(ReplyError),
-    Internal,
-}
-
-/// Initial SSE `started` payload for a persisted turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThreadTurnStarted {
-    pub turn_id: TurnId,
-    pub sequence: u32,
-    pub continued_against_current_draft: bool,
-    pub sources: Vec<DomainReadSource>,
-}
-
-/// Events streamed for a persisted thread turn (`started` -> `delta`* -> `done`/`error`,
-/// or `started` -> `abDelta`* -> `abReady` for sampled blind A/B trials).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ThreadTurnEvent {
-    Started(ThreadTurnStarted),
-    Delta(String),
-    AbDelta { slot: AbSlot, text: String },
-    AbReady(PendingAbComparison),
-    Done { turn: Box<Turn>, unread: bool },
-    Error(ReplyError),
-}
-
-/// SSE subscriber stream for a persisted thread turn. Dropping this stream
-/// does NOT cancel the turn (ADR 0012 / ADR 0014): only explicit `Stop` or
-/// deleting the thread ends it early.
-pub struct ThreadTurnStream {
-    rx: mpsc::Receiver<ThreadTurnEvent>,
-}
-
-impl ThreadTurnStream {
-    pub async fn recv(&mut self) -> Option<ThreadTurnEvent> {
-        self.rx.recv().await
-    }
-
-    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<ThreadTurnEvent>> {
-        self.rx.poll_recv(cx)
+fn map_store_to_service_err(err: StoreError) -> AgentServiceError {
+    match err {
+        StoreError::NotFound => AgentServiceError::NotFound,
+        _ => AgentServiceError::Internal,
     }
 }
 
@@ -880,6 +414,8 @@ impl ChapterQueueState {
 /// policy, per-mode [`ModelSettings`], quietness gates, density caps,
 /// chapter-settled artifact & continuity jobs, and workspace event broadcast.
 pub struct AgentCoordinator {
+    workspace_store: Arc<dyn WorkspaceStore>,
+    agent_store: Arc<dyn AgentStore>,
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
     power_monitor: Arc<dyn PowerMonitor>,
@@ -896,7 +432,6 @@ pub struct AgentCoordinator {
     gpu_permit: Arc<Semaphore>,
     active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
     active_review: Arc<std::sync::Mutex<Option<ActiveReview>>>,
-    chapter_ctx: Arc<std::sync::RwLock<Option<Arc<dyn ChapterArtifactsContext>>>>,
     chapter_queue: Arc<std::sync::Mutex<ChapterQueueState>>,
     chapter_notify: Arc<Notify>,
     doc_deletion_seq: Arc<std::sync::Mutex<HashMap<ItemId, u64>>>,
@@ -908,16 +443,31 @@ pub struct AgentCoordinator {
 }
 
 impl AgentCoordinator {
-    pub fn new(provider: Arc<dyn ModelProvider>, prompts: PromptRegistry) -> Self {
-        Self::new_with_power(provider, prompts, Arc::new(FixedPowerMonitor::ac()))
+    pub fn new(
+        workspace_store: Arc<dyn WorkspaceStore>,
+        agent_store: Arc<dyn AgentStore>,
+        provider: Arc<dyn ModelProvider>,
+        prompts: PromptRegistry,
+    ) -> Self {
+        Self::new_with_power(
+            workspace_store,
+            agent_store,
+            provider,
+            prompts,
+            Arc::new(FixedPowerMonitor::ac()),
+        )
     }
 
     pub fn new_with_power(
+        workspace_store: Arc<dyn WorkspaceStore>,
+        agent_store: Arc<dyn AgentStore>,
         provider: Arc<dyn ModelProvider>,
         prompts: PromptRegistry,
         power_monitor: Arc<dyn PowerMonitor>,
     ) -> Self {
         Self::new_with_monitors(
+            workspace_store,
+            agent_store,
             provider,
             prompts,
             power_monitor,
@@ -926,6 +476,8 @@ impl AgentCoordinator {
     }
 
     pub fn new_with_monitors(
+        workspace_store: Arc<dyn WorkspaceStore>,
+        agent_store: Arc<dyn AgentStore>,
         provider: Arc<dyn ModelProvider>,
         prompts: PromptRegistry,
         power_monitor: Arc<dyn PowerMonitor>,
@@ -938,6 +490,8 @@ impl AgentCoordinator {
         let default_prompts = PromptSettings::default();
         let prompt_settings = Arc::new(std::sync::RwLock::new(default_prompts.clone()));
         Self {
+            workspace_store,
+            agent_store,
             provider,
             prompts: Arc::new(prompts),
             power_monitor,
@@ -953,7 +507,6 @@ impl AgentCoordinator {
             gpu_permit: Arc::new(Semaphore::new(1)),
             active_turn: Arc::new(std::sync::Mutex::new(None)),
             active_review: Arc::new(std::sync::Mutex::new(None)),
-            chapter_ctx: Arc::new(std::sync::RwLock::new(None)),
             chapter_queue: Arc::new(std::sync::Mutex::new(ChapterQueueState::new())),
             chapter_notify: Arc::new(Notify::new()),
             doc_deletion_seq: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -965,11 +518,19 @@ impl AgentCoordinator {
         }
     }
 
-    pub fn unconfigured() -> Self {
-        Self::new(Arc::new(UnconfiguredProvider), PromptRegistry::embedded())
+    pub fn unconfigured(
+        workspace_store: Arc<dyn WorkspaceStore>,
+        agent_store: Arc<dyn AgentStore>,
+    ) -> Self {
+        Self::new(
+            workspace_store,
+            agent_store,
+            Arc::new(UnconfiguredProvider),
+            PromptRegistry::embedded(),
+        )
     }
 
-    /// Returns `true` when backed by [`crate::ScriptedProvider`].
+    /// Returns `true` when backed by a scripted provider.
     pub fn is_scripted(&self) -> bool {
         self.provider.provider_name() == Some("scripted")
     }
@@ -987,8 +548,8 @@ impl AgentCoordinator {
             *guard = resolved_models;
         }
         let resolved_prompts = self
-            .default_prompts
-            .with_persisted_overrides(settings, &self.prompts);
+            .prompts
+            .resolve_persisted_settings(&self.default_prompts, settings);
         {
             let mut guard = self
                 .prompt_settings
@@ -1303,13 +864,6 @@ impl AgentCoordinator {
             .send(WorkspaceAgentEvent::FindingsUpdated { document_id, count });
     }
 
-    /// Serializes read-modify-write persistence and in-memory application of
-    /// `AgentSettings` across concurrent Pause and model-switch requests so
-    /// neither overwrites the other on disk or diverges from memory.
-    pub async fn lock_settings(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.settings_lock.lock().await
-    }
-
     pub fn prompts(&self) -> &PromptRegistry {
         &self.prompts
     }
@@ -1397,7 +951,7 @@ impl AgentCoordinator {
                 }
             }
         });
-        WorkspaceEventStream { rx }
+        WorkspaceEventStream::from_receiver(rx)
     }
 
     /// Evaluates current OS power state against global Pause, session
@@ -1662,95 +1216,6 @@ impl AgentCoordinator {
         }
     }
 
-    /// Test-only stateless streaming helper used by provider unit tests to
-    /// exercise reading assembly, prompt rendering, and drop cancellation
-    /// without a persistence repository.
-    #[cfg(test)]
-    pub(crate) async fn test_reply(
-        &self,
-        request: ChatTurnRequest,
-    ) -> Result<ReplyStream, ReplyError> {
-        let reading = assemble_reading(&request);
-        let prompt = self.prompts.conversation();
-        let messages = prompt.render_messages(&reading, &request.message);
-        let extra_words =
-            count_words(&request.message) + reading.selection.as_deref().map_or(0, count_words);
-        let num_ctx = context_for_words(reading.total_words.saturating_add(extra_words), 2_000);
-
-        let uses_prompt = self.provider.uses_prompt_template();
-        let prompt_version = uses_prompt.then(|| prompt.version());
-        let sources = reading.sources.clone();
-
-        let permit = self
-            .gpu_permit
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| ReplyError {
-                kind: ReplyErrorKind::Unavailable,
-                detail: "The pair writer is shutting down.".to_owned(),
-            })?;
-
-        let active_model = self.model_settings().conversation;
-        let mut model_stream = self
-            .provider
-            .stream_chat(ModelChatRequest {
-                model: active_model,
-                messages,
-                num_ctx,
-                scripted_hint: Some(ScriptedChatHint {
-                    message: request.message,
-                    reading,
-                    prompt_name: Some(prompt.name.clone()),
-                }),
-                scripted_override: None,
-            })
-            .await?;
-
-        let (tx, rx) = mpsc::channel(32);
-        tokio::spawn(async move {
-            let _permit = permit;
-            loop {
-                let next = tokio::select! {
-                    biased;
-                    () = tx.closed() => {
-                        // Provisional stateless endpoint cancels on SSE disconnect.
-                        drop(model_stream);
-                        return;
-                    }
-                    ev = model_stream.recv() => ev,
-                };
-                match next {
-                    Some(ModelStreamEvent::Delta(text)) => {
-                        if tx.send(ReplyEvent::Delta(text)).await.is_err() {
-                            return;
-                        }
-                    }
-                    Some(ModelStreamEvent::Done { model, metrics }) => {
-                        let _ = tx
-                            .send(ReplyEvent::Done(ReplyDone {
-                                model,
-                                prompt_version,
-                                sources,
-                                metrics,
-                            }))
-                            .await;
-                        return;
-                    }
-                    Some(ModelStreamEvent::Error(err)) => {
-                        let _ = tx.send(ReplyEvent::Error(err)).await;
-                        return;
-                    }
-                    None => {
-                        return;
-                    }
-                }
-            }
-        });
-
-        Ok(ReplyStream::from_receiver(rx))
-    }
-
     /// Starts a persisted conversation turn in `request.thread_id` (ADR 0014).
     ///
     /// Preparation and streaming run inside a spawned task owning the
@@ -1759,7 +1224,6 @@ impl AgentCoordinator {
     /// active-turn slot or leave an orphaned `streaming` turn behind.
     pub async fn start_thread_turn(
         &self,
-        repo: Arc<dyn ConversationRepository>,
         request: StartThreadTurnRequest,
     ) -> Result<ThreadTurnStream, CoordinatorError> {
         let (cancel_tx, cancel_rx) = watch::channel(CancelMode::Running);
@@ -1801,6 +1265,7 @@ impl AgentCoordinator {
         let settings_lock = Arc::clone(&self.settings_lock);
         let gpu_permit = Arc::clone(&self.gpu_permit);
         let events_tx = self.events_tx.clone();
+        let agent_store = Arc::clone(&self.agent_store);
 
         tokio::spawn(async move {
             run_thread_turn_task(
@@ -1813,7 +1278,7 @@ impl AgentCoordinator {
                 settings_lock,
                 gpu_permit,
                 events_tx,
-                repo,
+                agent_store,
                 request,
                 cancel_rx,
                 ready_tx,
@@ -1830,7 +1295,6 @@ impl AgentCoordinator {
     /// immediately cancels any in-flight provider request.
     pub fn start_document_review(
         &self,
-        repo: Arc<dyn FindingsRepository>,
         request: StartDocumentReviewRequest,
     ) -> DocumentReviewStream {
         let (tx, rx) = mpsc::channel(32);
@@ -1858,6 +1322,7 @@ impl AgentCoordinator {
         let pause_state = Arc::clone(&self.pause_state);
         let rate_state = Arc::clone(&self.rate_state);
         let events_tx = self.events_tx.clone();
+        let agent_store = Arc::clone(&self.agent_store);
 
         tokio::spawn(async move {
             run_document_review_task(
@@ -1879,14 +1344,14 @@ impl AgentCoordinator {
                 pause_state,
                 rate_state,
                 events_tx,
-                repo,
+                agent_store,
                 request,
                 tx,
             )
             .await;
         });
 
-        DocumentReviewStream { rx }
+        DocumentReviewStream::from_receiver(rx)
     }
 
     /// Explicit writer `Stop` (`DELETE /api/v1/threads/{threadId}/stream`):
@@ -1964,21 +1429,22 @@ impl AgentCoordinator {
     /// Wakes the background chapter worker immediately (for example after power
     /// state transitions from battery to AC).
     pub fn wake_chapter_worker(&self) {
+        self.ensure_chapter_worker_started();
         self.chapter_notify.notify_one();
     }
 
-    /// Attaches the workspace + artifact persistence context and starts the
-    /// bounded chapter-settled worker task with startup recovery from stored
-    /// chapter content hashes (ADR 0013 / ADR 0014).
-    pub fn attach_chapter_context(&self, ctx: Arc<dyn ChapterArtifactsContext>) {
-        {
-            let mut slot = self
-                .chapter_ctx
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *slot = Some(Arc::clone(&ctx));
-        }
+    /// Starts the bounded chapter-settled background worker task with startup
+    /// recovery from stored chapter content hashes (ADR 0013 / ADR 0014).
+    /// Idempotent across repeated calls.
+    pub fn start_chapter_worker(&self) {
+        self.spawn_chapter_worker(true);
+    }
 
+    fn ensure_chapter_worker_started(&self) {
+        self.spawn_chapter_worker(false);
+    }
+
+    fn spawn_chapter_worker(&self, recover_on_start: bool) {
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -2010,7 +1476,8 @@ impl AgentCoordinator {
         let gpu_permit = Arc::clone(&self.gpu_permit);
         let pause_state = Arc::clone(&self.pause_state);
         let rate_state = Arc::clone(&self.rate_state);
-        let chapter_ctx_weak: Weak<dyn ChapterArtifactsContext> = Arc::downgrade(&ctx);
+        let workspace_store_weak: Weak<dyn WorkspaceStore> = Arc::downgrade(&self.workspace_store);
+        let agent_store_weak: Weak<dyn AgentStore> = Arc::downgrade(&self.agent_store);
         let chapter_queue = Arc::clone(&self.chapter_queue);
         let chapter_notify = Arc::clone(&self.chapter_notify);
         let events_tx = self.events_tx.clone();
@@ -2019,8 +1486,11 @@ impl AgentCoordinator {
         rt.spawn(async move {
             // Startup recovery: enqueue chapters whose current revision differs
             // from their persisted StoryNotes or Timeline slice hash.
-            if let Some(strong_ctx) = chapter_ctx_weak.upgrade() {
-                recover_changed_chapters(&strong_ctx, &chapter_queue, &chapter_notify).await;
+            if recover_on_start
+                && let (Some(ws), Some(ag)) =
+                    (workspace_store_weak.upgrade(), agent_store_weak.upgrade())
+            {
+                recover_changed_chapters(&ws, &ag, &chapter_queue, &chapter_notify).await;
             }
 
             run_chapter_worker(
@@ -2036,7 +1506,8 @@ impl AgentCoordinator {
                 gpu_permit,
                 pause_state,
                 rate_state,
-                chapter_ctx_weak,
+                workspace_store_weak,
+                agent_store_weak,
                 chapter_queue,
                 chapter_notify,
                 events_tx,
@@ -2047,14 +1518,57 @@ impl AgentCoordinator {
     }
 
     /// Notifies the coordinator that `document_id` was saved with `revision`
-    /// and `content`: cancels any in-flight chapter job for `document_id` and
-    /// schedules a 5-minute AC chapter-settled timer when the document passes
-    /// the 400-word floor and document-shape quietness gate.
-    pub fn notify_document_saved(&self, document_id: ItemId, revision: String, content: &str) {
+    /// and `content`: passively detects active findings whose cited passage
+    /// changed and records durable zero-prose `acted` counts, invalidates stale
+    /// pending review comparisons, cancels active pause reviews touching edited
+    /// blocks, cancels in-flight chapter jobs, and schedules a 5-minute AC
+    /// chapter-settled timer when the document passes quietness gates.
+    pub async fn notify_document_saved(
+        &self,
+        document_id: ItemId,
+        revision: String,
+        content: &str,
+    ) {
+        self.ensure_chapter_worker_started();
         let saved_hashes: Vec<String> = split_document_blocks(content)
             .into_iter()
             .map(|b| b.content_hash)
             .collect();
+
+        // Passively detect any active findings whose cited passage was edited
+        // or removed in the saved content and record durable zero-prose `acted`
+        // counts (idempotent per findingId so live editor reports never double-count).
+        if let Ok(doc_findings) = self
+            .agent_store
+            .list_document_findings(document_id.clone())
+            .await
+            && !doc_findings.items.is_empty()
+        {
+            let current_hashes: HashSet<&str> = saved_hashes.iter().map(String::as_str).collect();
+            let prompts_snap = self.prompts_snapshot().settings;
+            let fallback = FindingFallbackPrompts {
+                pause_review: Some((
+                    prompts_snap.pause_review.prompt,
+                    prompts_snap.pause_review.digest,
+                )),
+                review: Some((prompts_snap.review.prompt, prompts_snap.review.digest)),
+            };
+            for finding in doc_findings.items {
+                let primary_missing = finding
+                    .passages
+                    .iter()
+                    .find(|p| p.document_id == document_id)
+                    .or_else(|| finding.passages.first())
+                    .is_some_and(|p| !current_hashes.contains(p.content_hash.as_str()));
+                if primary_missing {
+                    let _ = self
+                        .agent_store
+                        .record_finding_acted(finding.id, fallback.clone())
+                        .await;
+                }
+            }
+        }
+
         self.invalidate_stale_pending_review_comparison(&document_id, &saved_hashes);
         self.notify_document_updated(&document_id, content);
         self.cancel_chapter_jobs_for_documents(
@@ -2111,6 +1625,7 @@ impl AgentCoordinator {
     /// checking (for example on document switch). Cancels any pending 5-minute
     /// debounce timer for that document.
     pub fn notify_chapter_settled(&self, document_id: ItemId) {
+        self.ensure_chapter_worker_started();
         let mut q = self
             .chapter_queue
             .lock()
@@ -2132,15 +1647,6 @@ impl AgentCoordinator {
     /// explicitly (e.g., tests or immediate settle checks), honoring quietness
     /// gates, Pause, and battery policy unless `force_immediate` is true.
     pub async fn settle_document_now(&self, document_id: ItemId, force_immediate: bool) -> bool {
-        let ctx = {
-            self.chapter_ctx
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        };
-        let Some(ctx) = ctx else {
-            return false;
-        };
         let (cancel_tx, cancel_rx) = watch::channel(ChapterCancelReason::Running);
         let _keep_tx = cancel_tx;
         let outcome = execute_chapter_job(
@@ -2156,7 +1662,8 @@ impl AgentCoordinator {
             &self.gpu_permit,
             &self.pause_state,
             &self.rate_state,
-            &ctx,
+            &self.workspace_store,
+            &self.agent_store,
             &self.chapter_queue,
             &self.chapter_notify,
             &self.events_tx,
@@ -2179,16 +1686,8 @@ impl AgentCoordinator {
         book_root_id: ItemId,
         cited_documents: Vec<ItemId>,
     ) {
-        let ctx = {
-            self.chapter_ctx
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        };
-        let Some(ctx) = ctx else {
-            return;
-        };
-        let Ok(items) = ctx.workspace_items().await else {
+        self.ensure_chapter_worker_started();
+        let Ok(items) = self.workspace_store.workspace().await else {
             return;
         };
         let roots = book_root_map(&items);
@@ -2310,6 +1809,782 @@ impl Drop for AgentCoordinator {
     }
 }
 
+impl PairWriterRuntime for AgentCoordinator {
+    fn is_scripted(&self) -> bool {
+        Self::is_scripted(self)
+    }
+
+    fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
+        Box::pin(Self::status(self))
+    }
+
+    fn power_status(&self) -> AgentFuture<'_, PowerPolicyStatus> {
+        Box::pin(Self::power_status(self))
+    }
+
+    fn pause_state(&self) -> PauseState {
+        Self::pause_state(self)
+    }
+
+    fn set_pause_state(
+        &self,
+        paused: bool,
+        resume_anyway: bool,
+    ) -> AgentFuture<'_, Result<(PauseState, PowerPolicyStatus), AgentServiceError>> {
+        Box::pin(async move {
+            let state = {
+                let _guard = self.settings_lock.lock().await;
+                let mut settings = self
+                    .agent_store
+                    .get_settings()
+                    .await
+                    .map_err(map_store_to_service_err)?;
+                settings.paused = paused;
+                self.agent_store
+                    .replace_settings(settings)
+                    .await
+                    .map_err(map_store_to_service_err)?;
+                Self::set_pause_state(self, paused, resume_anyway)
+            };
+            let power = Self::power_status(self).await;
+            Ok((state, power))
+        })
+    }
+
+    fn model_settings(&self) -> ModelSettings {
+        Self::model_settings(self)
+    }
+
+    fn models_snapshot(&self) -> AgentFuture<'_, PairWriterModelsSnapshot> {
+        Box::pin(Self::models_snapshot(self))
+    }
+
+    fn update_models(
+        &self,
+        update: ModelSettingsUpdate,
+    ) -> AgentFuture<'_, Result<PairWriterModelsSnapshot, ModelUpdateError>> {
+        Box::pin(async move {
+            let (normalized, _installed) = self.validate_model_update(&update).await?;
+            {
+                let _guard = self.settings_lock.lock().await;
+                let mut persisted = self
+                    .agent_store
+                    .get_settings()
+                    .await
+                    .map_err(|_| ModelUpdateError::Internal)?;
+                self.default_models
+                    .apply_persisted_update(&mut persisted, &normalized);
+                let mut next_models = Self::model_settings(self);
+                if let Some(ref conv) = normalized.conversation {
+                    next_models.conversation = Some(conv.clone());
+                }
+                if let Some(ref pause) = normalized.pause_review {
+                    next_models.pause_review = Some(pause.clone());
+                }
+                if let Some(ref rev) = normalized.review {
+                    next_models.review = Some(rev.clone());
+                }
+                let prompt_view = Self::prompts_snapshot(self).settings;
+                let ended_trial =
+                    end_ab_trial_if_baseline_changed(&mut persisted, &next_models, &prompt_view);
+                let updated_trial = persisted.active_ab_trial.clone();
+                self.agent_store
+                    .replace_settings(persisted)
+                    .await
+                    .map_err(|_| ModelUpdateError::Internal)?;
+                self.apply_model_update(&normalized);
+                if ended_trial {
+                    self.set_ab_trial_config(updated_trial);
+                }
+            }
+            Ok(Self::models_snapshot(self).await)
+        })
+    }
+
+    fn prompts_snapshot(&self) -> PairWriterPromptsSnapshot {
+        Self::prompts_snapshot(self)
+    }
+
+    fn update_prompts(
+        &self,
+        update: PromptSettingsUpdate,
+    ) -> AgentFuture<'_, Result<PairWriterPromptsSnapshot, PromptUpdateError>> {
+        Box::pin(async move {
+            let normalized = self.validate_prompt_update(&update)?;
+            {
+                let _guard = self.settings_lock.lock().await;
+                let mut persisted = self
+                    .agent_store
+                    .get_settings()
+                    .await
+                    .map_err(|_| PromptUpdateError::Internal)?;
+                self.default_prompts
+                    .apply_persisted_update(&mut persisted, &normalized);
+                let active_models = Self::model_settings(self);
+                let mut next_prompts = self.prompt_settings();
+                if let Some(ref conv) = normalized.conversation {
+                    next_prompts.conversation = conv.clone();
+                }
+                if let Some(ref pause) = normalized.pause_review {
+                    next_prompts.pause_review = pause.clone();
+                }
+                if let Some(ref rev) = normalized.review {
+                    next_prompts.review = rev.clone();
+                }
+                let next_prompt_view = self.prompts_snapshot_for(&next_prompts).settings;
+                let ended_trial = end_ab_trial_if_baseline_changed(
+                    &mut persisted,
+                    &active_models,
+                    &next_prompt_view,
+                );
+                let updated_trial = persisted.active_ab_trial.clone();
+                self.agent_store
+                    .replace_settings(persisted)
+                    .await
+                    .map_err(|_| PromptUpdateError::Internal)?;
+                self.apply_prompt_update(&normalized);
+                if ended_trial {
+                    self.set_ab_trial_config(updated_trial);
+                }
+            }
+            Ok(Self::prompts_snapshot(self))
+        })
+    }
+
+    fn event_stream(&self) -> WorkspaceEventStream {
+        Self::event_stream(self)
+    }
+
+    fn start_background_workers(&self) {
+        self.start_chapter_worker();
+    }
+
+    fn shutdown(&self) {
+        Self::shutdown(self);
+    }
+}
+
+impl ConversationEngine for AgentCoordinator {
+    fn start_thread_turn(
+        &self,
+        request: StartThreadTurnRequest,
+    ) -> AgentFuture<'_, Result<ThreadTurnStream, CoordinatorError>> {
+        Box::pin(Self::start_thread_turn(self, request))
+    }
+
+    fn stop_thread_stream(&self, thread_id: &ThreadId) -> AgentFuture<'_, ()> {
+        let thread_id = thread_id.clone();
+        Box::pin(async move {
+            Self::stop_thread_stream(self, &thread_id).await;
+        })
+    }
+
+    fn cancel_for_delete(&self, thread_id: &ThreadId) -> AgentFuture<'_, ()> {
+        let thread_id = thread_id.clone();
+        Box::pin(async move {
+            Self::cancel_for_delete(self, &thread_id).await;
+        })
+    }
+
+    fn notify_thread_activity(
+        &self,
+        thread_id: ThreadId,
+        document_id: ItemId,
+        unread: bool,
+        status: TurnStatus,
+    ) {
+        Self::notify_thread_activity(self, thread_id, document_id, unread, status);
+    }
+}
+
+impl ReviewEngine for AgentCoordinator {
+    fn start_document_review(&self, request: StartDocumentReviewRequest) -> DocumentReviewStream {
+        Self::start_document_review(self, request)
+    }
+
+    fn cancel_reviews_for_documents(&self, document_ids: &[ItemId]) -> AgentFuture<'_, ()> {
+        let ids = document_ids.to_vec();
+        Box::pin(async move {
+            Self::cancel_reviews_for_documents(self, &ids).await;
+        })
+    }
+
+    fn notify_document_saved(
+        &self,
+        document_id: ItemId,
+        revision: String,
+        content: String,
+    ) -> AgentFuture<'_, ()> {
+        Box::pin(async move {
+            Self::notify_document_saved(self, document_id, revision, &content).await;
+        })
+    }
+
+    fn notify_documents_moved(&self, document_ids: &[ItemId]) {
+        Self::notify_documents_moved(self, document_ids);
+    }
+
+    fn notify_chapter_settled(&self, document_id: ItemId) {
+        Self::notify_chapter_settled(self, document_id);
+    }
+
+    fn reevaluate_book_continuity(
+        &self,
+        book_root_id: ItemId,
+        cited_documents: Vec<ItemId>,
+    ) -> AgentFuture<'_, ()> {
+        Box::pin(Self::reevaluate_book_continuity(
+            self,
+            book_root_id,
+            cited_documents,
+        ))
+    }
+
+    fn notify_findings_updated(&self, document_id: ItemId, count: usize) {
+        Self::notify_findings_updated(self, document_id, count);
+    }
+
+    fn notify_artifacts_updated(&self, book_root_id: ItemId) {
+        Self::notify_artifacts_updated(self, book_root_id);
+    }
+
+    fn load_book_artifacts(
+        &self,
+        items: Vec<WorkspaceItem>,
+        book_root_id: ItemId,
+        kind: Option<ArtifactKind>,
+    ) -> AgentFuture<'_, Result<Vec<ArtifactEntry>, AgentServiceError>> {
+        Box::pin(async move {
+            let slices = self
+                .agent_store
+                .list_artifact_slices(book_root_id.clone(), kind)
+                .await
+                .map_err(map_store_to_service_err)?;
+            let overlays = self
+                .agent_store
+                .list_artifact_overlays(book_root_id.clone())
+                .await
+                .map_err(map_store_to_service_err)?;
+            if slices.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let doc_order: HashMap<ItemId, usize> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.kind == ItemKind::Document)
+                .map(|(idx, item)| (item.id.clone(), idx))
+                .collect();
+
+            let mut cited_docs: BTreeSet<ItemId> = BTreeSet::new();
+            let mut slice_revs: HashMap<ItemId, BTreeSet<String>> = HashMap::new();
+            for s in &slices {
+                cited_docs.insert(s.document_id.clone());
+                slice_revs
+                    .entry(s.document_id.clone())
+                    .or_default()
+                    .insert(s.content_hash.clone());
+            }
+            let mut suppressed_docs: BTreeSet<ItemId> = BTreeSet::new();
+            for sup in &overlays.suppressions {
+                for c in &sup.suppressed_citations {
+                    suppressed_docs.insert(c.document_id.clone());
+                }
+            }
+
+            let mut doc_revisions: HashMap<ItemId, String> = HashMap::new();
+            let mut doc_contents: HashMap<ItemId, String> = HashMap::new();
+
+            for doc_id in &cited_docs {
+                if let Ok(Item::Document(doc)) = self
+                    .workspace_store
+                    .item(doc_id.clone(), ItemKind::Document)
+                    .await
+                {
+                    let current_rev = doc.revision.as_str().to_owned();
+                    let needs_content = slice_revs
+                        .get(doc_id)
+                        .is_some_and(|revs| revs.iter().any(|r| r != &current_rev))
+                        || suppressed_docs.contains(doc_id);
+                    doc_revisions.insert(doc_id.clone(), current_rev);
+                    if needs_content
+                        && let Ok(content) = self.workspace_store.content(doc_id.clone()).await
+                    {
+                        doc_contents.insert(doc_id.clone(), content.markdown.into_string());
+                    }
+                }
+            }
+            for doc_id in suppressed_docs {
+                if !doc_contents.contains_key(&doc_id)
+                    && let Ok(content) = self.workspace_store.content(doc_id.clone()).await
+                {
+                    doc_contents.insert(doc_id, content.markdown.into_string());
+                }
+            }
+
+            Ok(merge_book_artifacts(
+                &book_root_id,
+                &slices,
+                &overlays,
+                &doc_order,
+                &doc_revisions,
+                |id| doc_contents.get(id).cloned(),
+            ))
+        })
+    }
+
+    fn load_chat_living_artifacts(
+        &self,
+        document_id: ItemId,
+    ) -> AgentFuture<'_, Vec<LivingArtifactInput>> {
+        Box::pin(async move {
+            let Ok(items) = self.workspace_store.workspace().await else {
+                return Vec::new();
+            };
+            let Some(book_root_id) = resolve_book_root_id(&items, &document_id) else {
+                return Vec::new();
+            };
+            match <Self as ReviewEngine>::load_book_artifacts(self, items, book_root_id, None).await
+            {
+                Ok(entries) => living_artifacts_for_chat(&entries),
+                Err(_) => Vec::new(),
+            }
+        })
+    }
+}
+
+impl AbTrialService for AgentCoordinator {
+    fn ab_trial_snapshot(&self) -> AgentFuture<'_, PairWriterAbTrialSnapshot> {
+        Box::pin(Self::ab_trial_snapshot(self))
+    }
+
+    fn configure_ab_trial(
+        &self,
+        request: AbTrialConfigureRequest,
+    ) -> AgentFuture<'_, Result<PairWriterAbTrialSnapshot, AbTrialConfigureError>> {
+        Box::pin(async move {
+            let trial = self.validate_ab_trial_config(&request).await?;
+            {
+                let _guard = self.settings_lock.lock().await;
+                let mut persisted = self
+                    .agent_store
+                    .get_settings()
+                    .await
+                    .map_err(|_| AbTrialConfigureError::Internal)?;
+                persisted.active_ab_trial = Some(trial.clone());
+                self.agent_store
+                    .replace_settings(persisted)
+                    .await
+                    .map_err(|_| AbTrialConfigureError::Internal)?;
+                self.set_ab_trial_config(Some(trial));
+            }
+            Ok(Self::ab_trial_snapshot(self).await)
+        })
+    }
+
+    fn end_ab_trial(&self) -> AgentFuture<'_, Result<(), AgentServiceError>> {
+        Box::pin(async move {
+            let _guard = self.settings_lock.lock().await;
+            let mut persisted = self
+                .agent_store
+                .get_settings()
+                .await
+                .map_err(map_store_to_service_err)?;
+            if let Some(ref mut trial) = persisted.active_ab_trial
+                && trial.active
+            {
+                trial.active = false;
+                trial.ended_reason = Some(AbTrialEndedReason::Stopped);
+                trial.ended_at = Some(utc_rfc3339_now());
+            }
+            let updated_trial = persisted.active_ab_trial.clone();
+            self.agent_store
+                .replace_settings(persisted)
+                .await
+                .map_err(map_store_to_service_err)?;
+            self.set_ab_trial_config(updated_trial);
+            Ok(())
+        })
+    }
+
+    fn pending_comparison(&self, thread_id: &ThreadId) -> Option<PendingAbComparison> {
+        Self::pending_comparison(self, thread_id)
+    }
+
+    fn cancel_pending_comparison(
+        &self,
+        thread_id: &ThreadId,
+    ) -> AgentFuture<'_, Result<bool, AgentServiceError>> {
+        let thread_id = thread_id.clone();
+        Box::pin(async move {
+            let Some(pending) = Self::cancel_pending_comparison(self, &thread_id) else {
+                return Ok(false);
+            };
+            let _ = self
+                .agent_store
+                .finish_turn(TurnCompletion {
+                    thread_id: pending.thread_id,
+                    turn_id: pending.turn_id,
+                    assistant_reply: String::new(),
+                    status: TurnStatus::Stopped,
+                    error_code: None,
+                    what_it_read: pending.pending_what_it_read,
+                    prompt_digest: None,
+                    metrics: None,
+                    document_snapshot_id: pending.document_snapshot_id,
+                    draft_snapshot_id: pending.draft_snapshot_id,
+                })
+                .await;
+            Ok(true)
+        })
+    }
+
+    fn resolve_thread_turn_choice(
+        &self,
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        choice: AbChoice,
+    ) -> AgentFuture<'_, Result<AbChoiceResolution, AgentServiceError>> {
+        Box::pin(async move {
+            let thread = self
+                .agent_store
+                .get_thread(thread_id.clone())
+                .await
+                .map_err(map_store_to_service_err)?;
+
+            let Some(record) = self.take_pending_comparison(&thread_id, &turn_id) else {
+                return Err(AgentServiceError::NotFound);
+            };
+
+            let outcome = record.resolve_outcome(choice);
+            let winning_slot = record.winning_slot(choice);
+
+            let (winning_reply, winning_what_it_read, winning_prompt_digest, winning_metrics) =
+                match winning_slot {
+                    AbSlot::A => (
+                        record.reply_a.clone(),
+                        record.what_it_read_a.clone(),
+                        record.prompt_digest_a.clone(),
+                        record.metrics_a.clone(),
+                    ),
+                    AbSlot::B => (
+                        record.reply_b.clone(),
+                        record.what_it_read_b.clone(),
+                        record.prompt_digest_b.clone(),
+                        record.metrics_b.clone(),
+                    ),
+                };
+
+            let (baseline_metrics, challenger_metrics) = if record.slot_a_is_baseline {
+                (&record.metrics_a, &record.metrics_b)
+            } else {
+                (&record.metrics_b, &record.metrics_a)
+            };
+
+            let completion = TurnCompletion {
+                thread_id: thread_id.clone(),
+                turn_id,
+                assistant_reply: winning_reply,
+                status: TurnStatus::Completed,
+                error_code: None,
+                what_it_read: winning_what_it_read,
+                prompt_digest: winning_prompt_digest,
+                metrics: winning_metrics,
+                document_snapshot_id: record.document_snapshot_id.clone(),
+                draft_snapshot_id: record.draft_snapshot_id.clone(),
+            };
+
+            let finished = match self.agent_store.finish_turn(completion).await {
+                Ok(turn) => turn,
+                Err(err) => {
+                    self.restore_pending_comparison(record);
+                    return Err(map_store_to_service_err(err));
+                }
+            };
+
+            let (trial_completed, trial_active) = {
+                let _guard = self.settings_lock.lock().await;
+                let was_active = self
+                    .ab_trial_config()
+                    .as_ref()
+                    .is_some_and(|t| t.active && Some(&t.trial_id) == record.trial_id.as_ref());
+                let outcome_input = NewAbOutcome {
+                    trial_id: record.trial_id.clone(),
+                    mode: AbTrialMode::Conversation,
+                    baseline: record.baseline.clone(),
+                    challenger: record.challenger.clone(),
+                    outcome,
+                    baseline_first_token_ms: baseline_metrics
+                        .as_ref()
+                        .and_then(|m| m.first_token_ms),
+                    baseline_total_ms: baseline_metrics.as_ref().and_then(|m| m.total_ms),
+                    challenger_first_token_ms: challenger_metrics
+                        .as_ref()
+                        .and_then(|m| m.first_token_ms),
+                    challenger_total_ms: challenger_metrics.as_ref().and_then(|m| m.total_ms),
+                };
+                let mut stats_res = self
+                    .agent_store
+                    .record_ab_outcome(outcome_input.clone())
+                    .await;
+                if stats_res.is_err() {
+                    stats_res = self.agent_store.record_ab_outcome(outcome_input).await;
+                }
+                if let Err(err) = stats_res {
+                    tracing::warn!(
+                        operation = "record_ab_outcome",
+                        error = ?err,
+                        "committed blind choice reply but failed to persist A/B statistics"
+                    );
+                    let still_active = self.ab_trial_config().as_ref().is_some_and(|t| t.active);
+                    (false, still_active)
+                } else {
+                    match self.agent_store.get_settings().await {
+                        Ok(updated_settings) => {
+                            let now_active = updated_settings
+                                .active_ab_trial
+                                .as_ref()
+                                .is_some_and(|t| t.active);
+                            self.set_ab_trial_config(updated_settings.active_ab_trial);
+                            (was_active && !now_active, now_active)
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                operation = "get_settings",
+                                error = ?err,
+                                "recorded A/B statistics but failed to reload trial settings"
+                            );
+                            let still_active =
+                                self.ab_trial_config().as_ref().is_some_and(|t| t.active);
+                            (false, still_active)
+                        }
+                    }
+                }
+            };
+
+            Self::notify_thread_activity(
+                self,
+                thread_id,
+                thread.document_id,
+                true,
+                TurnStatus::Completed,
+            );
+
+            Ok(AbChoiceResolution {
+                turn: finished,
+                outcome,
+                trial_completed,
+                trial_active,
+            })
+        })
+    }
+
+    fn pending_review_comparison(&self, document_id: &ItemId) -> Option<PendingReviewAbComparison> {
+        Self::pending_review_comparison(self, document_id)
+    }
+
+    fn cancel_pending_review_comparison(&self, document_id: &ItemId) -> bool {
+        Self::cancel_pending_review_comparison(self, document_id).is_some()
+    }
+
+    fn resolve_document_review_choice(
+        &self,
+        document_id: ItemId,
+        comparison_id: String,
+        choice: AbChoice,
+    ) -> AgentFuture<'_, Result<ReviewAbChoiceResolution, AgentServiceError>> {
+        Box::pin(async move {
+            let Some(record) = self.take_pending_review_comparison(&document_id, &comparison_id)
+            else {
+                return Err(AgentServiceError::NotFound);
+            };
+
+            let outcome = record.resolve_outcome(choice);
+            let winning_slot = record.winning_slot(choice);
+
+            let (mut chosen_findings, chosen_snapshots, chosen_hashes) = match winning_slot {
+                AbSlot::A => (
+                    record.findings_a.clone(),
+                    record.snapshots_a.clone(),
+                    record.reviewed_hashes_a.clone(),
+                ),
+                AbSlot::B => (
+                    record.findings_b.clone(),
+                    record.snapshots_b.clone(),
+                    record.reviewed_hashes_b.clone(),
+                ),
+            };
+
+            // Enforce single-owner continuity deduplication across sibling chapters.
+            let mut displaced_siblings: Vec<(ItemId, usize)> = Vec::new();
+            if record.mode == AbTrialMode::Review && !chosen_findings.is_empty() {
+                let doc_order: HashMap<ItemId, usize> = self
+                    .workspace_store
+                    .workspace()
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.kind == ItemKind::Document)
+                    .map(|(idx, item)| (item.id, idx))
+                    .collect();
+                let doc_rank = |id: &ItemId| -> (usize, ItemId) {
+                    (doc_order.get(id).copied().unwrap_or(usize::MAX), id.clone())
+                };
+                let mut sibling_findings_cache: HashMap<ItemId, Vec<Finding>> = HashMap::new();
+                let mut kept_chosen = Vec::with_capacity(chosen_findings.len());
+                for entry in chosen_findings {
+                    let mut skip = false;
+                    let mut to_displace: Vec<ItemId> = Vec::new();
+                    for passage in &entry.finding.passages {
+                        let pid = &passage.document_id;
+                        if pid == &document_id {
+                            continue;
+                        }
+                        if !sibling_findings_cache.contains_key(pid) {
+                            let list = self
+                                .agent_store
+                                .list_document_findings(pid.clone())
+                                .await
+                                .map(|df| df.items)
+                                .unwrap_or_default();
+                            sibling_findings_cache.insert(pid.clone(), list);
+                        }
+                        if sibling_findings_cache
+                            .get(pid)
+                            .is_some_and(|list| list.iter().any(|f| f.id == entry.finding.id))
+                        {
+                            if doc_rank(&document_id) > doc_rank(pid) {
+                                to_displace.push(pid.clone());
+                            } else {
+                                skip = true;
+                                break;
+                            }
+                        }
+                    }
+                    if skip {
+                        continue;
+                    }
+                    for old_owner in to_displace {
+                        if self
+                            .agent_store
+                            .delete_finding(entry.finding.id.clone())
+                            .await
+                            .is_ok()
+                            && let Some(cached) = sibling_findings_cache.get_mut(&old_owner)
+                        {
+                            cached.retain(|f| f.id != entry.finding.id);
+                            displaced_siblings.push((old_owner, cached.len()));
+                        }
+                    }
+                    kept_chosen.push(entry);
+                }
+                chosen_findings = kept_chosen;
+            }
+
+            let persisted_findings = match self
+                .agent_store
+                .replace_document_findings(FindingsUpdate {
+                    document_id: document_id.clone(),
+                    replaced_agents: record.replaced_agents.clone(),
+                    replaced_passage_hashes: record.replaced_passage_hashes.clone(),
+                    active_passage_hashes: record.active_passage_hashes.clone(),
+                    findings: chosen_findings,
+                    snapshots: chosen_snapshots,
+                })
+                .await
+            {
+                Ok(items) => items,
+                Err(err) => {
+                    self.restore_pending_review_comparison(record);
+                    return Err(map_store_to_service_err(err));
+                }
+            };
+
+            for (sibling_doc_id, count) in displaced_siblings {
+                Self::notify_findings_updated(self, sibling_doc_id, count);
+            }
+
+            if !chosen_hashes.is_empty() {
+                let _ = self
+                    .agent_store
+                    .record_reviewed_hashes(
+                        document_id.clone(),
+                        chosen_hashes,
+                        record.active_passage_hashes.clone(),
+                    )
+                    .await;
+            }
+
+            let (baseline_total_ms, challenger_total_ms) = if record.slot_a_is_baseline {
+                (record.total_ms_a, record.total_ms_b)
+            } else {
+                (record.total_ms_b, record.total_ms_a)
+            };
+
+            let (trial_completed, trial_active) = {
+                let _guard = self.settings_lock.lock().await;
+                let was_active = self.ab_trial_config().as_ref().is_some_and(|t| {
+                    t.active && record.trial_id.as_deref() == Some(t.trial_id.as_str())
+                });
+                let record_res = self
+                    .agent_store
+                    .record_ab_outcome(NewAbOutcome {
+                        trial_id: record.trial_id.clone(),
+                        mode: record.mode,
+                        baseline: record.baseline.clone(),
+                        challenger: record.challenger.clone(),
+                        outcome,
+                        baseline_first_token_ms: None,
+                        baseline_total_ms,
+                        challenger_first_token_ms: None,
+                        challenger_total_ms,
+                    })
+                    .await;
+                if let Err(ref err) = record_res {
+                    tracing::error!(
+                        operation = "record_ab_outcome",
+                        error = ?err,
+                        "activated chosen review finding set but failed to record A/B statistics"
+                    );
+                    let still_active = self.ab_trial_config().as_ref().is_some_and(|t| t.active);
+                    (false, still_active)
+                } else {
+                    match self.agent_store.get_settings().await {
+                        Ok(persisted) => {
+                            let next_trial = persisted.active_ab_trial;
+                            let is_active = next_trial.as_ref().is_some_and(|t| t.active);
+                            let completed_now = was_active && !is_active;
+                            self.set_ab_trial_config(next_trial);
+                            (completed_now, is_active)
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                operation = "get_settings",
+                                error = ?err,
+                                "recorded review A/B statistics but failed to reload trial settings"
+                            );
+                            let still_active =
+                                self.ab_trial_config().as_ref().is_some_and(|t| t.active);
+                            (false, still_active)
+                        }
+                    }
+                }
+            };
+
+            let findings_count = persisted_findings.len();
+            Self::notify_findings_updated(self, document_id, findings_count);
+
+            Ok(ReviewAbChoiceResolution {
+                findings: persisted_findings,
+                outcome,
+                trial_completed,
+                trial_active,
+            })
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChapterJobOutcome {
     Completed,
@@ -2320,18 +2595,19 @@ enum ChapterJobOutcome {
 }
 
 async fn recover_changed_chapters(
-    ctx: &Arc<dyn ChapterArtifactsContext>,
+    workspace_store: &Arc<dyn WorkspaceStore>,
+    agent_store: &Arc<dyn AgentStore>,
     chapter_queue: &Arc<std::sync::Mutex<ChapterQueueState>>,
     chapter_notify: &Arc<Notify>,
 ) {
-    let Ok(items) = ctx.workspace_items().await else {
+    let Ok(items) = workspace_store.workspace().await else {
         return;
     };
     let roots = book_root_map(&items);
     let mut slices_by_book: HashMap<ItemId, Vec<ArtifactSlice>> = HashMap::new();
     let unique_roots: BTreeSet<ItemId> = roots.values().cloned().collect();
     for root in unique_roots {
-        if let Ok(slices) = ctx.list_artifact_slices(root.clone(), None).await {
+        if let Ok(slices) = agent_store.list_artifact_slices(root.clone(), None).await {
             slices_by_book.insert(root, slices);
         }
     }
@@ -2344,7 +2620,7 @@ async fn recover_changed_chapters(
         let Some(book_root_id) = roots.get(&item.id) else {
             continue;
         };
-        let Ok(content) = ctx.document_content(item.id.clone()).await else {
+        let Ok(content) = workspace_store.content(item.id.clone()).await else {
             continue;
         };
         let shape = detect_document_shape(content.markdown.as_str());
@@ -2400,7 +2676,8 @@ async fn run_chapter_worker(
     gpu_permit: Arc<Semaphore>,
     pause_state: Arc<std::sync::RwLock<PauseState>>,
     rate_state: Arc<std::sync::Mutex<ReviewRateState>>,
-    chapter_ctx: Weak<dyn ChapterArtifactsContext>,
+    workspace_store: Weak<dyn WorkspaceStore>,
+    agent_store: Weak<dyn AgentStore>,
     chapter_queue: Arc<std::sync::Mutex<ChapterQueueState>>,
     chapter_notify: Arc<Notify>,
     events_tx: broadcast::Sender<WorkspaceAgentEvent>,
@@ -2431,7 +2708,7 @@ async fn run_chapter_worker(
             continue;
         };
 
-        let Some(ctx) = chapter_ctx.upgrade() else {
+        let (Some(ws), Some(ag)) = (workspace_store.upgrade(), agent_store.upgrade()) else {
             return;
         };
 
@@ -2503,7 +2780,8 @@ async fn run_chapter_worker(
         let cq = Arc::clone(&chapter_queue);
         let cn = Arc::clone(&chapter_notify);
         let etx = events_tx.clone();
-        let ctx_clone = Arc::clone(&ctx);
+        let ws_clone = Arc::clone(&ws);
+        let ag_clone = Arc::clone(&ag);
 
         let task_handle = tokio::spawn(async move {
             execute_chapter_job(
@@ -2519,7 +2797,8 @@ async fn run_chapter_worker(
                 &gp,
                 &ps,
                 &rs,
-                &ctx_clone,
+                &ws_clone,
+                &ag_clone,
                 &cq,
                 &cn,
                 &etx,
@@ -2578,7 +2857,7 @@ async fn run_chapter_worker(
 async fn execute_chapter_job(
     provider: &Arc<dyn ModelProvider>,
     prompts: &Arc<PromptRegistry>,
-    default_review_model: Option<&str>,
+    _default_review_model: Option<&str>,
     model_settings: &Arc<std::sync::RwLock<ModelSettings>>,
     prompt_settings: &Arc<std::sync::RwLock<PromptSettings>>,
     ab_trial: &Arc<std::sync::RwLock<Option<AbTrialConfig>>>,
@@ -2590,7 +2869,8 @@ async fn execute_chapter_job(
     gpu_permit: &Arc<Semaphore>,
     pause_state: &Arc<std::sync::RwLock<PauseState>>,
     rate_state: &Arc<std::sync::Mutex<ReviewRateState>>,
-    ctx: &Arc<dyn ChapterArtifactsContext>,
+    workspace_store: &Arc<dyn WorkspaceStore>,
+    agent_store: &Arc<dyn AgentStore>,
     chapter_queue: &Arc<std::sync::Mutex<ChapterQueueState>>,
     chapter_notify: &Arc<Notify>,
     events_tx: &broadcast::Sender<WorkspaceAgentEvent>,
@@ -2618,7 +2898,7 @@ async fn execute_chapter_job(
         return ChapterJobOutcome::Deferred;
     }
 
-    let Ok(mut items) = ctx.workspace_items().await else {
+    let Ok(mut items) = workspace_store.workspace().await else {
         return ChapterJobOutcome::Skipped;
     };
     let Some(mut book_root_id) = resolve_book_root_id(&items, &doc_id) else {
@@ -2629,7 +2909,7 @@ async fn execute_chapter_job(
         .find(|i| i.id == doc_id && i.kind == ItemKind::Document)
         .map(|i| i.title.as_str().to_owned())
         .unwrap_or_else(|| "Untitled".to_owned());
-    let Ok(doc_content) = ctx.document_content(doc_id.clone()).await else {
+    let Ok(doc_content) = workspace_store.content(doc_id.clone()).await else {
         return ChapterJobOutcome::Skipped;
     };
 
@@ -2676,11 +2956,10 @@ async fn execute_chapter_job(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .review
         .clone();
-    let uses_prompt = provider.uses_prompt_template();
     let doc_revision = doc_content.revision.as_str().to_owned();
 
     // Load existing slices for this book so we skip unchanged chapters and track changed entities.
-    let existing_slices = ctx
+    let existing_slices = agent_store
         .list_artifact_slices(book_root_id.clone(), None)
         .await
         .unwrap_or_default();
@@ -2703,7 +2982,6 @@ async fn execute_chapter_job(
                 provider,
                 prompts,
                 review_model.clone(),
-                uses_prompt,
                 &book_root_id,
                 &doc_id,
                 &doc_title,
@@ -2719,7 +2997,7 @@ async fn execute_chapter_job(
 
             // Re-resolve the chapter's current book root before writing so a move
             // during extraction never writes a slice under the old book (ADR 0014).
-            let Ok(latest_items) = ctx.workspace_items().await else {
+            let Ok(latest_items) = workspace_store.workspace().await else {
                 return ChapterJobOutcome::Skipped;
             };
             let Some(current_book_root) = resolve_book_root_id(&latest_items, &doc_id) else {
@@ -2788,7 +3066,7 @@ async fn execute_chapter_job(
                 audit,
                 entries,
             };
-            if ctx.replace_artifact_slice(slice).await.is_ok() {
+            if agent_store.replace_artifact_slice(slice).await.is_ok() {
                 let _ = events_tx.send(WorkspaceAgentEvent::ArtifactsUpdated {
                     book_root_id: book_root_id.clone(),
                 });
@@ -2802,7 +3080,6 @@ async fn execute_chapter_job(
                 provider,
                 prompts,
                 review_model.clone(),
-                uses_prompt,
                 &book_root_id,
                 &doc_id,
                 &doc_title,
@@ -2816,7 +3093,7 @@ async fn execute_chapter_job(
                     Err(outcome) => return outcome,
                 };
 
-            let Ok(latest_items) = ctx.workspace_items().await else {
+            let Ok(latest_items) = workspace_store.workspace().await else {
                 return ChapterJobOutcome::Skipped;
             };
             let Some(current_book_root) = resolve_book_root_id(&latest_items, &doc_id) else {
@@ -2885,7 +3162,7 @@ async fn execute_chapter_job(
                 audit,
                 entries,
             };
-            if ctx.replace_artifact_slice(slice).await.is_ok() {
+            if agent_store.replace_artifact_slice(slice).await.is_ok() {
                 let _ = events_tx.send(WorkspaceAgentEvent::ArtifactsUpdated {
                     book_root_id: book_root_id.clone(),
                 });
@@ -2894,7 +3171,7 @@ async fn execute_chapter_job(
     }
 
     // Re-resolve the chapter's current book root before merging and checking continuity.
-    if let Ok(latest_items) = ctx.workspace_items().await {
+    if let Ok(latest_items) = workspace_store.workspace().await {
         let Some(current_book_root) = resolve_book_root_id(&latest_items, &doc_id) else {
             return ChapterJobOutcome::Cancelled;
         };
@@ -2903,11 +3180,11 @@ async fn execute_chapter_job(
     }
 
     // 3. Reload slices + overlays for the book and merge deterministically in Rust.
-    let fresh_slices = ctx
+    let fresh_slices = agent_store
         .list_artifact_slices(book_root_id.clone(), None)
         .await
         .unwrap_or_default();
-    let overlays = ctx
+    let overlays = agent_store
         .list_artifact_overlays(book_root_id.clone())
         .await
         .unwrap_or_default();
@@ -2937,7 +3214,7 @@ async fn execute_chapter_job(
         if doc_contents.contains_key(&other_id) {
             continue;
         }
-        if let Ok(other) = ctx.document_content(other_id.clone()).await {
+        if let Ok(other) = workspace_store.content(other_id.clone()).await {
             doc_revisions.insert(other_id.clone(), other.revision.as_str().to_owned());
             doc_contents.insert(other_id, other.markdown);
         }
@@ -3017,7 +3294,8 @@ async fn execute_chapter_job(
                         if should_expire {
                             let _ = events_tx
                                 .send(WorkspaceAgentEvent::AbTrialChanged { active: false });
-                            let _ = ctx.expire_ab_trial(trial.trial_id, reason, now).await;
+                            expire_ab_trial_in_store(agent_store, trial.trial_id, reason, now)
+                                .await;
                         }
                         None
                     }
@@ -3080,8 +3358,6 @@ async fn execute_chapter_job(
         .saturating_add(u32::try_from(notes_words).unwrap_or(0))
         .saturating_add(u32::try_from(tl_words).unwrap_or(0));
 
-    let default_rev_model = default_review_model.unwrap_or("scripted");
-
     if let Some(trial) = sampled_review_trial {
         let slot_a_is_baseline = random_bool();
         let (variant_a, variant_b) = if slot_a_is_baseline {
@@ -3097,8 +3373,6 @@ async fn execute_chapter_job(
             prompts,
             &variant_a.prompt_name,
             Some(variant_a.model.clone()),
-            default_rev_model,
-            uses_prompt,
             &book_root_id,
             &doc_id,
             &doc_title,
@@ -3124,8 +3398,6 @@ async fn execute_chapter_job(
             prompts,
             &variant_b.prompt_name,
             Some(variant_b.model.clone()),
-            default_rev_model,
-            uses_prompt,
             &book_root_id,
             &doc_id,
             &doc_title,
@@ -3145,7 +3417,7 @@ async fn execute_chapter_job(
             .or_else(|| Some(u64::try_from(start_b.elapsed().as_millis()).unwrap_or(u64::MAX)));
 
         let (findings_a, snapshots_a) = build_continuity_findings_set(
-            ctx,
+            agent_store,
             events_tx,
             &doc_id,
             &doc_content.markdown,
@@ -3165,7 +3437,7 @@ async fn execute_chapter_job(
         )
         .await;
         let (findings_b, snapshots_b) = build_continuity_findings_set(
-            ctx,
+            agent_store,
             events_tx,
             &doc_id,
             &doc_content.markdown,
@@ -3225,8 +3497,6 @@ async fn execute_chapter_job(
             prompts,
             &review_prompt_name,
             review_model,
-            default_rev_model,
-            uses_prompt,
             &book_root_id,
             &doc_id,
             &doc_title,
@@ -3242,7 +3512,7 @@ async fn execute_chapter_job(
         };
 
         let (findings_with_audit, snapshots_to_persist) = build_continuity_findings_set(
-            ctx,
+            agent_store,
             events_tx,
             &doc_id,
             &doc_content.markdown,
@@ -3262,7 +3532,7 @@ async fn execute_chapter_job(
         )
         .await;
 
-        if let Ok(updated) = ctx
+        if let Ok(updated) = agent_store
             .replace_document_findings(FindingsUpdate {
                 document_id: doc_id.clone(),
                 replaced_agents: vec![BackgroundAgent::Continuity],
@@ -3337,7 +3607,6 @@ async fn run_story_notes_extraction(
     provider: &Arc<dyn ModelProvider>,
     prompts: &Arc<PromptRegistry>,
     model: Option<String>,
-    uses_prompt: bool,
     book_root_id: &ItemId,
     document_id: &ItemId,
     title: &str,
@@ -3353,31 +3622,6 @@ async fn run_story_notes_extraction(
     ),
     ChapterJobOutcome,
 > {
-    if !uses_prompt {
-        if let Some(delay) = provider.scripted_review_delay()
-            && !delay.is_zero()
-        {
-            tokio::select! {
-                biased;
-                _ = cancel_rx.changed() => {
-                    return Err(match *cancel_rx.borrow() {
-                        ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
-                        _ => ChapterJobOutcome::Cancelled,
-                    });
-                }
-                () = tokio::time::sleep(delay) => {}
-            }
-        }
-        let entries = scripted_extract_story_notes(book_root_id, document_id, markdown);
-        return Ok((
-            entries,
-            model.unwrap_or_else(|| "scripted".to_owned()),
-            Some("scripted-story-notes@v1".to_owned()),
-            None,
-            None,
-        ));
-    }
-
     let tpl = prompts.story_notes();
     let messages = tpl.render_chapter_extraction(document_id.as_str(), title, markdown);
     let num_ctx = context_for_words(count_words(markdown), 4_000);
@@ -3388,6 +3632,11 @@ async fn run_story_notes_extraction(
         num_ctx,
         num_predict: 4_000,
         think_override: None,
+        scripted_hint: Some(ScriptedStructuredHint::StoryNotes {
+            book_root_id: book_root_id.clone(),
+            document_id: document_id.clone(),
+            markdown: markdown.to_owned(),
+        }),
     };
     let completion = tokio::select! {
         biased;
@@ -3421,7 +3670,6 @@ async fn run_timeline_extraction(
     provider: &Arc<dyn ModelProvider>,
     prompts: &Arc<PromptRegistry>,
     model: Option<String>,
-    uses_prompt: bool,
     book_root_id: &ItemId,
     document_id: &ItemId,
     title: &str,
@@ -3437,31 +3685,6 @@ async fn run_timeline_extraction(
     ),
     ChapterJobOutcome,
 > {
-    if !uses_prompt {
-        if let Some(delay) = provider.scripted_review_delay()
-            && !delay.is_zero()
-        {
-            tokio::select! {
-                biased;
-                _ = cancel_rx.changed() => {
-                    return Err(match *cancel_rx.borrow() {
-                        ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
-                        _ => ChapterJobOutcome::Cancelled,
-                    });
-                }
-                () = tokio::time::sleep(delay) => {}
-            }
-        }
-        let entries = scripted_extract_timeline(book_root_id, document_id, markdown);
-        return Ok((
-            entries,
-            model.unwrap_or_else(|| "scripted".to_owned()),
-            Some("scripted-timeline@v1".to_owned()),
-            None,
-            None,
-        ));
-    }
-
     let tpl = prompts.timeline();
     let messages = tpl.render_chapter_extraction(document_id.as_str(), title, markdown);
     let num_ctx = context_for_words(count_words(markdown), 4_000);
@@ -3472,6 +3695,11 @@ async fn run_timeline_extraction(
         num_ctx,
         num_predict: 4_000,
         think_override: None,
+        scripted_hint: Some(ScriptedStructuredHint::Timeline {
+            book_root_id: book_root_id.clone(),
+            document_id: document_id.clone(),
+            markdown: markdown.to_owned(),
+        }),
     };
     let completion = tokio::select! {
         biased;
@@ -3502,7 +3730,7 @@ async fn run_timeline_extraction(
 
 #[allow(clippy::too_many_arguments)]
 async fn build_continuity_findings_set(
-    ctx: &Arc<dyn ChapterArtifactsContext>,
+    agent_store: &Arc<dyn AgentStore>,
     events_tx: &broadcast::Sender<WorkspaceAgentEvent>,
     doc_id: &ItemId,
     doc_markdown: &Markdown,
@@ -3563,7 +3791,10 @@ async fn build_continuity_findings_set(
                 continue;
             }
             if !other_dismissals_cache.contains_key(pid) {
-                let list = ctx.list_dismissals(pid.clone()).await.unwrap_or_default();
+                let list = agent_store
+                    .list_dismissals(pid.clone())
+                    .await
+                    .unwrap_or_default();
                 other_dismissals_cache.insert(pid.clone(), list);
             }
             let qhash = sha256_hex(quote.as_bytes());
@@ -3576,7 +3807,7 @@ async fn build_continuity_findings_set(
             }
 
             if !other_findings_cache.contains_key(pid) {
-                let list = ctx
+                let list = agent_store
                     .list_document_findings(pid.clone())
                     .await
                     .map(|df| df.items)
@@ -3601,7 +3832,7 @@ async fn build_continuity_findings_set(
             continue;
         }
         for old_owner in displaced_owners {
-            if ctx.delete_finding(finding_id.clone()).await.is_ok()
+            if agent_store.delete_finding(finding_id.clone()).await.is_ok()
                 && let Some(cached) = other_findings_cache.get_mut(&old_owner)
             {
                 cached.retain(|f| f.id != finding_id);
@@ -3670,8 +3901,6 @@ async fn run_continuity_check(
     prompts: &Arc<PromptRegistry>,
     review_prompt_name: &str,
     model: Option<String>,
-    default_review_model: &str,
-    uses_prompt: bool,
     book_root_id: &ItemId,
     document_id: &ItemId,
     title: &str,
@@ -3690,40 +3919,6 @@ async fn run_continuity_check(
     ChapterJobOutcome,
 > {
     let tpl = prompts.resolve_continuity(review_prompt_name);
-    if !uses_prompt {
-        if let Some(delay) = provider.scripted_review_delay()
-            && !delay.is_zero()
-        {
-            tokio::select! {
-                biased;
-                _ = cancel_rx.changed() => {
-                    return Err(match *cancel_rx.borrow() {
-                        ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
-                        _ => ChapterJobOutcome::Cancelled,
-                    });
-                }
-                () = tokio::time::sleep(delay) => {}
-            }
-        }
-        let model_name = model.unwrap_or_else(|| default_review_model.to_owned());
-        let candidates = scripted_check_continuity_for_variant(
-            book_root_id,
-            document_id,
-            markdown,
-            merged,
-            &model_name,
-            default_review_model,
-            Some(&tpl.name),
-        );
-        return Ok((
-            candidates,
-            model_name,
-            Some(tpl.version()),
-            Some(tpl.full_digest.clone()),
-            None,
-        ));
-    }
-
     let notes_text = format_story_notes_for_prompt(merged, Some(document_id));
     let timeline_text = format_timeline_for_prompt(merged, Some(document_id));
     let messages = tpl.render_continuity_check(
@@ -3743,6 +3938,13 @@ async fn run_continuity_check(
         num_ctx,
         num_predict: 4_000,
         think_override: None,
+        scripted_hint: Some(ScriptedStructuredHint::Continuity {
+            book_root_id: book_root_id.clone(),
+            document_id: document_id.clone(),
+            markdown: markdown.to_owned(),
+            merged_entries: merged.to_vec(),
+            prompt_name: Some(tpl.name.clone()),
+        }),
     };
     let completion = tokio::select! {
         biased;
@@ -3843,7 +4045,7 @@ async fn run_thread_turn_task(
     settings_lock: Arc<tokio::sync::Mutex<()>>,
     gpu_permit: Arc<Semaphore>,
     events_tx: broadcast::Sender<WorkspaceAgentEvent>,
-    repo: Arc<dyn ConversationRepository>,
+    repo: Arc<dyn AgentStore>,
     request: StartThreadTurnRequest,
     mut cancel_rx: watch::Receiver<CancelMode>,
     mut ready_tx: oneshot::Sender<Result<ThreadTurnStream, CoordinatorError>>,
@@ -3858,7 +4060,7 @@ async fn run_thread_turn_task(
     else {
         return;
     };
-    let thread = match thread_res.map_err(map_repo_err) {
+    let thread = match thread_res.map_err(map_store_err) {
         Ok(thread) => thread,
         Err(err) => {
             let _ = ready_tx.send(Err(err));
@@ -4021,7 +4223,7 @@ async fn run_thread_turn_task(
                         if should_expire {
                             let _ = events_tx
                                 .send(WorkspaceAgentEvent::AbTrialChanged { active: false });
-                            let _ = repo.expire_ab_trial(trial.trial_id, reason, now).await;
+                            expire_ab_trial_in_store(&repo, trial.trial_id, reason, now).await;
                         }
                         None
                     }
@@ -4223,7 +4425,7 @@ async fn run_thread_turn_task(
             snapshots: snapshots_to_persist,
         })
         .await
-        .map_err(map_repo_err)
+        .map_err(map_store_err)
     {
         Ok(began) => began,
         Err(err) => {
@@ -4242,7 +4444,7 @@ async fn run_thread_turn_task(
     let _ = sse_tx.send(started_event).await;
     // Hand the SSE receiver back to the handler; if the client disconnected
     // while `begin_turn` ran, keep finishing the turn in the background.
-    let _ = ready_tx.send(Ok(ThreadTurnStream { rx: sse_rx }));
+    let _ = ready_tx.send(Ok(ThreadTurnStream::from_receiver(sse_rx)));
 
     let thread_id = request.thread_id;
     let turn_id = began.id;
@@ -4542,7 +4744,7 @@ async fn run_ab_sampled_turn(
     provider: Arc<dyn ModelProvider>,
     prompts: Arc<PromptRegistry>,
     pending_comparisons: Arc<std::sync::Mutex<HashMap<ThreadId, PendingAbComparisonRecord>>>,
-    repo: Arc<dyn ConversationRepository>,
+    repo: Arc<dyn AgentStore>,
     request: StartThreadTurnRequest,
     trial: AbTrialConfig,
     reading: AssembledReading,
@@ -4593,7 +4795,7 @@ async fn run_ab_sampled_turn(
             snapshots: snapshots_to_persist,
         })
         .await
-        .map_err(map_repo_err)
+        .map_err(map_store_err)
     {
         Ok(began) => began,
         Err(err) => {
@@ -4610,7 +4812,7 @@ async fn run_ab_sampled_turn(
         sources: domain_sources.clone(),
     });
     let _ = sse_tx.send(started_event).await;
-    let _ = ready_tx.send(Ok(ThreadTurnStream { rx: sse_rx }));
+    let _ = ready_tx.send(Ok(ThreadTurnStream::from_receiver(sse_rx)));
 
     let thread_id = request.thread_id;
     let turn_id = began.id;
@@ -4836,7 +5038,7 @@ async fn run_document_review_task(
     pause_state: Arc<std::sync::RwLock<PauseState>>,
     rate_state: Arc<std::sync::Mutex<ReviewRateState>>,
     events_tx: broadcast::Sender<WorkspaceAgentEvent>,
-    repo: Arc<dyn FindingsRepository>,
+    repo: Arc<dyn AgentStore>,
     request: StartDocumentReviewRequest,
     tx: mpsc::Sender<DocumentReviewEvent>,
 ) {
@@ -5080,7 +5282,7 @@ async fn run_document_review_task(
                         if should_expire {
                             let _ = events_tx
                                 .send(WorkspaceAgentEvent::AbTrialChanged { active: false });
-                            let _ = repo.expire_ab_trial(trial.trial_id, reason, now).await;
+                            expire_ab_trial_in_store(&repo, trial.trial_id, reason, now).await;
                         }
                         None
                     }
@@ -5740,7 +5942,7 @@ async fn run_one_pause_review_pass(
     provider: &Arc<dyn ModelProvider>,
     prompts: &Arc<PromptRegistry>,
     target_model: Option<String>,
-    default_pause_model: &str,
+    _default_pause_model: &str,
     prompt_name: &str,
     request: &StartDocumentReviewRequest,
     passages: &[DocumentReviewPassageInput],
@@ -5778,166 +5980,7 @@ async fn run_one_pause_review_pass(
             0
         };
 
-    if let Some(delay) = provider.scripted_review_delay() {
-        let check_models = ModelSettings {
-            conversation: target_model.clone(),
-            pause_review: target_model.clone(),
-            review: target_model.clone(),
-        };
-        let status_info = provider.status_for(&check_models).await;
-        if !status_info.modes.pause_review.ready {
-            return PausePassOutcome::Failed(ReplyError {
-                kind: ReplyErrorKind::Unavailable,
-                detail: status_info.modes.pause_review.detail.unwrap_or_else(|| {
-                    "The configured pair-writer model is not installed.".to_owned()
-                }),
-            });
-        }
-        if !delay.is_zero() {
-            tokio::select! {
-                biased;
-                () = tx.closed() => return PausePassOutcome::ClientClosed,
-                _ = cancel_rx.changed() => {
-                    return PausePassOutcome::Cancelled(cancel_to_done_status(*cancel_rx.borrow()));
-                }
-                () = tokio::time::sleep(delay) => {}
-            }
-        }
-        if *cancel_rx.borrow() != ReviewCancelReason::Running {
-            return PausePassOutcome::Cancelled(cancel_to_done_status(*cancel_rx.borrow()));
-        }
-
-        let model_name = status_info
-            .modes
-            .pause_review
-            .model
-            .unwrap_or_else(|| default_pause_model.to_owned());
-        let review_req = ReviewRequest {
-            document_id: request.document_id.as_str().to_owned(),
-            title: request.title.as_str().to_owned(),
-            passages: unreviewed_passages
-                .iter()
-                .map(|p| ReviewPassageInput {
-                    passage_id: p.passage_id.clone(),
-                    index: p.index,
-                    text: p.text.clone(),
-                    content_hash: p.content_hash.clone(),
-                })
-                .collect(),
-            document_word_count: Some(doc_words),
-        };
-        let resp = scripted_review_for_variant(
-            &review_req,
-            &model_name,
-            default_pause_model,
-            Some(&prompt_template.name),
-        );
-        let completed_at = utc_rfc3339_now();
-        let mut built = Vec::new();
-        for item in resp.items {
-            let agent = map_provisional_agent(item.agent);
-            if !unreviewed_agents.contains(&agent) {
-                continue;
-            }
-            let matching_passage = unreviewed_passages
-                .iter()
-                .find(|p| p.passage_id == item.anchor.passage_id);
-            let block_kind = matching_passage.map_or(BlockKind::Paragraph, |p| p.block_kind);
-            let passage_index = matching_passage.map_or(0, |p| p.index);
-            let quote = item.anchor.quote.clone();
-            let quote_sha = sha256_hex(quote.as_bytes());
-            let fid = FindingId::parse(&item.finding_id).unwrap_or_else(|_| {
-                FindingId::parse(&deterministic_uuid_v5(
-                    agent.as_str(),
-                    &item.anchor.passage_id,
-                    &quote,
-                ))
-                .expect("valid uuid")
-            });
-            let confidence = (f64::from(item.confidence) / 100.0).clamp(0.0, 1.0);
-            let what_it_read = WhatItRead {
-                sources: vec![DomainReadSource {
-                    kind: DomainReadSourceKind::Document,
-                    document_id: Some(request.document_id.clone()),
-                    title: Some(request.title.as_str().to_owned()),
-                    scope: Some(DomainReadingScope::Whole),
-                    snapshot_id: Some(snapshot_id.clone()),
-                    artifact_kind: None,
-                    word_count: doc_words,
-                    label: format!(
-                        "{} · {} · {}",
-                        request.title.as_str(),
-                        scope_phrase,
-                        format_words(doc_words as usize)
-                    ),
-                }],
-                reason: format!("Pause review by {} on {}", agent.label(), scope_phrase),
-                trigger: TriggerKind::TypingPause,
-                model: model_name.clone(),
-                prompt_version: Some(prompt_version.clone()),
-                total_words: doc_words,
-                dropped_history_turns: 0,
-            };
-            let finding = Finding {
-                id: fid,
-                document_id: request.document_id.clone(),
-                agent,
-                category: agent.category(),
-                confidence,
-                note: item.note,
-                passages: vec![FindingPassage {
-                    document_id: request.document_id.clone(),
-                    content_hash: item.anchor.content_hash.clone(),
-                    block_kind,
-                    quote: quote.clone(),
-                    snapshot_id: snapshot_id.clone(),
-                }],
-                what_it_read: what_it_read.clone(),
-                created_at: completed_at.clone(),
-            };
-            let audit = AuditRecord {
-                what_it_read,
-                prompt_digest: prompt_digest.clone(),
-                outcome: AuditOutcome::Completed,
-                error_code: None,
-                started_at: started_at.clone(),
-                completed_at: Some(completed_at.clone()),
-                metrics: None,
-            };
-            let live = LiveReviewFinding {
-                finding,
-                anchor: LiveFindingAnchor {
-                    document_id: request.document_id.clone(),
-                    passage_id: Some(item.anchor.passage_id.clone()),
-                    block_kind,
-                    content_hash: item.anchor.content_hash,
-                    start_offset: item.anchor.start_offset,
-                    end_offset: item.anchor.end_offset,
-                    quote,
-                    snapshot_id: snapshot_id.clone(),
-                },
-            };
-            let scene_index = scene_for_passage(
-                &live.anchor.content_hash,
-                Some(&live.anchor.quote),
-                Some(passage_index),
-            );
-            built.push(CapCandidate {
-                agent,
-                quote_sha256: quote_sha,
-                passage_key: item.anchor.passage_id,
-                scene_index,
-                passage_index,
-                start_offset: live.anchor.start_offset,
-                end_offset: live.anchor.end_offset,
-                confidence,
-                item: (live, audit),
-            });
-        }
-        return PausePassOutcome::Completed((built, None, model_name, prompt_version));
-    }
-
-    // Real LLM provider: schema-constrained structured JSON via `/api/chat` `format`.
+    // Schema-constrained structured JSON via `ModelProvider::complete_structured`.
     let changed_texts: Vec<&str> = unreviewed_passages
         .iter()
         .map(|p| p.text.as_str())
@@ -5950,6 +5993,23 @@ async fn run_one_pause_review_pass(
     );
     let schema = pause_findings_schema(&BackgroundAgent::PAUSE_AGENTS);
     let num_ctx = context_for_words(doc_words as usize, 2_048);
+    let scripted_hint = ScriptedStructuredHint::PauseReview {
+        request: ReviewRequest {
+            document_id: request.document_id.as_str().to_owned(),
+            title: request.title.as_str().to_owned(),
+            passages: unreviewed_passages
+                .iter()
+                .map(|p| ReviewPassageInput {
+                    passage_id: p.passage_id.clone(),
+                    index: p.index,
+                    text: p.text.clone(),
+                    content_hash: p.content_hash.clone(),
+                })
+                .collect(),
+            document_word_count: Some(doc_words),
+        },
+        prompt_name: Some(prompt_template.name.clone()),
+    };
 
     let mut last_err: Option<ReplyError> = None;
     let mut parsed_result = None;
@@ -5964,6 +6024,7 @@ async fn run_one_pause_review_pass(
             num_ctx,
             num_predict: 2_048,
             think_override: None,
+            scripted_hint: Some(scripted_hint.clone()),
         });
         let completion = tokio::select! {
             biased;
@@ -6009,9 +6070,13 @@ async fn run_one_pause_review_pass(
     let domain_metrics = final_metrics.clone().map(to_domain_metrics);
     let mut built = Vec::new();
     for (idx, item) in parsed_findings.into_iter().enumerate() {
-        let Some(resolved) =
-            anchor_parsed_finding(&request.document_id, &item.quotes, passages, doc_blocks)
-        else {
+        let Some(resolved) = anchor_parsed_finding(
+            &request.document_id,
+            &item.quotes,
+            unreviewed_passages,
+            passages,
+            doc_blocks,
+        ) else {
             continue;
         };
         let confidence = (0.95 - (idx as f64) * 0.05).clamp(0.5, 0.99);
@@ -6157,16 +6222,6 @@ fn cancel_to_done_status(reason: ReviewCancelReason) -> DocumentReviewDoneStatus
     }
 }
 
-const fn map_provisional_agent(agent: ReviewAgentKind) -> BackgroundAgent {
-    match agent {
-        ReviewAgentKind::WeakProse => BackgroundAgent::WeakProse,
-        ReviewAgentKind::Clarity => BackgroundAgent::Clarity,
-        ReviewAgentKind::OpenQuestions => BackgroundAgent::OpenQuestions,
-        ReviewAgentKind::PovTense => BackgroundAgent::PovAndTense,
-        ReviewAgentKind::Repetition => BackgroundAgent::Repetition,
-    }
-}
-
 struct ResolvedQuoteAnchor {
     passage_id: Option<String>,
     passage_index: u32,
@@ -6180,12 +6235,14 @@ struct ResolvedQuoteAnchor {
 fn anchor_parsed_finding(
     _document_id: &ItemId,
     quotes: &[(String, String)],
+    unreviewed_passages: &[DocumentReviewPassageInput],
     passages: &[DocumentReviewPassageInput],
     doc_blocks: &[crate::review::DocumentBlock],
 ) -> Option<ResolvedQuoteAnchor> {
     for (_, raw_quote) in quotes {
-        // Prefer explicitly submitted passages first so `passageId` matches live editor blocks.
-        for p in passages {
+        // Prefer unreviewed passages first so findings for newly edited blocks
+        // anchor to those blocks before falling back to earlier passages.
+        for p in unreviewed_passages.iter().chain(passages.iter()) {
             if let Some((start_offset, end_offset, exact)) =
                 resolve_quote_in_text(&p.text, raw_quote)
             {
@@ -6220,12 +6277,12 @@ fn anchor_parsed_finding(
     None
 }
 
-fn map_repo_err(err: RepositoryError) -> CoordinatorError {
+fn map_store_err(err: StoreError) -> CoordinatorError {
     match err {
-        RepositoryError::NotFound => CoordinatorError::NotFound,
-        RepositoryError::StreamActive => CoordinatorError::StreamActive,
-        RepositoryError::DuplicateTurn => CoordinatorError::DuplicateTurn,
-        RepositoryError::Internal => CoordinatorError::Internal,
+        StoreError::NotFound => CoordinatorError::NotFound,
+        StoreError::Conflict(Conflict::StreamActive) => CoordinatorError::StreamActive,
+        StoreError::Conflict(Conflict::DuplicateTurn) => CoordinatorError::DuplicateTurn,
+        _ => CoordinatorError::Internal,
     }
 }
 
@@ -6250,7 +6307,7 @@ fn to_domain_metrics(m: ReplyMetrics) -> DomainReplyMetrics {
 }
 
 async fn load_all_turns(
-    repo: &dyn ConversationRepository,
+    repo: &dyn AgentStore,
     thread_id: &ThreadId,
 ) -> Result<Vec<Turn>, CoordinatorError> {
     let mut all = Vec::new();
@@ -6265,7 +6322,7 @@ async fn load_all_turns(
                 },
             )
             .await
-            .map_err(map_repo_err)?;
+            .map_err(map_store_err)?;
         all.extend(page.items);
         match page.next_cursor {
             Some(next) => cursor = Some(next),
@@ -6375,7 +6432,12 @@ pub(crate) fn context_for_words(words: usize, num_predict: u32) -> u32 {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use writer_domain::Thread;
+    use writer_agent_contract::{
+        ModeReadiness, ModelReplyStream, PairWriterModes, RawPowerReading, StructuredCompletion,
+    };
+    use writer_domain::{Thread, Title};
+    use writer_storage::Operation;
+    use writer_storage::test_support::{FakeAgentStore, FakeWorkspaceStore};
 
     /// Provider whose `stream_chat` blocks on a gate until notified, so tests
     /// can drop `start_thread_turn` mid-preparation.
@@ -6388,7 +6450,7 @@ mod tests {
     impl ModelProvider for BlockingProvider {
         fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
             Box::pin(async {
-                let mode = crate::ModeReadiness {
+                let mode = ModeReadiness {
                     ready: true,
                     model: Some("blocking-test".to_owned()),
                     issue: None,
@@ -6400,14 +6462,14 @@ mod tests {
                     model: Some("blocking-test".to_owned()),
                     issue: None,
                     detail: None,
-                    modes: crate::PairWriterModes {
+                    modes: PairWriterModes {
                         conversation: mode.clone(),
                         pause_review: mode.clone(),
                         review: mode,
                     },
                     paused: false,
                     resume_anyway: false,
-                    power: crate::RawPowerReading::default().evaluate_policy(false, false, false),
+                    power: RawPowerReading::default().evaluate_policy(false, false, false),
                 }
             })
         }
@@ -6456,125 +6518,6 @@ mod tests {
         }
     }
 
-    struct MemoryRepo {
-        thread: std::sync::Mutex<Thread>,
-        turns: std::sync::Mutex<Vec<Turn>>,
-    }
-
-    impl MemoryRepo {
-        fn new(thread_id: ThreadId, doc_id: ItemId) -> Self {
-            Self {
-                thread: std::sync::Mutex::new(Thread {
-                    id: thread_id,
-                    document_id: doc_id,
-                    document_title: Title::parse("Lock").unwrap(),
-                    document_deleted: false,
-                    finding_id: None,
-                    pinned_finding: None,
-                    title: Title::parse("Lock chat").unwrap(),
-                    unread: false,
-                    streaming: false,
-                    last_turn_document_snapshot_id: None,
-                    last_turn_draft_snapshot_id: None,
-                    turn_count: 0,
-                    created_at: "2026-12-01T00:00:00Z".to_owned(),
-                    last_activity_at: "2026-12-01T00:00:00Z".to_owned(),
-                }),
-                turns: std::sync::Mutex::new(Vec::new()),
-            }
-        }
-    }
-
-    impl ConversationRepository for MemoryRepo {
-        fn put_snapshot(
-            &self,
-            _content: Markdown,
-        ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>> {
-            Box::pin(async { Err(RepositoryError::Internal) })
-        }
-
-        fn get_snapshot(
-            &self,
-            _id: &SnapshotId,
-        ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>> {
-            Box::pin(async { Err(RepositoryError::NotFound) })
-        }
-
-        fn get_thread(&self, _id: ThreadId) -> AgentFuture<'_, Result<Thread, RepositoryError>> {
-            let thread = self.thread.lock().unwrap().clone();
-            Box::pin(async move { Ok(thread) })
-        }
-
-        fn list_turns(
-            &self,
-            _id: ThreadId,
-            _page: PageQuery,
-        ) -> AgentFuture<'_, Result<Page<Turn>, RepositoryError>> {
-            let items = self.turns.lock().unwrap().clone();
-            Box::pin(async move {
-                Ok(Page {
-                    items,
-                    next_cursor: None,
-                })
-            })
-        }
-
-        fn begin_turn(&self, input: NewTurn) -> AgentFuture<'_, Result<Turn, RepositoryError>> {
-            let mut thread = self.thread.lock().unwrap();
-            let mut turns = self.turns.lock().unwrap();
-            if thread.streaming {
-                return Box::pin(async { Err(RepositoryError::StreamActive) });
-            }
-            if turns.iter().any(|t| t.id == input.id) {
-                return Box::pin(async { Err(RepositoryError::DuplicateTurn) });
-            }
-            assert!(
-                !input.snapshots.is_empty(),
-                "coordinator should pass inline snapshot contents into begin_turn"
-            );
-            thread.streaming = true;
-            let seq = turns.len() as u32 + 1;
-            thread.turn_count = seq;
-            let turn = Turn {
-                id: input.id,
-                thread_id: input.thread_id,
-                sequence: seq,
-                initiator: input.initiator,
-                user_message: input.user_message,
-                assistant_reply: String::new(),
-                status: TurnStatus::Streaming,
-                error_code: None,
-                draft_snapshot_id: input.draft_snapshot_id,
-                continued_against_current_draft: input.continued_against_current_draft,
-                selection: input.selection,
-                added_documents: input.added_documents,
-                what_it_read: input.what_it_read,
-                created_at: "2026-12-01T00:00:01Z".to_owned(),
-                completed_at: None,
-            };
-            turns.push(turn.clone());
-            Box::pin(async move { Ok(turn) })
-        }
-
-        fn finish_turn(
-            &self,
-            update: TurnCompletion,
-        ) -> AgentFuture<'_, Result<Turn, RepositoryError>> {
-            let mut thread = self.thread.lock().unwrap();
-            let mut turns = self.turns.lock().unwrap();
-            let turn = turns
-                .iter_mut()
-                .find(|t| t.id == update.turn_id && t.status == TurnStatus::Streaming)
-                .expect("streaming turn");
-            turn.assistant_reply = update.assistant_reply;
-            turn.status = update.status;
-            turn.completed_at = Some("2026-12-01T00:00:02Z".to_owned());
-            thread.streaming = false;
-            let out = turn.clone();
-            Box::pin(async move { Ok(out) })
-        }
-    }
-
     #[tokio::test]
     async fn dropping_start_thread_turn_mid_preparation_releases_active_slot() {
         let entered = Arc::new(Notify::new());
@@ -6584,10 +6527,32 @@ mod tests {
             release: Arc::clone(&release),
             should_block: AtomicBool::new(true),
         });
-        let coordinator = Arc::new(AgentCoordinator::new(provider, PromptRegistry::embedded()));
+        let ws_store = Arc::new(FakeWorkspaceStore::new());
+        let agent_store = Arc::new(FakeAgentStore::new());
         let thread_id = ThreadId::parse("b0000000-0000-4000-8000-000000000001").unwrap();
         let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000001").unwrap();
-        let repo = Arc::new(MemoryRepo::new(thread_id.clone(), doc_id));
+        agent_store.seed_thread(Thread {
+            id: thread_id.clone(),
+            document_id: doc_id,
+            document_title: Title::parse("Lock").unwrap(),
+            document_deleted: false,
+            finding_id: None,
+            pinned_finding: None,
+            title: Title::parse("Lock chat").unwrap(),
+            unread: false,
+            streaming: false,
+            last_turn_document_snapshot_id: None,
+            last_turn_draft_snapshot_id: None,
+            turn_count: 0,
+            created_at: "2026-12-01T00:00:00Z".to_owned(),
+            last_activity_at: "2026-12-01T00:00:00Z".to_owned(),
+        });
+        let coordinator = Arc::new(AgentCoordinator::new(
+            ws_store,
+            agent_store.clone(),
+            provider,
+            PromptRegistry::embedded(),
+        ));
 
         let make_req = |turn_n: u32| StartThreadTurnRequest {
             thread_id: thread_id.clone(),
@@ -6606,10 +6571,8 @@ mod tests {
 
         // Start a turn that blocks inside `provider.stream_chat`, then drop its future.
         let coord_clone = Arc::clone(&coordinator);
-        let repo_clone: Arc<dyn ConversationRepository> = repo.clone();
         let req1 = make_req(1);
-        let handle =
-            tokio::spawn(async move { coord_clone.start_thread_turn(repo_clone, req1).await });
+        let handle = tokio::spawn(async move { coord_clone.start_thread_turn(req1).await });
         entered.notified().await;
         handle.abort();
         let _ = handle.await;
@@ -6617,10 +6580,7 @@ mod tests {
         // Wait briefly for the spawned task to observe `ready_tx.closed()` and drop its guard.
         let mut started = None;
         for _ in 0..50 {
-            match coordinator
-                .start_thread_turn(repo.clone(), make_req(2))
-                .await
-            {
+            match coordinator.start_thread_turn(make_req(2)).await {
                 Ok(stream) => {
                     started = Some(stream);
                     break;
@@ -6639,8 +6599,8 @@ mod tests {
             }
         }
         assert!(saw_done);
-        assert_eq!(repo.turns.lock().unwrap().len(), 1);
-        assert!(!repo.thread.lock().unwrap().streaming);
+        assert_eq!(agent_store.turns(&thread_id).len(), 1);
+        assert!(!agent_store.thread(&thread_id).unwrap().streaming);
     }
 
     struct GatedReviewProvider {
@@ -6652,7 +6612,7 @@ mod tests {
     impl ModelProvider for GatedReviewProvider {
         fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
             Box::pin(async {
-                let mode = crate::ModeReadiness {
+                let mode = ModeReadiness {
                     ready: true,
                     model: Some("gated-review".to_owned()),
                     issue: None,
@@ -6664,15 +6624,14 @@ mod tests {
                     model: Some("gated-review".to_owned()),
                     issue: None,
                     detail: None,
-                    modes: crate::PairWriterModes {
+                    modes: PairWriterModes {
                         conversation: mode.clone(),
                         pause_review: mode.clone(),
                         review: mode,
                     },
                     paused: false,
                     resume_anyway: false,
-                    power: crate::power::RawPowerReading::default()
-                        .evaluate_policy(false, false, false),
+                    power: RawPowerReading::default().evaluate_policy(false, false, false),
                 }
             })
         }
@@ -6716,74 +6675,6 @@ mod tests {
         }
     }
 
-    struct GatedFindingsRepo {
-        dismissals_entered: Option<Arc<Notify>>,
-        dismissals_release: Option<Arc<Notify>>,
-        replace_calls: Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    impl FindingsRepository for GatedFindingsRepo {
-        fn put_snapshot(
-            &self,
-            _content: Markdown,
-        ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>> {
-            Box::pin(async { Err(RepositoryError::Internal) })
-        }
-
-        fn list_document_findings(
-            &self,
-            _document_id: ItemId,
-        ) -> AgentFuture<'_, Result<DocumentFindings, RepositoryError>> {
-            Box::pin(async {
-                Ok(DocumentFindings {
-                    items: vec![],
-                    reader_reaction: None,
-                })
-            })
-        }
-
-        fn replace_document_findings(
-            &self,
-            _update: FindingsUpdate,
-        ) -> AgentFuture<'_, Result<Vec<Finding>, RepositoryError>> {
-            self.replace_calls.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(vec![]) })
-        }
-
-        fn list_dismissals(
-            &self,
-            _document_id: ItemId,
-        ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>> {
-            let entered = self.dismissals_entered.clone();
-            let release = self.dismissals_release.clone();
-            Box::pin(async move {
-                if let Some(notify) = entered {
-                    notify.notify_one();
-                }
-                if let Some(gate) = release {
-                    gate.notified().await;
-                }
-                Ok(vec![])
-            })
-        }
-
-        fn reviewed_hashes(
-            &self,
-            _document_id: ItemId,
-        ) -> AgentFuture<'_, Result<Vec<ReviewedPassageHash>, RepositoryError>> {
-            Box::pin(async { Ok(vec![]) })
-        }
-
-        fn record_reviewed_hashes(
-            &self,
-            _document_id: ItemId,
-            _hashes: Vec<ReviewedPassageHash>,
-            _active_passage_hashes: Option<Vec<String>>,
-        ) -> AgentFuture<'_, Result<(), RepositoryError>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
     fn long_synthetic_prose() -> String {
         let p = "Mara climbed the slate stairwell with a very bright brass lantern in her left hand while salt fog curled beneath the timber beams of the watchtower and the iron bell struck nine across the harbor channel below the stone seawall.";
         format!("{p}\n\n{p}\n\n{p}\n\n{p}\n\n{p}\n")
@@ -6798,31 +6689,30 @@ mod tests {
             release: Some(Arc::clone(&release)),
             response_json: "{\"findings\":[]}".to_owned(),
         });
-        let battery = Arc::new(FixedPowerMonitor::new(crate::power::RawPowerReading {
+        let battery = Arc::new(FixedPowerMonitor::new(RawPowerReading {
             source: PowerSource::Battery,
             battery_percent: Some(65),
             low_power_mode: false,
         }));
-        let coordinator =
-            AgentCoordinator::new_with_power(provider, PromptRegistry::embedded(), battery);
-        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000010").unwrap();
-        let repo = Arc::new(GatedFindingsRepo {
-            dismissals_entered: None,
-            dismissals_release: None,
-            replace_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        });
-
-        let mut stream = coordinator.start_document_review(
-            repo,
-            StartDocumentReviewRequest {
-                document_id: doc_id.clone(),
-                title: Title::parse("Harbor").unwrap(),
-                content: Markdown::parse(long_synthetic_prose()).unwrap(),
-                passages: vec![],
-                active_passage_hashes: None,
-                agents: None,
-            },
+        let ws_store = Arc::new(FakeWorkspaceStore::new());
+        let agent_store = Arc::new(FakeAgentStore::new());
+        let coordinator = AgentCoordinator::new_with_power(
+            ws_store,
+            agent_store,
+            provider,
+            PromptRegistry::embedded(),
+            battery,
         );
+        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000010").unwrap();
+
+        let mut stream = coordinator.start_document_review(StartDocumentReviewRequest {
+            document_id: doc_id.clone(),
+            title: Title::parse("Harbor").unwrap(),
+            content: Markdown::parse(long_synthetic_prose()).unwrap(),
+            passages: vec![],
+            active_passage_hashes: None,
+            agents: None,
+        });
         entered.notified().await;
         coordinator.set_pause_state(true, false);
 
@@ -6844,7 +6734,6 @@ mod tests {
         let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000011").unwrap();
         let dismissals_entered = Arc::new(Notify::new());
         let dismissals_release = Arc::new(Notify::new());
-        let replace_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
         let provider = Arc::new(GatedReviewProvider {
             entered: None,
@@ -6861,24 +6750,37 @@ mod tests {
             })
             .to_string(),
         });
-        let coordinator = AgentCoordinator::new(provider, PromptRegistry::embedded());
-        let repo = Arc::new(GatedFindingsRepo {
-            dismissals_entered: Some(Arc::clone(&dismissals_entered)),
-            dismissals_release: Some(Arc::clone(&dismissals_release)),
-            replace_calls: Arc::clone(&replace_calls),
-        });
-
-        let mut stream = coordinator.start_document_review(
-            repo,
-            StartDocumentReviewRequest {
-                document_id: doc_id,
-                title: Title::parse("Harbor").unwrap(),
-                content: Markdown::parse(long_synthetic_prose()).unwrap(),
-                passages: vec![],
-                active_passage_hashes: None,
-                agents: None,
-            },
+        let ws_store = Arc::new(FakeWorkspaceStore::new());
+        let agent_store = Arc::new(FakeAgentStore::new());
+        let hook_entered = Arc::clone(&dismissals_entered);
+        let hook_release = Arc::clone(&dismissals_release);
+        agent_store.set_hook(
+            Operation::ListDismissals,
+            Arc::new(move || {
+                let entered = Arc::clone(&hook_entered);
+                let release = Arc::clone(&hook_release);
+                Box::pin(async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    Ok(())
+                })
+            }),
         );
+        let coordinator = AgentCoordinator::new(
+            ws_store,
+            agent_store.clone(),
+            provider,
+            PromptRegistry::embedded(),
+        );
+
+        let mut stream = coordinator.start_document_review(StartDocumentReviewRequest {
+            document_id: doc_id,
+            title: Title::parse("Harbor").unwrap(),
+            content: Markdown::parse(long_synthetic_prose()).unwrap(),
+            passages: vec![],
+            active_passage_hashes: None,
+            agents: None,
+        });
         dismissals_entered.notified().await;
         coordinator.set_pause_state(true, false);
         dismissals_release.notify_one();
@@ -6895,7 +6797,10 @@ mod tests {
         }
         assert!(!saw_finding);
         assert_eq!(done_status, Some(DocumentReviewDoneStatus::Paused));
-        assert_eq!(replace_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            agent_store.call_count(Operation::ReplaceDocumentFindings),
+            0
+        );
     }
 
     #[tokio::test]
@@ -6932,80 +6837,12 @@ mod tests {
             })
             .to_string(),
         });
-        let coordinator = AgentCoordinator::new(provider, PromptRegistry::embedded());
-
-        // Pre-seed 3 existing findings in scene 2 (on the heading, blockquote, and list
-        // blocks hashed without Markdown prefixes, matching the webapp). Without proper
-        // scene separation, those 3 findings would be miscounted into scene 0 and suppress
-        // the new finding in scene 0!
-        struct SeededFindingsRepo {
-            existing: Vec<Finding>,
-        }
-        impl FindingsRepository for SeededFindingsRepo {
-            fn put_snapshot(
-                &self,
-                _content: Markdown,
-            ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>> {
-                Box::pin(async { Err(RepositoryError::Internal) })
-            }
-            fn list_document_findings(
-                &self,
-                _document_id: ItemId,
-            ) -> AgentFuture<'_, Result<DocumentFindings, RepositoryError>> {
-                let items = self.existing.clone();
-                Box::pin(async move {
-                    Ok(DocumentFindings {
-                        items,
-                        reader_reaction: None,
-                    })
-                })
-            }
-            fn replace_document_findings(
-                &self,
-                update: FindingsUpdate,
-            ) -> AgentFuture<'_, Result<Vec<Finding>, RepositoryError>> {
-                Box::pin(
-                    async move { Ok(update.findings.into_iter().map(|f| f.finding).collect()) },
-                )
-            }
-            fn list_dismissals(
-                &self,
-                _document_id: ItemId,
-            ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>> {
-                Box::pin(async { Ok(vec![]) })
-            }
-            fn reviewed_hashes(
-                &self,
-                _document_id: ItemId,
-            ) -> AgentFuture<'_, Result<Vec<ReviewedPassageHash>, RepositoryError>> {
-                Box::pin(async { Ok(vec![]) })
-            }
-            fn record_reviewed_hashes(
-                &self,
-                _document_id: ItemId,
-                _hashes: Vec<ReviewedPassageHash>,
-                _active_passage_hashes: Option<Vec<String>>,
-            ) -> AgentFuture<'_, Result<(), RepositoryError>> {
-                Box::pin(async { Ok(()) })
-            }
-        }
+        let ws_store = Arc::new(FakeWorkspaceStore::new());
+        let agent_store = Arc::new(FakeAgentStore::new());
 
         let snap = sha256_snapshot_id(content.as_bytes());
-        let make_existing = |id: &str, text: &str, kind: BlockKind, quote: &str| Finding {
-            id: FindingId::parse(id).unwrap(),
-            document_id: doc_id.clone(),
-            agent: BackgroundAgent::OpenQuestions,
-            category: BackgroundAgent::OpenQuestions.category(),
-            confidence: 0.9,
-            note: "Existing scene-2 finding.".to_owned(),
-            passages: vec![FindingPassage {
-                document_id: doc_id.clone(),
-                content_hash: sha256_hex(text.as_bytes()),
-                block_kind: kind,
-                quote: quote.to_owned(),
-                snapshot_id: snap.clone(),
-            }],
-            what_it_read: WhatItRead {
+        let make_existing = |id: &str, text: &str, kind: BlockKind, quote: &str| {
+            let wir = WhatItRead {
                 sources: vec![],
                 reason: "seed".to_owned(),
                 trigger: TriggerKind::TypingPause,
@@ -7013,57 +6850,84 @@ mod tests {
                 prompt_version: None,
                 total_words: 100,
                 dropped_history_turns: 0,
-            },
-            created_at: "2026-12-01T00:00:00Z".to_owned(),
+            };
+            FindingWithAudit {
+                finding: Finding {
+                    id: FindingId::parse(id).unwrap(),
+                    document_id: doc_id.clone(),
+                    agent: BackgroundAgent::OpenQuestions,
+                    category: BackgroundAgent::OpenQuestions.category(),
+                    confidence: 0.9,
+                    note: "Existing scene-2 finding.".to_owned(),
+                    passages: vec![FindingPassage {
+                        document_id: doc_id.clone(),
+                        content_hash: sha256_hex(text.as_bytes()),
+                        block_kind: kind,
+                        quote: quote.to_owned(),
+                        snapshot_id: snap.clone(),
+                    }],
+                    what_it_read: wir.clone(),
+                    created_at: "2026-12-01T00:00:00Z".to_owned(),
+                },
+                audit: AuditRecord {
+                    what_it_read: wir,
+                    prompt_digest: None,
+                    outcome: AuditOutcome::Completed,
+                    error_code: None,
+                    started_at: "2026-12-01T00:00:00Z".to_owned(),
+                    completed_at: Some("2026-12-01T00:00:01Z".to_owned()),
+                    metrics: None,
+                },
+                acted_recorded: false,
+            }
         };
 
-        let existing = vec![
-            make_existing(
-                "f0000000-0000-4000-8000-000000000101",
-                "Second Scene",
-                BlockKind::Heading,
-                "Second Scene",
-            ),
-            make_existing(
-                "f0000000-0000-4000-8000-000000000102",
-                p1,
-                BlockKind::Other,
-                "salt spray drifted",
-            ),
-            make_existing(
-                "f0000000-0000-4000-8000-000000000103",
-                p2,
-                BlockKind::Other,
-                "outer jetty",
-            ),
-        ];
-
-        let repo = Arc::new(SeededFindingsRepo { existing });
-        // Submit only p0 (scene 0) for review, keeping scene 2's blocks in active_passage_hashes
-        // so scene 2's 3 existing findings survive and fill scene 2's budget (3/3), leaving
-        // scene 0 with 0/3 used and chapter budget 3 remaining.
-        let mut stream = coordinator.start_document_review(
-            repo,
-            StartDocumentReviewRequest {
-                document_id: doc_id,
-                title: Title::parse("Harbor").unwrap(),
-                content: Markdown::parse(content).unwrap(),
-                passages: vec![DocumentReviewPassageInput {
-                    passage_id: "p-0".to_owned(),
-                    index: 0,
-                    block_kind: BlockKind::Paragraph,
-                    text: p0.to_owned(),
-                    content_hash: sha256_hex(p0.as_bytes()),
-                }],
-                active_passage_hashes: Some(vec![
-                    sha256_hex(p0.as_bytes()),
-                    sha256_hex(b"Second Scene"),
-                    sha256_hex(p1.as_bytes()),
-                    sha256_hex(p2.as_bytes()),
-                ]),
-                agents: Some(vec![BackgroundAgent::WeakProse]),
-            },
+        agent_store.seed_findings(
+            doc_id.clone(),
+            vec![
+                make_existing(
+                    "f0000000-0000-4000-8000-000000000101",
+                    "Second Scene",
+                    BlockKind::Heading,
+                    "Second Scene",
+                ),
+                make_existing(
+                    "f0000000-0000-4000-8000-000000000102",
+                    p1,
+                    BlockKind::Other,
+                    "salt spray drifted",
+                ),
+                make_existing(
+                    "f0000000-0000-4000-8000-000000000103",
+                    p2,
+                    BlockKind::Other,
+                    "outer jetty",
+                ),
+            ],
         );
+
+        let coordinator =
+            AgentCoordinator::new(ws_store, agent_store, provider, PromptRegistry::embedded());
+
+        let mut stream = coordinator.start_document_review(StartDocumentReviewRequest {
+            document_id: doc_id,
+            title: Title::parse("Harbor").unwrap(),
+            content: Markdown::parse(content).unwrap(),
+            passages: vec![DocumentReviewPassageInput {
+                passage_id: "p-0".to_owned(),
+                index: 0,
+                block_kind: BlockKind::Paragraph,
+                text: p0.to_owned(),
+                content_hash: sha256_hex(p0.as_bytes()),
+            }],
+            active_passage_hashes: Some(vec![
+                sha256_hex(p0.as_bytes()),
+                sha256_hex(b"Second Scene"),
+                sha256_hex(p1.as_bytes()),
+                sha256_hex(p2.as_bytes()),
+            ]),
+            agents: Some(vec![BackgroundAgent::WeakProse]),
+        });
 
         let mut quotes = Vec::new();
         while let Some(ev) = stream.recv().await {
@@ -7105,7 +6969,7 @@ mod tests {
             }
             fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
                 Box::pin(async {
-                    let mode = crate::ModeReadiness {
+                    let mode = ModeReadiness {
                         ready: true,
                         model: Some("rec-model".to_owned()),
                         issue: None,
@@ -7117,15 +6981,14 @@ mod tests {
                         model: Some("rec-model".to_owned()),
                         issue: None,
                         detail: None,
-                        modes: crate::PairWriterModes {
+                        modes: PairWriterModes {
                             conversation: mode.clone(),
                             pause_review: mode.clone(),
                             review: mode,
                         },
                         paused: false,
                         resume_anyway: false,
-                        power: crate::power::RawPowerReading::default()
-                            .evaluate_policy(false, false, false),
+                        power: RawPowerReading::default().evaluate_policy(false, false, false),
                     }
                 })
             }
@@ -7165,7 +7028,14 @@ mod tests {
         let provider: Arc<dyn ModelProvider> = Arc::new(RecordingStructuredProvider {
             seen_systems: Arc::clone(&seen_systems),
         });
-        let coordinator = AgentCoordinator::new(Arc::clone(&provider), prompts.clone());
+        let ws_store = Arc::new(FakeWorkspaceStore::new());
+        let agent_store = Arc::new(FakeAgentStore::new());
+        let coordinator = AgentCoordinator::new(
+            ws_store,
+            agent_store.clone(),
+            Arc::clone(&provider),
+            prompts.clone(),
+        );
         let update = PromptSettingsUpdate {
             conversation: None,
             pause_review: Some("pause-custom".to_owned()),
@@ -7176,65 +7046,14 @@ mod tests {
 
         // 1. Pause review uses the selected pause-custom prompt.
         let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000019").unwrap();
-        let recorded_hashes = Arc::new(std::sync::Mutex::new(Vec::<ReviewedPassageHash>::new()));
-        struct HashCaptureRepo {
-            hashes: Arc<std::sync::Mutex<Vec<ReviewedPassageHash>>>,
-        }
-        impl FindingsRepository for HashCaptureRepo {
-            fn put_snapshot(
-                &self,
-                _content: Markdown,
-            ) -> AgentFuture<'_, Result<TextSnapshot, RepositoryError>> {
-                Box::pin(async { Err(RepositoryError::Internal) })
-            }
-            fn list_document_findings(
-                &self,
-                _document_id: ItemId,
-            ) -> AgentFuture<'_, Result<DocumentFindings, RepositoryError>> {
-                Box::pin(async { Ok(DocumentFindings::default()) })
-            }
-            fn replace_document_findings(
-                &self,
-                _update: FindingsUpdate,
-            ) -> AgentFuture<'_, Result<Vec<Finding>, RepositoryError>> {
-                Box::pin(async { Ok(vec![]) })
-            }
-            fn list_dismissals(
-                &self,
-                _document_id: ItemId,
-            ) -> AgentFuture<'_, Result<Vec<Dismissal>, RepositoryError>> {
-                Box::pin(async { Ok(vec![]) })
-            }
-            fn reviewed_hashes(
-                &self,
-                _document_id: ItemId,
-            ) -> AgentFuture<'_, Result<Vec<ReviewedPassageHash>, RepositoryError>> {
-                Box::pin(async { Ok(vec![]) })
-            }
-            fn record_reviewed_hashes(
-                &self,
-                _document_id: ItemId,
-                hashes: Vec<ReviewedPassageHash>,
-                _active_passage_hashes: Option<Vec<String>>,
-            ) -> AgentFuture<'_, Result<(), RepositoryError>> {
-                self.hashes.lock().unwrap().extend(hashes);
-                Box::pin(async { Ok(()) })
-            }
-        }
-
-        let mut stream = coordinator.start_document_review(
-            Arc::new(HashCaptureRepo {
-                hashes: Arc::clone(&recorded_hashes),
-            }),
-            StartDocumentReviewRequest {
-                document_id: doc_id.clone(),
-                title: Title::parse("Harbor").unwrap(),
-                content: Markdown::parse(long_synthetic_prose()).unwrap(),
-                passages: vec![],
-                active_passage_hashes: None,
-                agents: Some(vec![BackgroundAgent::WeakProse]),
-            },
-        );
+        let mut stream = coordinator.start_document_review(StartDocumentReviewRequest {
+            document_id: doc_id.clone(),
+            title: Title::parse("Harbor").unwrap(),
+            content: Markdown::parse(long_synthetic_prose()).unwrap(),
+            passages: vec![],
+            active_passage_hashes: None,
+            agents: Some(vec![BackgroundAgent::WeakProse]),
+        });
         while stream.recv().await.is_some() {}
         assert!(
             seen_systems
@@ -7245,9 +7064,8 @@ mod tests {
             "pause review should render the active pause_review prompt"
         );
         assert!(
-            recorded_hashes
-                .lock()
-                .unwrap()
+            agent_store
+                .reviewed_hashes_for(&doc_id)
                 .iter()
                 .any(|h| h.prompt_version.starts_with("pause-custom@")),
             "reviewed hashes should record the active pause_review prompt version"
@@ -7261,8 +7079,6 @@ mod tests {
             &prompts_arc,
             &coordinator.prompt_settings().review,
             Some("rec-model".to_owned()),
-            "rec-model",
-            true,
             &doc_id,
             &doc_id,
             "Harbor",

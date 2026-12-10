@@ -15,12 +15,13 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 use tracing_subscriber::fmt::MakeWriter;
-use writer_agent::{AgentCoordinator, PromptRegistry, ScriptedConfig, ScriptedProvider};
+use writer_agent::{AgentCoordinator, PromptRegistry};
 use writer_api::{
     ArtifactEntry, ArtifactKind, ArtifactList, ArtifactProvenance, BackgroundAgent, Document,
     DocumentFindings, DocumentSettlement, Problem, ReadSourceKind, Thread, TurnDoneEvent,
     router_with_agent,
 };
+use writer_provider_scripted::{ScriptedConfig, ScriptedProvider};
 use writer_storage_fs::FilesystemStore;
 
 const SYNTHETIC_MARKER: &str = "SYNTHETIC-ARTIFACT-MARKER-K8P3";
@@ -166,6 +167,8 @@ async fn story_notes_timeline_continuity_overrides_suppression_chat_and_privacy(
         ..ScriptedConfig::default()
     });
     let agent = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
         Arc::new(scripted),
         PromptRegistry::embedded(),
     ));
@@ -587,6 +590,8 @@ async fn sibling_recheck_deduplicates_continuity_finding_to_single_owner() {
         ..ScriptedConfig::default()
     });
     let agent = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
         Arc::new(scripted),
         PromptRegistry::embedded(),
     ));
@@ -831,6 +836,8 @@ async fn unparseable_model_output_preserves_existing_slices_and_allows_retry() {
         calls: AtomicUsize::new(0),
     });
     let agent = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
         provider.clone(),
         PromptRegistry::embedded(),
     ));
@@ -963,6 +970,8 @@ async fn move_during_extraction_writes_slice_only_under_new_book() {
         ..ScriptedConfig::default()
     });
     let agent = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
         Arc::new(scripted),
         PromptRegistry::embedded(),
     ));
@@ -1089,6 +1098,8 @@ async fn chapter_settle_debounce_cancel_battery_chat_preemption_and_restart_reco
         ..ScriptedConfig::default()
     });
     let agent = Arc::new(AgentCoordinator::new_with_power(
+        store.clone(),
+        store.clone(),
         Arc::new(scripted),
         PromptRegistry::embedded(),
         power.clone(),
@@ -1309,12 +1320,15 @@ async fn chapter_settle_debounce_cancel_battery_chat_preemption_and_restart_reco
     agent.shutdown();
 
     let restarted_agent = Arc::new(AgentCoordinator::new(
+        store.clone(),
+        store.clone(),
         Arc::new(ScriptedProvider::new(ScriptedConfig {
             review_delay: Duration::ZERO,
             ..ScriptedConfig::default()
         })),
         PromptRegistry::embedded(),
     ));
+    restarted_agent.start_chapter_worker();
     let _restarted_app =
         router_with_agent(store.clone(), store.clone(), Arc::clone(&restarted_agent));
     wait_for(|| async {

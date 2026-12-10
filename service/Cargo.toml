@@ -10,9 +10,13 @@ publish = false
 
 [workspace.dependencies]
 writer-agent = { path = "crates/writer-agent" }
+writer-agent-contract = { path = "crates/writer-agent-contract" }
 writer-api = { path = "crates/writer-api" }
 writer-domain = { path = "crates/writer-domain" }
+writer-host-monitor = { path = "crates/writer-host-monitor" }
 writer-kit = { path = "crates/writer-kit" }
+writer-provider-ollama = { path = "crates/writer-provider-ollama" }
+writer-provider-scripted = { path = "crates/writer-provider-scripted" }
 writer-storage = { path = "crates/writer-storage" }
 writer-storage-fs = { path = "crates/writer-storage-fs" }
 writer-storage-sql = { path = "crates/writer-storage-sql" }
@@ -27,7 +31,7 @@ sha2 = { version = "0.11.1", default-features = false }
 similar = { version = "3.2.1", default-features = false, features = ["std"] }
 sqlx = { version = "0.9.1", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
-tokio = { version = "1.54.1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tower-http = { version = "0.7.1", default-features = false, features = ["catch-panic"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }

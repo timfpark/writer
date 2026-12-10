@@ -136,7 +136,7 @@ impl Api {
         let router = writer_api::router_with_agent_and_snapshots(
             store.clone(),
             store.clone(),
-            Arc::new(AgentCoordinator::unconfigured()),
+            Arc::new(AgentCoordinator::unconfigured(store.clone(), store.clone())),
             snapshots,
         );
         Self {

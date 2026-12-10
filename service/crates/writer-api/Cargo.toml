@@ -14,9 +14,10 @@ serde_json.workspace = true
 tokio.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
-utoipa.workspace = true
+utoipa = { workspace = true }
 utoipa-axum.workspace = true
 writer-agent.workspace = true
+writer-agent-contract.workspace = true
 writer-domain.workspace = true
 writer-storage.workspace = true
 

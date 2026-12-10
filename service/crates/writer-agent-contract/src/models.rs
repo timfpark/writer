@@ -1,12 +1,11 @@
-//! Per-mode model settings, ADR 0010 measured model catalog, and host memory
-//! sizing without `unsafe` code (ADR 0010 and ADR 0013).
+//! Per-mode model settings, ADR 0010 measured model catalog, memory sizing
+//! contracts, and deterministic [`FixedMemoryMonitor`] stub (ADR 0010 and ADR 0013).
 
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 
 use writer_domain::AgentSettings;
 
-use crate::ollama::model_matches;
-use crate::{AgentFuture, ModeReadiness, PairWriterIssue};
+use crate::{AgentFuture, ModeReadiness, PairWriterIssue, model_matches};
 
 /// Which pair-writer execution mode a model serves (ADR 0013).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -36,8 +35,7 @@ impl ModelMode {
     }
 }
 
-/// Active per-mode model choices held behind `Arc<RwLock<ModelSettings>>` in
-/// [`crate::AgentCoordinator`] (ADR 0013).
+/// Active per-mode model choices held by the pair-writer coordinator (ADR 0013).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelSettings {
     pub conversation: Option<String>,
@@ -166,11 +164,8 @@ pub struct MeasuredModelMetrics {
 
 /// Canonical ADR 0010 measurements compiled from `docs/adrs/0010-pair-writing-models.md`
 /// ("Quality and speed") and the committed survey summaries under
-/// `evals/results/2026-11-2{2,3,4}-*.json` (`gemma4-12b-q4`, `gemma4-26b-a4b-q4`,
-/// `gemma4-31b-{mlx,q4,q8}`, `gpt-oss-120b`, `mistral-medium-3.5-q4`,
-/// `muse-glimmer-30b-{bf16,mlx,q4,q4-dflash,q8,q8-dflash}`, `qwen3.5-{9b,122b-a10b}-q4`,
-/// `qwen3.6-35b-a3b-q4`, and `qwen3.8-27b-{mlx,q4,q8}`). Update this table when
-/// ADR 0010's Quality and speed measurements change.
+/// `evals/results/2026-11-2{2,3,4}-*.json`. Update this table when ADR 0010's
+/// Quality and speed measurements change.
 const ADR_0010_MEASURED: &[(&str, MeasuredModelMetrics)] = &[
     (
         "gemma4:12b-it-q4_K_M",
@@ -369,12 +364,6 @@ pub fn lookup_measured_model(name: &str) -> Option<MeasuredModelMetrics> {
 /// Computes the memory budget available for local models on a machine with
 /// `machine_memory_gb` total memory, following ADR 0010's sizing rule:
 /// reserve `min(12 GB, 40% of total RAM)` for the OS, browser, and Writer.
-///
-/// This reproduces every tier in ADR 0010:
-/// * 16 GB machine -> 9.6 GB budget (`qwen3.5:9b-q4_K_M` at 8.8 GB fits; 12B at 14.1 GB warns)
-/// * 24 GB machine -> 14.4 GB budget (`gemma4:12b-it-q4_K_M` at 14.1 GB fits; 31B at 18.3 GB warns)
-/// * 32 GB machine -> 20.0 GB budget (`gemma4:31b-mlx` alone at 18.3 GB fits; pair at 35.6 GB warns)
-/// * 48 GB machine -> 36.0 GB budget (MLX pair at 35.6 GB fits)
 pub fn available_model_memory_gb(machine_memory_gb: u32) -> f64 {
     let total = f64::from(machine_memory_gb);
     let reserve = (total * 0.4).min(12.0);
@@ -462,13 +451,14 @@ pub struct PairWriterModelsSnapshot {
     pub items: Vec<AvailableModelInfo>,
 }
 
-/// Failure when validating a runtime model switch.
+/// Failure when validating or persisting a runtime model switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelUpdateError {
     EmptyUpdate,
     InvalidModelName { mode: ModelMode },
     ModelNotPulled { mode: ModelMode, provider: String },
     Unavailable { detail: String },
+    Internal,
 }
 
 /// Builds a [`PairWriterModelsSnapshot`] from current provider state,
@@ -576,8 +566,6 @@ pub fn build_models_snapshot(
         readiness_review,
     );
 
-    // Check combined memory footprint when multiple distinct models are configured
-    // across modes (ADR 0010: two models loaded together need 48 GB+; 32 GB runs one model).
     let combined_memory_warning = match (machine_memory_gb, budget_gb) {
         (Some(total_gb), Some(budget)) => {
             let mut distinct: Vec<&str> = Vec::new();
@@ -655,7 +643,7 @@ pub trait HostMemoryMonitor: Send + Sync {
     fn total_memory_gb(&self) -> AgentFuture<'_, Option<u32>>;
 }
 
-/// Deterministic memory monitor for scripted mode and tests.
+/// Deterministic memory monitor for scripted mode and unit tests.
 #[derive(Debug, Clone)]
 pub struct FixedMemoryMonitor {
     memory_gb: Arc<RwLock<Option<u32>>>,
@@ -687,91 +675,6 @@ impl HostMemoryMonitor for FixedMemoryMonitor {
     }
 }
 
-/// Reads host physical memory via `/usr/sbin/sysctl -n hw.memsize` on macOS or
-/// `/proc/meminfo` on Linux with zero `unsafe` code, caching the result once.
-#[derive(Debug, Default)]
-pub struct OsMemoryMonitor {
-    cached: OnceLock<Option<u32>>,
-}
-
-impl OsMemoryMonitor {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl HostMemoryMonitor for OsMemoryMonitor {
-    fn total_memory_gb(&self) -> AgentFuture<'_, Option<u32>> {
-        Box::pin(async move {
-            if let Some(value) = self.cached.get() {
-                return *value;
-            }
-            let detected = detect_os_memory_gb().await;
-            let _ = self.cached.set(detected);
-            detected
-        })
-    }
-}
-
-#[cfg(target_os = "macos")]
-async fn detect_os_memory_gb() -> Option<u32> {
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        tokio::process::Command::new("/usr/sbin/sysctl")
-            .args(["-n", "hw.memsize"])
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8(output.stdout).ok()?;
-    parse_bytes_to_gb(&text)
-}
-
-#[cfg(target_os = "linux")]
-async fn detect_os_memory_gb() -> Option<u32> {
-    tokio::task::spawn_blocking(|| {
-        let content = std::fs::read_to_string("/proc/meminfo").ok()?;
-        parse_proc_meminfo_gb(&content)
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-async fn detect_os_memory_gb() -> Option<u32> {
-    None
-}
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn parse_bytes_to_gb(raw: &str) -> Option<u32> {
-    let bytes: u64 = raw.trim().parse().ok()?;
-    if bytes == 0 {
-        return None;
-    }
-    let gib = (bytes.saturating_add(536_870_912)) / 1_073_741_824;
-    u32::try_from(gib.max(1)).ok()
-}
-
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn parse_proc_meminfo_gb(content: &str) -> Option<u32> {
-    for line in content.lines() {
-        if let Some(rest) = line.strip_prefix("MemTotal:") {
-            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
-            if kb == 0 {
-                return None;
-            }
-            let gib = (kb.saturating_add(524_288)) / 1_048_576;
-            return u32::try_from(gib.max(1)).ok();
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -789,7 +692,6 @@ mod tests {
 
     #[test]
     fn adr_0010_memory_tiers_match_budget_formula() {
-        // 16 GB machine: qwen3.5:9b-q4_K_M (8.8 GB) fits, gemma4:12b (14.1 GB) exceeds.
         assert_eq!(available_model_memory_gb(16), 9.6);
         assert!(
             lookup_measured_model("qwen3.5:9b-q4_K_M")
@@ -804,7 +706,6 @@ mod tests {
                 > 9.6
         );
 
-        // 24 GB machine: gemma4:12b (14.1 GB) fits, gemma4:31b-mlx (18.3 GB) exceeds.
         assert_eq!(available_model_memory_gb(24), 14.4);
         assert!(
             lookup_measured_model("gemma4:12b-it-q4_K_M")
@@ -819,7 +720,6 @@ mod tests {
                 > 14.4
         );
 
-        // 32 GB machine: gemma4:31b-mlx alone (18.3 GB) fits, MLX pair (35.6 GB) exceeds.
         assert_eq!(available_model_memory_gb(32), 20.0);
         assert!(
             lookup_measured_model("gemma4:31b-mlx")
@@ -837,7 +737,6 @@ mod tests {
                 > 20.0
         );
 
-        // 48 GB machine: MLX pair (35.6 GB) fits.
         assert_eq!(available_model_memory_gb(48), 36.0);
         assert!(
             lookup_measured_model("gemma4:31b-mlx")
@@ -848,19 +747,6 @@ mod tests {
                     .peak_memory_gb
                 <= 36.0
         );
-    }
-
-    #[test]
-    fn memory_parsers_handle_macos_and_linux_outputs() {
-        assert_eq!(parse_bytes_to_gb("137438953472\n"), Some(128));
-        assert_eq!(parse_bytes_to_gb("17179869184"), Some(16));
-        assert_eq!(parse_bytes_to_gb("0"), None);
-        assert_eq!(parse_bytes_to_gb("invalid"), None);
-
-        let meminfo = "MemTotal:       32891008 kB\nMemFree:        123456 kB\n";
-        assert_eq!(parse_proc_meminfo_gb(meminfo), Some(31));
-        assert_eq!(parse_proc_meminfo_gb("MemTotal: 16777216 kB\n"), Some(16));
-        assert_eq!(parse_proc_meminfo_gb("MemFree: 100 kB\n"), None);
     }
 
     #[test]
@@ -893,7 +779,6 @@ mod tests {
             },
         ];
 
-        // On a 32 GB machine: each 30B MLX model fits alone, but both together trigger combined warning.
         let snap32 = build_models_snapshot(
             Some("ollama".to_owned()),
             &defaults,
@@ -910,7 +795,6 @@ mod tests {
         assert!(snap32.settings.review.memory_warning.is_none());
         assert!(snap32.combined_memory_warning.is_some());
 
-        // On a 16 GB machine: each 30B MLX model warns individually too.
         let snap16 = build_models_snapshot(
             Some("ollama".to_owned()),
             &defaults,

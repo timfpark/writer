@@ -1,24 +1,19 @@
-//! Book-scoped living artifacts (`Story notes` and `Timeline`) endpoints,
-//! chapter-settled notification route, and `ChapterArtifactsContext` adapter
-//! (ADR 0011, ADR 0013, and ADR 0014).
+//! Book-scoped living artifacts (`Story notes` and `Timeline`) endpoints and
+//! chapter-settled notification route (ADR 0011, ADR 0013, and ADR 0014).
 //!
 //! No manuscript text, entity key, quote, or override content is ever logged or
 //! placed in an error response or URL path.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::extract::State;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use writer_agent::{
-    AgentFuture, ChapterArtifactsContext, RepositoryError, living_artifacts_for_chat,
-    merge_book_artifacts,
-};
+use writer_agent_contract::ReviewEngine;
 use writer_domain::{
-    self as domain, ArtifactEntryId, ArtifactOverride, ArtifactSuppression, Conflict, ItemId,
-    ItemKind, MAX_TITLE_CHARS, SuppressedCitation, book_root_map, resolve_book_root_id,
+    self as domain, ArtifactEntryId, ArtifactOverride, ArtifactSuppression, ItemId, ItemKind,
+    MAX_TITLE_CHARS, SuppressedCitation, book_root_map,
 };
 use writer_storage::{StoreError, quote_sha256_of};
 
@@ -31,259 +26,6 @@ use crate::workspace::{Store, path_id};
 const MAX_OVERRIDE_FIELDS: usize = 32;
 const MAX_FIELD_KEY_BYTES: usize = 64;
 const MAX_FIELD_VALUE_BYTES: usize = 16 * 1024;
-
-// --- ChapterArtifactsContext adapter ---
-
-pub(crate) struct StoreChapterArtifactsContext {
-    store: Store,
-    agent_store: AgentStoreHandle,
-}
-
-impl StoreChapterArtifactsContext {
-    pub(crate) fn new(store: Store, agent_store: AgentStoreHandle) -> Arc<Self> {
-        Arc::new(Self { store, agent_store })
-    }
-}
-
-fn map_store_err(error: StoreError) -> RepositoryError {
-    match error {
-        StoreError::NotFound => RepositoryError::NotFound,
-        StoreError::Conflict(Conflict::StreamActive) => RepositoryError::StreamActive,
-        StoreError::Conflict(Conflict::DuplicateTurn) => RepositoryError::DuplicateTurn,
-        _ => RepositoryError::Internal,
-    }
-}
-
-impl ChapterArtifactsContext for StoreChapterArtifactsContext {
-    fn workspace_items(
-        &self,
-    ) -> AgentFuture<'_, Result<Vec<domain::WorkspaceItem>, RepositoryError>> {
-        Box::pin(async move { self.store.workspace().await.map_err(map_store_err) })
-    }
-
-    fn document_content(
-        &self,
-        document_id: ItemId,
-    ) -> AgentFuture<'_, Result<domain::DocumentContent, RepositoryError>> {
-        Box::pin(async move { self.store.content(document_id).await.map_err(map_store_err) })
-    }
-
-    fn list_artifact_slices(
-        &self,
-        book_root_id: ItemId,
-        kind: Option<domain::ArtifactKind>,
-    ) -> AgentFuture<'_, Result<Vec<domain::ArtifactSlice>, RepositoryError>> {
-        Box::pin(async move {
-            self.agent_store
-                .list_artifact_slices(book_root_id, kind)
-                .await
-                .map_err(map_store_err)
-        })
-    }
-
-    fn replace_artifact_slice(
-        &self,
-        slice: domain::ArtifactSlice,
-    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
-        Box::pin(async move {
-            self.agent_store
-                .replace_artifact_slice(slice)
-                .await
-                .map_err(map_store_err)
-        })
-    }
-
-    fn list_artifact_overlays(
-        &self,
-        book_root_id: ItemId,
-    ) -> AgentFuture<'_, Result<domain::ArtifactOverlays, RepositoryError>> {
-        Box::pin(async move {
-            self.agent_store
-                .list_artifact_overlays(book_root_id)
-                .await
-                .map_err(map_store_err)
-        })
-    }
-
-    fn list_document_findings(
-        &self,
-        document_id: ItemId,
-    ) -> AgentFuture<'_, Result<domain::DocumentFindings, RepositoryError>> {
-        Box::pin(async move {
-            self.agent_store
-                .list_document_findings(document_id)
-                .await
-                .map_err(map_store_err)
-        })
-    }
-
-    fn replace_document_findings(
-        &self,
-        update: domain::FindingsUpdate,
-    ) -> AgentFuture<'_, Result<Vec<domain::Finding>, RepositoryError>> {
-        Box::pin(async move {
-            self.agent_store
-                .replace_document_findings(update)
-                .await
-                .map_err(map_store_err)
-        })
-    }
-
-    fn list_dismissals(
-        &self,
-        document_id: ItemId,
-    ) -> AgentFuture<'_, Result<Vec<domain::Dismissal>, RepositoryError>> {
-        Box::pin(async move {
-            self.agent_store
-                .list_dismissals(document_id)
-                .await
-                .map_err(map_store_err)
-        })
-    }
-
-    fn delete_finding(
-        &self,
-        id: domain::FindingId,
-    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
-        Box::pin(async move {
-            self.agent_store
-                .delete_finding(id)
-                .await
-                .map_err(map_store_err)
-        })
-    }
-
-    fn expire_ab_trial(
-        &self,
-        trial_id: String,
-        reason: domain::AbTrialEndedReason,
-        ended_at: String,
-    ) -> AgentFuture<'_, Result<(), RepositoryError>> {
-        Box::pin(async move {
-            let mut settings = self
-                .agent_store
-                .get_settings()
-                .await
-                .map_err(map_store_err)?;
-            if let Some(ref mut trial) = settings.active_ab_trial
-                && trial.trial_id == trial_id
-                && trial.active
-            {
-                trial.active = false;
-                trial.ended_reason = Some(reason);
-                trial.ended_at = Some(ended_at);
-                self.agent_store
-                    .replace_settings(settings)
-                    .await
-                    .map_err(map_store_err)?;
-            }
-            Ok(())
-        })
-    }
-}
-
-// --- Shared book artifact merge helper ---
-
-/// Loads and deterministically merges living artifacts for `book_root_id` (zero LLM calls).
-/// Uses ADR 0014's fast path: reads document contents only for citing documents whose
-/// current workspace revision differs from their slice's `content_hash` or that have
-/// active deletion suppressions.
-pub(crate) async fn load_merged_book_artifacts(
-    store: &Store,
-    agent_store: &AgentStoreHandle,
-    items: &[domain::WorkspaceItem],
-    book_root_id: &ItemId,
-    kind: Option<domain::ArtifactKind>,
-) -> Result<Vec<domain::ArtifactEntry>, StoreError> {
-    let slices = agent_store
-        .list_artifact_slices(book_root_id.clone(), kind)
-        .await?;
-    let overlays = agent_store
-        .list_artifact_overlays(book_root_id.clone())
-        .await?;
-    if slices.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let doc_order: HashMap<ItemId, usize> = items
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| item.kind == ItemKind::Document)
-        .map(|(idx, item)| (item.id.clone(), idx))
-        .collect();
-
-    let mut cited_docs: BTreeSet<ItemId> = BTreeSet::new();
-    let mut slice_revs: HashMap<ItemId, BTreeSet<String>> = HashMap::new();
-    for s in &slices {
-        cited_docs.insert(s.document_id.clone());
-        slice_revs
-            .entry(s.document_id.clone())
-            .or_default()
-            .insert(s.content_hash.clone());
-    }
-    let mut suppressed_docs: BTreeSet<ItemId> = BTreeSet::new();
-    for sup in &overlays.suppressions {
-        for c in &sup.suppressed_citations {
-            suppressed_docs.insert(c.document_id.clone());
-        }
-    }
-
-    let mut doc_revisions: HashMap<ItemId, String> = HashMap::new();
-    let mut doc_contents: HashMap<ItemId, String> = HashMap::new();
-
-    for doc_id in &cited_docs {
-        if let Ok(domain::Item::Document(doc)) =
-            store.item(doc_id.clone(), ItemKind::Document).await
-        {
-            let current_rev = doc.revision.as_str().to_owned();
-            let needs_content = slice_revs
-                .get(doc_id)
-                .is_some_and(|revs| revs.iter().any(|r| r != &current_rev))
-                || suppressed_docs.contains(doc_id);
-            doc_revisions.insert(doc_id.clone(), current_rev);
-            if needs_content && let Ok(content) = store.content(doc_id.clone()).await {
-                doc_contents.insert(doc_id.clone(), content.markdown.into_string());
-            }
-        }
-    }
-    for doc_id in suppressed_docs {
-        if !doc_contents.contains_key(&doc_id)
-            && let Ok(content) = store.content(doc_id.clone()).await
-        {
-            doc_contents.insert(doc_id, content.markdown.into_string());
-        }
-    }
-
-    Ok(merge_book_artifacts(
-        book_root_id,
-        &slices,
-        &overlays,
-        &doc_order,
-        &doc_revisions,
-        |id| doc_contents.get(id).cloned(),
-    ))
-}
-
-/// Loads merged `Story notes` and `Timeline` for `document_id`'s book subtree as
-/// compact `LivingArtifactInput`s included in Chat turns (ADR 0012).
-pub(crate) async fn load_chat_living_artifacts(
-    store: &Store,
-    agent_store: &AgentStoreHandle,
-    document_id: &ItemId,
-) -> Vec<writer_agent::LivingArtifactInput> {
-    let Ok(items) = store.workspace().await else {
-        return Vec::new();
-    };
-    let Some(book_root_id) = resolve_book_root_id(&items, document_id) else {
-        return Vec::new();
-    };
-    let Ok(entries) =
-        load_merged_book_artifacts(store, agent_store, &items, &book_root_id, None).await
-    else {
-        return Vec::new();
-    };
-    living_artifacts_for_chat(&entries)
-}
 
 // --- Transport types (ADR 0004 & ADR 0014) ---
 
@@ -488,6 +230,7 @@ fn path_entry_id(value: &str) -> Result<ArtifactEntryId, Problem> {
 pub(crate) async fn list_artifacts(
     State(store): State<Store>,
     State(agent_store): State<AgentStoreHandle>,
+    State(agent): State<Agent>,
     Query(query): Query<ListArtifactsQuery>,
 ) -> Result<Json<ArtifactList>, Problem> {
     let kind: Option<domain::ArtifactKind> = query.kind.map(Into::into);
@@ -523,7 +266,8 @@ pub(crate) async fn list_artifacts(
     let mut merged = Vec::new();
     for book_root_id in book_roots {
         let book_entries =
-            load_merged_book_artifacts(&store, &agent_store, &items, &book_root_id, kind).await?;
+            ReviewEngine::load_book_artifacts(agent.as_ref(), items.clone(), book_root_id, kind)
+                .await?;
         merged.extend(book_entries.into_iter().map(Into::into));
     }
 
@@ -614,11 +358,10 @@ pub(crate) async fn replace_artifact_override(
         .await?;
 
     let items = store.workspace().await?;
-    let merged = load_merged_book_artifacts(
-        &store,
-        &agent_store,
-        &items,
-        &entry_ref.book_root_id,
+    let merged = ReviewEngine::load_book_artifacts(
+        agent.as_ref(),
+        items,
+        entry_ref.book_root_id.clone(),
         Some(entry_ref.artifact_kind),
     )
     .await?;
@@ -634,9 +377,8 @@ pub(crate) async fn replace_artifact_override(
         .map(|c| c.document_id.clone())
         .collect();
 
-    agent.notify_artifacts_updated(entry_ref.book_root_id.clone());
-    agent
-        .reevaluate_book_continuity(entry_ref.book_root_id, cited_docs)
+    ReviewEngine::notify_artifacts_updated(agent.as_ref(), entry_ref.book_root_id.clone());
+    ReviewEngine::reevaluate_book_continuity(agent.as_ref(), entry_ref.book_root_id, cited_docs)
         .await;
 
     Ok(Json(updated.into()))
@@ -717,11 +459,10 @@ pub(crate) async fn delete_artifact_entry(
     // Collect all citing passages across the book's current merged entry so suppression
     // is keyed strictly to citing passage hashes and verbatim quotes (ADR 0014).
     let items = store.workspace().await?;
-    let merged = load_merged_book_artifacts(
-        &store,
-        &agent_store,
-        &items,
-        &entry_ref.book_root_id,
+    let merged = ReviewEngine::load_book_artifacts(
+        agent.as_ref(),
+        items,
+        entry_ref.book_root_id.clone(),
         Some(entry_ref.artifact_kind),
     )
     .await?;
