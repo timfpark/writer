@@ -18,7 +18,7 @@ use writer_agent_contract::{
 };
 use writer_domain::{
     AbTrialConfig, AbTrialEndedReason, AbTrialMode, AbTrialVariation, AbVariant, AgentSettings,
-    format_utc_rfc3339, utc_rfc3339_now,
+    ModelLocality, format_utc_rfc3339, utc_rfc3339_now,
 };
 
 use crate::prompt::PromptRegistry;
@@ -96,6 +96,7 @@ pub fn evaluate_trial_sampling(trial: &AbTrialConfig, now: &str) -> SampleDecisi
 pub fn validate_and_build_ab_trial(
     request: &AbTrialConfigureRequest,
     baseline_model: Option<&str>,
+    baseline_locality: ModelLocality,
     baseline_prompt_name: &str,
     provider_name: Option<&str>,
     installed: &[InstalledModel],
@@ -258,9 +259,27 @@ pub fn validate_and_build_ab_trial(
         });
     }
 
-    // Two-model trials must fit in host memory together; prompt-only trials on
-    // the same resident model never require memory for a second model.
-    if !same_model && let Some(total_gb) = machine_memory_gb {
+    // Two-local-model trials must fit in host memory together; prompt-only trials
+    // and trials involving a cloud model never require local RAM for a second model.
+    let base_is_cloud = baseline_locality == ModelLocality::Cloud
+        || installed
+            .iter()
+            .any(|m| m.locality == ModelLocality::Cloud && m.name == base_model)
+        || writer_agent_contract::lookup_cloud_model(base_model).is_some();
+    let chal_is_cloud = if same_model {
+        base_is_cloud
+    } else {
+        installed
+            .iter()
+            .any(|m| m.locality == ModelLocality::Cloud && m.name == challenger_model)
+            || writer_agent_contract::lookup_cloud_model(&challenger_model).is_some()
+    };
+
+    if !same_model
+        && !base_is_cloud
+        && !chal_is_cloud
+        && let Some(total_gb) = machine_memory_gb
+    {
         let budget_gb = available_model_memory_gb(total_gb);
         let base_gb = estimate_model_gb_from_catalog(base_model, installed);
         let chal_gb = estimate_model_gb_from_catalog(&challenger_model, installed);
@@ -309,6 +328,16 @@ pub fn validate_and_build_ab_trial(
         mode: request.mode,
         baseline,
         challenger,
+        baseline_locality: Some(if base_is_cloud {
+            ModelLocality::Cloud
+        } else {
+            ModelLocality::Local
+        }),
+        challenger_locality: Some(if chal_is_cloud {
+            ModelLocality::Cloud
+        } else {
+            ModelLocality::Local
+        }),
         sampling_percent: request.sampling_percent,
         max_samples: request.max_samples,
         ends_at,
@@ -580,29 +609,29 @@ pub fn random_uuid_v4() -> String {
 mod tests {
     use super::*;
 
+    fn local_installed(name: &str) -> InstalledModel {
+        InstalledModel {
+            name: name.to_owned(),
+            size_bytes: None,
+            family: None,
+            parameter_size: None,
+            quantization: None,
+            locality: writer_domain::ModelLocality::Local,
+            provider: Some("ollama".to_owned()),
+            tier: None,
+            sku: None,
+            data_boundary: None,
+            pricing: None,
+            recommended: false,
+            note: None,
+        }
+    }
+
     fn installed_pair() -> Vec<InstalledModel> {
         vec![
-            InstalledModel {
-                name: "gemma4:31b-mlx".to_owned(),
-                size_bytes: None,
-                family: None,
-                parameter_size: None,
-                quantization: None,
-            },
-            InstalledModel {
-                name: "muse-glimmer:30b-mlx".to_owned(),
-                size_bytes: None,
-                family: None,
-                parameter_size: None,
-                quantization: None,
-            },
-            InstalledModel {
-                name: "qwen3.5:9b-q4_K_M".to_owned(),
-                size_bytes: None,
-                family: None,
-                parameter_size: None,
-                quantization: None,
-            },
+            local_installed("gemma4:31b-mlx"),
+            local_installed("muse-glimmer:30b-mlx"),
+            local_installed("qwen3.5:9b-q4_K_M"),
         ]
     }
 
@@ -625,6 +654,7 @@ mod tests {
         let err = validate_and_build_ab_trial(
             &two_model_req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,
@@ -654,6 +684,7 @@ mod tests {
         let config = validate_and_build_ab_trial(
             &prompt_only_req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,
@@ -670,6 +701,7 @@ mod tests {
         let fitted = validate_and_build_ab_trial(
             &two_model_req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,
@@ -699,6 +731,7 @@ mod tests {
         let mut config = validate_and_build_ab_trial(
             &req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,
@@ -756,6 +789,7 @@ mod tests {
         let err = validate_and_build_ab_trial(
             &past_req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,
@@ -776,20 +810,8 @@ mod tests {
     fn refuses_ollama_two_model_trial_when_sizes_unknown_and_notes_unverified_host_memory() {
         let prompts = PromptRegistry::embedded();
         let installed = vec![
-            InstalledModel {
-                name: "gemma4:31b-mlx".to_owned(),
-                size_bytes: None,
-                family: None,
-                parameter_size: None,
-                quantization: None,
-            },
-            InstalledModel {
-                name: "custom-unmeasured:latest".to_owned(),
-                size_bytes: None,
-                family: None,
-                parameter_size: None,
-                quantization: None,
-            },
+            local_installed("gemma4:31b-mlx"),
+            local_installed("custom-unmeasured:latest"),
         ];
         let req = AbTrialConfigureRequest {
             mode: AbTrialMode::Conversation,
@@ -803,6 +825,7 @@ mod tests {
         let err = validate_and_build_ab_trial(
             &req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,
@@ -822,6 +845,7 @@ mod tests {
         let cfg = validate_and_build_ab_trial(
             &req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,

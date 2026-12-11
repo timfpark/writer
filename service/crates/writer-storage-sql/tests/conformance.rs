@@ -253,6 +253,9 @@ async fn startup_recovers_orphaned_streaming_turns_to_failed() {
         prompt_version: Some("conversation-grounded@test".to_owned()),
         total_words: 5,
         dropped_history_turns: 0,
+        locality: writer_domain::ModelLocality::Local,
+        provider: "scripted".to_owned(),
+        sku: None,
     };
     store
         .begin_turn(NewTurn {
@@ -365,6 +368,9 @@ async fn workspace_place_and_delete_propagate_to_agent_tables_atomically() {
         prompt_version: Some("story-notes-focused@test".to_owned()),
         total_words: 8,
         dropped_history_turns: 0,
+        locality: writer_domain::ModelLocality::Local,
+        provider: "scripted".to_owned(),
+        sku: None,
     };
     let audit = AuditRecord {
         what_it_read: wir.clone(),
@@ -374,6 +380,7 @@ async fn workspace_place_and_delete_propagate_to_agent_tables_atomically() {
         started_at: "2026-12-05T00:00:00.000000Z".to_owned(),
         completed_at: Some("2026-12-05T00:00:01.000000Z".to_owned()),
         metrics: None,
+        cost_usd: None,
     };
     let mut fields = BTreeMap::new();
     fields.insert("fact".to_owned(), "Green glass".to_owned());
@@ -532,6 +539,9 @@ async fn open_read_only_never_modifies_database_and_refuses_pending_migrations()
         prompt_version: None,
         total_words: 5,
         dropped_history_turns: 0,
+        locality: writer_domain::ModelLocality::Local,
+        provider: "scripted".to_owned(),
+        sku: None,
     };
     // Leave an orphaned streaming turn in the database.
     store

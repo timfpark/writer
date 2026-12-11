@@ -1105,6 +1105,9 @@ async fn startup_recovers_orphaned_streaming_turns_and_rebuilds_indexes() {
                 prompt_version: None,
                 total_words: 3,
                 dropped_history_turns: 0,
+                locality: writer_domain::ModelLocality::Local,
+                provider: "scripted".to_owned(),
+                sku: None,
             },
             prompt_digest: None,
             snapshots: vec![],
@@ -1236,6 +1239,9 @@ async fn workspace_and_external_deletions_mark_threads_deleted_and_preserve_snap
                     prompt_version: None,
                     total_words: 3,
                     dropped_history_turns: 0,
+                    locality: writer_domain::ModelLocality::Local,
+                    provider: "scripted".to_owned(),
+                    sku: None,
                 },
                 prompt_digest: None,
                 snapshots: vec![],
@@ -1360,6 +1366,9 @@ async fn place_and_external_move_rescope_artifact_slices_and_overlays() {
             prompt_version: None,
             total_words: 10,
             dropped_history_turns: 0,
+            locality: writer_domain::ModelLocality::Local,
+            provider: "scripted".to_owned(),
+            sku: None,
         };
         ArtifactSlice {
             book_root_id: book_root,
@@ -1376,6 +1385,7 @@ async fn place_and_external_move_rescope_artifact_slices_and_overlays() {
                 started_at: "2026-12-05T00:00:00.000000Z".to_owned(),
                 completed_at: Some("2026-12-05T00:00:01.000000Z".to_owned()),
                 metrics: None,
+                cost_usd: None,
             },
             entries: vec![ArtifactSliceEntry {
                 entry_id: ArtifactEntryId::parse(&"a".repeat(64)).unwrap(),
@@ -1598,6 +1608,9 @@ async fn open_read_only_never_modifies_source_and_refuses_pending_recovery() {
                 prompt_version: None,
                 total_words: 2,
                 dropped_history_turns: 0,
+                locality: writer_domain::ModelLocality::Local,
+                provider: "scripted".to_owned(),
+                sku: None,
             },
             prompt_digest: None,
             snapshots: vec![],
@@ -2187,4 +2200,118 @@ async fn copy_existence_and_partial_destination_cleanup_manage_workspace_dir() {
         fs::read_to_string(existing.join("keep.txt")).unwrap(),
         "keep"
     );
+}
+
+#[tokio::test]
+async fn pre_existing_agent_files_without_cloud_fields_load_cleanly() {
+    use writer_domain::{ModelLocality, ThreadId};
+
+    let fs_store = Fs::open().await;
+    let data = fs_store.data();
+    let root = fs_store.root();
+    document(
+        &fs_store.store,
+        1,
+        "Legacy Scene",
+        at(None, None),
+        "Old prose.\n",
+    )
+    .await;
+    drop(fs_store.store);
+
+    let agent_dir = root.join(".writer/agent");
+    fs::create_dir_all(agent_dir.join("threads")).unwrap();
+    fs::write(agent_dir.join("format.json"), r#"{"format":1}"#).unwrap();
+    // Pre-ADR-0017 settings.json without cloudConsent or locality overrides.
+    fs::write(
+        agent_dir.join("settings.json"),
+        r#"{"paused":false,"conversationModel":"gemma4:31b-mlx"}"#,
+    )
+    .unwrap();
+    let tid = "b0000000-0000-4000-8000-000000000099";
+    let turn_id = "c0000000-0000-4000-8000-000000000099";
+    let snap = "a".repeat(64);
+    let legacy_thread = serde_json::json!({
+        "thread": {
+            "id": tid,
+            "documentId": id(1).as_str(),
+            "documentTitle": "Legacy Scene",
+            "documentDeleted": false,
+            "findingId": null,
+            "pinnedFinding": null,
+            "title": "Legacy chat",
+            "unread": false,
+            "streaming": false,
+            "lastTurnDocumentSnapshotId": snap,
+            "lastTurnDraftSnapshotId": snap,
+            "turnCount": 1,
+            "createdAt": "2026-12-01T00:00:00.000000Z",
+            "lastActivityAt": "2026-12-01T00:00:01.000000Z"
+        },
+        "turns": [{
+            "id": turn_id,
+            "threadId": tid,
+            "sequence": 1,
+            "initiator": "writer",
+            "userMessage": "Thoughts?",
+            "assistantReply": "Trim the opening.",
+            "status": "completed",
+            "errorCode": null,
+            "draftSnapshotId": snap,
+            "continuedAgainstCurrentDraft": false,
+            "selection": null,
+            "addedDocuments": [],
+            "whatItRead": {
+                "sources": [],
+                "reason": "Writer message",
+                "trigger": "writerMessage",
+                "model": "gemma4:31b-mlx",
+                "promptVersion": null,
+                "totalWords": 2,
+                "droppedHistoryTurns": 0
+            },
+            "audit": {
+                "whatItRead": {
+                    "sources": [],
+                    "reason": "Writer message",
+                    "trigger": "writerMessage",
+                    "model": "gemma4:31b-mlx",
+                    "promptVersion": null,
+                    "totalWords": 2,
+                    "droppedHistoryTurns": 0
+                },
+                "promptDigest": null,
+                "outcome": "completed",
+                "errorCode": null,
+                "startedAt": "2026-12-01T00:00:00.000000Z",
+                "completedAt": "2026-12-01T00:00:01.000000Z",
+                "metrics": null
+            },
+            "createdAt": "2026-12-01T00:00:00.000000Z",
+            "completedAt": "2026-12-01T00:00:01.000000Z"
+        }]
+    });
+    fs::write(
+        agent_dir.join(format!("threads/{tid}.json")),
+        serde_json::to_vec_pretty(&legacy_thread).unwrap(),
+    )
+    .unwrap();
+
+    let reopened = FilesystemStore::open(&data).await.unwrap();
+    let settings = reopened.get_settings().await.unwrap();
+    assert!(!settings.cloud_consent.granted);
+    assert!(!settings.cloud_consent.is_active());
+    assert_eq!(
+        settings.conversation_model.as_deref(),
+        Some("gemma4:31b-mlx")
+    );
+    let audits = reopened
+        .thread_audit(ThreadId::parse(tid).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].audit.what_it_read.locality, ModelLocality::Local);
+    assert_eq!(audits[0].audit.what_it_read.provider, "ollama");
+    assert_eq!(audits[0].audit.what_it_read.sku, None);
+    assert_eq!(audits[0].audit.cost_usd, None);
 }

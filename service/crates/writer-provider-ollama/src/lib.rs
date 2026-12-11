@@ -11,11 +11,13 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use writer_agent_contract::{
-    AgentFuture, InstalledModel, ModeReadiness, ModelChatRequest, ModelProvider, ModelReplyStream,
-    ModelSettings, ModelStreamEvent, ModelStructuredRequest, PairWriterIssue, PairWriterModes,
-    PairWriterStatus, PromptMessage, RawPowerReading, ReplyError, ReplyErrorKind, ReplyMetrics,
+    AgentFuture, CloudConsentSnapshot, InstalledModel, ModeReadiness, ModelChatRequest,
+    ModelProvider, ModelReplyStream, ModelSettings, ModelStreamEvent, ModelStructuredRequest,
+    PairWriterIssue, PairWriterModes, PairWriterRuntimes, PairWriterStatus, PromptMessage,
+    RawPowerReading, ReplyError, ReplyErrorKind, ReplyMetrics, RuntimeReadiness,
     StructuredCompletion, model_matches,
 };
+use writer_domain::ModelLocality;
 
 pub use writer_kit::{DEFAULT_OLLAMA_HOST, normalize_ollama_host, ollama_host_is_loopback};
 
@@ -261,6 +263,9 @@ impl OllamaProvider {
             None => ModeReadiness {
                 ready: false,
                 model: Some(model.to_owned()),
+                locality: ModelLocality::Local,
+                provider: Some("ollama".to_owned()),
+                sku: None,
                 issue: Some(PairWriterIssue::RuntimeUnreachable),
                 detail: Some(format!(
                     "Ollama is not reachable at {}. Start Ollama or check OLLAMA_HOST.",
@@ -272,6 +277,9 @@ impl OllamaProvider {
                     ModeReadiness {
                         ready: true,
                         model: Some(model.to_owned()),
+                        locality: ModelLocality::Local,
+                        provider: Some("ollama".to_owned()),
+                        sku: None,
                         issue: None,
                         detail: None,
                     }
@@ -279,6 +287,9 @@ impl OllamaProvider {
                     ModeReadiness {
                         ready: false,
                         model: Some(model.to_owned()),
+                        locality: ModelLocality::Local,
+                        provider: Some("ollama".to_owned()),
+                        sku: None,
                         issue: Some(PairWriterIssue::ModelMissing),
                         detail: Some(format!(
                             "Model '{model}' is not installed in Ollama. Run: ollama pull {model}"
@@ -296,6 +307,16 @@ impl OllamaProvider {
         review_model: &str,
     ) -> PairWriterStatus {
         let tags = self.fetch_tags().await.ok();
+        let ollama_readiness = match tags.as_deref() {
+            None => RuntimeReadiness::unreachable(format!(
+                "Ollama is not reachable at {}. Start Ollama or check OLLAMA_HOST.",
+                self.config.host
+            )),
+            Some([]) => RuntimeReadiness::model_missing(
+                "Ollama is running, but no models are installed. Pull a model with `ollama pull`.",
+            ),
+            Some(_) => RuntimeReadiness::ready(),
+        };
         let conversation = self.mode_readiness(conversation_model, tags.as_deref());
         let pause_review = self.mode_readiness(pause_review_model, tags.as_deref());
         let review = self.mode_readiness(review_model, tags.as_deref());
@@ -310,6 +331,13 @@ impl OllamaProvider {
                 pause_review,
                 review,
             },
+            runtimes: PairWriterRuntimes {
+                ollama: ollama_readiness,
+                proxy: RuntimeReadiness::not_configured(
+                    "Local cloud proxy is not configured. Set WRITER_PROXY_URL and WRITER_PROXY_API_KEY and run proxy/start to use cloud models.",
+                ),
+            },
+            cloud_consent: CloudConsentSnapshot::ungranted(),
             paused: false,
             resume_anyway: false,
             power: RawPowerReading::default().evaluate_policy(false, false, false),
@@ -326,6 +354,21 @@ enum TagsCheck {
 impl ModelProvider for OllamaProvider {
     fn provider_name(&self) -> Option<&'static str> {
         Some("ollama")
+    }
+
+    fn runtime_readiness(&self) -> AgentFuture<'_, RuntimeReadiness> {
+        Box::pin(async move {
+            match self.fetch_tags().await {
+                Err(()) => RuntimeReadiness::unreachable(format!(
+                    "Ollama is not reachable at {}. Start Ollama or check OLLAMA_HOST.",
+                    self.config.host
+                )),
+                Ok(models) if models.is_empty() => RuntimeReadiness::model_missing(
+                    "Ollama is running, but no models are installed. Pull a model with `ollama pull`.",
+                ),
+                Ok(_) => RuntimeReadiness::ready(),
+            }
+        })
     }
 
     fn default_models(&self) -> ModelSettings {
@@ -404,6 +447,14 @@ impl ModelProvider for OllamaProvider {
                         family: details.family.filter(|s| !s.trim().is_empty()),
                         parameter_size: details.parameter_size.filter(|s| !s.trim().is_empty()),
                         quantization: details.quantization_level.filter(|s| !s.trim().is_empty()),
+                        locality: ModelLocality::Local,
+                        provider: Some("ollama".to_owned()),
+                        tier: None,
+                        sku: None,
+                        data_boundary: None,
+                        pricing: None,
+                        recommended: false,
+                        note: None,
                     }
                 })
                 .collect())
@@ -944,6 +995,7 @@ async fn process_ndjson_line(
             eval_ms: chunk.eval_duration.map(ns_to_ms),
             prompt_tokens: chunk.prompt_eval_count,
             output_tokens: chunk.eval_count,
+            cost_usd: None,
         };
         let _ = tx
             .send(ModelStreamEvent::Done {
@@ -1096,6 +1148,7 @@ fn parse_structured_ndjson_line(
             eval_ms: chunk.eval_duration.map(ns_to_ms),
             prompt_tokens: chunk.prompt_eval_count,
             output_tokens: chunk.eval_count,
+            cost_usd: None,
         }));
     }
     Ok(None)
@@ -1154,6 +1207,8 @@ mod tests {
             model: None,
             messages,
             num_ctx: 8_192,
+            max_completion_tokens: None,
+            run_id: None,
             scripted_hint: None,
             scripted_override: None,
         }

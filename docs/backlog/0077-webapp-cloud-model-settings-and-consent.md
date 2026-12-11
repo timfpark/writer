@@ -18,10 +18,9 @@ so that I stay in control of privacy and cost.
 
 ## Context
 
-[Backlog 76](./0076-service-cloud-model-proxy-provider.md) adds `ProxyProvider`,
-side-by-side local and cloud routing, server-side consent enforcement, and
-`/api/v1/pair-writer*` metadata in `service/` according to
-[ADR 0017](../adrs/0017-cloud-model-fallback.md).
+Item 76 added `ProxyProvider`, side-by-side local and cloud routing,
+server-side consent enforcement, and `/api/v1/pair-writer*` metadata in
+`service/` according to [ADR 0017](../adrs/0017-cloud-model-fallback.md).
 
 Currently,
 [ModelSettingsDialog.tsx](../../webapp/src/workspace/ModelSettingsDialog.tsx)
@@ -114,4 +113,4 @@ when the local proxy is stopped or hits its spending cap.
 
 ## Prerequisites
 
-* [Add cloud proxy model provider, routing, and consent in the service](./0076-service-cloud-model-proxy-provider.md)
+None.

@@ -140,6 +140,9 @@ async fn copy_round_trip_filesystem_to_sqlite_and_back_preserves_everything() {
         prompt_version: Some("conversation-grounded@c0a3c0b9f874".to_owned()),
         total_words: 10,
         dropped_history_turns: 0,
+        locality: writer_domain::ModelLocality::Local,
+        provider: "ollama".to_owned(),
+        sku: None,
     };
     fs_src
         .begin_turn(NewTurn {
@@ -169,6 +172,7 @@ async fn copy_round_trip_filesystem_to_sqlite_and_back_preserves_everything() {
             what_it_read: wir.clone(),
             prompt_digest: Some("a".repeat(64)),
             metrics: None,
+            cost_usd: None,
             document_snapshot_id: snap.snapshot_id.clone(),
             draft_snapshot_id: snap.snapshot_id.clone(),
         })
@@ -183,6 +187,7 @@ async fn copy_round_trip_filesystem_to_sqlite_and_back_preserves_everything() {
         started_at: "2026-12-05T00:00:00.000000Z".to_owned(),
         completed_at: Some("2026-12-05T00:00:01.000000Z".to_owned()),
         metrics: None,
+        cost_usd: None,
     };
     fs_src
         .replace_document_findings(FindingsUpdate {
@@ -463,6 +468,9 @@ async fn copy_round_trip_preserves_shared_finding_id_across_documents() {
             prompt_version: Some("continuity-focused@test".to_owned()),
             total_words: 8,
             dropped_history_turns: 0,
+            locality: writer_domain::ModelLocality::Local,
+            provider: "scripted".to_owned(),
+            sku: None,
         };
         FindingWithAudit {
             finding: Finding {
@@ -490,6 +498,7 @@ async fn copy_round_trip_preserves_shared_finding_id_across_documents() {
                 started_at: "2026-12-05T10:00:00.000000Z".to_owned(),
                 completed_at: Some("2026-12-05T10:00:01.000000Z".to_owned()),
                 metrics: None,
+                cost_usd: None,
             },
             acted_recorded: false,
         }

@@ -44,6 +44,9 @@ pub struct AbTrialConfigureRequest {
 /// Validation or persistence failure when configuring an A/B trial.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AbTrialConfigureError {
+    ConsentRequired {
+        detail: String,
+    },
     Unavailable {
         detail: String,
     },
@@ -113,6 +116,8 @@ pub struct PendingAbComparisonRecord {
     pub prompt_digest_b: Option<String>,
     pub metrics_a: Option<ReplyMetrics>,
     pub metrics_b: Option<ReplyMetrics>,
+    pub cost_usd_a: Option<f64>,
+    pub cost_usd_b: Option<f64>,
     pub document_snapshot_id: SnapshotId,
     pub draft_snapshot_id: SnapshotId,
 }

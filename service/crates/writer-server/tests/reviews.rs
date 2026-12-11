@@ -164,6 +164,9 @@ impl ModelProvider for CountingProvider {
             let mode = writer_agent::ModeReadiness {
                 ready: true,
                 model: Some("counting-model".to_owned()),
+                locality: writer_domain::ModelLocality::Local,
+                provider: Some("counting".to_owned()),
+                sku: None,
                 issue: None,
                 detail: None,
             };
@@ -178,6 +181,8 @@ impl ModelProvider for CountingProvider {
                     pause_review: mode.clone(),
                     review: mode,
                 },
+                runtimes: writer_agent_contract::PairWriterRuntimes::unconfigured(),
+                cloud_consent: writer_agent_contract::CloudConsentSnapshot::ungranted(),
                 paused: false,
                 resume_anyway: false,
                 power: RawPowerReading::default().evaluate_policy(false, false, false),

@@ -31,7 +31,8 @@ use writer_storage::{AgentStore, StoreError};
 use crate::AgentStoreHandle;
 use crate::extract::{Json, Path, Query};
 use crate::pair_writer::{
-    ChatContextDocument, ChatReplyDelta, ChatReplyMetrics, ChatSelectionInput, ReadingScope,
+    ChatContextDocument, ChatReplyDelta, ChatReplyMetrics, ChatSelectionInput, ModelLocality,
+    ReadingScope,
 };
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 use crate::snapshots::TextSnapshot;
@@ -137,8 +138,8 @@ impl From<domain::TriggerKind> for TriggerKind {
     }
 }
 
-/// Facts displayed in the collapsed `What it read` disclosure (never timings
-/// or token counts).
+/// Facts displayed in the collapsed `What it read` disclosure (never timings,
+/// token counts, or USD cost, which stay on `AuditRecord`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WhatItRead {
@@ -150,6 +151,10 @@ pub struct WhatItRead {
     pub prompt_version: Option<String>,
     pub total_words: u32,
     pub dropped_history_turns: u32,
+    pub locality: ModelLocality,
+    pub provider: String,
+    #[schema(required = true)]
+    pub sku: Option<String>,
 }
 
 impl From<domain::WhatItRead> for WhatItRead {
@@ -162,6 +167,9 @@ impl From<domain::WhatItRead> for WhatItRead {
             prompt_version: w.prompt_version,
             total_words: w.total_words,
             dropped_history_turns: w.dropped_history_turns,
+            locality: w.locality.into(),
+            provider: w.provider,
+            sku: w.sku,
         }
     }
 }
@@ -192,12 +200,14 @@ impl From<domain::AuditOutcome> for AuditOutcome {
 fn from_domain_error_code(code: domain::AuditErrorCode) -> ProblemCode {
     match code {
         domain::AuditErrorCode::MalformedRequest => ProblemCode::MalformedRequest,
+        domain::AuditErrorCode::ConsentRequired => ProblemCode::ConsentRequired,
         domain::AuditErrorCode::NotFound => ProblemCode::NotFound,
         domain::AuditErrorCode::MethodNotAllowed => ProblemCode::MethodNotAllowed,
         domain::AuditErrorCode::Conflict => ProblemCode::Conflict,
         domain::AuditErrorCode::PayloadTooLarge => ProblemCode::PayloadTooLarge,
         domain::AuditErrorCode::UnsupportedMediaType => ProblemCode::UnsupportedMediaType,
         domain::AuditErrorCode::ValidationFailed => ProblemCode::ValidationFailed,
+        domain::AuditErrorCode::BudgetExceeded => ProblemCode::BudgetExceeded,
         domain::AuditErrorCode::InternalError => ProblemCode::InternalError,
         domain::AuditErrorCode::UpstreamFailed => ProblemCode::UpstreamFailed,
         domain::AuditErrorCode::Unavailable => ProblemCode::Unavailable,
@@ -206,7 +216,7 @@ fn from_domain_error_code(code: domain::AuditErrorCode) -> ProblemCode {
 }
 
 /// Full execution audit record kept separate from `WhatItRead`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditRecord {
     pub what_it_read: WhatItRead,
@@ -220,6 +230,9 @@ pub struct AuditRecord {
     pub completed_at: Option<String>,
     #[schema(required = true)]
     pub metrics: Option<ChatReplyMetrics>,
+    /// Reported USD cost for cloud model calls, or `null` for local calls.
+    #[schema(required = true)]
+    pub cost_usd: Option<f64>,
 }
 
 impl From<domain::AuditRecord> for AuditRecord {
@@ -240,6 +253,7 @@ impl From<domain::AuditRecord> for AuditRecord {
                 prompt_tokens: m.prompt_tokens,
                 output_tokens: m.output_tokens,
             }),
+            cost_usd: a.cost_usd,
         }
     }
 }
@@ -508,7 +522,7 @@ pub struct TurnList {
 }
 
 /// One turn's full audit entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnAudit {
     pub turn_id: String,
@@ -527,7 +541,7 @@ impl From<domain::TurnAudit> for TurnAudit {
 }
 
 /// Full execution audit entries for every turn in a thread.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadAudit {
     pub thread_id: String,
@@ -1253,6 +1267,12 @@ fn parse_scripted_stream_override(
             body = String
         ),
         (
+            status = 403,
+            description = "Cloud model consent is absent, stale, or withdrawn.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
             status = 404,
             description = "No thread has the identifier.",
             body = Problem,
@@ -1261,6 +1281,12 @@ fn parse_scripted_stream_override(
         (
             status = 409,
             description = "Another conversation turn is already streaming or the turnId already exists.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
+            status = 429,
+            description = "The local cloud proxy spending cap was reached.",
             body = Problem,
             content_type = "application/problem+json"
         ),

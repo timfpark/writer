@@ -26,10 +26,11 @@ pub use ab::{
     ReviewAbChoiceResolution, SampleDecision,
 };
 pub use models::{
-    AvailableModelInfo, FixedMemoryMonitor, HostMemoryMonitor, InstalledModel,
-    MeasuredModelMetrics, ModeModelInfo, ModeSettingsView, ModelMode, ModelSettings,
-    ModelSettingsUpdate, ModelUpdateError, PairWriterModelsSnapshot, available_model_memory_gb,
-    build_models_snapshot, estimate_model_memory_gb, lookup_measured_model,
+    ADR_0017_CLOUD_MODELS, AvailableModelInfo, CloudModelCatalogEntry, CloudModelTier,
+    CloudPricingInfo, FixedMemoryMonitor, HostMemoryMonitor, InstalledModel, MeasuredModelMetrics,
+    ModeModelInfo, ModeSettingsView, ModelMode, ModelSettings, ModelSettingsUpdate,
+    ModelUpdateError, PairWriterModelsSnapshot, available_model_memory_gb, build_models_snapshot,
+    enrich_cloud_model, estimate_model_memory_gb, lookup_cloud_model, lookup_measured_model,
     normalize_requested_model, recommended_machine_gb_for,
 };
 pub use power::{
@@ -85,14 +86,171 @@ pub fn model_matches(installed: &str, configured: &str) -> bool {
 pub enum PairWriterIssue {
     NotConfigured,
     RuntimeUnreachable,
+    AuthFailed,
     ModelMissing,
 }
 
-/// Per-mode model readiness reported in [`PairWriterStatus`] (ADR 0013).
+/// Independent readiness state reported for each model runtime (`ollama` and
+/// `proxy`) on `GET /api/v1/pair-writer` and `GET /api/v1/pair-writer/models`
+/// (ADR 0017).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeStatus {
+    Ready,
+    NotConfigured,
+    RuntimeUnreachable,
+    AuthFailed,
+    ModelMissing,
+}
+
+/// Readiness of one model runtime (`ollama` or `proxy`) reported independently.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeReadiness {
+    pub status: RuntimeStatus,
+    pub ready: bool,
+    pub issue: Option<PairWriterIssue>,
+    pub detail: Option<String>,
+}
+
+impl RuntimeReadiness {
+    pub fn ready() -> Self {
+        Self {
+            status: RuntimeStatus::Ready,
+            ready: true,
+            issue: None,
+            detail: None,
+        }
+    }
+
+    pub fn not_configured(detail: impl Into<String>) -> Self {
+        Self {
+            status: RuntimeStatus::NotConfigured,
+            ready: false,
+            issue: Some(PairWriterIssue::NotConfigured),
+            detail: Some(detail.into()),
+        }
+    }
+
+    pub fn unreachable(detail: impl Into<String>) -> Self {
+        Self {
+            status: RuntimeStatus::RuntimeUnreachable,
+            ready: false,
+            issue: Some(PairWriterIssue::RuntimeUnreachable),
+            detail: Some(detail.into()),
+        }
+    }
+
+    pub fn auth_failed(detail: impl Into<String>) -> Self {
+        Self {
+            status: RuntimeStatus::AuthFailed,
+            ready: false,
+            issue: Some(PairWriterIssue::AuthFailed),
+            detail: Some(detail.into()),
+        }
+    }
+
+    pub fn model_missing(detail: impl Into<String>) -> Self {
+        Self {
+            status: RuntimeStatus::ModelMissing,
+            ready: false,
+            issue: Some(PairWriterIssue::ModelMissing),
+            detail: Some(detail.into()),
+        }
+    }
+}
+
+/// Independent readiness of local Ollama and local cloud proxy runtimes (ADR 0017).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairWriterRuntimes {
+    pub ollama: RuntimeReadiness,
+    pub proxy: RuntimeReadiness,
+}
+
+impl PairWriterRuntimes {
+    pub fn unconfigured() -> Self {
+        Self {
+            ollama: RuntimeReadiness::not_configured("No local Ollama runtime is configured."),
+            proxy: RuntimeReadiness::not_configured(
+                "Local cloud proxy is not configured. Set WRITER_PROXY_URL and WRITER_PROXY_API_KEY and run proxy/start to use cloud models.",
+            ),
+        }
+    }
+}
+
+/// Structured non-prose disclosure metadata for ADR 0017 cloud model consent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudConsentDisclosure {
+    pub disclosure_version: u32,
+    pub destination_provider: String,
+    pub destination_region: String,
+    pub retention_policy: String,
+    pub spending_cap_note: String,
+}
+
+impl CloudConsentDisclosure {
+    pub fn current() -> Self {
+        Self {
+            disclosure_version: writer_domain::CURRENT_CLOUD_DISCLOSURE_VERSION,
+            destination_provider: "Azure AI Foundry via local proxy".to_owned(),
+            destination_region: "eastus2".to_owned(),
+            retention_policy: "Submitted text is not used to train foundation models and is not shared with third-party model vendors. Default 30-day Azure AI Foundry abuse-monitoring log retention applies unless Modified Content Filtering opt-out is approved on the Azure subscription. DataZoneStandard aliases process in the US Azure data zone; GlobalStandard aliases may process in any Azure region.".to_owned(),
+            spending_cap_note: "Cloud calls are billed per token through the local proxy and bounded by its per-run and rolling 30-day USD spending caps ($2.00/day and $25.00/30d recommended for interactive writing).".to_owned(),
+        }
+    }
+}
+
+/// Persisted workspace cloud consent state paired with the current required
+/// disclosure version and summary metadata (ADR 0017).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudConsentSnapshot {
+    pub granted: bool,
+    pub active: bool,
+    pub disclosure_version: u32,
+    pub required_disclosure_version: u32,
+    pub granted_at: Option<String>,
+    pub revoked_at: Option<String>,
+    pub disclosure: CloudConsentDisclosure,
+}
+
+impl CloudConsentSnapshot {
+    pub fn from_consent(consent: &writer_domain::CloudConsent) -> Self {
+        Self {
+            granted: consent.granted,
+            active: consent.is_active(),
+            disclosure_version: consent.disclosure_version,
+            required_disclosure_version: writer_domain::CURRENT_CLOUD_DISCLOSURE_VERSION,
+            granted_at: consent.granted_at.clone(),
+            revoked_at: consent.revoked_at.clone(),
+            disclosure: CloudConsentDisclosure::current(),
+        }
+    }
+
+    pub fn ungranted() -> Self {
+        Self::from_consent(&writer_domain::CloudConsent::default())
+    }
+}
+
+/// Request to grant or withdraw workspace cloud model consent (ADR 0017).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudConsentUpdate {
+    pub granted: bool,
+    pub disclosure_version: Option<u32>,
+}
+
+/// Validation or persistence failure when updating cloud consent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudConsentUpdateError {
+    InvalidDisclosureVersion { required: u32 },
+    Internal,
+}
+
+/// Per-mode model readiness reported in [`PairWriterStatus`] (ADR 0013 / ADR 0017).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeReadiness {
     pub ready: bool,
     pub model: Option<String>,
+    pub locality: writer_domain::ModelLocality,
+    pub provider: Option<String>,
+    pub sku: Option<String>,
     pub issue: Option<PairWriterIssue>,
     pub detail: Option<String>,
 }
@@ -106,7 +264,8 @@ pub struct PairWriterModes {
 }
 
 /// Whether the pair writer can answer and, if not, what is missing, plus
-/// per-mode readiness, global Pause state, and OS power/battery policy.
+/// per-mode readiness, independent runtime readiness, cloud consent state,
+/// global Pause state, and OS power/battery policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairWriterStatus {
     pub ready: bool,
@@ -115,6 +274,8 @@ pub struct PairWriterStatus {
     pub issue: Option<PairWriterIssue>,
     pub detail: Option<String>,
     pub modes: PairWriterModes,
+    pub runtimes: PairWriterRuntimes,
+    pub cloud_consent: CloudConsentSnapshot,
     pub paused: bool,
     pub resume_anyway: bool,
     pub power: PowerPolicyStatus,
@@ -238,8 +399,8 @@ pub struct ReadSource {
     pub label: String,
 }
 
-/// Timing and token counts reported by the model runtime for one reply.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Timing, token counts, and optional reported USD cost from the model runtime.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReplyMetrics {
     pub first_token_ms: Option<u64>,
     pub total_ms: Option<u64>,
@@ -248,11 +409,14 @@ pub struct ReplyMetrics {
     pub eval_ms: Option<u64>,
     pub prompt_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
 }
 
 /// The failure kind for a reply that could not start or failed mid-stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyErrorKind {
+    ConsentRequired,
+    BudgetExceeded,
     Unavailable,
     UpstreamFailed,
     UpstreamTimeout,

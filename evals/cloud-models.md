@@ -477,7 +477,7 @@ exporting zero-prose win-rate and act/dismiss statistics into `report`
 removal of offline blind sheets on synthetic text). Because backlog 78
 depends on
 [backlog 77](../docs/backlog/0077-webapp-cloud-model-settings-and-consent.md),
-[backlog 76](../docs/backlog/0076-service-cloud-model-proxy-provider.md),
+item 76,
 and [ADR 0017](../docs/adrs/0017-cloud-model-fallback.md),
 ADR 0017 decided on cloud fallback using deterministic metrics,
 cross-family LLM judges, and local pair-writer usage without human blind

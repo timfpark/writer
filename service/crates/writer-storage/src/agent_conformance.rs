@@ -18,13 +18,13 @@ use writer_domain::{
     AbOutcome, AbTrialConfig, AbTrialEndedReason, AbTrialMode, AbVariant, AgentSettings,
     ArtifactCitation, ArtifactKind, ArtifactOverride, ArtifactSlice, ArtifactSliceEntry,
     ArtifactSuppression, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent, BlockKind,
-    BookScopeChange, Conflict, CursorError, DismissalId, Finding, FindingFallbackPrompts,
-    FindingId, FindingPassage, FindingWithAudit, FindingsUpdate, ItemId, Markdown, NewAbOutcome,
-    NewDismissal, NewThread, NewTurn, OpenThreadState, OpenThreadStatus, PageQuery, PinnedFinding,
-    PinnedPassage, ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics, ReviewedPassageHash,
-    SuggestionOutcome, SuppressedCitation, ThreadId, ThreadListQuery, Title, TriggerKind,
-    TurnAddedDocument, TurnCompletion, TurnId, TurnInitiator, TurnSelection, TurnStatus,
-    WhatItRead,
+    BookScopeChange, CURRENT_CLOUD_DISCLOSURE_VERSION, CloudConsent, Conflict, CursorError,
+    DismissalId, Finding, FindingFallbackPrompts, FindingId, FindingPassage, FindingWithAudit,
+    FindingsUpdate, ItemId, Markdown, ModelLocality, NewAbOutcome, NewDismissal, NewThread,
+    NewTurn, OpenThreadState, OpenThreadStatus, PageQuery, PinnedFinding, PinnedPassage,
+    ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics, ReviewedPassageHash, SuggestionOutcome,
+    SuppressedCitation, ThreadId, ThreadListQuery, Title, TriggerKind, TurnAddedDocument,
+    TurnCompletion, TurnId, TurnInitiator, TurnSelection, TurnStatus, WhatItRead,
 };
 
 use crate::{AgentStore, StoreError, artifact_entry_id_of, revision_of, snapshot_id_of};
@@ -61,6 +61,7 @@ macro_rules! agent_conformance_tests {
             dismissals_create_idempotently_clear_findings_and_suppress_replacements,
             reviewed_hashes_record_prune_and_survive_reopen,
             settings_persist_pause_across_reopen,
+            cloud_consent_and_metadata_persist_across_reopen_and_export,
             ab_stats_record_aggregate_survive_reopen_and_export_round_trip,
             implicit_outcomes_and_review_ab_stats_survive_cleanup_undo_and_migration,
             artifacts_slices_overlays_opaque_ids_and_export_round_trip,
@@ -123,6 +124,9 @@ fn sample_what_it_read(doc: &ItemId, snap: &writer_domain::SnapshotId, model: &s
         prompt_version: Some("conversation-grounded@c0a3c0b9f874".to_owned()),
         total_words: 10,
         dropped_history_turns: 0,
+        locality: ModelLocality::Local,
+        provider: "ollama".to_owned(),
+        sku: None,
     }
 }
 
@@ -444,6 +448,7 @@ pub async fn turns_persist_in_sequence_order_with_pagination_and_audit<H: AgentH
                 prompt_tokens: Some(450),
                 output_tokens: Some(85),
             }),
+            cost_usd: None,
             document_snapshot_id: snap1.snapshot_id.clone(),
             draft_snapshot_id: snap1.snapshot_id.clone(),
         })
@@ -485,6 +490,7 @@ pub async fn turns_persist_in_sequence_order_with_pagination_and_audit<H: AgentH
             what_it_read: wir2,
             prompt_digest: Some("a".repeat(64)),
             metrics: None,
+            cost_usd: None,
             document_snapshot_id: snap2.snapshot_id.clone(),
             draft_snapshot_id: snap2.snapshot_id.clone(),
         })
@@ -521,6 +527,7 @@ pub async fn turns_persist_in_sequence_order_with_pagination_and_audit<H: AgentH
             what_it_read: wir3,
             prompt_digest: None,
             metrics: None,
+            cost_usd: None,
             document_snapshot_id: snap2.snapshot_id.clone(),
             draft_snapshot_id: snap2.snapshot_id.clone(),
         })
@@ -639,6 +646,7 @@ pub async fn mark_thread_read_toggles_unread_and_survives_reopen<H: AgentHarness
             what_it_read: wir,
             prompt_digest: None,
             metrics: None,
+            cost_usd: None,
             document_snapshot_id: snap.snapshot_id.clone(),
             draft_snapshot_id: snap.snapshot_id.clone(),
         })
@@ -822,6 +830,7 @@ pub async fn on_documents_deleted_marks_threads_and_preserves_snapshots<H: Agent
             what_it_read: wir,
             prompt_digest: None,
             metrics: None,
+            cost_usd: None,
             document_snapshot_id: snap.snapshot_id.clone(),
             draft_snapshot_id: snap.snapshot_id.clone(),
         })
@@ -895,6 +904,7 @@ pub async fn export_and_import_agent_state_round_trip<H: AgentHarness>() {
             what_it_read: wir,
             prompt_digest: Some("b".repeat(64)),
             metrics: None,
+            cost_usd: None,
             document_snapshot_id: snap.snapshot_id.clone(),
             draft_snapshot_id: snap.snapshot_id.clone(),
         })
@@ -951,6 +961,9 @@ fn sample_finding(
         prompt_version: Some("weak-prose@123456789abc".to_owned()),
         total_words: 12,
         dropped_history_turns: 0,
+        locality: ModelLocality::Local,
+        provider: "scripted".to_owned(),
+        sku: None,
     };
     let finding = Finding {
         id: fid,
@@ -985,6 +998,7 @@ fn sample_finding(
             prompt_tokens: Some(150),
             output_tokens: Some(45),
         }),
+        cost_usd: None,
     };
     FindingWithAudit {
         finding,
@@ -1594,14 +1608,19 @@ pub async fn settings_persist_pause_across_reopen<H: AgentHarness>() {
             conversation_model: Some("gemma4:31b-mlx".to_owned()),
             pause_review_model: Some("gemma4:31b-mlx".to_owned()),
             review_model: Some("muse-glimmer:30b-mlx".to_owned()),
+            conversation_locality: Some(ModelLocality::Local),
+            pause_review_locality: Some(ModelLocality::Local),
+            review_locality: Some(ModelLocality::Local),
             conversation_prompt: Some("conversation-concise".to_owned()),
             pause_review_prompt: Some("pause-combined-focused".to_owned()),
             review_prompt: Some("continuity-focused".to_owned()),
             active_ab_trial: None,
+            cloud_consent: CloudConsent::default(),
         })
         .await
         .unwrap();
     assert!(updated.paused);
+    assert!(!updated.cloud_consent.granted);
 
     drop(store);
     let harness = harness.reopen().await;
@@ -1613,6 +1632,200 @@ pub async fn settings_persist_pause_across_reopen<H: AgentHarness>() {
     let target = H::open().await;
     target.agent_store().import_agent_state(dump).await.unwrap();
     assert_eq!(target.agent_store().get_settings().await.unwrap(), updated);
+}
+
+pub async fn cloud_consent_and_metadata_persist_across_reopen_and_export<H: AgentHarness>() {
+    let harness = H::open().await;
+    let store = harness.agent_store();
+
+    // Cloud consent defaults to granted = false.
+    let initial = store.get_settings().await.unwrap();
+    assert!(!initial.cloud_consent.granted);
+    assert!(!initial.cloud_consent.is_active());
+
+    let cloud_settings = AgentSettings {
+        paused: false,
+        conversation_model: Some("foundry-gpt-6-luna".to_owned()),
+        pause_review_model: Some("gemma4:31b-mlx".to_owned()),
+        review_model: Some("foundry-gpt-5.5".to_owned()),
+        conversation_locality: Some(ModelLocality::Cloud),
+        pause_review_locality: Some(ModelLocality::Local),
+        review_locality: Some(ModelLocality::Cloud),
+        conversation_prompt: None,
+        pause_review_prompt: None,
+        review_prompt: None,
+        active_ab_trial: None,
+        cloud_consent: CloudConsent {
+            granted: true,
+            disclosure_version: CURRENT_CLOUD_DISCLOSURE_VERSION,
+            granted_at: Some("2026-12-11T12:00:00.000000Z".to_owned()),
+            revoked_at: None,
+        },
+    };
+    let saved = store
+        .replace_settings(cloud_settings.clone())
+        .await
+        .unwrap();
+    assert_eq!(saved, cloud_settings);
+
+    // Persist a cloud turn with locality/provider/sku/costUsd and BudgetExceeded error round-trip.
+    let snap = store
+        .put_snapshot(markdown("Cloud harbor scene text.\n"))
+        .await
+        .unwrap();
+    store
+        .create_thread(NewThread {
+            id: thread_id(90),
+            document_id: doc_id(90),
+            document_title: title("Cloud Chapter"),
+            finding_id: None,
+            pinned_finding: None,
+            title: title("Cloud chat"),
+        })
+        .await
+        .unwrap();
+    let cloud_wir = WhatItRead {
+        sources: vec![ReadSource {
+            kind: ReadSourceKind::Document,
+            document_id: Some(doc_id(90)),
+            title: Some("Cloud Chapter".to_owned()),
+            scope: Some(ReadingScope::Whole),
+            snapshot_id: Some(snap.snapshot_id.clone()),
+            artifact_kind: None,
+            word_count: 4,
+            label: "Cloud Chapter · whole · 4 words".to_owned(),
+        }],
+        reason: "Writer message in chat thread".to_owned(),
+        trigger: TriggerKind::WriterMessage,
+        model: "foundry-gpt-6-luna".to_owned(),
+        prompt_version: Some("conversation-grounded@c0a3c0b9f874".to_owned()),
+        total_words: 4,
+        dropped_history_turns: 0,
+        locality: ModelLocality::Cloud,
+        provider: "OpenAI".to_owned(),
+        sku: Some("DataZoneStandard".to_owned()),
+    };
+    store
+        .begin_turn(NewTurn {
+            id: turn_id(90),
+            thread_id: thread_id(90),
+            initiator: TurnInitiator::Writer,
+            user_message: "Check cadence.".to_owned(),
+            document_title: None,
+            document_snapshot_id: snap.snapshot_id.clone(),
+            draft_snapshot_id: snap.snapshot_id.clone(),
+            continued_against_current_draft: false,
+            selection: None,
+            added_documents: vec![],
+            what_it_read: cloud_wir.clone(),
+            prompt_digest: None,
+            snapshots: vec![],
+        })
+        .await
+        .unwrap();
+    store
+        .finish_turn(TurnCompletion {
+            thread_id: thread_id(90),
+            turn_id: turn_id(90),
+            assistant_reply: "Consider breaking the opening beat.".to_owned(),
+            status: TurnStatus::Completed,
+            error_code: None,
+            what_it_read: cloud_wir.clone(),
+            prompt_digest: Some("e".repeat(64)),
+            metrics: Some(ReplyMetrics {
+                first_token_ms: Some(900),
+                total_ms: Some(1_800),
+                load_ms: None,
+                prompt_eval_ms: None,
+                eval_ms: None,
+                prompt_tokens: Some(500),
+                output_tokens: Some(120),
+            }),
+            cost_usd: Some(0.000121),
+            document_snapshot_id: snap.snapshot_id.clone(),
+            draft_snapshot_id: snap.snapshot_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    // Persist a failed turn with BudgetExceeded error code.
+    store
+        .begin_turn(NewTurn {
+            id: turn_id(91),
+            thread_id: thread_id(90),
+            initiator: TurnInitiator::Writer,
+            user_message: "Follow-up.".to_owned(),
+            document_title: None,
+            document_snapshot_id: snap.snapshot_id.clone(),
+            draft_snapshot_id: snap.snapshot_id.clone(),
+            continued_against_current_draft: false,
+            selection: None,
+            added_documents: vec![],
+            what_it_read: cloud_wir.clone(),
+            prompt_digest: None,
+            snapshots: vec![],
+        })
+        .await
+        .unwrap();
+    store
+        .finish_turn(TurnCompletion {
+            thread_id: thread_id(90),
+            turn_id: turn_id(91),
+            assistant_reply: String::new(),
+            status: TurnStatus::Failed,
+            error_code: Some(AuditErrorCode::BudgetExceeded),
+            what_it_read: cloud_wir.clone(),
+            prompt_digest: None,
+            metrics: None,
+            cost_usd: None,
+            document_snapshot_id: snap.snapshot_id.clone(),
+            draft_snapshot_id: snap.snapshot_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    drop(store);
+    let harness = harness.reopen().await;
+    let store = harness.agent_store();
+
+    assert_eq!(store.get_settings().await.unwrap(), cloud_settings);
+    let audits = store.thread_audit(thread_id(90)).await.unwrap();
+    assert_eq!(audits.len(), 2);
+    assert_eq!(audits[0].audit.what_it_read.locality, ModelLocality::Cloud);
+    assert_eq!(audits[0].audit.what_it_read.provider, "OpenAI");
+    assert_eq!(
+        audits[0].audit.what_it_read.sku.as_deref(),
+        Some("DataZoneStandard")
+    );
+    assert_eq!(audits[0].audit.cost_usd, Some(0.000121));
+    assert_eq!(
+        audits[1].audit.error_code,
+        Some(AuditErrorCode::BudgetExceeded)
+    );
+
+    // Export/import round-trip preserves consent, locality, SKU, and costUsd.
+    let dump = store.export_agent_state().await.unwrap();
+    let target = H::open().await;
+    target.agent_store().import_agent_state(dump).await.unwrap();
+    assert_eq!(
+        target.agent_store().get_settings().await.unwrap(),
+        cloud_settings
+    );
+    let imported_audits = target
+        .agent_store()
+        .thread_audit(thread_id(90))
+        .await
+        .unwrap();
+    assert_eq!(imported_audits.len(), 2);
+    assert_eq!(
+        imported_audits[0].audit.what_it_read.locality,
+        ModelLocality::Cloud
+    );
+    assert_eq!(imported_audits[0].audit.cost_usd, Some(0.000121));
+    assert_eq!(
+        imported_audits[1].audit.error_code,
+        Some(AuditErrorCode::BudgetExceeded)
+    );
 }
 
 pub async fn ab_stats_record_aggregate_survive_reopen_and_export_round_trip<H: AgentHarness>() {
@@ -1642,6 +1855,8 @@ pub async fn ab_stats_record_aggregate_survive_reopen_and_export_round_trip<H: A
                 mode: AbTrialMode::Conversation,
                 baseline: baseline.clone(),
                 challenger: challenger.clone(),
+                baseline_locality: Some(ModelLocality::Local),
+                challenger_locality: Some(ModelLocality::Cloud),
                 sampling_percent: 100,
                 max_samples: Some(2),
                 ends_at: None,
@@ -1671,11 +1886,13 @@ pub async fn ab_stats_record_aggregate_survive_reopen_and_export_round_trip<H: A
         .await
         .unwrap();
 
-    // After 1 of 2 samples, trial is still active.
+    // After 1 of 2 samples, trial is still active and variant localities survive persistence.
     let mid_settings = store.get_settings().await.unwrap();
     let mid_trial = mid_settings.active_ab_trial.as_ref().unwrap();
     assert!(mid_trial.active);
     assert_eq!(mid_trial.completed_samples, 1);
+    assert_eq!(mid_trial.baseline_locality, Some(ModelLocality::Local));
+    assert_eq!(mid_trial.challenger_locality, Some(ModelLocality::Cloud));
 
     let stats = store
         .record_ab_outcome(NewAbOutcome {
@@ -1752,6 +1969,9 @@ fn sample_slice(
         prompt_version: Some("story-notes-focused@test".to_owned()),
         total_words: 450,
         dropped_history_turns: 0,
+        locality: ModelLocality::Local,
+        provider: "scripted".to_owned(),
+        sku: None,
     };
     let audit = AuditRecord {
         what_it_read: wir.clone(),
@@ -1761,6 +1981,7 @@ fn sample_slice(
         started_at: "2026-12-04T00:00:00.000000Z".to_owned(),
         completed_at: Some("2026-12-04T00:00:01.000000Z".to_owned()),
         metrics: None,
+        cost_usd: None,
     };
     ArtifactSlice {
         book_root_id: book_root,
@@ -2197,6 +2418,7 @@ pub async fn begin_turn_rejects_duplicate_turn_id_and_missing_snapshots<H: Agent
             what_it_read: wir1.clone(),
             prompt_digest: None,
             metrics: None,
+            cost_usd: None,
             document_snapshot_id: inline_id.clone(),
             draft_snapshot_id: inline_id.clone(),
         })
@@ -2244,6 +2466,7 @@ pub async fn begin_turn_rejects_duplicate_turn_id_and_missing_snapshots<H: Agent
             what_it_read: wir1,
             prompt_digest: None,
             metrics: None,
+            cost_usd: None,
             document_snapshot_id: inline_id.clone(),
             draft_snapshot_id: inline_id.clone(),
         })
@@ -2474,6 +2697,7 @@ pub async fn implicit_outcomes_and_review_ab_stats_survive_cleanup_undo_and_migr
                 what_it_read: wir.clone(),
                 prompt_digest: Some("c".repeat(64)),
                 metrics: None,
+                cost_usd: None,
                 document_snapshot_id: snap_id.clone(),
                 draft_snapshot_id: snap_id.clone(),
             })
@@ -2603,6 +2827,7 @@ pub async fn implicit_outcomes_and_review_ab_stats_survive_cleanup_undo_and_migr
             what_it_read: wir,
             prompt_digest: Some("c".repeat(64)),
             metrics: None,
+            cost_usd: None,
             document_snapshot_id: snap_id.clone(),
             draft_snapshot_id: snap_id.clone(),
         })

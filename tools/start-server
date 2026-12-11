@@ -20,8 +20,8 @@ Environment:
   WRITER_DATA_DIR   Data directory passed to writer-server
                     (default: \$HOME/Library/Application Support/Writer-sqlite)
                     Other writer-server environment variables (such as
-                    WRITER_PAIR_WRITER and OLLAMA_HOST) are passed through
-                    unchanged.
+                    WRITER_PAIR_WRITER, OLLAMA_HOST, WRITER_PROXY_URL, and
+                    WRITER_PROXY_API_KEY) are passed through unchanged.
 
 Exit codes: 0 stopped cleanly, 1 server or repository error, 2 usage or prerequisite error.
 USAGE

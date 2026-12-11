@@ -529,6 +529,12 @@ pub(crate) async fn delete_artifact_entry(
     responses(
         (status = 200, description = "Recorded the chapter-settled trigger.", body = DocumentSettlement),
         (
+            status = 403,
+            description = "Cloud model consent is absent, stale, or withdrawn.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
             status = 404,
             description = "No document has the identifier.",
             body = Problem,
@@ -550,6 +556,7 @@ pub(crate) async fn create_document_settlement(
     let id = path_id(&document_id)?;
     // Verify the document exists.
     let _ = store.item(id.clone(), ItemKind::Document).await?;
+    agent.reviews.check_settlement_consent()?;
     agent.reviews.notify_chapter_settled(id.clone());
     Ok(Json(DocumentSettlement {
         document_id: id.to_string(),

@@ -1226,7 +1226,7 @@ in-app blind A/B trials on writers' own prose
 ([backlog 78](../backlog/0078-cloud-ab-trials-and-service-evals.md)). Because
 backlog 78 depends on
 [backlog 77](../backlog/0077-webapp-cloud-model-settings-and-consent.md),
-[backlog 76](../backlog/0076-service-cloud-model-proxy-provider.md), and
+item 76, and
 [ADR 0017](./0017-cloud-model-fallback.md), ADR 0017
 decided cloud fallback using deterministic metrics, cross-family LLM judges,
 and local pair-writer usage without human blind scores.

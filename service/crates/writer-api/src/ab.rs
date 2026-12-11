@@ -817,6 +817,12 @@ pub(crate) async fn get_pair_writer_ab_trial(
             body = PairWriterAbTrialResponse
         ),
         (
+            status = 403,
+            description = "Cloud model consent is absent, stale, or withdrawn.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
             status = 503,
             description = "The model runtime is unconfigured or unreachable.",
             body = Problem,
@@ -853,6 +859,9 @@ pub(crate) async fn replace_pair_writer_ab_trial(
         .configure_ab_trial(req)
         .await
         .map_err(|err| match err {
+            agent::AbTrialConfigureError::ConsentRequired { detail } => {
+                Problem::new(ProblemCode::ConsentRequired, detail)
+            }
             agent::AbTrialConfigureError::Unavailable { detail } => {
                 Problem::new(ProblemCode::Unavailable, detail)
             }

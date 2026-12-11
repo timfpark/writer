@@ -1933,6 +1933,16 @@
               }
             }
           },
+          "403": {
+            "description": "Cloud model consent is absent, stale, or withdrawn.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The document identifier is invalid.",
             "content": {
@@ -1965,6 +1975,16 @@
           },
           "422": {
             "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The local cloud proxy spending cap was reached.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2011,6 +2031,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DocumentSettlement"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cloud model consent is absent, stale, or withdrawn.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -2941,6 +2971,16 @@
               }
             }
           },
+          "403": {
+            "description": "Cloud model consent is absent, stale, or withdrawn.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "413": {
             "description": "The request body exceeds the size limit.",
             "content": {
@@ -3002,6 +3042,116 @@
         "responses": {
           "204": {
             "description": "Stopped the active Chat A/B trial (idempotent)."
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/pair-writer/cloud-consent": {
+      "get": {
+        "tags": [
+          "pair-writer"
+        ],
+        "summary": "Return the workspace's persisted opt-in cloud model consent state and\ncurrent required disclosure metadata (ADR 0017).",
+        "operationId": "getPairWriterCloudConsent",
+        "responses": {
+          "200": {
+            "description": "Persisted cloud consent state and current disclosure summary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairWriterCloudConsentResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The service failed unexpectedly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "pair-writer"
+        ],
+        "summary": "Grant or withdraw opt-in cloud model consent for the workspace (ADR 0017).\nGranting validates `disclosureVersion` against the current required version;\nwithdrawing persists `revokedAt`, immediately cancels active cloud work,\nstops cloud A/B trials, reverts cloud modes to local defaults, and\nbroadcasts workspace events.",
+        "operationId": "replacePairWriterCloudConsent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplacePairWriterCloudConsentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated workspace cloud consent state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairWriterCloudConsentResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the size limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not sent as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "500": {
             "description": "The service failed unexpectedly.",
@@ -3106,6 +3256,16 @@
           },
           "400": {
             "description": "The request body is not valid JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cloud model consent is absent, stale, or withdrawn.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4236,6 +4396,16 @@
               }
             }
           },
+          "403": {
+            "description": "Cloud model consent is absent, stale, or withdrawn.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "404": {
             "description": "No thread has the identifier.",
             "content": {
@@ -4278,6 +4448,16 @@
           },
           "422": {
             "description": "The request body breaks the schema or a workspace rule; `errors` names each field.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The local cloud proxy spending cap was reached.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5260,7 +5440,8 @@
           "errorCode",
           "startedAt",
           "completedAt",
-          "metrics"
+          "metrics",
+          "costUsd"
         ],
         "properties": {
           "completedAt": {
@@ -5268,6 +5449,14 @@
               "string",
               "null"
             ]
+          },
+          "costUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Reported USD cost for cloud model calls, or `null` for local calls."
           },
           "errorCode": {
             "oneOf": [
@@ -5308,9 +5497,17 @@
       },
       "AvailableModel": {
         "type": "object",
-        "description": "One model pulled in the active provider, enriched with ADR 0010 measurements.",
+        "description": "One model available from local Ollama or the local cloud proxy, enriched\nwith ADR 0010 / ADR 0017 metadata.",
         "required": [
           "name",
+          "locality",
+          "provider",
+          "tier",
+          "sku",
+          "dataBoundary",
+          "pricing",
+          "recommended",
+          "note",
           "sizeBytes",
           "family",
           "parameterSize",
@@ -5320,6 +5517,12 @@
           "exceedsMachineMemory"
         ],
         "properties": {
+          "dataBoundary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "estimatedMemoryGb": {
             "type": [
               "number",
@@ -5336,6 +5539,9 @@
               "null"
             ]
           },
+          "locality": {
+            "$ref": "#/components/schemas/ModelLocality"
+          },
           "measured": {
             "oneOf": [
               {
@@ -5349,7 +5555,29 @@
           "name": {
             "type": "string"
           },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "parameterSize": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pricing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudPricingInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider": {
             "type": [
               "string",
               "null"
@@ -5361,6 +5589,9 @@
               "null"
             ]
           },
+          "recommended": {
+            "type": "boolean"
+          },
           "sizeBytes": {
             "type": [
               "integer",
@@ -5368,6 +5599,22 @@
             ],
             "format": "int64",
             "minimum": 0
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tier": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudModelTier"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -5662,6 +5909,84 @@
           "history",
           "diff"
         ]
+      },
+      "CloudConsentChangedEvent": {
+        "type": "object",
+        "description": "Payload of a `cloudConsentChanged` event on `GET /api/v1/pair-writer/events`.",
+        "required": [
+          "granted",
+          "active",
+          "disclosureVersion"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "disclosureVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "granted": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CloudConsentDisclosure": {
+        "type": "object",
+        "description": "Structured non-prose summary metadata for ADR 0017 cloud model consent.",
+        "required": [
+          "disclosureVersion",
+          "destinationProvider",
+          "destinationRegion",
+          "retentionPolicy",
+          "spendingCapNote"
+        ],
+        "properties": {
+          "destinationProvider": {
+            "type": "string"
+          },
+          "destinationRegion": {
+            "type": "string"
+          },
+          "disclosureVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "retentionPolicy": {
+            "type": "string"
+          },
+          "spendingCapNote": {
+            "type": "string"
+          }
+        }
+      },
+      "CloudModelTier": {
+        "type": "string",
+        "description": "Cost/quality tier for a cloud model alias (ADR 0016 / ADR 0017).",
+        "enum": [
+          "inexpensive",
+          "frontier"
+        ]
+      },
+      "CloudPricingInfo": {
+        "type": "object",
+        "description": "Per-1M-token USD pricing for a cloud model alias (ADR 0017).",
+        "required": [
+          "inputPerMillionUsd",
+          "outputPerMillionUsd"
+        ],
+        "properties": {
+          "inputPerMillionUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "outputPerMillionUsd": {
+            "type": "number",
+            "format": "double"
+          }
+        }
       },
       "Commit": {
         "type": "object",
@@ -6762,10 +7087,13 @@
       },
       "ModeModelSetting": {
         "type": "object",
-        "description": "Active model choice, default, readiness, and memory warning for one mode.",
+        "description": "Active model choice, default, locality, readiness, and memory warning for one mode.",
         "required": [
           "model",
           "defaultModel",
+          "locality",
+          "provider",
+          "sku",
           "customized",
           "ready",
           "issue",
@@ -6798,6 +7126,9 @@
               }
             ]
           },
+          "locality": {
+            "$ref": "#/components/schemas/ModelLocality"
+          },
           "memoryWarning": {
             "type": [
               "string",
@@ -6810,8 +7141,20 @@
               "null"
             ]
           },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ready": {
             "type": "boolean"
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -6849,6 +7192,9 @@
         "required": [
           "ready",
           "model",
+          "locality",
+          "provider",
+          "sku",
           "issue",
           "detail"
         ],
@@ -6869,7 +7215,16 @@
               }
             ]
           },
+          "locality": {
+            "$ref": "#/components/schemas/ModelLocality"
+          },
           "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
             "type": [
               "string",
               "null"
@@ -6877,8 +7232,22 @@
           },
           "ready": {
             "type": "boolean"
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
+      },
+      "ModelLocality": {
+        "type": "string",
+        "description": "Whether a model executes locally on the writer's machine or via a cloud\nproxy (ADR 0017).",
+        "enum": [
+          "local",
+          "cloud"
+        ]
       },
       "ModelsChangedEvent": {
         "type": "object",
@@ -6996,12 +7365,60 @@
           }
         }
       },
+      "PairWriterCloudConsentResponse": {
+        "type": "object",
+        "description": "Persisted cloud consent state and current disclosure metadata returned by\n`GET /api/v1/pair-writer/cloud-consent` and `PUT /api/v1/pair-writer/cloud-consent`.",
+        "required": [
+          "granted",
+          "active",
+          "disclosureVersion",
+          "requiredDisclosureVersion",
+          "grantedAt",
+          "revokedAt",
+          "disclosure"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "`true` only when `granted` is `true` and `disclosureVersion` matches `requiredDisclosureVersion`."
+          },
+          "disclosure": {
+            "$ref": "#/components/schemas/CloudConsentDisclosure"
+          },
+          "disclosureVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "granted": {
+            "type": "boolean"
+          },
+          "grantedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requiredDisclosureVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "revokedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "PairWriterIssue": {
         "type": "string",
         "description": "Why the pair writer is not ready to answer.",
         "enum": [
           "notConfigured",
           "runtimeUnreachable",
+          "authFailed",
           "modelMissing"
         ]
       },
@@ -7033,6 +7450,8 @@
           "runtimeReachable",
           "runtimeIssue",
           "runtimeDetail",
+          "runtimes",
+          "cloudConsent",
           "machineMemoryGb",
           "availableModelMemoryGb",
           "settings",
@@ -7046,6 +7465,9 @@
               "null"
             ],
             "format": "double"
+          },
+          "cloudConsent": {
+            "$ref": "#/components/schemas/PairWriterCloudConsentResponse"
           },
           "combinedMemoryWarning": {
             "type": [
@@ -7091,6 +7513,9 @@
           },
           "runtimeReachable": {
             "type": "boolean"
+          },
+          "runtimes": {
+            "$ref": "#/components/schemas/PairWriterRuntimes"
           },
           "settings": {
             "$ref": "#/components/schemas/PairWriterModelSettings"
@@ -7176,6 +7601,22 @@
           }
         }
       },
+      "PairWriterRuntimes": {
+        "type": "object",
+        "description": "Independent readiness of local Ollama and local cloud proxy runtimes (ADR 0017).",
+        "required": [
+          "ollama",
+          "proxy"
+        ],
+        "properties": {
+          "ollama": {
+            "$ref": "#/components/schemas/RuntimeReadiness"
+          },
+          "proxy": {
+            "$ref": "#/components/schemas/RuntimeReadiness"
+          }
+        }
+      },
       "PairWriterStatus": {
         "type": "object",
         "description": "Whether the pair writer can answer and, if not, what is missing, plus\nper-mode status, global Pause state, and OS power/battery policy.",
@@ -7186,11 +7627,17 @@
           "issue",
           "detail",
           "modes",
+          "runtimes",
+          "cloudConsent",
           "paused",
           "resumeAnyway",
           "power"
         ],
         "properties": {
+          "cloudConsent": {
+            "$ref": "#/components/schemas/PairWriterCloudConsentResponse",
+            "description": "Workspace opt-in cloud consent state and disclosure version (ADR 0017)."
+          },
           "detail": {
             "type": [
               "string",
@@ -7241,6 +7688,10 @@
           "resumeAnyway": {
             "type": "boolean",
             "description": "Whether the writer has enabled the per-session `Resume anyway` override on low battery."
+          },
+          "runtimes": {
+            "$ref": "#/components/schemas/PairWriterRuntimes",
+            "description": "Independent readiness of local Ollama and local cloud proxy runtimes (ADR 0017)."
           }
         }
       },
@@ -7616,6 +8067,7 @@
         "description": "The kind of error; treat an unrecognized code according to the status.",
         "enum": [
           "malformedRequest",
+          "consentRequired",
           "notFound",
           "methodNotAllowed",
           "conflict",
@@ -7623,6 +8075,7 @@
           "payloadTooLarge",
           "unsupportedMediaType",
           "validationFailed",
+          "budgetExceeded",
           "internalError",
           "upstreamFailed",
           "unavailable",
@@ -8153,6 +8606,26 @@
         },
         "additionalProperties": false
       },
+      "ReplacePairWriterCloudConsentRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/pair-writer/cloud-consent`.",
+        "required": [
+          "granted"
+        ],
+        "properties": {
+          "disclosureVersion": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Must equal the current `requiredDisclosureVersion` when `granted` is `true`.",
+            "minimum": 0
+          },
+          "granted": {
+            "type": "boolean",
+            "description": "`true` to grant opt-in cloud consent; `false` to withdraw consent and revert cloud modes to local defaults."
+          }
+        },
+        "additionalProperties": false
+      },
       "ReplacePairWriterModelsRequest": {
         "type": "object",
         "description": "Request body for `PUT /api/v1/pair-writer/models`.",
@@ -8349,6 +8822,51 @@
             "$ref": "#/components/schemas/Finding"
           }
         }
+      },
+      "RuntimeReadiness": {
+        "type": "object",
+        "description": "Readiness of one model runtime (`ollama` or `proxy`) reported independently.",
+        "required": [
+          "status",
+          "ready",
+          "issue",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issue": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PairWriterIssue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RuntimeStatus"
+          }
+        }
+      },
+      "RuntimeStatus": {
+        "type": "string",
+        "description": "Independent readiness state reported for each model runtime (`ollama` and\n`proxy`) on `GET /api/v1/pair-writer` and `GET /api/v1/pair-writer/models`.",
+        "enum": [
+          "ready",
+          "notConfigured",
+          "runtimeUnreachable",
+          "authFailed",
+          "modelMissing"
+        ]
       },
       "SnapshotError": {
         "type": "object",
@@ -8984,7 +9502,7 @@
       },
       "WhatItRead": {
         "type": "object",
-        "description": "Facts displayed in the collapsed `What it read` disclosure (never timings\nor token counts).",
+        "description": "Facts displayed in the collapsed `What it read` disclosure (never timings,\ntoken counts, or USD cost, which stay on `AuditRecord`).",
         "required": [
           "sources",
           "reason",
@@ -8992,13 +9510,19 @@
           "model",
           "promptVersion",
           "totalWords",
-          "droppedHistoryTurns"
+          "droppedHistoryTurns",
+          "locality",
+          "provider",
+          "sku"
         ],
         "properties": {
           "droppedHistoryTurns": {
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "locality": {
+            "$ref": "#/components/schemas/ModelLocality"
           },
           "model": {
             "type": "string"
@@ -9009,8 +9533,17 @@
               "null"
             ]
           },
+          "provider": {
+            "type": "string"
+          },
           "reason": {
             "type": "string"
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "sources": {
             "type": "array",

@@ -95,6 +95,9 @@ function makeTracked(
       promptVersion: "scripted-rules-v1",
       totalWords: 10,
       droppedHistoryTurns: 0,
+      locality: "local",
+      provider: "scripted",
+      sku: null,
     },
   };
 }
@@ -142,6 +145,9 @@ function makeReviewEvent(
       promptVersion: "scripted-rules-v1",
       totalWords: 160,
       droppedHistoryTurns: 0,
+      locality: "local",
+      provider: "scripted",
+      sku: null,
     },
     createdAt: "2026-12-01T10:00:00Z",
   };
@@ -260,6 +266,9 @@ function makeStatus(
   const mode = {
     ready: true,
     model: "scripted-pair-writer",
+    locality: "local" as const,
+    provider: "scripted",
+    sku: null,
     issue: null,
     detail: null,
   };
@@ -270,6 +279,30 @@ function makeStatus(
     issue: null,
     detail: null,
     modes: { conversation: mode, pauseReview: mode, review: mode },
+    runtimes: {
+      ollama: { status: "ready", ready: true, issue: null, detail: null },
+      proxy: {
+        status: "notConfigured",
+        ready: false,
+        issue: "notConfigured",
+        detail: null,
+      },
+    },
+    cloudConsent: {
+      granted: false,
+      active: false,
+      disclosureVersion: 0,
+      requiredDisclosureVersion: 1,
+      grantedAt: null,
+      revokedAt: null,
+      disclosure: {
+        disclosureVersion: 1,
+        destinationProvider: "Azure AI Foundry via local proxy",
+        destinationRegion: "eastus2",
+        retentionPolicy: "",
+        spendingCapNote: "",
+      },
+    },
     paused: false,
     resumeAnyway: false,
     power: DEFAULT_POWER_STATUS,

@@ -403,6 +403,9 @@ function parseWhatItRead(value: unknown): WhatItRead | undefined {
     promptVersion,
     totalWords,
     droppedHistoryTurns,
+    locality,
+    provider,
+    sku,
   } = value;
   if (
     typeof reason !== "string" ||
@@ -422,6 +425,9 @@ function parseWhatItRead(value: unknown): WhatItRead | undefined {
     promptVersion,
     totalWords,
     droppedHistoryTurns,
+    locality: locality === "cloud" ? "cloud" : "local",
+    provider: typeof provider === "string" ? provider : "ollama",
+    sku: typeof sku === "string" ? sku : null,
   };
 }
 
@@ -882,6 +888,9 @@ function unavailableStatus(detail: string): PairWriterStatus {
   const mode = {
     ready: false,
     model: null,
+    locality: "local" as const,
+    provider: null,
+    sku: null,
     issue: "runtimeUnreachable" as const,
     detail,
   };
@@ -895,6 +904,35 @@ function unavailableStatus(detail: string): PairWriterStatus {
       conversation: mode,
       pauseReview: mode,
       review: mode,
+    },
+    runtimes: {
+      ollama: {
+        status: "runtimeUnreachable",
+        ready: false,
+        issue: "runtimeUnreachable",
+        detail,
+      },
+      proxy: {
+        status: "notConfigured",
+        ready: false,
+        issue: "notConfigured",
+        detail: null,
+      },
+    },
+    cloudConsent: {
+      granted: false,
+      active: false,
+      disclosureVersion: 0,
+      requiredDisclosureVersion: 1,
+      grantedAt: null,
+      revokedAt: null,
+      disclosure: {
+        disclosureVersion: 1,
+        destinationProvider: "Azure AI Foundry via local proxy",
+        destinationRegion: "eastus2",
+        retentionPolicy: "",
+        spendingCapNote: "",
+      },
     },
     paused: false,
     resumeAnyway: false,

@@ -33,6 +33,20 @@ export type ActivityRecordResult =
   components["schemas"]["ActivityRecordResult"];
 export type PairWriterStatus = components["schemas"]["PairWriterStatus"];
 export type PairWriterIssue = components["schemas"]["PairWriterIssue"];
+export type ModelLocality = components["schemas"]["ModelLocality"];
+export type CloudModelTier = components["schemas"]["CloudModelTier"];
+export type CloudPricingInfo = components["schemas"]["CloudPricingInfo"];
+export type RuntimeStatus = components["schemas"]["RuntimeStatus"];
+export type RuntimeReadiness = components["schemas"]["RuntimeReadiness"];
+export type PairWriterRuntimes = components["schemas"]["PairWriterRuntimes"];
+export type CloudConsentDisclosure =
+  components["schemas"]["CloudConsentDisclosure"];
+export type PairWriterCloudConsentResponse =
+  components["schemas"]["PairWriterCloudConsentResponse"];
+export type ReplacePairWriterCloudConsentRequest =
+  components["schemas"]["ReplacePairWriterCloudConsentRequest"];
+export type CloudConsentChangedEvent =
+  components["schemas"]["CloudConsentChangedEvent"];
 export type ChatSelectionInput = components["schemas"]["ChatSelectionInput"];
 export type ChatContextDocument = components["schemas"]["ChatContextDocument"];
 export type ChatReplyDelta = components["schemas"]["ChatReplyDelta"];

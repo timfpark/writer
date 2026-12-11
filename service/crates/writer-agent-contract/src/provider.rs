@@ -4,15 +4,16 @@
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use writer_domain::{ArtifactEntry, ItemId};
+use writer_domain::{ArtifactEntry, ItemId, ModelLocality};
 
 use crate::models::{InstalledModel, ModelSettings};
 use crate::power::RawPowerReading;
 use crate::prompt::PromptMessage;
 use crate::review::ReviewRequest;
 use crate::{
-    AgentFuture, AssembledReading, ModeReadiness, PairWriterIssue, PairWriterModes,
-    PairWriterStatus, ReplyError, ReplyErrorKind, ReplyMetrics,
+    AgentFuture, AssembledReading, CloudConsentSnapshot, ModeReadiness, PairWriterIssue,
+    PairWriterModes, PairWriterRuntimes, PairWriterStatus, ReplyError, ReplyErrorKind,
+    ReplyMetrics, RuntimeReadiness,
 };
 
 /// Context passed alongside rendered prompt messages so scripted providers can
@@ -68,12 +69,14 @@ pub struct ModelChatRequest {
     pub model: Option<String>,
     pub messages: Vec<PromptMessage>,
     pub num_ctx: u32,
+    pub max_completion_tokens: Option<u32>,
+    pub run_id: Option<String>,
     pub scripted_hint: Option<ScriptedChatHint>,
     pub scripted_override: Option<ScriptedStreamOverride>,
 }
 
 /// Events emitted by a [`ModelProvider::stream_chat`] call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ModelStreamEvent {
     Delta(String),
     Done {
@@ -107,23 +110,29 @@ pub struct ModelStructuredRequest {
     pub num_ctx: u32,
     pub num_predict: u32,
     pub think_override: Option<serde_json::Value>,
+    pub run_id: Option<String>,
     pub scripted_hint: Option<ScriptedStructuredHint>,
 }
 
 /// Completed schema-constrained JSON response and runtime metrics.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StructuredCompletion {
     pub content: String,
     pub model: String,
     pub metrics: Option<ReplyMetrics>,
 }
 
-/// Low-level model runtime transport (ADR 0013), decoupled from prompt loading,
-/// reading assembly, GPU scheduling, and conversation storage.
+/// Low-level model runtime transport (ADR 0013 / ADR 0017), decoupled from
+/// prompt loading, reading assembly, GPU scheduling, and conversation storage.
 pub trait ModelProvider: Send + Sync {
-    /// Short provider identifier (`"ollama"`, `"scripted"`, or `None` when unconfigured).
+    /// Short provider identifier (`"ollama"`, `"proxy"`, `"scripted"`, or `None` when unconfigured).
     fn provider_name(&self) -> Option<&'static str> {
         None
+    }
+
+    /// Whether this provider executes locally or via a cloud proxy (ADR 0017).
+    fn locality(&self) -> ModelLocality {
+        ModelLocality::Local
     }
 
     /// Initial per-mode default model names for this provider.
@@ -139,12 +148,38 @@ pub trait ModelProvider: Send + Sync {
         self.status()
     }
 
+    /// Reports this runtime's independent readiness (`ready`, `notConfigured`,
+    /// `runtimeUnreachable`, `authFailed`, or `modelMissing`).
+    fn runtime_readiness(&self) -> AgentFuture<'_, RuntimeReadiness> {
+        Box::pin(async move {
+            let status = self.status().await;
+            if status.ready {
+                RuntimeReadiness::ready()
+            } else {
+                let detail = status
+                    .detail
+                    .unwrap_or_else(|| "Model runtime is unavailable.".to_owned());
+                match status.issue {
+                    Some(PairWriterIssue::NotConfigured) => {
+                        RuntimeReadiness::not_configured(detail)
+                    }
+                    Some(PairWriterIssue::AuthFailed) => RuntimeReadiness::auth_failed(detail),
+                    Some(PairWriterIssue::ModelMissing) => RuntimeReadiness::model_missing(detail),
+                    Some(PairWriterIssue::RuntimeUnreachable) | None => {
+                        RuntimeReadiness::unreachable(detail)
+                    }
+                }
+            }
+        })
+    }
+
     /// Lists models available on this runtime (for readiness and settings).
     fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>>;
 
-    /// Lists pulled models with runtime metadata (such as Ollama `/api/tags`
-    /// size and quantization details).
+    /// Lists pulled or exposed models with runtime metadata.
     fn list_installed_models(&self) -> AgentFuture<'_, Result<Vec<InstalledModel>, ReplyError>> {
+        let locality = self.locality();
+        let provider = self.provider_name().map(str::to_owned);
         Box::pin(async move {
             let names = self.list_models().await?;
             Ok(names
@@ -155,6 +190,14 @@ pub trait ModelProvider: Send + Sync {
                     family: None,
                     parameter_size: None,
                     quantization: None,
+                    locality,
+                    provider: provider.clone(),
+                    tier: None,
+                    sku: None,
+                    data_boundary: None,
+                    pricing: None,
+                    recommended: false,
+                    note: None,
                 })
                 .collect())
         })
@@ -199,6 +242,9 @@ impl ModelProvider for UnconfiguredProvider {
             let mode = ModeReadiness {
                 ready: false,
                 model: None,
+                locality: ModelLocality::Local,
+                provider: None,
+                sku: None,
                 issue: Some(PairWriterIssue::NotConfigured),
                 detail: Some(detail.clone()),
             };
@@ -213,6 +259,8 @@ impl ModelProvider for UnconfiguredProvider {
                     pause_review: mode.clone(),
                     review: mode,
                 },
+                runtimes: PairWriterRuntimes::unconfigured(),
+                cloud_consent: CloudConsentSnapshot::ungranted(),
                 paused: false,
                 resume_anyway: false,
                 power: RawPowerReading::default().evaluate_policy(false, false, false),

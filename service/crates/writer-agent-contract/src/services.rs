@@ -30,7 +30,8 @@ use crate::review::{
     DocumentReviewDoneStatus, DocumentReviewEvent, DocumentReviewStream, StartDocumentReviewRequest,
 };
 use crate::{
-    AgentFuture, LivingArtifactInput, ModeReadiness, PairWriterIssue, PairWriterModes,
+    AgentFuture, CloudConsentSnapshot, CloudConsentUpdate, CloudConsentUpdateError,
+    LivingArtifactInput, ModeReadiness, PairWriterIssue, PairWriterModes, PairWriterRuntimes,
     PairWriterStatus, ReadingScope, ReplyError, ReplyErrorKind,
 };
 
@@ -159,6 +160,11 @@ pub enum WorkspaceAgentEvent {
     AbTrialChanged {
         active: bool,
     },
+    CloudConsentChanged {
+        granted: bool,
+        active: bool,
+        disclosure_version: u32,
+    },
 }
 
 /// Stream of [`WorkspaceAgentEvent`] items for `GET /api/v1/pair-writer/events`.
@@ -233,6 +239,23 @@ pub trait PairWriterRuntime: Send + Sync {
         update: PromptSettingsUpdate,
     ) -> AgentFuture<'_, Result<PairWriterPromptsSnapshot, PromptUpdateError>>;
 
+    /// Returns the workspace's persisted cloud consent state and current
+    /// required disclosure metadata (ADR 0017).
+    fn cloud_consent_snapshot(&self) -> CloudConsentSnapshot {
+        CloudConsentSnapshot::ungranted()
+    }
+
+    /// Grants or withdraws workspace cloud model consent (ADR 0017).
+    /// Withdrawing consent immediately cancels in-flight cloud work, stops
+    /// cloud A/B trials, reverts cloud modes to local defaults, and broadcasts
+    /// workspace events.
+    fn update_cloud_consent(
+        &self,
+        _update: CloudConsentUpdate,
+    ) -> AgentFuture<'_, Result<CloudConsentSnapshot, CloudConsentUpdateError>> {
+        Box::pin(async { Ok(CloudConsentSnapshot::ungranted()) })
+    }
+
     /// Subscribes to workspace-wide pair-writer events for SSE.
     fn event_stream(&self) -> WorkspaceEventStream;
 
@@ -274,6 +297,18 @@ pub trait ConversationEngine: Send + Sync {
 /// Pause reviews, chapter-settled living artifacts, document lifecycle
 /// notifications, and merged book living-artifact reads.
 pub trait ReviewEngine: Send + Sync {
+    /// Checks whether the active short-pause review model has required cloud
+    /// consent before opening an SSE stream (ADR 0017).
+    fn check_review_consent(&self) -> Result<(), ReplyError> {
+        Ok(())
+    }
+
+    /// Checks whether the active chapter-review model has required cloud
+    /// consent before queuing a settlement job (ADR 0017).
+    fn check_settlement_consent(&self) -> Result<(), ReplyError> {
+        Ok(())
+    }
+
     /// Starts a pause-triggered SSE background review on one document. Dropping
     /// the returned stream cancels any in-flight model call immediately.
     fn start_document_review(&self, request: StartDocumentReviewRequest) -> DocumentReviewStream;
@@ -449,6 +484,9 @@ fn unconfigured_mode_readiness() -> ModeReadiness {
     ModeReadiness {
         ready: false,
         model: None,
+        locality: writer_domain::ModelLocality::Local,
+        provider: None,
+        sku: None,
         issue: Some(PairWriterIssue::NotConfigured),
         detail: Some(unconfigured_detail()),
     }
@@ -458,6 +496,9 @@ fn unconfigured_mode_model_info() -> ModeModelInfo {
     ModeModelInfo {
         model: None,
         default_model: None,
+        locality: writer_domain::ModelLocality::Local,
+        provider: None,
+        sku: None,
         customized: false,
         ready: false,
         issue: Some(PairWriterIssue::NotConfigured),
@@ -485,6 +526,8 @@ impl PairWriterRuntime for UnconfiguredAgentServices {
                     pause_review: mode.clone(),
                     review: mode,
                 },
+                runtimes: PairWriterRuntimes::unconfigured(),
+                cloud_consent: CloudConsentSnapshot::ungranted(),
                 paused: false,
                 resume_anyway: false,
                 power: RawPowerReading::default().evaluate_policy(false, false, false),
@@ -527,6 +570,8 @@ impl PairWriterRuntime for UnconfiguredAgentServices {
                 runtime_reachable: false,
                 runtime_issue: Some(PairWriterIssue::NotConfigured),
                 runtime_detail: Some(unconfigured_detail()),
+                runtimes: PairWriterRuntimes::unconfigured(),
+                cloud_consent: CloudConsentSnapshot::ungranted(),
                 machine_memory_gb: None,
                 available_model_memory_gb: None,
                 settings: ModeSettingsView {

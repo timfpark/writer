@@ -12,33 +12,37 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, ones
 use writer_agent_contract::{
     AbChoice, AbChoiceResolution, AbSlot, AbTrialConfigureError, AbTrialConfigureRequest,
     AbTrialService, AgentFuture, AgentServiceError, AssembledReading, BATTERY_DUTY_BUDGET,
-    BATTERY_DUTY_WINDOW, ChatTurnRequest, ContextDocument, ConversationEngine, CoordinatorError,
-    DocumentInput, DocumentReviewDoneStatus, DocumentReviewEvent, DocumentReviewPassageInput,
+    BATTERY_DUTY_WINDOW, ChatTurnRequest, CloudConsentSnapshot, CloudConsentUpdate,
+    CloudConsentUpdateError, ContextDocument, ConversationEngine, CoordinatorError, DocumentInput,
+    DocumentReviewDoneStatus, DocumentReviewEvent, DocumentReviewPassageInput,
     DocumentReviewStream, FindingContext, FixedMemoryMonitor, FixedPowerMonitor, HistoryMessage,
     HistoryRole, HostMemoryMonitor, InstalledModel, LiveFindingAnchor, LiveReviewFinding,
-    LivingArtifactInput, ModelChatRequest, ModelMode, ModelProvider, ModelSettings,
+    LivingArtifactInput, ModeReadiness, ModelChatRequest, ModelMode, ModelProvider, ModelSettings,
     ModelSettingsUpdate, ModelStreamEvent, ModelStructuredRequest, ModelUpdateError,
-    PairWriterAbTrialSnapshot, PairWriterModelsSnapshot, PairWriterPromptsSnapshot,
-    PairWriterRuntime, PairWriterStatus, PauseState, PendingAbComparison,
-    PendingAbComparisonRecord, PendingReviewAbComparison, PendingReviewAbComparisonRecord,
-    PowerMonitor, PowerPolicyStatus, PowerSource, PromptMode, PromptSettings, PromptSettingsUpdate,
-    PromptUpdateError, ReadSource, ReadSourceKind, ReadingScope, ReplyError, ReplyErrorKind,
-    ReplyMetrics, ReviewAbChoiceResolution, ReviewEngine, ReviewPassageInput, ReviewRequest,
-    SampleDecision, ScriptedChatHint, ScriptedStructuredHint, StartDocumentReviewRequest,
-    StartThreadTurnRequest, ThreadTurnEvent, ThreadTurnStarted, ThreadTurnStream,
-    UnconfiguredProvider, WorkspaceAgentEvent, WorkspaceEventStream, available_model_memory_gb,
-    build_models_snapshot, model_matches, normalize_requested_model,
+    PairWriterAbTrialSnapshot, PairWriterIssue, PairWriterModelsSnapshot, PairWriterModes,
+    PairWriterPromptsSnapshot, PairWriterRuntime, PairWriterRuntimes, PairWriterStatus, PauseState,
+    PendingAbComparison, PendingAbComparisonRecord, PendingReviewAbComparison,
+    PendingReviewAbComparisonRecord, PowerMonitor, PowerPolicyStatus, PowerSource, PromptMode,
+    PromptSettings, PromptSettingsUpdate, PromptUpdateError, ReadSource, ReadSourceKind,
+    ReadingScope, ReplyError, ReplyErrorKind, ReplyMetrics, ReviewAbChoiceResolution, ReviewEngine,
+    ReviewPassageInput, ReviewRequest, RuntimeReadiness, SampleDecision, ScriptedChatHint,
+    ScriptedStructuredHint, StartDocumentReviewRequest, StartThreadTurnRequest, ThreadTurnEvent,
+    ThreadTurnStarted, ThreadTurnStream, UnconfiguredProvider, WorkspaceAgentEvent,
+    WorkspaceEventStream, available_model_memory_gb, build_models_snapshot, lookup_cloud_model,
+    model_matches, normalize_requested_model,
 };
 use writer_domain::{
     AbTrialConfig, AbTrialEndedReason, AbTrialMode, AbVariant, AgentSettings, ArtifactEntry,
     ArtifactKind, ArtifactSlice, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent,
-    BlockKind, Conflict, Dismissal, Finding, FindingCategory as DomainFindingCategory,
-    FindingFallbackPrompts, FindingId, FindingPassage, FindingWithAudit, FindingsUpdate, Item,
-    ItemId, ItemKind, Markdown, NewAbOutcome, NewTurn, PageQuery, ReadSource as DomainReadSource,
+    BlockKind, CURRENT_CLOUD_DISCLOSURE_VERSION, CloudConsent, Conflict, Dismissal, Finding,
+    FindingCategory as DomainFindingCategory, FindingFallbackPrompts, FindingId, FindingPassage,
+    FindingWithAudit, FindingsUpdate, Item, ItemId, ItemKind, Markdown, ModelLocality,
+    NewAbOutcome, NewTurn, PageQuery, ReadSource as DomainReadSource,
     ReadSourceKind as DomainReadSourceKind, ReadingScope as DomainReadingScope,
     ReplyMetrics as DomainReplyMetrics, ReviewedPassageHash, SnapshotId, ThreadId, TriggerKind,
     Turn, TurnAddedDocument, TurnCompletion, TurnId, TurnInitiator, TurnSelection, TurnStatus,
-    WhatItRead, WorkspaceItem, book_root_map, resolve_book_root_id, utc_rfc3339_now,
+    WhatItRead, WorkspaceItem, book_root_map, daily_writer_run_id, resolve_book_root_id,
+    utc_rfc3339_now,
 };
 use writer_kit::sha256_hex;
 use writer_storage::{AgentStore, StoreError, WorkspaceStore};
@@ -102,6 +106,351 @@ fn map_store_to_service_err(err: StoreError) -> AgentServiceError {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ModeLocalities {
+    conversation: ModelLocality,
+    pause_review: ModelLocality,
+    review: ModelLocality,
+}
+
+impl ModeLocalities {
+    fn for_mode(&self, mode: ModelMode) -> ModelLocality {
+        match mode {
+            ModelMode::Conversation => self.conversation,
+            ModelMode::PauseReview => self.pause_review,
+            ModelMode::Review => self.review,
+        }
+    }
+
+    fn set_mode(&mut self, mode: ModelMode, locality: ModelLocality) {
+        match mode {
+            ModelMode::Conversation => self.conversation = locality,
+            ModelMode::PauseReview => self.pause_review = locality,
+            ModelMode::Review => self.review = locality,
+        }
+    }
+}
+
+/// Side-by-side local/cloud provider routing and server-side fail-closed cloud
+/// consent enforcement (ADR 0017).
+#[derive(Clone)]
+struct ProviderRouter {
+    local: Arc<dyn ModelProvider>,
+    cloud: Option<Arc<dyn ModelProvider>>,
+    cloud_consent: Arc<std::sync::RwLock<CloudConsent>>,
+    known_cloud_models: Arc<std::sync::RwLock<HashSet<String>>>,
+    mode_localities: Arc<std::sync::RwLock<ModeLocalities>>,
+}
+
+struct ResolvedProviderCall {
+    provider: Arc<dyn ModelProvider>,
+    locality: ModelLocality,
+    provider_label: String,
+    sku: Option<String>,
+}
+
+const CONSENT_REQUIRED_DETAIL: &str = "Cloud model consent is required before sending manuscript text to a cloud model. Open Model settings to review terms and grant consent.";
+
+impl ProviderRouter {
+    fn new(local: Arc<dyn ModelProvider>, cloud: Option<Arc<dyn ModelProvider>>) -> Self {
+        Self {
+            local,
+            cloud,
+            cloud_consent: Arc::new(std::sync::RwLock::new(CloudConsent::default())),
+            known_cloud_models: Arc::new(std::sync::RwLock::new(HashSet::new())),
+            mode_localities: Arc::new(std::sync::RwLock::new(ModeLocalities::default())),
+        }
+    }
+
+    fn consent(&self) -> CloudConsent {
+        self.cloud_consent
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn has_active_consent(&self) -> bool {
+        self.consent().is_active()
+    }
+
+    fn set_consent(&self, consent: CloudConsent) {
+        let mut guard = self
+            .cloud_consent
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = consent;
+    }
+
+    fn remember_cloud_models(&self, models: &[InstalledModel]) {
+        let mut guard = self
+            .known_cloud_models
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for m in models {
+            if m.locality == ModelLocality::Cloud {
+                guard.insert(m.name.clone());
+            }
+        }
+    }
+
+    fn remember_cloud_model_name(&self, model: &str) {
+        let trimmed = model.trim();
+        if !trimmed.is_empty() {
+            self.known_cloud_models
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(trimmed.to_owned());
+        }
+    }
+
+    fn remember_trial_cloud_models(&self, trial: &AbTrialConfig) {
+        if trial.baseline_locality == Some(ModelLocality::Cloud) {
+            self.remember_cloud_model_name(&trial.baseline.model);
+        }
+        if trial.challenger_locality == Some(ModelLocality::Cloud) {
+            self.remember_cloud_model_name(&trial.challenger.model);
+        }
+    }
+
+    fn is_cloud_model_name(&self, model: &str) -> bool {
+        let trimmed = model.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if lookup_cloud_model(trimmed).is_some() {
+            return true;
+        }
+        self.known_cloud_models
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(trimmed)
+    }
+
+    fn is_cloud_variant(&self, model: &str, locality_hint: Option<ModelLocality>) -> bool {
+        match locality_hint {
+            Some(ModelLocality::Cloud) => true,
+            Some(ModelLocality::Local) => false,
+            None => self.is_cloud_model_name(model),
+        }
+    }
+
+    fn mode_locality(&self, mode: ModelMode, model: Option<&str>) -> ModelLocality {
+        let recorded = self
+            .mode_localities
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .for_mode(mode);
+        if recorded == ModelLocality::Cloud || model.is_some_and(|m| self.is_cloud_model_name(m)) {
+            ModelLocality::Cloud
+        } else {
+            ModelLocality::Local
+        }
+    }
+
+    fn set_mode_localities(&self, localities: ModeLocalities) {
+        let mut guard = self
+            .mode_localities
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = localities;
+    }
+
+    fn metadata_for(&self, locality: ModelLocality, model: &str) -> (String, Option<String>) {
+        match locality {
+            ModelLocality::Cloud => {
+                if let Some(meta) = lookup_cloud_model(model) {
+                    (meta.provider.to_owned(), Some(meta.sku.to_owned()))
+                } else {
+                    ("proxy".to_owned(), None)
+                }
+            }
+            ModelLocality::Local => (
+                self.local.provider_name().unwrap_or("ollama").to_owned(),
+                None,
+            ),
+        }
+    }
+
+    /// Resolves the concrete [`ModelProvider`] and disclosure metadata for a
+    /// model call, failing closed with `ConsentRequired` (zero outbound proxy
+    /// traffic) whenever a cloud model is targeted without active consent.
+    fn resolve_for_call(
+        &self,
+        mode: Option<ModelMode>,
+        model: Option<&str>,
+    ) -> Result<ResolvedProviderCall, ReplyError> {
+        self.resolve_for_call_with_hint(mode, model, None)
+    }
+
+    fn resolve_for_call_with_hint(
+        &self,
+        mode: Option<ModelMode>,
+        model: Option<&str>,
+        locality_hint: Option<ModelLocality>,
+    ) -> Result<ResolvedProviderCall, ReplyError> {
+        let locality = match (mode, locality_hint) {
+            (_, Some(hint)) => hint,
+            (Some(m), None) => self.mode_locality(m, model),
+            (None, None) => {
+                if model.is_some_and(|name| self.is_cloud_model_name(name)) {
+                    ModelLocality::Cloud
+                } else {
+                    ModelLocality::Local
+                }
+            }
+        };
+
+        if locality == ModelLocality::Cloud {
+            if !self.has_active_consent() {
+                return Err(ReplyError {
+                    kind: ReplyErrorKind::ConsentRequired,
+                    detail: CONSENT_REQUIRED_DETAIL.to_owned(),
+                });
+            }
+            let Some(cloud) = &self.cloud else {
+                return Err(ReplyError {
+                    kind: ReplyErrorKind::Unavailable,
+                    detail: "Local cloud proxy is not configured. Set WRITER_PROXY_URL and WRITER_PROXY_API_KEY and run proxy/start, or switch this mode to a local model."
+                        .to_owned(),
+                });
+            };
+            let (provider_label, sku) =
+                self.metadata_for(ModelLocality::Cloud, model.unwrap_or_default());
+            Ok(ResolvedProviderCall {
+                provider: Arc::clone(cloud),
+                locality: ModelLocality::Cloud,
+                provider_label,
+                sku,
+            })
+        } else {
+            let (provider_label, sku) =
+                self.metadata_for(ModelLocality::Local, model.unwrap_or_default());
+            Ok(ResolvedProviderCall {
+                provider: Arc::clone(&self.local),
+                locality: ModelLocality::Local,
+                provider_label,
+                sku,
+            })
+        }
+    }
+
+    async fn status_for(&self, active: &ModelSettings) -> PairWriterStatus {
+        let local_fut = self.local.status_for(active);
+        let cloud_fut = async {
+            match &self.cloud {
+                Some(cloud) => Some(cloud.status_for(active).await),
+                None => None,
+            }
+        };
+        let (local_status, cloud_status) = tokio::join!(local_fut, cloud_fut);
+        let consent = self.consent();
+        let consent_active = consent.is_active();
+        let proxy_readiness = match &cloud_status {
+            Some(cs) => cs.runtimes.proxy.clone(),
+            None => RuntimeReadiness::not_configured(
+                "Local cloud proxy is not configured. Set WRITER_PROXY_URL and WRITER_PROXY_API_KEY and run proxy/start to use cloud models.",
+            ),
+        };
+        let ollama_readiness = local_status.runtimes.ollama.clone();
+
+        let pick_mode = |mode: ModelMode,
+                         active_model: Option<&str>,
+                         local_mode: ModeReadiness,
+                         cloud_mode: Option<ModeReadiness>|
+         -> ModeReadiness {
+            let locality = self.mode_locality(mode, active_model);
+            if locality == ModelLocality::Local {
+                return local_mode;
+            }
+            let (provider_label, sku) =
+                self.metadata_for(ModelLocality::Cloud, active_model.unwrap_or_default());
+            if !consent_active {
+                return ModeReadiness {
+                    ready: false,
+                    model: active_model.map(str::to_owned),
+                    locality: ModelLocality::Cloud,
+                    provider: Some(provider_label),
+                    sku,
+                    issue: Some(PairWriterIssue::NotConfigured),
+                    detail: Some(CONSENT_REQUIRED_DETAIL.to_owned()),
+                };
+            }
+            match cloud_mode {
+                Some(cm) => cm,
+                None => ModeReadiness {
+                    ready: false,
+                    model: active_model.map(str::to_owned),
+                    locality: ModelLocality::Cloud,
+                    provider: Some(provider_label),
+                    sku,
+                    issue: Some(PairWriterIssue::NotConfigured),
+                    detail: Some(
+                        "Local cloud proxy is not configured. Set WRITER_PROXY_URL and WRITER_PROXY_API_KEY and run proxy/start, or switch this mode to a local model."
+                            .to_owned(),
+                    ),
+                },
+            }
+        };
+
+        let conversation = pick_mode(
+            ModelMode::Conversation,
+            active.conversation.as_deref(),
+            local_status.modes.conversation,
+            cloud_status.as_ref().map(|s| s.modes.conversation.clone()),
+        );
+        let pause_review = pick_mode(
+            ModelMode::PauseReview,
+            active.pause_review.as_deref(),
+            local_status.modes.pause_review,
+            cloud_status.as_ref().map(|s| s.modes.pause_review.clone()),
+        );
+        let review = pick_mode(
+            ModelMode::Review,
+            active.review.as_deref(),
+            local_status.modes.review,
+            cloud_status.as_ref().map(|s| s.modes.review.clone()),
+        );
+
+        PairWriterStatus {
+            ready: conversation.ready,
+            provider: conversation.provider.clone().or(local_status.provider),
+            model: conversation.model.clone(),
+            issue: conversation.issue,
+            detail: conversation.detail.clone(),
+            modes: PairWriterModes {
+                conversation,
+                pause_review,
+                review,
+            },
+            runtimes: PairWriterRuntimes {
+                ollama: ollama_readiness,
+                proxy: proxy_readiness,
+            },
+            cloud_consent: CloudConsentSnapshot::from_consent(&consent),
+            paused: false,
+            resume_anyway: false,
+            power: local_status.power,
+        }
+    }
+
+    async fn list_all_installed_models(
+        &self,
+    ) -> (Option<Vec<InstalledModel>>, Option<Vec<InstalledModel>>) {
+        let local_fut = self.local.list_installed_models();
+        let cloud_fut = async {
+            match &self.cloud {
+                Some(cloud) => cloud.list_installed_models().await.ok(),
+                None => None,
+            }
+        };
+        let (local_res, cloud_opt) = tokio::join!(local_fut, cloud_fut);
+        if let Some(ref cloud_models) = cloud_opt {
+            self.remember_cloud_models(cloud_models);
+        }
+        (local_res.ok(), cloud_opt)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CancelMode {
     Running,
@@ -111,6 +460,8 @@ enum CancelMode {
 
 struct ActiveTurn {
     thread_id: ThreadId,
+    uses_local: bool,
+    uses_cloud: bool,
     cancel_tx: watch::Sender<CancelMode>,
     done: Arc<Notify>,
 }
@@ -153,6 +504,7 @@ enum ReviewCancelReason {
     Running,
     PreemptedByChat,
     Paused,
+    ConsentWithdrawn,
     EditedInside,
     Deleted,
 }
@@ -160,6 +512,8 @@ enum ReviewCancelReason {
 struct ActiveReview {
     id: u64,
     document_id: ItemId,
+    uses_local: bool,
+    uses_cloud: bool,
     required_block_hashes: HashMap<String, usize>,
     cancel_tx: watch::Sender<ReviewCancelReason>,
     done: Arc<Notify>,
@@ -284,6 +638,7 @@ enum ChapterCancelReason {
     Running,
     PreemptedByChat,
     Paused,
+    ConsentWithdrawn,
     NewerEdit,
     Moved,
     Deleted,
@@ -325,6 +680,8 @@ impl ChapterJob {
 
 struct ActiveChapterJob {
     document_id: ItemId,
+    uses_local: bool,
+    uses_cloud: bool,
     cancel_tx: watch::Sender<ChapterCancelReason>,
     handle: Option<tokio::task::AbortHandle>,
 }
@@ -417,6 +774,7 @@ pub struct AgentCoordinator {
     workspace_store: Arc<dyn WorkspaceStore>,
     agent_store: Arc<dyn AgentStore>,
     provider: Arc<dyn ModelProvider>,
+    router: ProviderRouter,
     prompts: Arc<PromptRegistry>,
     power_monitor: Arc<dyn PowerMonitor>,
     memory_monitor: Arc<dyn HostMemoryMonitor>,
@@ -483,16 +841,38 @@ impl AgentCoordinator {
         power_monitor: Arc<dyn PowerMonitor>,
         memory_monitor: Arc<dyn HostMemoryMonitor>,
     ) -> Self {
+        Self::new_with_cloud(
+            workspace_store,
+            agent_store,
+            provider,
+            None,
+            prompts,
+            power_monitor,
+            memory_monitor,
+        )
+    }
+
+    pub fn new_with_cloud(
+        workspace_store: Arc<dyn WorkspaceStore>,
+        agent_store: Arc<dyn AgentStore>,
+        provider: Arc<dyn ModelProvider>,
+        cloud_provider: Option<Arc<dyn ModelProvider>>,
+        prompts: PromptRegistry,
+        power_monitor: Arc<dyn PowerMonitor>,
+        memory_monitor: Arc<dyn HostMemoryMonitor>,
+    ) -> Self {
         let (events_tx, _) = broadcast::channel(64);
         let (shutdown_tx, _) = watch::channel(false);
         let default_models = provider.default_models();
         let model_settings = Arc::new(std::sync::RwLock::new(default_models.clone()));
         let default_prompts = PromptSettings::default();
         let prompt_settings = Arc::new(std::sync::RwLock::new(default_prompts.clone()));
+        let router = ProviderRouter::new(Arc::clone(&provider), cloud_provider);
         Self {
             workspace_store,
             agent_store,
             provider,
+            router,
             prompts: Arc::new(prompts),
             power_monitor,
             memory_monitor,
@@ -536,10 +916,69 @@ impl AgentCoordinator {
     }
 
     /// Initializes Pause, per-mode [`ModelSettings`], per-mode [`PromptSettings`],
-    /// and any persisted A/B trial from `AgentStore` settings on startup (ADR 0013 / ADR 0014).
+    /// cloud consent, and any persisted A/B trial from `AgentStore` settings on
+    /// startup (ADR 0013 / ADR 0014 / ADR 0017).
     pub fn initialize_settings(&self, settings: &AgentSettings) {
         self.initialize_pause(settings.paused);
-        let resolved_models = self.default_models.with_persisted_overrides(settings);
+        self.router.set_consent(settings.cloud_consent.clone());
+
+        let resolve_mode = |override_model: &Option<String>,
+                            override_locality: Option<ModelLocality>,
+                            default_model: &Option<String>|
+         -> (Option<String>, ModelLocality) {
+            let trimmed = override_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(model) = trimmed {
+                let is_cloud = override_locality == Some(ModelLocality::Cloud)
+                    || lookup_cloud_model(model).is_some();
+                if is_cloud {
+                    return (Some(model.to_owned()), ModelLocality::Cloud);
+                }
+                if default_model.is_some() {
+                    return (Some(model.to_owned()), ModelLocality::Local);
+                }
+            }
+            (default_model.clone(), ModelLocality::Local)
+        };
+
+        let (conv_m, conv_l) = resolve_mode(
+            &settings.conversation_model,
+            settings.conversation_locality,
+            &self.default_models.conversation,
+        );
+        let (pause_m, pause_l) = resolve_mode(
+            &settings.pause_review_model,
+            settings.pause_review_locality,
+            &self.default_models.pause_review,
+        );
+        let (rev_m, rev_l) = resolve_mode(
+            &settings.review_model,
+            settings.review_locality,
+            &self.default_models.review,
+        );
+        let resolved_models = ModelSettings {
+            conversation: conv_m,
+            pause_review: pause_m,
+            review: rev_m,
+        };
+        let resolved_localities = ModeLocalities {
+            conversation: conv_l,
+            pause_review: pause_l,
+            review: rev_l,
+        };
+        for mode in ModelMode::ALL {
+            if resolved_localities.for_mode(mode) == ModelLocality::Cloud
+                && let Some(model) = resolved_models.for_mode(mode)
+            {
+                self.router.remember_cloud_model_name(model);
+            }
+        }
+        if let Some(ref trial) = settings.active_ab_trial {
+            self.router.remember_trial_cloud_models(trial);
+        }
+        self.router.set_mode_localities(resolved_localities);
         {
             let mut guard = self
                 .model_settings
@@ -645,6 +1084,9 @@ impl AgentCoordinator {
 
     /// Updates the in-memory A/B trial configuration and broadcasts `abTrialChanged`.
     pub fn set_ab_trial_config(&self, trial: Option<AbTrialConfig>) {
+        if let Some(ref cfg) = trial {
+            self.router.remember_trial_cloud_models(cfg);
+        }
         let active = trial.as_ref().is_some_and(|t| t.active);
         {
             let mut guard = self
@@ -659,37 +1101,72 @@ impl AgentCoordinator {
     }
 
     /// Validates and constructs a new A/B trial configuration against the
-    /// active baseline for `request.mode`, pulled models, prompt catalog, and
-    /// host memory.
+    /// active baseline for `request.mode`, pulled/proxy models, prompt catalog,
+    /// cloud consent, and host memory.
     pub async fn validate_ab_trial_config(
         &self,
         request: &AbTrialConfigureRequest,
     ) -> Result<AbTrialConfig, AbTrialConfigureError> {
         let active_models = self.model_settings();
         let active_prompts = self.prompt_settings();
-        let installed = self
-            .provider
-            .list_installed_models()
-            .await
-            .map_err(|err| AbTrialConfigureError::Unavailable { detail: err.detail })?;
-        let machine_memory_gb = self.memory_monitor.total_memory_gb().await;
-        let (baseline_model, baseline_prompt) = match request.mode {
+        let (baseline_mode, baseline_model, baseline_prompt) = match request.mode {
             AbTrialMode::Conversation => (
+                ModelMode::Conversation,
                 active_models.conversation.as_deref(),
                 active_prompts.conversation.as_str(),
             ),
             AbTrialMode::PauseReview => (
+                ModelMode::PauseReview,
                 active_models.pause_review.as_deref(),
                 active_prompts.pause_review.as_str(),
             ),
             AbTrialMode::Review => (
+                ModelMode::Review,
                 active_models.review.as_deref(),
                 active_prompts.review.as_str(),
             ),
         };
+
+        let baseline_locality = self.router.mode_locality(baseline_mode, baseline_model);
+        let baseline_is_cloud = baseline_locality == ModelLocality::Cloud;
+        let challenger_is_cloud = request
+            .challenger_model
+            .as_deref()
+            .is_some_and(|m| self.router.is_cloud_model_name(m));
+        if (baseline_is_cloud || challenger_is_cloud) && !self.router.has_active_consent() {
+            return Err(AbTrialConfigureError::ConsentRequired {
+                detail: CONSENT_REQUIRED_DETAIL.to_owned(),
+            });
+        }
+
+        let (local_models, cloud_models) = if self.router.has_active_consent() {
+            self.router.list_all_installed_models().await
+        } else {
+            (self.provider.list_installed_models().await.ok(), None)
+        };
+        let mut installed = Vec::new();
+        let mut any_reachable = false;
+        if let Some(local) = local_models {
+            any_reachable = true;
+            installed.extend(local);
+        }
+        if let Some(cloud) = cloud_models {
+            any_reachable = true;
+            installed.extend(cloud);
+        }
+        if !any_reachable {
+            let err_detail = match self.provider.list_installed_models().await {
+                Err(err) => err.detail,
+                Ok(_) => "No model runtime is currently reachable.".to_owned(),
+            };
+            return Err(AbTrialConfigureError::Unavailable { detail: err_detail });
+        }
+
+        let machine_memory_gb = self.memory_monitor.total_memory_gb().await;
         validate_and_build_ab_trial(
             request,
             baseline_model,
+            baseline_locality,
             baseline_prompt,
             self.provider.provider_name(),
             &installed,
@@ -703,11 +1180,11 @@ impl AgentCoordinator {
     pub async fn ab_trial_snapshot(&self) -> PairWriterAbTrialSnapshot {
         let machine_memory_gb = self.memory_monitor.total_memory_gb().await;
         let available_gb = machine_memory_gb.map(available_model_memory_gb);
-        let installed = self
-            .provider
-            .list_installed_models()
-            .await
-            .unwrap_or_default();
+        let (local_models, cloud_models) = self.router.list_all_installed_models().await;
+        let mut installed = local_models.unwrap_or_default();
+        if let Some(cloud) = cloud_models {
+            installed.extend(cloud);
+        }
         let power = self.power_status().await;
         let trial = self
             .ab_trial_config()
@@ -717,6 +1194,294 @@ impl AgentCoordinator {
             machine_memory_gb,
             available_model_memory_gb: available_gb,
         }
+    }
+
+    /// Current persisted cloud consent snapshot and disclosure metadata (ADR 0017).
+    pub fn cloud_consent_snapshot(&self) -> CloudConsentSnapshot {
+        CloudConsentSnapshot::from_consent(&self.router.consent())
+    }
+
+    /// Grants or withdraws workspace cloud model consent (ADR 0017).
+    /// Withdrawing consent persists `granted = false` + `revoked_at`, cancels
+    /// any active cloud streams and background jobs, stops cloud A/B trials,
+    /// reverts cloud-selected modes to local defaults, and broadcasts events.
+    pub async fn update_cloud_consent(
+        &self,
+        update: CloudConsentUpdate,
+    ) -> Result<CloudConsentSnapshot, CloudConsentUpdateError> {
+        let now = utc_rfc3339_now();
+        if update.granted {
+            if update.disclosure_version != Some(CURRENT_CLOUD_DISCLOSURE_VERSION) {
+                return Err(CloudConsentUpdateError::InvalidDisclosureVersion {
+                    required: CURRENT_CLOUD_DISCLOSURE_VERSION,
+                });
+            }
+            let consent = {
+                let _guard = self.settings_lock.lock().await;
+                let mut persisted = self
+                    .agent_store
+                    .get_settings()
+                    .await
+                    .map_err(|_| CloudConsentUpdateError::Internal)?;
+                persisted.cloud_consent = CloudConsent {
+                    granted: true,
+                    disclosure_version: CURRENT_CLOUD_DISCLOSURE_VERSION,
+                    granted_at: Some(now),
+                    revoked_at: None,
+                };
+                let updated_consent = persisted.cloud_consent.clone();
+                self.agent_store
+                    .replace_settings(persisted)
+                    .await
+                    .map_err(|_| CloudConsentUpdateError::Internal)?;
+                self.router.set_consent(updated_consent.clone());
+                updated_consent
+            };
+            let snapshot = CloudConsentSnapshot::from_consent(&consent);
+            let _ = self
+                .events_tx
+                .send(WorkspaceAgentEvent::CloudConsentChanged {
+                    granted: snapshot.granted,
+                    active: snapshot.active,
+                    disclosure_version: snapshot.disclosure_version,
+                });
+            return Ok(snapshot);
+        }
+
+        // Withdrawal (granted == false):
+        let (consent, reverted_models, stopped_trial, active_cloud_thread) = {
+            let _guard = self.settings_lock.lock().await;
+            let mut persisted = self
+                .agent_store
+                .get_settings()
+                .await
+                .map_err(|_| CloudConsentUpdateError::Internal)?;
+
+            persisted.cloud_consent.granted = false;
+            persisted.cloud_consent.revoked_at = Some(now.clone());
+
+            // Revert every cloud-selected mode back to its local Ollama default.
+            let mut current_models = self.model_settings();
+            let mut localities = *self
+                .router
+                .mode_localities
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut reverted_modes: Vec<ModelMode> = Vec::new();
+            for mode in ModelMode::ALL {
+                let active_model = current_models.for_mode(mode).map(str::to_owned);
+                let is_cloud = self.router.mode_locality(mode, active_model.as_deref())
+                    == ModelLocality::Cloud;
+                if is_cloud {
+                    reverted_modes.push(mode);
+                    let default_local = self.default_models.for_mode(mode).map(str::to_owned);
+                    current_models.set_mode(mode, default_local);
+                    localities.set_mode(mode, ModelLocality::Local);
+                    match mode {
+                        ModelMode::Conversation => {
+                            persisted.conversation_model = None;
+                            persisted.conversation_locality = None;
+                        }
+                        ModelMode::PauseReview => {
+                            persisted.pause_review_model = None;
+                            persisted.pause_review_locality = None;
+                        }
+                        ModelMode::Review => {
+                            persisted.review_model = None;
+                            persisted.review_locality = None;
+                        }
+                    }
+                }
+            }
+
+            // Stop any active A/B trial involving a cloud variant or whose mode reverted.
+            let mut stopped_trial = false;
+            if let Some(ref mut trial) = persisted.active_ab_trial
+                && trial.active
+            {
+                let trial_mode = match trial.mode {
+                    AbTrialMode::Conversation => ModelMode::Conversation,
+                    AbTrialMode::PauseReview => ModelMode::PauseReview,
+                    AbTrialMode::Review => ModelMode::Review,
+                };
+                let trial_involves_cloud = self
+                    .router
+                    .is_cloud_variant(&trial.baseline.model, trial.baseline_locality)
+                    || self
+                        .router
+                        .is_cloud_variant(&trial.challenger.model, trial.challenger_locality)
+                    || reverted_modes.contains(&trial_mode);
+                if trial_involves_cloud {
+                    trial.active = false;
+                    trial.ended_reason = Some(AbTrialEndedReason::Stopped);
+                    trial.ended_at = Some(now);
+                    stopped_trial = true;
+                }
+            }
+            let updated_trial = persisted.active_ab_trial.clone();
+            let updated_consent = persisted.cloud_consent.clone();
+
+            self.agent_store
+                .replace_settings(persisted)
+                .await
+                .map_err(|_| CloudConsentUpdateError::Internal)?;
+
+            self.router.set_consent(updated_consent.clone());
+            self.router.set_mode_localities(localities);
+            {
+                let mut guard = self
+                    .model_settings
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *guard = current_models.clone();
+            }
+            if stopped_trial {
+                self.set_ab_trial_config(updated_trial);
+            }
+
+            // Immediately cancel active cloud review and chapter jobs, and capture
+            // any active cloud chat turn so we can stop and await its cancellation.
+            let review_was_cloud = reverted_modes.contains(&ModelMode::Review);
+            self.cancel_active_cloud_review();
+            self.cancel_cloud_chapter_jobs(review_was_cloud);
+
+            // Discard pending blind comparisons involving cloud models.
+            {
+                let mut pending = self
+                    .pending_comparisons
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                pending.retain(|_, rec| {
+                    rec.what_it_read_a.locality != ModelLocality::Cloud
+                        && rec.what_it_read_b.locality != ModelLocality::Cloud
+                        && !self.router.is_cloud_model_name(&rec.baseline.model)
+                        && !self.router.is_cloud_model_name(&rec.challenger.model)
+                });
+            }
+            {
+                let mut pending = self
+                    .pending_review_comparisons
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                pending.retain(|_, rec| {
+                    let any_cloud_finding = rec
+                        .findings_a
+                        .iter()
+                        .chain(rec.findings_b.iter())
+                        .any(|f| f.finding.what_it_read.locality == ModelLocality::Cloud);
+                    !any_cloud_finding
+                        && !self.router.is_cloud_model_name(&rec.baseline.model)
+                        && !self.router.is_cloud_model_name(&rec.challenger.model)
+                });
+            }
+
+            let active_cloud_thread = {
+                let slot = self
+                    .active_turn
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                slot.as_ref()
+                    .filter(|active| active.uses_cloud)
+                    .map(|active| active.thread_id.clone())
+            };
+
+            (
+                updated_consent,
+                current_models,
+                stopped_trial,
+                active_cloud_thread,
+            )
+        };
+
+        if let Some(thread_id) = active_cloud_thread {
+            self.stop_thread_stream(&thread_id).await;
+        }
+
+        let snapshot = CloudConsentSnapshot::from_consent(&consent);
+        let _ = self
+            .events_tx
+            .send(WorkspaceAgentEvent::CloudConsentChanged {
+                granted: snapshot.granted,
+                active: snapshot.active,
+                disclosure_version: snapshot.disclosure_version,
+            });
+        let _ = self.events_tx.send(WorkspaceAgentEvent::ModelsChanged {
+            conversation: reverted_models.conversation,
+            pause_review: reverted_models.pause_review,
+            review: reverted_models.review,
+        });
+        let _ = stopped_trial;
+        Ok(snapshot)
+    }
+
+    fn cancel_active_cloud_review(&self) {
+        let cancel_tx = {
+            let guard = self
+                .active_review
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .as_ref()
+                .filter(|active| active.uses_cloud)
+                .map(|active| active.cancel_tx.clone())
+        };
+        if let Some(tx) = cancel_tx {
+            let _ = tx.send(ReviewCancelReason::ConsentWithdrawn);
+        }
+    }
+
+    fn cancel_cloud_chapter_jobs(&self, clear_queue: bool) {
+        let mut q = self
+            .chapter_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(ref active) = q.active
+            && active.uses_cloud
+        {
+            let _ = active.cancel_tx.send(ChapterCancelReason::ConsentWithdrawn);
+            if let Some(ref handle) = active.handle {
+                handle.abort();
+            }
+        }
+        // Only clear queued chapter jobs when Review mode itself was cloud;
+        // local queued jobs stay intact when consent is toggled off.
+        if clear_queue && !q.queue.is_empty() {
+            q.queue.clear();
+        }
+    }
+
+    /// Fails closed with `ConsentRequired` if the active pause-review model
+    /// targets the cloud without active consent (ADR 0017).
+    pub fn check_review_consent(&self) -> Result<(), ReplyError> {
+        let active_model = self.model_settings().pause_review;
+        let is_cloud = self
+            .router
+            .mode_locality(ModelMode::PauseReview, active_model.as_deref())
+            == ModelLocality::Cloud;
+        if is_cloud && !self.router.has_active_consent() {
+            return Err(ReplyError {
+                kind: ReplyErrorKind::ConsentRequired,
+                detail: CONSENT_REQUIRED_DETAIL.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Fails closed with `ConsentRequired` if the active chapter-review model
+    /// targets the cloud without active consent (ADR 0017).
+    pub fn check_settlement_consent(&self) -> Result<(), ReplyError> {
+        let active_model = self.model_settings().review;
+        let is_cloud = self
+            .router
+            .mode_locality(ModelMode::Review, active_model.as_deref())
+            == ModelLocality::Cloud;
+        if is_cloud && !self.router.has_active_consent() {
+            return Err(ReplyError {
+                kind: ReplyErrorKind::ConsentRequired,
+                detail: CONSENT_REQUIRED_DETAIL.to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Returns the blind candidate pair awaiting a choice on `thread_id`, if any.
@@ -975,7 +1740,7 @@ impl AgentCoordinator {
 
     pub async fn status(&self) -> PairWriterStatus {
         let active_models = self.model_settings();
-        let mut status = self.provider.status_for(&active_models).await;
+        let mut status = self.router.status_for(&active_models).await;
         let pause = self.pause_state();
         let power = self.power_status().await;
         status.paused = pause.paused;
@@ -985,16 +1750,42 @@ impl AgentCoordinator {
     }
 
     pub async fn list_models(&self) -> Result<Vec<String>, ReplyError> {
-        self.provider.list_models().await
+        let (local, cloud) = self.router.list_all_installed_models().await;
+        if local.is_none() && cloud.is_none() {
+            return self.provider.list_models().await;
+        }
+        let mut names = Vec::new();
+        for model in local
+            .into_iter()
+            .flatten()
+            .chain(cloud.into_iter().flatten())
+        {
+            names.push(model.name);
+        }
+        Ok(names)
     }
 
-    /// Returns pulled models enriched with ADR 0010 measurements, active per-mode
-    /// model choices, per-mode readiness, and host memory warnings.
+    /// Returns pulled local models and proxy-exposed cloud aliases enriched
+    /// with ADR 0010 / ADR 0017 metadata, active per-mode model choices,
+    /// independent Ollama and proxy readiness, cloud consent state, and host
+    /// memory warnings (for local models only).
     pub async fn models_snapshot(&self) -> PairWriterModelsSnapshot {
         let active = self.model_settings();
-        let status = self.provider.status_for(&active).await;
-        let installed = self.provider.list_installed_models().await.ok();
-        let machine_memory_gb = self.memory_monitor.total_memory_gb().await;
+        let (status, (local_installed, cloud_installed), machine_memory_gb) = tokio::join!(
+            self.router.status_for(&active),
+            self.router.list_all_installed_models(),
+            self.memory_monitor.total_memory_gb(),
+        );
+        let installed = match (local_installed, cloud_installed) {
+            (None, None) => None,
+            (local, cloud) => {
+                let mut combined = local.unwrap_or_default();
+                if let Some(cloud_items) = cloud {
+                    combined.extend(cloud_items);
+                }
+                Some(combined)
+            }
+        };
         let (runtime_issue, runtime_detail) = if installed.is_some() {
             (None, None)
         } else {
@@ -1009,17 +1800,37 @@ impl AgentCoordinator {
             status.modes.review,
             runtime_issue,
             runtime_detail,
+            status.runtimes,
+            status.cloud_consent,
             installed,
             machine_memory_gb,
         )
     }
 
-    /// Validates a runtime model update against the provider's pulled model list
-    /// (`/api/tags`), returning normalized model names and the fresh installed list.
+    /// Validates a runtime model update against the local provider's pulled
+    /// models and (when cloud consent is active) the cloud proxy's aliases,
+    /// returning normalized model names, resolved per-mode localities, and the
+    /// fresh installed list.
     pub async fn validate_model_update(
         &self,
         update: &ModelSettingsUpdate,
     ) -> Result<(ModelSettingsUpdate, Vec<InstalledModel>), ModelUpdateError> {
+        let (normalized, _localities, installed) =
+            self.validate_model_update_with_localities(update).await?;
+        Ok((normalized, installed))
+    }
+
+    async fn validate_model_update_with_localities(
+        &self,
+        update: &ModelSettingsUpdate,
+    ) -> Result<
+        (
+            ModelSettingsUpdate,
+            HashMap<ModelMode, ModelLocality>,
+            Vec<InstalledModel>,
+        ),
+        ModelUpdateError,
+    > {
         if update.is_empty() {
             return Err(ModelUpdateError::EmptyUpdate);
         }
@@ -1036,11 +1847,34 @@ impl AgentCoordinator {
             }
         }
 
-        let installed = self
-            .provider
-            .list_installed_models()
-            .await
-            .map_err(|err| ModelUpdateError::Unavailable { detail: err.detail })?;
+        // Fail closed BEFORE any outbound proxy call if a requested model is
+        // already known to be cloud and consent is not active.
+        let consent_active = self.router.has_active_consent();
+        for (_mode, requested) in normalized.iter() {
+            if self.router.is_cloud_model_name(requested) && !consent_active {
+                return Err(ModelUpdateError::ConsentRequired {
+                    detail: CONSENT_REQUIRED_DETAIL.to_owned(),
+                });
+            }
+        }
+
+        let local_res = self.provider.list_installed_models().await;
+        // Only contact the cloud proxy when consent is active; zero outbound
+        // proxy traffic when consent is absent, stale, or withdrawn (ADR 0017).
+        let cloud_res = if consent_active {
+            match &self.router.cloud {
+                Some(cloud) => Some(cloud.list_installed_models().await),
+                None => None,
+            }
+        } else {
+            None
+        };
+        if let Some(Ok(ref cloud_models)) = cloud_res {
+            self.router.remember_cloud_models(cloud_models);
+        }
+
+        let local_models = local_res.as_ref().ok().cloned();
+        let cloud_models = cloud_res.as_ref().and_then(|r| r.as_ref().ok()).cloned();
 
         let provider_label = self
             .provider
@@ -1048,11 +1882,51 @@ impl AgentCoordinator {
             .unwrap_or("the configured provider")
             .to_owned();
 
+        let mut resolved_localities = HashMap::new();
         for (mode, requested) in normalized.iter() {
-            if !installed
-                .iter()
-                .any(|entry| model_matches(&entry.name, requested))
-            {
+            let in_local = local_models
+                .as_ref()
+                .is_some_and(|list| list.iter().any(|e| model_matches(&e.name, requested)));
+            let in_cloud = cloud_models
+                .as_ref()
+                .is_some_and(|list| list.iter().any(|e| e.name == requested));
+
+            if in_cloud {
+                resolved_localities.insert(mode, ModelLocality::Cloud);
+            } else if in_local {
+                resolved_localities.insert(mode, ModelLocality::Local);
+            } else if self.router.is_cloud_model_name(requested) {
+                if !consent_active {
+                    return Err(ModelUpdateError::ConsentRequired {
+                        detail: CONSENT_REQUIRED_DETAIL.to_owned(),
+                    });
+                }
+                match &cloud_res {
+                    Some(Err(err)) => {
+                        return Err(ModelUpdateError::Unavailable {
+                            detail: err.detail.clone(),
+                        });
+                    }
+                    None => {
+                        return Err(ModelUpdateError::Unavailable {
+                            detail: "Local cloud proxy is not configured. Set WRITER_PROXY_URL and WRITER_PROXY_API_KEY and run proxy/start."
+                                .to_owned(),
+                        });
+                    }
+                    Some(Ok(_)) => {
+                        return Err(ModelUpdateError::ModelNotPulled {
+                            mode,
+                            provider: "proxy".to_owned(),
+                        });
+                    }
+                }
+            } else if local_models.is_none() {
+                let detail = match &local_res {
+                    Err(err) => err.detail.clone(),
+                    Ok(_) => "The model runtime is unavailable.".to_owned(),
+                };
+                return Err(ModelUpdateError::Unavailable { detail });
+            } else {
                 return Err(ModelUpdateError::ModelNotPulled {
                     mode,
                     provider: provider_label,
@@ -1060,17 +1934,43 @@ impl AgentCoordinator {
             }
         }
 
-        Ok((normalized, installed))
+        let mut combined = local_models.unwrap_or_default();
+        if let Some(cloud) = cloud_models {
+            combined.extend(cloud);
+        }
+        Ok((normalized, resolved_localities, combined))
     }
 
     /// Applies a previously validated model update to `Arc<RwLock<ModelSettings>>`,
-    /// clears cached `/api/show` thinking metadata for affected modes, and emits
-    /// a `modelsChanged` workspace event (ADR 0013).
+    /// updates mode localities, clears cached `/api/show` thinking metadata for
+    /// affected modes, and emits a `modelsChanged` workspace event (ADR 0013).
     pub fn apply_model_update(&self, update: &ModelSettingsUpdate) -> ModelSettings {
+        let mut localities = HashMap::new();
+        for (mode, name) in update.iter() {
+            let loc = if self.router.is_cloud_model_name(name) {
+                ModelLocality::Cloud
+            } else {
+                ModelLocality::Local
+            };
+            localities.insert(mode, loc);
+        }
+        self.apply_model_update_with_localities(update, &localities)
+    }
+
+    fn apply_model_update_with_localities(
+        &self,
+        update: &ModelSettingsUpdate,
+        localities: &HashMap<ModelMode, ModelLocality>,
+    ) -> ModelSettings {
         let mut to_clear: Vec<String> = Vec::new();
         let updated = {
             let mut guard = self
                 .model_settings
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut loc_guard = self
+                .router
+                .mode_localities
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (mode, next_model) in update.iter() {
@@ -1083,6 +1983,11 @@ impl AgentCoordinator {
                     to_clear.push(next_model.to_owned());
                 }
                 guard.set_mode(mode, Some(next_model.to_owned()));
+                let loc = localities
+                    .get(&mode)
+                    .copied()
+                    .unwrap_or(ModelLocality::Local);
+                loc_guard.set_mode(mode, loc);
             }
             guard.clone()
         };
@@ -1216,6 +2121,10 @@ impl AgentCoordinator {
         }
     }
 
+    fn cancel_active_local_review(&self, reason: ReviewCancelReason) {
+        preempt_local_review(&self.active_review, reason);
+    }
+
     /// Starts a persisted conversation turn in `request.thread_id` (ADR 0014).
     ///
     /// Preparation and streaming run inside a spawned task owning the
@@ -1226,11 +2135,24 @@ impl AgentCoordinator {
         &self,
         request: StartThreadTurnRequest,
     ) -> Result<ThreadTurnStream, CoordinatorError> {
+        let active_conv_model = self.model_settings().conversation;
+        let conv_locality = self
+            .router
+            .mode_locality(ModelMode::Conversation, active_conv_model.as_deref());
+        // Fail closed before claiming slots or preempting reviews when a cloud
+        // turn lacks active consent (ADR 0017).
+        if conv_locality == ModelLocality::Cloud {
+            self.router
+                .resolve_for_call(Some(ModelMode::Conversation), active_conv_model.as_deref())
+                .map_err(CoordinatorError::Reply)?;
+        }
+
         let (cancel_tx, cancel_rx) = watch::channel(CancelMode::Running);
         let done = Arc::new(Notify::new());
 
-        // Enforce one active streaming turn across the workspace at a time,
-        // and immediately preempt any in-flight background review (ADR 0013).
+        // Enforce one active streaming turn across the workspace at a time.
+        // Preempt ONLY local background reviews/chapter jobs when this turn
+        // needs the local GPU (cloud work bypasses local GPU contention).
         {
             let mut slot = self
                 .active_turn
@@ -1241,12 +2163,16 @@ impl AgentCoordinator {
             }
             *slot = Some(ActiveTurn {
                 thread_id: request.thread_id.clone(),
+                uses_local: conv_locality == ModelLocality::Local,
+                uses_cloud: conv_locality == ModelLocality::Cloud,
                 cancel_tx,
                 done: Arc::clone(&done),
             });
         }
-        self.cancel_active_review(ReviewCancelReason::PreemptedByChat);
-        self.cancel_active_chapter_job(ChapterCancelReason::PreemptedByChat);
+        if conv_locality == ModelLocality::Local {
+            self.cancel_active_local_review(ReviewCancelReason::PreemptedByChat);
+            self.cancel_active_local_chapter_job(ChapterCancelReason::PreemptedByChat);
+        }
 
         let active_guard = ActiveTurnGuard {
             slot: Arc::clone(&self.active_turn),
@@ -1256,7 +2182,7 @@ impl AgentCoordinator {
             released: false,
         };
         let (ready_tx, ready_rx) = oneshot::channel();
-        let provider = Arc::clone(&self.provider);
+        let router = self.router.clone();
         let prompts = Arc::clone(&self.prompts);
         let model_settings = Arc::clone(&self.model_settings);
         let prompt_settings = Arc::clone(&self.prompt_settings);
@@ -1264,12 +2190,15 @@ impl AgentCoordinator {
         let pending_comparisons = Arc::clone(&self.pending_comparisons);
         let settings_lock = Arc::clone(&self.settings_lock);
         let gpu_permit = Arc::clone(&self.gpu_permit);
+        let active_turn = Arc::clone(&self.active_turn);
+        let active_review = Arc::clone(&self.active_review);
+        let chapter_queue = Arc::clone(&self.chapter_queue);
         let events_tx = self.events_tx.clone();
         let agent_store = Arc::clone(&self.agent_store);
 
         tokio::spawn(async move {
             run_thread_turn_task(
-                provider,
+                router,
                 prompts,
                 model_settings,
                 prompt_settings,
@@ -1277,6 +2206,9 @@ impl AgentCoordinator {
                 pending_comparisons,
                 settings_lock,
                 gpu_permit,
+                active_turn,
+                active_review,
+                chapter_queue,
                 events_tx,
                 agent_store,
                 request,
@@ -1306,7 +2238,7 @@ impl AgentCoordinator {
             .get(&request.document_id)
             .copied()
             .unwrap_or(0);
-        let provider = Arc::clone(&self.provider);
+        let router = self.router.clone();
         let prompts = Arc::clone(&self.prompts);
         let default_pause_model = self.default_models.pause_review.clone();
         let model_settings = Arc::clone(&self.model_settings);
@@ -1328,7 +2260,7 @@ impl AgentCoordinator {
             run_document_review_task(
                 review_id,
                 start_deletion_seq,
-                provider,
+                router,
                 prompts,
                 default_pause_model,
                 model_settings,
@@ -1464,7 +2396,7 @@ impl AgentCoordinator {
             return;
         }
 
-        let provider = Arc::clone(&self.provider);
+        let router = self.router.clone();
         let prompts = Arc::clone(&self.prompts);
         let default_review_model = self.default_models.review.clone();
         let model_settings = Arc::clone(&self.model_settings);
@@ -1494,7 +2426,7 @@ impl AgentCoordinator {
             }
 
             run_chapter_worker(
-                provider,
+                router,
                 prompts,
                 default_review_model,
                 model_settings,
@@ -1650,7 +2582,7 @@ impl AgentCoordinator {
         let (cancel_tx, cancel_rx) = watch::channel(ChapterCancelReason::Running);
         let _keep_tx = cancel_tx;
         let outcome = execute_chapter_job(
-            &self.provider,
+            &self.router,
             &self.prompts,
             self.default_models.review.as_deref(),
             &self.model_settings,
@@ -1744,17 +2676,8 @@ impl AgentCoordinator {
         self.chapter_notify.notify_one();
     }
 
-    fn cancel_active_chapter_job(&self, reason: ChapterCancelReason) {
-        let q = self
-            .chapter_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(active) = q.active.as_ref() {
-            let _ = active.cancel_tx.send(reason);
-            if let Some(ref handle) = active.handle {
-                handle.abort();
-            }
-        }
+    fn cancel_active_local_chapter_job(&self, reason: ChapterCancelReason) {
+        preempt_local_chapter_job(&self.chapter_queue, reason);
     }
 
     fn cancel_all_chapter_jobs(&self, reason: ChapterCancelReason, clear_queue: bool) {
@@ -1864,7 +2787,8 @@ impl PairWriterRuntime for AgentCoordinator {
         update: ModelSettingsUpdate,
     ) -> AgentFuture<'_, Result<PairWriterModelsSnapshot, ModelUpdateError>> {
         Box::pin(async move {
-            let (normalized, _installed) = self.validate_model_update(&update).await?;
+            let (normalized, localities, _installed) =
+                self.validate_model_update_with_localities(&update).await?;
             {
                 let _guard = self.settings_lock.lock().await;
                 let mut persisted = self
@@ -1872,8 +2796,38 @@ impl PairWriterRuntime for AgentCoordinator {
                     .get_settings()
                     .await
                     .map_err(|_| ModelUpdateError::Internal)?;
+                // Re-check consent under settings_lock in case consent was
+                // withdrawn concurrently during model validation (ADR 0017).
+                if localities.values().any(|&loc| loc == ModelLocality::Cloud)
+                    && !persisted.cloud_consent.is_active()
+                {
+                    return Err(ModelUpdateError::ConsentRequired {
+                        detail: CONSENT_REQUIRED_DETAIL.to_owned(),
+                    });
+                }
                 self.default_models
                     .apply_persisted_update(&mut persisted, &normalized);
+                if let Some(&loc) = localities.get(&ModelMode::Conversation) {
+                    persisted.conversation_locality = if loc == ModelLocality::Cloud {
+                        Some(ModelLocality::Cloud)
+                    } else {
+                        None
+                    };
+                }
+                if let Some(&loc) = localities.get(&ModelMode::PauseReview) {
+                    persisted.pause_review_locality = if loc == ModelLocality::Cloud {
+                        Some(ModelLocality::Cloud)
+                    } else {
+                        None
+                    };
+                }
+                if let Some(&loc) = localities.get(&ModelMode::Review) {
+                    persisted.review_locality = if loc == ModelLocality::Cloud {
+                        Some(ModelLocality::Cloud)
+                    } else {
+                        None
+                    };
+                }
                 let mut next_models = Self::model_settings(self);
                 if let Some(ref conv) = normalized.conversation {
                     next_models.conversation = Some(conv.clone());
@@ -1892,7 +2846,7 @@ impl PairWriterRuntime for AgentCoordinator {
                     .replace_settings(persisted)
                     .await
                     .map_err(|_| ModelUpdateError::Internal)?;
-                self.apply_model_update(&normalized);
+                self.apply_model_update_with_localities(&normalized, &localities);
                 if ended_trial {
                     self.set_ab_trial_config(updated_trial);
                 }
@@ -1951,6 +2905,17 @@ impl PairWriterRuntime for AgentCoordinator {
         })
     }
 
+    fn cloud_consent_snapshot(&self) -> CloudConsentSnapshot {
+        Self::cloud_consent_snapshot(self)
+    }
+
+    fn update_cloud_consent(
+        &self,
+        update: CloudConsentUpdate,
+    ) -> AgentFuture<'_, Result<CloudConsentSnapshot, CloudConsentUpdateError>> {
+        Box::pin(Self::update_cloud_consent(self, update))
+    }
+
     fn event_stream(&self) -> WorkspaceEventStream {
         Self::event_stream(self)
     }
@@ -1998,6 +2963,14 @@ impl ConversationEngine for AgentCoordinator {
 }
 
 impl ReviewEngine for AgentCoordinator {
+    fn check_review_consent(&self) -> Result<(), ReplyError> {
+        Self::check_review_consent(self)
+    }
+
+    fn check_settlement_consent(&self) -> Result<(), ReplyError> {
+        Self::check_settlement_consent(self)
+    }
+
     fn start_document_review(&self, request: StartDocumentReviewRequest) -> DocumentReviewStream {
         Self::start_document_review(self, request)
     }
@@ -2231,6 +3204,7 @@ impl AbTrialService for AgentCoordinator {
                     what_it_read: pending.pending_what_it_read,
                     prompt_digest: None,
                     metrics: None,
+                    cost_usd: None,
                     document_snapshot_id: pending.document_snapshot_id,
                     draft_snapshot_id: pending.draft_snapshot_id,
                 })
@@ -2259,21 +3233,28 @@ impl AbTrialService for AgentCoordinator {
             let outcome = record.resolve_outcome(choice);
             let winning_slot = record.winning_slot(choice);
 
-            let (winning_reply, winning_what_it_read, winning_prompt_digest, winning_metrics) =
-                match winning_slot {
-                    AbSlot::A => (
-                        record.reply_a.clone(),
-                        record.what_it_read_a.clone(),
-                        record.prompt_digest_a.clone(),
-                        record.metrics_a.clone(),
-                    ),
-                    AbSlot::B => (
-                        record.reply_b.clone(),
-                        record.what_it_read_b.clone(),
-                        record.prompt_digest_b.clone(),
-                        record.metrics_b.clone(),
-                    ),
-                };
+            let (
+                winning_reply,
+                winning_what_it_read,
+                winning_prompt_digest,
+                winning_metrics,
+                winning_cost_usd,
+            ) = match winning_slot {
+                AbSlot::A => (
+                    record.reply_a.clone(),
+                    record.what_it_read_a.clone(),
+                    record.prompt_digest_a.clone(),
+                    record.metrics_a.clone(),
+                    record.cost_usd_a,
+                ),
+                AbSlot::B => (
+                    record.reply_b.clone(),
+                    record.what_it_read_b.clone(),
+                    record.prompt_digest_b.clone(),
+                    record.metrics_b.clone(),
+                    record.cost_usd_b,
+                ),
+            };
 
             let (baseline_metrics, challenger_metrics) = if record.slot_a_is_baseline {
                 (&record.metrics_a, &record.metrics_b)
@@ -2290,6 +3271,7 @@ impl AbTrialService for AgentCoordinator {
                 what_it_read: winning_what_it_read,
                 prompt_digest: winning_prompt_digest,
                 metrics: winning_metrics,
+                cost_usd: winning_cost_usd,
                 document_snapshot_id: record.document_snapshot_id.clone(),
                 draft_snapshot_id: record.draft_snapshot_id.clone(),
             };
@@ -2662,7 +3644,7 @@ async fn recover_changed_chapters(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_chapter_worker(
-    provider: Arc<dyn ModelProvider>,
+    router: ProviderRouter,
     prompts: Arc<PromptRegistry>,
     default_review_model: Option<String>,
     model_settings: Arc<std::sync::RwLock<ModelSettings>>,
@@ -2712,12 +3694,26 @@ async fn run_chapter_worker(
             return;
         };
 
+        let active_review_model = model_settings
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .review
+            .clone();
+        let review_locality =
+            router.mode_locality(ModelMode::Review, active_review_model.as_deref());
+        // Fail closed silently for queued cloud chapter jobs when consent is absent/withdrawn.
+        if review_locality == ModelLocality::Cloud && !router.has_active_consent() {
+            continue;
+        }
+
         // Check global Pause and battery deferral before spawning the job.
         let pause = *pause_state
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let raw_power = power_monitor.read().await;
-        let duty_limited = {
+        let duty_limited = if review_locality == ModelLocality::Cloud {
+            false
+        } else {
             let mut rate = rate_state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2746,8 +3742,12 @@ async fn run_chapter_worker(
             continue;
         }
 
-        if power.chapter_settled_deferred && !job.force_immediate() {
-            // On battery above 20%: defer chapter-settled jobs until AC or extended idle.
+        // Cloud chapter jobs use zero local GPU so they do not defer on non-low-battery AC policy.
+        if review_locality == ModelLocality::Local
+            && power.chapter_settled_deferred
+            && !job.force_immediate()
+        {
+            // On battery above 20%: defer local chapter-settled jobs until AC or extended idle.
             {
                 let mut q = chapter_queue
                     .lock()
@@ -2765,7 +3765,7 @@ async fn run_chapter_worker(
 
         let (cancel_tx, cancel_rx) = watch::channel(ChapterCancelReason::Running);
         let job_clone = job.clone();
-        let p = Arc::clone(&provider);
+        let r = router.clone();
         let pr = Arc::clone(&prompts);
         let drm = default_review_model.clone();
         let ms = Arc::clone(&model_settings);
@@ -2783,9 +3783,24 @@ async fn run_chapter_worker(
         let ws_clone = Arc::clone(&ws);
         let ag_clone = Arc::clone(&ag);
 
+        // Register active chapter job BEFORE spawning so consent withdrawal or
+        // local preemption cannot miss a freshly-spawned task.
+        {
+            let mut q = chapter_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            q.active = Some(ActiveChapterJob {
+                document_id: job.document_id().clone(),
+                uses_local: review_locality == ModelLocality::Local,
+                uses_cloud: review_locality == ModelLocality::Cloud,
+                cancel_tx: cancel_tx.clone(),
+                handle: None,
+            });
+        }
+
         let task_handle = tokio::spawn(async move {
             execute_chapter_job(
-                &p,
+                &r,
                 &pr,
                 drm.as_deref(),
                 &ms,
@@ -2812,11 +3827,11 @@ async fn run_chapter_worker(
             let mut q = chapter_queue
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            q.active = Some(ActiveChapterJob {
-                document_id: job.document_id().clone(),
-                cancel_tx: cancel_tx.clone(),
-                handle: Some(abort_handle),
-            });
+            if *cancel_tx.borrow() != ChapterCancelReason::Running {
+                abort_handle.abort();
+            } else if let Some(ref mut active) = q.active {
+                active.handle = Some(abort_handle);
+            }
         }
 
         let outcome = match task_handle.await {
@@ -2853,9 +3868,52 @@ async fn run_chapter_worker(
     }
 }
 
+fn chapter_cancel_outcome(reason: ChapterCancelReason) -> Option<ChapterJobOutcome> {
+    match reason {
+        ChapterCancelReason::Running => None,
+        ChapterCancelReason::PreemptedByChat => Some(ChapterJobOutcome::PreemptedByChat),
+        _ => Some(ChapterJobOutcome::Cancelled),
+    }
+}
+
+fn preempt_local_review(
+    active_review: &Arc<std::sync::Mutex<Option<ActiveReview>>>,
+    reason: ReviewCancelReason,
+) {
+    let cancel_tx = {
+        let guard = active_review
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .as_ref()
+            .filter(|active| active.uses_local)
+            .map(|active| active.cancel_tx.clone())
+    };
+    if let Some(tx) = cancel_tx {
+        let _ = tx.send(reason);
+    }
+}
+
+fn preempt_local_chapter_job(
+    chapter_queue: &Arc<std::sync::Mutex<ChapterQueueState>>,
+    reason: ChapterCancelReason,
+) {
+    let q = chapter_queue
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(active) = q.active.as_ref()
+        && active.uses_local
+    {
+        let _ = active.cancel_tx.send(reason);
+        if let Some(ref handle) = active.handle {
+            handle.abort();
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute_chapter_job(
-    provider: &Arc<dyn ModelProvider>,
+    router: &ProviderRouter,
     prompts: &Arc<PromptRegistry>,
     _default_review_model: Option<&str>,
     model_settings: &Arc<std::sync::RwLock<ModelSettings>>,
@@ -2880,6 +3938,22 @@ async fn execute_chapter_job(
     let doc_id = job.document_id().clone();
     let force_immediate = job.force_immediate();
 
+    if let Some(outcome) = chapter_cancel_outcome(*cancel_rx.borrow_and_update()) {
+        return outcome;
+    }
+
+    let review_model = model_settings
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .review
+        .clone();
+    let resolved_review =
+        match router.resolve_for_call(Some(ModelMode::Review), review_model.as_deref()) {
+            Ok(res) => res,
+            Err(_) => return ChapterJobOutcome::Cancelled,
+        };
+    let review_locality = resolved_review.locality;
+
     let pause = *pause_state
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2887,14 +3961,20 @@ async fn execute_chapter_job(
         return ChapterJobOutcome::Cancelled;
     }
     let raw_power = power_monitor.read().await;
-    let duty_limited = {
+    let duty_limited = if review_locality == ModelLocality::Cloud {
+        false
+    } else {
         let mut rate = rate_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         rate.is_battery_duty_limited(Instant::now())
     };
     let power = raw_power.evaluate_policy(pause.paused, pause.resume_anyway, duty_limited);
-    if !power.background_allowed || (power.chapter_settled_deferred && !force_immediate) {
+    if !power.background_allowed
+        || (review_locality == ModelLocality::Local
+            && power.chapter_settled_deferred
+            && !force_immediate)
+    {
         return ChapterJobOutcome::Deferred;
     }
 
@@ -2928,34 +4008,34 @@ async fn execute_chapter_job(
         return ChapterJobOutcome::Skipped;
     }
 
-    // Acquire the single GPU permit, cancelling immediately if preempted by chat or newer edit.
-    let permit = tokio::select! {
-        biased;
-        _ = cancel_rx.changed() => {
-            return match *cancel_rx.borrow() {
-                ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
-                _ => ChapterJobOutcome::Cancelled,
-            };
-        }
-        res = gpu_permit.clone().acquire_owned() => match res {
-            Ok(permit) => permit,
-            Err(_) => return ChapterJobOutcome::Cancelled,
-        },
+    // Cloud chapter jobs bypass Ollama's local GPU permit and local battery
+    // GPU duty-cycle accounting (ADR 0017).
+    let mut gpu_guard = if review_locality == ModelLocality::Local {
+        let permit = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => {
+                return match *cancel_rx.borrow() {
+                    ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
+                    _ => ChapterJobOutcome::Cancelled,
+                };
+            }
+            res = gpu_permit.clone().acquire_owned() => match res {
+                Ok(permit) => permit,
+                Err(_) => return ChapterJobOutcome::Cancelled,
+            },
+        };
+        Some(permit)
+    } else {
+        None
     };
-    let _permit = permit;
     let _rate_guard = ReviewRateGuard {
         rate_state: Arc::clone(rate_state),
         document_id: doc_id.clone(),
         started: Instant::now(),
-        on_battery: power.source == PowerSource::Battery,
+        on_battery: review_locality == ModelLocality::Local && power.source == PowerSource::Battery,
         recorded: false,
     };
 
-    let review_model = model_settings
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .review
-        .clone();
     let doc_revision = doc_content.revision.as_str().to_owned();
 
     // Load existing slices for this book so we skip unchanged chapters and track changed entities.
@@ -2977,9 +4057,17 @@ async fn execute_chapter_job(
 
         // 1. Extract Story notes slice if chapter revision changed.
         if prev_notes_slice.is_none_or(|s| s.content_hash != doc_revision) {
+            if let Some(outcome) = chapter_cancel_outcome(*cancel_rx.borrow_and_update()) {
+                return outcome;
+            }
+            let resolved_notes =
+                match router.resolve_for_call(Some(ModelMode::Review), review_model.as_deref()) {
+                    Ok(res) => res,
+                    Err(_) => return ChapterJobOutcome::Cancelled,
+                };
             let started_at = utc_rfc3339_now();
             let extract_res = run_story_notes_extraction(
-                provider,
+                &resolved_notes.provider,
                 prompts,
                 review_model.clone(),
                 &book_root_id,
@@ -3029,6 +4117,7 @@ async fn execute_chapter_job(
             }
 
             let word_count = u32::try_from(shape.word_count).unwrap_or(u32::MAX);
+            let cost_usd = metrics.as_ref().and_then(|m| m.cost_usd);
             let wir = WhatItRead {
                 sources: vec![DomainReadSource {
                     kind: DomainReadSourceKind::Document,
@@ -3046,6 +4135,9 @@ async fn execute_chapter_job(
                 prompt_version,
                 total_words: word_count,
                 dropped_history_turns: 0,
+                locality: resolved_review.locality,
+                provider: resolved_review.provider_label.clone(),
+                sku: resolved_review.sku.clone(),
             };
             let audit = AuditRecord {
                 what_it_read: wir.clone(),
@@ -3055,6 +4147,7 @@ async fn execute_chapter_job(
                 started_at,
                 completed_at: Some(utc_rfc3339_now()),
                 metrics: metrics.map(to_domain_metrics),
+                cost_usd,
             };
             let slice = ArtifactSlice {
                 book_root_id: book_root_id.clone(),
@@ -3075,9 +4168,17 @@ async fn execute_chapter_job(
 
         // 2. Extract Timeline slice if chapter revision changed.
         if prev_timeline_slice.is_none_or(|s| s.content_hash != doc_revision) {
+            if let Some(outcome) = chapter_cancel_outcome(*cancel_rx.borrow_and_update()) {
+                return outcome;
+            }
+            let resolved_tl =
+                match router.resolve_for_call(Some(ModelMode::Review), review_model.as_deref()) {
+                    Ok(res) => res,
+                    Err(_) => return ChapterJobOutcome::Cancelled,
+                };
             let started_at = utc_rfc3339_now();
             let extract_res = run_timeline_extraction(
-                provider,
+                &resolved_tl.provider,
                 prompts,
                 review_model.clone(),
                 &book_root_id,
@@ -3125,6 +4226,7 @@ async fn execute_chapter_job(
             }
 
             let word_count = u32::try_from(shape.word_count).unwrap_or(u32::MAX);
+            let cost_usd = metrics.as_ref().and_then(|m| m.cost_usd);
             let wir = WhatItRead {
                 sources: vec![DomainReadSource {
                     kind: DomainReadSourceKind::Document,
@@ -3142,6 +4244,9 @@ async fn execute_chapter_job(
                 prompt_version,
                 total_words: word_count,
                 dropped_history_turns: 0,
+                locality: resolved_review.locality,
+                provider: resolved_review.provider_label.clone(),
+                sku: resolved_review.sku.clone(),
             };
             let audit = AuditRecord {
                 what_it_read: wir.clone(),
@@ -3151,6 +4256,7 @@ async fn execute_chapter_job(
                 started_at,
                 completed_at: Some(utc_rfc3339_now()),
                 metrics: metrics.map(to_domain_metrics),
+                cost_usd,
             };
             let slice = ArtifactSlice {
                 book_root_id: book_root_id.clone(),
@@ -3359,20 +4465,84 @@ async fn execute_chapter_job(
         .saturating_add(u32::try_from(tl_words).unwrap_or(0));
 
     if let Some(trial) = sampled_review_trial {
+        let base_cloud = router.is_cloud_variant(&trial.baseline.model, trial.baseline_locality);
+        let chal_cloud =
+            router.is_cloud_variant(&trial.challenger.model, trial.challenger_locality);
+        let trial_uses_cloud = base_cloud || chal_cloud;
+        let trial_uses_local = !base_cloud || !chal_cloud;
+
+        // Tag the active chapter job with the actual localities of the sampled
+        // A/B variants BEFORE resolving consent or making any provider call so
+        // consent withdrawal cancels mixed local/cloud trials reliably.
+        {
+            let mut q = chapter_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(ref mut active) = q.active
+                && active.document_id == doc_id
+            {
+                if trial_uses_cloud {
+                    active.uses_cloud = true;
+                }
+                if trial_uses_local {
+                    active.uses_local = true;
+                }
+            }
+        }
+
+        if let Some(outcome) = chapter_cancel_outcome(*cancel_rx.borrow_and_update()) {
+            return outcome;
+        }
+
+        if gpu_guard.is_none() && trial_uses_local {
+            let permit = tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => {
+                    return match *cancel_rx.borrow() {
+                        ChapterCancelReason::PreemptedByChat => ChapterJobOutcome::PreemptedByChat,
+                        _ => ChapterJobOutcome::Cancelled,
+                    };
+                }
+                res = gpu_permit.clone().acquire_owned() => match res {
+                    Ok(permit) => permit,
+                    Err(_) => return ChapterJobOutcome::Cancelled,
+                },
+            };
+            gpu_guard = Some(permit);
+        }
+
         let slot_a_is_baseline = random_bool();
-        let (variant_a, variant_b) = if slot_a_is_baseline {
-            (&trial.baseline, &trial.challenger)
+        let ((variant_a, loc_a_hint), (variant_b, loc_b_hint)) = if slot_a_is_baseline {
+            (
+                (&trial.baseline, trial.baseline_locality),
+                (&trial.challenger, trial.challenger_locality),
+            )
         } else {
-            (&trial.challenger, &trial.baseline)
+            (
+                (&trial.challenger, trial.challenger_locality),
+                (&trial.baseline, trial.baseline_locality),
+            )
         };
+
+        let ab_run_id = format!("writer-ab-{}", trial.trial_id);
+        // Resolve (and recheck consent + cancellation) immediately before EACH variant call.
+        if let Some(outcome) = chapter_cancel_outcome(*cancel_rx.borrow_and_update()) {
+            return outcome;
+        }
+        let resolved_a =
+            match router.resolve_for_call_with_hint(None, Some(&variant_a.model), loc_a_hint) {
+                Ok(r) => r,
+                Err(_) => return ChapterJobOutcome::Cancelled,
+            };
 
         let start_a_ts = utc_rfc3339_now();
         let start_a = Instant::now();
         let (cands_a, model_a, pv_a, pd_a, metrics_a) = match run_continuity_check(
-            provider,
+            &resolved_a.provider,
             prompts,
             &variant_a.prompt_name,
             Some(variant_a.model.clone()),
+            Some(ab_run_id.clone()),
             &book_root_id,
             &doc_id,
             &doc_title,
@@ -3391,13 +4561,23 @@ async fn execute_chapter_job(
             .and_then(|m| m.total_ms)
             .or_else(|| Some(u64::try_from(start_a.elapsed().as_millis()).unwrap_or(u64::MAX)));
 
+        if let Some(outcome) = chapter_cancel_outcome(*cancel_rx.borrow_and_update()) {
+            return outcome;
+        }
+        let resolved_b =
+            match router.resolve_for_call_with_hint(None, Some(&variant_b.model), loc_b_hint) {
+                Ok(r) => r,
+                Err(_) => return ChapterJobOutcome::Cancelled,
+            };
+
         let start_b_ts = utc_rfc3339_now();
         let start_b = Instant::now();
         let (cands_b, model_b, pv_b, pd_b, metrics_b) = match run_continuity_check(
-            provider,
+            &resolved_b.provider,
             prompts,
             &variant_b.prompt_name,
             Some(variant_b.model.clone()),
+            Some(ab_run_id),
             &book_root_id,
             &doc_id,
             &doc_title,
@@ -3416,6 +4596,13 @@ async fn execute_chapter_job(
             .and_then(|m| m.total_ms)
             .or_else(|| Some(u64::try_from(start_b.elapsed().as_millis()).unwrap_or(u64::MAX)));
 
+        if let Some(outcome) = chapter_cancel_outcome(*cancel_rx.borrow_and_update()) {
+            return outcome;
+        }
+        if trial_uses_cloud && !router.has_active_consent() {
+            return ChapterJobOutcome::Cancelled;
+        }
+
         let (findings_a, snapshots_a) = build_continuity_findings_set(
             agent_store,
             events_tx,
@@ -3429,6 +4616,9 @@ async fn execute_chapter_job(
             total_words,
             cands_a,
             model_a,
+            resolved_a.locality,
+            resolved_a.provider_label,
+            resolved_a.sku,
             pv_a,
             pd_a,
             metrics_a,
@@ -3449,6 +4639,9 @@ async fn execute_chapter_job(
             total_words,
             cands_b,
             model_b,
+            resolved_b.locality,
+            resolved_b.provider_label,
+            resolved_b.sku,
             pv_b,
             pd_b,
             metrics_b,
@@ -3491,12 +4684,21 @@ async fn execute_chapter_job(
             mode: AbTrialMode::Review,
         });
     } else {
+        if let Some(outcome) = chapter_cancel_outcome(*cancel_rx.borrow_and_update()) {
+            return outcome;
+        }
+        let resolved_cont =
+            match router.resolve_for_call(Some(ModelMode::Review), review_model.as_deref()) {
+                Ok(res) => res,
+                Err(_) => return ChapterJobOutcome::Cancelled,
+            };
         let continuity_started = utc_rfc3339_now();
         let cont_res = run_continuity_check(
-            provider,
+            &resolved_cont.provider,
             prompts,
             &review_prompt_name,
             review_model,
+            Some(daily_writer_run_id()),
             &book_root_id,
             &doc_id,
             &doc_title,
@@ -3524,6 +4726,9 @@ async fn execute_chapter_job(
             total_words,
             candidates,
             model_name,
+            resolved_cont.locality,
+            resolved_cont.provider_label,
+            resolved_cont.sku,
             prompt_version,
             prompt_digest,
             metrics,
@@ -3561,6 +4766,8 @@ async fn execute_chapter_job(
             });
         }
     }
+
+    drop(gpu_guard);
 
     // 6. Entity-aware sibling chapter rechecks: if this settle changed facts for
     //    any entity E (or timeline entries), enqueue incremental Continuity checks
@@ -3632,6 +4839,7 @@ async fn run_story_notes_extraction(
         num_ctx,
         num_predict: 4_000,
         think_override: None,
+        run_id: Some(daily_writer_run_id()),
         scripted_hint: Some(ScriptedStructuredHint::StoryNotes {
             book_root_id: book_root_id.clone(),
             document_id: document_id.clone(),
@@ -3695,6 +4903,7 @@ async fn run_timeline_extraction(
         num_ctx,
         num_predict: 4_000,
         think_override: None,
+        run_id: Some(daily_writer_run_id()),
         scripted_hint: Some(ScriptedStructuredHint::Timeline {
             book_root_id: book_root_id.clone(),
             document_id: document_id.clone(),
@@ -3742,6 +4951,9 @@ async fn build_continuity_findings_set(
     total_words: u32,
     candidates: Vec<ResolvedContinuityCandidate>,
     model_name: String,
+    locality: ModelLocality,
+    provider_label: String,
+    sku: Option<String>,
     prompt_version: Option<String>,
     prompt_digest: Option<String>,
     metrics: Option<ReplyMetrics>,
@@ -3752,6 +4964,7 @@ async fn build_continuity_findings_set(
     let mut findings_with_audit = Vec::new();
     let mut persisted_snapshots: HashSet<SnapshotId> = HashSet::new();
     persisted_snapshots.insert(doc_snap_id.clone());
+    let cost_usd = metrics.as_ref().and_then(|m| m.cost_usd);
 
     let wir = WhatItRead {
         sources: base_sources.to_vec(),
@@ -3765,6 +4978,9 @@ async fn build_continuity_findings_set(
         prompt_version,
         total_words,
         dropped_history_turns: 0,
+        locality,
+        provider: provider_label,
+        sku,
     };
 
     let mut other_findings_cache: HashMap<ItemId, Vec<Finding>> = HashMap::new();
@@ -3884,6 +5100,7 @@ async fn build_continuity_findings_set(
             started_at: continuity_started.to_owned(),
             completed_at: Some(utc_rfc3339_now()),
             metrics: metrics.clone().map(to_domain_metrics),
+            cost_usd,
         };
         findings_with_audit.push(FindingWithAudit {
             finding,
@@ -3901,6 +5118,7 @@ async fn run_continuity_check(
     prompts: &Arc<PromptRegistry>,
     review_prompt_name: &str,
     model: Option<String>,
+    run_id: Option<String>,
     book_root_id: &ItemId,
     document_id: &ItemId,
     title: &str,
@@ -3938,6 +5156,7 @@ async fn run_continuity_check(
         num_ctx,
         num_predict: 4_000,
         think_override: None,
+        run_id,
         scripted_hint: Some(ScriptedStructuredHint::Continuity {
             book_root_id: book_root_id.clone(),
             document_id: document_id.clone(),
@@ -4036,7 +5255,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 async fn run_thread_turn_task(
-    provider: Arc<dyn ModelProvider>,
+    router: ProviderRouter,
     prompts: Arc<PromptRegistry>,
     model_settings: Arc<std::sync::RwLock<ModelSettings>>,
     prompt_settings: Arc<std::sync::RwLock<PromptSettings>>,
@@ -4044,6 +5263,9 @@ async fn run_thread_turn_task(
     pending_comparisons: Arc<std::sync::Mutex<HashMap<ThreadId, PendingAbComparisonRecord>>>,
     settings_lock: Arc<tokio::sync::Mutex<()>>,
     gpu_permit: Arc<Semaphore>,
+    active_turn: Arc<std::sync::Mutex<Option<ActiveTurn>>>,
+    active_review: Arc<std::sync::Mutex<Option<ActiveReview>>>,
+    chapter_queue: Arc<std::sync::Mutex<ChapterQueueState>>,
     events_tx: broadcast::Sender<WorkspaceAgentEvent>,
     repo: Arc<dyn AgentStore>,
     request: StartThreadTurnRequest,
@@ -4233,19 +5455,92 @@ async fn run_thread_turn_task(
         }
     };
 
-    let Some(permit_res) =
-        await_pre_begin(gpu_permit.acquire_owned(), &mut ready_tx, &mut cancel_rx).await
-    else {
-        return;
+    let active_conversation_model = model_settings
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .conversation
+        .clone();
+    let mode_locality = router.mode_locality(
+        ModelMode::Conversation,
+        active_conversation_model.as_deref(),
+    );
+
+    // Determine the actual local/cloud usage for this turn (including mixed
+    // local/cloud A/B trials) and update `ActiveTurn` BEFORE checking consent
+    // so consent withdrawal cancels mixed A/B turns reliably.
+    let (needs_local_gpu, turn_uses_cloud) = if let Some(ref trial) = sampled_trial {
+        let base_cloud = router.is_cloud_variant(&trial.baseline.model, trial.baseline_locality);
+        let chal_cloud =
+            router.is_cloud_variant(&trial.challenger.model, trial.challenger_locality);
+        (!base_cloud || !chal_cloud, base_cloud || chal_cloud)
+    } else {
+        (
+            mode_locality == ModelLocality::Local,
+            mode_locality == ModelLocality::Cloud,
+        )
     };
-    let permit = match permit_res {
-        Ok(permit) => permit,
-        Err(_) => {
-            let _ = ready_tx.send(Err(CoordinatorError::Internal));
+    {
+        let mut slot = active_turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(ref mut active) = *slot
+            && active.thread_id == request.thread_id
+        {
+            active.uses_local = needs_local_gpu;
+            active.uses_cloud = turn_uses_cloud;
+        }
+    }
+
+    if *cancel_rx.borrow_and_update() != CancelMode::Running {
+        return;
+    }
+
+    // Fail closed before acquiring permits or starting turns when any cloud
+    // model in this turn lacks active consent (ADR 0017).
+    if let Some(ref trial) = sampled_trial {
+        if let Err(err) = router.resolve_for_call_with_hint(
+            None,
+            Some(&trial.baseline.model),
+            trial.baseline_locality,
+        ) {
+            let _ = ready_tx.send(Err(CoordinatorError::Reply(err)));
             return;
         }
-    };
-    active_guard.permit = Some(permit);
+        if let Err(err) = router.resolve_for_call_with_hint(
+            None,
+            Some(&trial.challenger.model),
+            trial.challenger_locality,
+        ) {
+            let _ = ready_tx.send(Err(CoordinatorError::Reply(err)));
+            return;
+        }
+    } else if let Err(err) = router.resolve_for_call(
+        Some(ModelMode::Conversation),
+        active_conversation_model.as_deref(),
+    ) {
+        let _ = ready_tx.send(Err(CoordinatorError::Reply(err)));
+        return;
+    }
+
+    if needs_local_gpu {
+        if mode_locality == ModelLocality::Cloud {
+            preempt_local_review(&active_review, ReviewCancelReason::PreemptedByChat);
+            preempt_local_chapter_job(&chapter_queue, ChapterCancelReason::PreemptedByChat);
+        }
+        let Some(permit_res) =
+            await_pre_begin(gpu_permit.acquire_owned(), &mut ready_tx, &mut cancel_rx).await
+        else {
+            return;
+        };
+        let permit = match permit_res {
+            Ok(permit) => permit,
+            Err(_) => {
+                let _ = ready_tx.send(Err(CoordinatorError::Internal));
+                return;
+            }
+        };
+        active_guard.permit = Some(permit);
+    }
 
     // Prepare content-addressed snapshot IDs and pass their Markdown contents
     // into `begin_turn` so writing and ref-claiming happen atomically under
@@ -4318,7 +5613,7 @@ async fn run_thread_turn_task(
 
     if let Some(trial) = sampled_trial {
         run_ab_sampled_turn(
-            provider,
+            router,
             prompts,
             pending_comparisons,
             repo,
@@ -4344,17 +5639,25 @@ async fn run_thread_turn_task(
     }
 
     let messages = prompt.render_messages(&reading, &request.message);
-    let active_conversation_model = model_settings
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .conversation
-        .clone();
+    let resolved = match router.resolve_for_call(
+        Some(ModelMode::Conversation),
+        active_conversation_model.as_deref(),
+    ) {
+        Ok(r) => r,
+        Err(err) => {
+            let _ = ready_tx.send(Err(CoordinatorError::Reply(err)));
+            return;
+        }
+    };
+    let provider = resolved.provider;
 
     let Some(stream_res) = await_pre_begin(
         provider.stream_chat(ModelChatRequest {
             model: active_conversation_model.clone(),
             messages,
             num_ctx,
+            max_completion_tokens: Some(2_000),
+            run_id: Some(daily_writer_run_id()),
             scripted_hint: Some(ScriptedChatHint {
                 message: request.message.clone(),
                 reading: reading.clone(),
@@ -4400,6 +5703,9 @@ async fn run_thread_turn_task(
         prompt_version: prompt_version.clone(),
         total_words: u32::try_from(reading.total_words).unwrap_or(u32::MAX),
         dropped_history_turns: u32::try_from(reading.dropped_history_turns).unwrap_or(u32::MAX),
+        locality: resolved.locality,
+        provider: resolved.provider_label,
+        sku: resolved.sku,
     };
 
     // Final check before committing the turn to storage: if the caller dropped
@@ -4466,6 +5772,7 @@ async fn run_thread_turn_task(
                     what_it_read: final_what_it_read,
                     prompt_digest,
                     metrics: None,
+                    cost_usd: None,
                     document_snapshot_id: doc_snapshot_id,
                     draft_snapshot_id,
                 })
@@ -4503,6 +5810,7 @@ async fn run_thread_turn_task(
                             what_it_read: final_what_it_read,
                             prompt_digest,
                             metrics: None,
+                            cost_usd: None,
                             document_snapshot_id: doc_snapshot_id,
                             draft_snapshot_id,
                         })
@@ -4525,6 +5833,7 @@ async fn run_thread_turn_task(
                 }
                 Some(ModelStreamEvent::Done { model, metrics }) => {
                     final_what_it_read.model = model;
+                    let cost_usd = metrics.as_ref().and_then(|m| m.cost_usd);
                     let domain_metrics = metrics.map(to_domain_metrics);
                     match repo
                         .finish_turn(TurnCompletion {
@@ -4536,6 +5845,7 @@ async fn run_thread_turn_task(
                             what_it_read: final_what_it_read,
                             prompt_digest,
                             metrics: domain_metrics,
+                            cost_usd,
                             document_snapshot_id: doc_snapshot_id,
                             draft_snapshot_id,
                         })
@@ -4579,6 +5889,7 @@ async fn run_thread_turn_task(
                             what_it_read: final_what_it_read,
                             prompt_digest,
                             metrics: None,
+                            cost_usd: None,
                             document_snapshot_id: doc_snapshot_id,
                             draft_snapshot_id,
                         })
@@ -4602,6 +5913,7 @@ async fn run_thread_turn_task(
                             what_it_read: final_what_it_read,
                             prompt_digest,
                             metrics: None,
+                            cost_usd: None,
                             document_snapshot_id: doc_snapshot_id,
                             draft_snapshot_id,
                         })
@@ -4616,23 +5928,31 @@ async fn run_thread_turn_task(
     active_guard.release_now();
 }
 
+struct AbVariantCompleted {
+    reply: String,
+    model: String,
+    locality: ModelLocality,
+    provider_label: String,
+    sku: Option<String>,
+    prompt_version: Option<String>,
+    prompt_digest: Option<String>,
+    metrics: Option<DomainReplyMetrics>,
+    cost_usd: Option<f64>,
+}
+
 enum AbVariantRunResult {
-    Completed {
-        reply: String,
-        model: String,
-        prompt_version: Option<String>,
-        prompt_digest: Option<String>,
-        metrics: Option<DomainReplyMetrics>,
-    },
+    Completed(Box<AbVariantCompleted>),
     Cancelled(CancelMode),
     Failed(ReplyError),
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn run_one_ab_variant(
-    provider: &Arc<dyn ModelProvider>,
+    router: &ProviderRouter,
     prompts: &Arc<PromptRegistry>,
     variant: &AbVariant,
+    variant_locality: Option<ModelLocality>,
+    run_id: &str,
     slot: AbSlot,
     reading: &AssembledReading,
     request_message: &str,
@@ -4645,6 +5965,13 @@ async fn run_one_ab_variant(
         return AbVariantRunResult::Cancelled(initial_cancel);
     }
 
+    let resolved =
+        match router.resolve_for_call_with_hint(None, Some(&variant.model), variant_locality) {
+            Ok(r) => r,
+            Err(err) => return AbVariantRunResult::Failed(err),
+        };
+    let provider = resolved.provider;
+
     let tpl = prompts.resolve_conversation(&variant.prompt_name);
     let messages = tpl.render_messages(reading, request_message);
     let started = Instant::now();
@@ -4653,6 +5980,8 @@ async fn run_one_ab_variant(
         model: Some(variant.model.clone()),
         messages,
         num_ctx,
+        max_completion_tokens: Some(2_000),
+        run_id: Some(run_id.to_owned()),
         scripted_hint: Some(ScriptedChatHint {
             message: request_message.to_owned(),
             reading: reading.clone(),
@@ -4696,6 +6025,7 @@ async fn run_one_ab_variant(
                 }
                 Some(ModelStreamEvent::Done { model, metrics }) => {
                     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let cost_usd = metrics.as_ref().and_then(|m| m.cost_usd);
                     let merged_metrics = match metrics {
                         Some(m) => DomainReplyMetrics {
                             first_token_ms: m.first_token_ms.or(first_token_ms).or(Some(elapsed_ms)),
@@ -4717,13 +6047,17 @@ async fn run_one_ab_variant(
                         },
                     };
                     let uses_prompt = provider.uses_prompt_template();
-                    return AbVariantRunResult::Completed {
+                    return AbVariantRunResult::Completed(Box::new(AbVariantCompleted {
                         reply,
                         model,
+                        locality: resolved.locality,
+                        provider_label: resolved.provider_label,
+                        sku: resolved.sku,
                         prompt_version: uses_prompt.then(|| tpl.version()),
                         prompt_digest: uses_prompt.then(|| tpl.full_digest.clone()),
                         metrics: Some(merged_metrics),
-                    };
+                        cost_usd,
+                    }));
                 }
                 Some(ModelStreamEvent::Error(err)) => {
                     return AbVariantRunResult::Failed(err);
@@ -4741,7 +6075,7 @@ async fn run_one_ab_variant(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_ab_sampled_turn(
-    provider: Arc<dyn ModelProvider>,
+    router: ProviderRouter,
     prompts: Arc<PromptRegistry>,
     pending_comparisons: Arc<std::sync::Mutex<HashMap<ThreadId, PendingAbComparisonRecord>>>,
     repo: Arc<dyn AgentStore>,
@@ -4776,6 +6110,9 @@ async fn run_ab_sampled_turn(
         prompt_version: None,
         total_words: u32::try_from(reading.total_words).unwrap_or(u32::MAX),
         dropped_history_turns: u32::try_from(reading.dropped_history_turns).unwrap_or(u32::MAX),
+        locality: ModelLocality::Local,
+        provider: router.local.provider_name().unwrap_or("ollama").to_owned(),
+        sku: None,
     };
 
     let began = match repo
@@ -4816,20 +6153,29 @@ async fn run_ab_sampled_turn(
 
     let thread_id = request.thread_id;
     let turn_id = began.id;
+    let ab_run_id = format!("writer-ab-{}", trial.trial_id);
 
     // Randomize which side is Option A vs Option B.
     let slot_a_is_baseline = random_bool();
-    let (variant_a, variant_b) = if slot_a_is_baseline {
-        (&trial.baseline, &trial.challenger)
+    let ((variant_a, loc_a_hint), (variant_b, loc_b_hint)) = if slot_a_is_baseline {
+        (
+            (&trial.baseline, trial.baseline_locality),
+            (&trial.challenger, trial.challenger_locality),
+        )
     } else {
-        (&trial.challenger, &trial.baseline)
+        (
+            (&trial.challenger, trial.challenger_locality),
+            (&trial.baseline, trial.baseline_locality),
+        )
     };
 
-    // Run Option A, then Option B sequentially under the held single GPU permit.
+    // Run Option A, then Option B sequentially.
     let res_a = run_one_ab_variant(
-        &provider,
+        &router,
         &prompts,
         variant_a,
+        loc_a_hint,
+        &ab_run_id,
         AbSlot::A,
         &reading,
         &request.message,
@@ -4839,67 +6185,76 @@ async fn run_ab_sampled_turn(
     )
     .await;
 
-    let (reply_a, model_a, prompt_ver_a, prompt_dig_a, metrics_a) = match res_a {
-        AbVariantRunResult::Completed {
-            reply,
-            model,
-            prompt_version,
-            prompt_digest,
-            metrics,
-        } => (reply, model, prompt_version, prompt_digest, metrics),
-        AbVariantRunResult::Cancelled(mode) => {
-            if mode == CancelMode::Stop
-                && let Ok(finished) = repo
+    let (reply_a, model_a, loc_a, prov_a, sku_a, prompt_ver_a, prompt_dig_a, metrics_a, cost_usd_a) =
+        match res_a {
+            AbVariantRunResult::Completed(completed) => (
+                completed.reply,
+                completed.model,
+                completed.locality,
+                completed.provider_label,
+                completed.sku,
+                completed.prompt_version,
+                completed.prompt_digest,
+                completed.metrics,
+                completed.cost_usd,
+            ),
+            AbVariantRunResult::Cancelled(mode) => {
+                if mode == CancelMode::Stop
+                    && let Ok(finished) = repo
+                        .finish_turn(TurnCompletion {
+                            thread_id,
+                            turn_id,
+                            assistant_reply: String::new(),
+                            status: TurnStatus::Stopped,
+                            error_code: None,
+                            what_it_read: pending_what_it_read,
+                            prompt_digest: None,
+                            metrics: None,
+                            cost_usd: None,
+                            document_snapshot_id: doc_snapshot_id,
+                            draft_snapshot_id,
+                        })
+                        .await
+                {
+                    let _ = sse_tx
+                        .send(ThreadTurnEvent::Done {
+                            turn: Box::new(finished),
+                            unread: false,
+                        })
+                        .await;
+                }
+                active_guard.release_now();
+                return;
+            }
+            AbVariantRunResult::Failed(err) => {
+                let code = map_reply_error_code(err.kind);
+                let _ = repo
                     .finish_turn(TurnCompletion {
                         thread_id,
                         turn_id,
                         assistant_reply: String::new(),
-                        status: TurnStatus::Stopped,
-                        error_code: None,
+                        status: TurnStatus::Failed,
+                        error_code: Some(code),
                         what_it_read: pending_what_it_read,
                         prompt_digest: None,
                         metrics: None,
+                        cost_usd: None,
                         document_snapshot_id: doc_snapshot_id,
                         draft_snapshot_id,
                     })
-                    .await
-            {
-                let _ = sse_tx
-                    .send(ThreadTurnEvent::Done {
-                        turn: Box::new(finished),
-                        unread: false,
-                    })
                     .await;
+                let _ = sse_tx.send(ThreadTurnEvent::Error(err)).await;
+                active_guard.release_now();
+                return;
             }
-            active_guard.release_now();
-            return;
-        }
-        AbVariantRunResult::Failed(err) => {
-            let code = map_reply_error_code(err.kind);
-            let _ = repo
-                .finish_turn(TurnCompletion {
-                    thread_id,
-                    turn_id,
-                    assistant_reply: String::new(),
-                    status: TurnStatus::Failed,
-                    error_code: Some(code),
-                    what_it_read: pending_what_it_read,
-                    prompt_digest: None,
-                    metrics: None,
-                    document_snapshot_id: doc_snapshot_id,
-                    draft_snapshot_id,
-                })
-                .await;
-            let _ = sse_tx.send(ThreadTurnEvent::Error(err)).await;
-            active_guard.release_now();
-            return;
-        }
-    };
+        };
 
     let res_b = run_one_ab_variant(
-        &provider,
+        &router,
         &prompts,
         variant_b,
+        loc_b_hint,
+        &ab_run_id,
         AbSlot::B,
         &reading,
         &request.message,
@@ -4909,62 +6264,69 @@ async fn run_ab_sampled_turn(
     )
     .await;
 
-    let (reply_b, model_b, prompt_ver_b, prompt_dig_b, metrics_b) = match res_b {
-        AbVariantRunResult::Completed {
-            reply,
-            model,
-            prompt_version,
-            prompt_digest,
-            metrics,
-        } => (reply, model, prompt_version, prompt_digest, metrics),
-        AbVariantRunResult::Cancelled(mode) => {
-            if mode == CancelMode::Stop
-                && let Ok(finished) = repo
+    let (reply_b, model_b, loc_b, prov_b, sku_b, prompt_ver_b, prompt_dig_b, metrics_b, cost_usd_b) =
+        match res_b {
+            AbVariantRunResult::Completed(completed) => (
+                completed.reply,
+                completed.model,
+                completed.locality,
+                completed.provider_label,
+                completed.sku,
+                completed.prompt_version,
+                completed.prompt_digest,
+                completed.metrics,
+                completed.cost_usd,
+            ),
+            AbVariantRunResult::Cancelled(mode) => {
+                if mode == CancelMode::Stop
+                    && let Ok(finished) = repo
+                        .finish_turn(TurnCompletion {
+                            thread_id,
+                            turn_id,
+                            assistant_reply: String::new(),
+                            status: TurnStatus::Stopped,
+                            error_code: None,
+                            what_it_read: pending_what_it_read,
+                            prompt_digest: None,
+                            metrics: None,
+                            cost_usd: None,
+                            document_snapshot_id: doc_snapshot_id,
+                            draft_snapshot_id,
+                        })
+                        .await
+                {
+                    let _ = sse_tx
+                        .send(ThreadTurnEvent::Done {
+                            turn: Box::new(finished),
+                            unread: false,
+                        })
+                        .await;
+                }
+                active_guard.release_now();
+                return;
+            }
+            AbVariantRunResult::Failed(err) => {
+                let code = map_reply_error_code(err.kind);
+                let _ = repo
                     .finish_turn(TurnCompletion {
                         thread_id,
                         turn_id,
                         assistant_reply: String::new(),
-                        status: TurnStatus::Stopped,
-                        error_code: None,
+                        status: TurnStatus::Failed,
+                        error_code: Some(code),
                         what_it_read: pending_what_it_read,
                         prompt_digest: None,
                         metrics: None,
+                        cost_usd: None,
                         document_snapshot_id: doc_snapshot_id,
                         draft_snapshot_id,
                     })
-                    .await
-            {
-                let _ = sse_tx
-                    .send(ThreadTurnEvent::Done {
-                        turn: Box::new(finished),
-                        unread: false,
-                    })
                     .await;
+                let _ = sse_tx.send(ThreadTurnEvent::Error(err)).await;
+                active_guard.release_now();
+                return;
             }
-            active_guard.release_now();
-            return;
-        }
-        AbVariantRunResult::Failed(err) => {
-            let code = map_reply_error_code(err.kind);
-            let _ = repo
-                .finish_turn(TurnCompletion {
-                    thread_id,
-                    turn_id,
-                    assistant_reply: String::new(),
-                    status: TurnStatus::Failed,
-                    error_code: Some(code),
-                    what_it_read: pending_what_it_read,
-                    prompt_digest: None,
-                    metrics: None,
-                    document_snapshot_id: doc_snapshot_id,
-                    draft_snapshot_id,
-                })
-                .await;
-            let _ = sse_tx.send(ThreadTurnEvent::Error(err)).await;
-            active_guard.release_now();
-            return;
-        }
-    };
+        };
 
     let what_it_read_a = WhatItRead {
         sources: domain_sources.clone(),
@@ -4974,6 +6336,9 @@ async fn run_ab_sampled_turn(
         prompt_version: prompt_ver_a,
         total_words: u32::try_from(reading.total_words).unwrap_or(u32::MAX),
         dropped_history_turns: u32::try_from(reading.dropped_history_turns).unwrap_or(u32::MAX),
+        locality: loc_a,
+        provider: prov_a,
+        sku: sku_a,
     };
     let what_it_read_b = WhatItRead {
         sources: domain_sources,
@@ -4983,7 +6348,41 @@ async fn run_ab_sampled_turn(
         prompt_version: prompt_ver_b,
         total_words: u32::try_from(reading.total_words).unwrap_or(u32::MAX),
         dropped_history_turns: u32::try_from(reading.dropped_history_turns).unwrap_or(u32::MAX),
+        locality: loc_b,
+        provider: prov_b,
+        sku: sku_b,
     };
+
+    let any_cloud_variant = loc_a == ModelLocality::Cloud || loc_b == ModelLocality::Cloud;
+    let final_cancel = *cancel_rx.borrow_and_update();
+    if final_cancel != CancelMode::Running || (any_cloud_variant && !router.has_active_consent()) {
+        if (final_cancel == CancelMode::Stop || any_cloud_variant)
+            && let Ok(finished) = repo
+                .finish_turn(TurnCompletion {
+                    thread_id,
+                    turn_id,
+                    assistant_reply: String::new(),
+                    status: TurnStatus::Stopped,
+                    error_code: None,
+                    what_it_read: pending_what_it_read,
+                    prompt_digest: None,
+                    metrics: None,
+                    cost_usd: None,
+                    document_snapshot_id: doc_snapshot_id,
+                    draft_snapshot_id,
+                })
+                .await
+        {
+            let _ = sse_tx
+                .send(ThreadTurnEvent::Done {
+                    turn: Box::new(finished),
+                    unread: false,
+                })
+                .await;
+        }
+        active_guard.release_now();
+        return;
+    }
 
     let record = PendingAbComparisonRecord {
         comparison_id: random_uuid_v4(),
@@ -5002,6 +6401,8 @@ async fn run_ab_sampled_turn(
         prompt_digest_b: prompt_dig_b,
         metrics_a,
         metrics_b,
+        cost_usd_a,
+        cost_usd_b,
         document_snapshot_id: doc_snapshot_id,
         draft_snapshot_id,
     };
@@ -5020,7 +6421,7 @@ async fn run_ab_sampled_turn(
 async fn run_document_review_task(
     review_id: u64,
     start_deletion_seq: u64,
-    provider: Arc<dyn ModelProvider>,
+    router: ProviderRouter,
     prompts: Arc<PromptRegistry>,
     default_pause_model: Option<String>,
     model_settings: Arc<std::sync::RwLock<ModelSettings>>,
@@ -5065,12 +6466,30 @@ async fn run_document_review_task(
         }
     };
 
+    let active_pause_model = model_settings
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .pause_review
+        .clone();
+    let review_locality =
+        router.mode_locality(ModelMode::PauseReview, active_pause_model.as_deref());
+    // Fail closed with zero outbound proxy traffic when cloud consent is absent/withdrawn.
+    if review_locality == ModelLocality::Cloud
+        && let Err(err) =
+            router.resolve_for_call(Some(ModelMode::PauseReview), active_pause_model.as_deref())
+    {
+        let _ = tx.send(DocumentReviewEvent::Error(err)).await;
+        return;
+    }
+
     // 1. Check Pause & OS power / low-battery auto-pause before any model work.
     let pause = *pause_state
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let raw_power = power_monitor.read().await;
-    let duty_limited = {
+    let duty_limited = if review_locality == ModelLocality::Cloud {
+        false
+    } else {
         let mut rate = rate_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5086,22 +6505,25 @@ async fn run_document_review_task(
         return;
     }
 
-    // 2. Stop review while a chat reply streams (ADR 0012 / ADR 0013).
-    let chat_streaming = active_turn
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .is_some();
-    if chat_streaming {
+    // 2. Stop local review while a local chat reply streams (ADR 0012 / ADR 0013).
+    //    Cloud reviews do not contend with local Ollama's GPU permit (ADR 0017).
+    let local_chat_streaming = review_locality == ModelLocality::Local
+        && active_turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|t| t.uses_local);
+    if local_chat_streaming {
         tracing::debug!(
             document_id = request.document_id.as_str(),
-            "preempting pause review: chat reply is streaming"
+            "preempting pause review: local chat reply is streaming"
         );
         send_done(&tx, DocumentReviewDoneStatus::Preempted, 0).await;
         return;
     }
 
-    // 3. Enforce battery 10% duty-cycle cap and per-document period cap.
-    if policy.duty_cycle_limited {
+    // 3. Enforce local battery 10% GPU duty-cycle cap (local only) and per-document period cap.
+    if review_locality == ModelLocality::Local && policy.duty_cycle_limited {
         tracing::debug!(
             document_id = request.document_id.as_str(),
             "skipping pause review: battery duty-cycle cap reached"
@@ -5361,6 +6783,18 @@ async fn run_document_review_task(
 
     // 7. Register active review for preemption / Pause / edit-inside / delete
     //    cancellation and acquire the single GPU execution permit.
+    let (needs_local_gpu, review_uses_cloud) = if let Some(ref trial) = sampled_pause_trial {
+        let base_cloud = router.is_cloud_variant(&trial.baseline.model, trial.baseline_locality);
+        let chal_cloud =
+            router.is_cloud_variant(&trial.challenger.model, trial.challenger_locality);
+        (!base_cloud || !chal_cloud, base_cloud || chal_cloud)
+    } else {
+        (
+            review_locality == ModelLocality::Local,
+            review_locality == ModelLocality::Cloud,
+        )
+    };
+
     let required_block_hashes = reviewed_block_requirements(&doc_blocks, &unreviewed_passages);
     let (cancel_tx, mut cancel_rx) = watch::channel(ReviewCancelReason::Running);
     let review_done = Arc::new(Notify::new());
@@ -5374,6 +6808,8 @@ async fn run_document_review_task(
         *slot = Some(ActiveReview {
             id: review_id,
             document_id: request.document_id.clone(),
+            uses_local: needs_local_gpu,
+            uses_cloud: review_uses_cloud,
             required_block_hashes,
             cancel_tx,
             done: Arc::clone(&review_done),
@@ -5386,17 +6822,28 @@ async fn run_document_review_task(
         released: false,
     };
 
-    // Re-check delete, chat turn, and Pause after registration to close any
-    // check-then-register race.
+    // Re-check delete, consent, local chat turn, and Pause after registration
+    // to close any check-then-register race.
     if is_doc_deleted() {
         send_done(&tx, DocumentReviewDoneStatus::Preempted, 0).await;
         return;
     }
-    let chat_active_now = active_turn
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .is_some();
-    if chat_active_now {
+    if review_uses_cloud && !router.has_active_consent() {
+        let _ = tx
+            .send(DocumentReviewEvent::Error(ReplyError {
+                kind: ReplyErrorKind::ConsentRequired,
+                detail: CONSENT_REQUIRED_DETAIL.to_owned(),
+            }))
+            .await;
+        return;
+    }
+    let local_chat_active_now = needs_local_gpu
+        && active_turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|t| t.uses_local);
+    if local_chat_active_now {
         send_done(&tx, DocumentReviewDoneStatus::Preempted, 0).await;
         return;
     }
@@ -5409,28 +6856,31 @@ async fn run_document_review_task(
         return;
     }
 
-    let permit = tokio::select! {
-        biased;
-        () = tx.closed() => return,
-        _ = cancel_rx.changed() => {
-            let status = cancel_to_done_status(*cancel_rx.borrow());
-            send_done(&tx, status, 0).await;
-            return;
-        }
-        res = gpu_permit.acquire_owned() => match res {
-            Ok(permit) => permit,
-            Err(_) => {
-                send_done(&tx, DocumentReviewDoneStatus::Preempted, 0).await;
+    let permit = if needs_local_gpu {
+        let acquired = tokio::select! {
+            biased;
+            () = tx.closed() => return,
+            _ = cancel_rx.changed() => {
+                let status = cancel_to_done_status(*cancel_rx.borrow());
+                send_done(&tx, status, 0).await;
                 return;
             }
-        }
+            res = gpu_permit.acquire_owned() => match res {
+                Ok(permit) => permit,
+                Err(_) => {
+                    send_done(&tx, DocumentReviewDoneStatus::Preempted, 0).await;
+                    return;
+                }
+            }
+        };
+        Some(acquired)
+    } else {
+        None
     };
-    let permit = permit;
 
-    // 8. Run provider (scripted or schema-constrained Ollama) under cancellation.
-    //    Once the model call starts, `rate_guard` ensures GPU elapsed time and the
-    //    per-document review count are recorded even on cancel, disconnect, or error.
-    let on_battery = raw_power.source == PowerSource::Battery;
+    // 8. Run provider (local or cloud) under cancellation.
+    //    Only local reviews charge Ollama's 10% battery GPU duty-cycle budget.
+    let on_battery = needs_local_gpu && raw_power.source == PowerSource::Battery;
     let snapshot_id = sha256_snapshot_id(request.content.as_str().as_bytes());
     let doc_words = u32::try_from(count_words(request.content.as_str())).unwrap_or(u32::MAX);
     let scope_phrase = if unreviewed_passages.len() == 1 {
@@ -5452,19 +6902,29 @@ async fn run_document_review_task(
 
     if let Some(trial) = sampled_pause_trial {
         let slot_a_is_baseline = random_bool();
-        let (variant_a, variant_b) = if slot_a_is_baseline {
-            (&trial.baseline, &trial.challenger)
+        let ((variant_a, loc_a_hint), (variant_b, loc_b_hint)) = if slot_a_is_baseline {
+            (
+                (&trial.baseline, trial.baseline_locality),
+                (&trial.challenger, trial.challenger_locality),
+            )
         } else {
-            (&trial.challenger, &trial.baseline)
+            (
+                (&trial.challenger, trial.challenger_locality),
+                (&trial.baseline, trial.baseline_locality),
+            )
         };
+        let ab_run_id = format!("writer-ab-{}", trial.trial_id);
 
         let start_a = Instant::now();
         let pass_a = run_one_pause_review_pass(
-            &provider,
+            &router,
             &prompts,
+            None,
             Some(variant_a.model.clone()),
+            loc_a_hint,
             default_p_model,
             &variant_a.prompt_name,
+            Some(ab_run_id.clone()),
             &request,
             &passages,
             &unreviewed_passages,
@@ -5496,11 +6956,14 @@ async fn run_document_review_task(
 
         let start_b = Instant::now();
         let pass_b = run_one_pause_review_pass(
-            &provider,
+            &router,
             &prompts,
+            None,
             Some(variant_b.model.clone()),
+            loc_b_hint,
             default_p_model,
             &variant_b.prompt_name,
+            Some(ab_run_id),
             &request,
             &passages,
             &unreviewed_passages,
@@ -5530,9 +6993,13 @@ async fn run_document_review_task(
             .and_then(|m| m.total_ms)
             .or_else(|| Some(u64::try_from(start_b.elapsed().as_millis()).unwrap_or(u64::MAX)));
 
-        let cancel_now = *cancel_rx.borrow();
+        let cancel_now = *cancel_rx.borrow_and_update();
         if cancel_now != ReviewCancelReason::Running || is_doc_deleted() {
             send_done(&tx, cancel_to_done_status(cancel_now), 0).await;
+            return;
+        }
+        if review_uses_cloud && !router.has_active_consent() {
+            send_done(&tx, DocumentReviewDoneStatus::Paused, 0).await;
             return;
         }
 
@@ -5678,6 +7145,15 @@ async fn run_document_review_task(
             total_ms_b,
         };
         let blind_view = record.blind_view();
+        let final_cancel = *cancel_rx.borrow_and_update();
+        if final_cancel != ReviewCancelReason::Running || is_doc_deleted() {
+            send_done(&tx, cancel_to_done_status(final_cancel), 0).await;
+            return;
+        }
+        if review_uses_cloud && !router.has_active_consent() {
+            send_done(&tx, DocumentReviewDoneStatus::Paused, 0).await;
+            return;
+        }
         {
             let mut map = pending_review_comparisons
                 .lock()
@@ -5702,11 +7178,14 @@ async fn run_document_review_task(
     }
 
     let (candidates, metrics, model_name, _pv) = match run_one_pause_review_pass(
-        &provider,
+        &router,
         &prompts,
+        Some(ModelMode::PauseReview),
         active_models_now.pause_review.clone(),
+        None,
         default_p_model,
         &pause_prompt_name,
+        Some(daily_writer_run_id()),
         &request,
         &passages,
         &unreviewed_passages,
@@ -5939,11 +7418,14 @@ enum PausePassOutcome {
 
 #[allow(clippy::too_many_arguments)]
 async fn run_one_pause_review_pass(
-    provider: &Arc<dyn ModelProvider>,
+    router: &ProviderRouter,
     prompts: &Arc<PromptRegistry>,
+    mode: Option<ModelMode>,
     target_model: Option<String>,
+    locality_hint: Option<ModelLocality>,
     _default_pause_model: &str,
     prompt_name: &str,
+    run_id: Option<String>,
     request: &StartDocumentReviewRequest,
     passages: &[DocumentReviewPassageInput],
     unreviewed_passages: &[DocumentReviewPassageInput],
@@ -5955,6 +7437,17 @@ async fn run_one_pause_review_pass(
     tx: &mpsc::Sender<DocumentReviewEvent>,
     cancel_rx: &mut watch::Receiver<ReviewCancelReason>,
 ) -> PausePassOutcome {
+    let initial_cancel = *cancel_rx.borrow_and_update();
+    if initial_cancel != ReviewCancelReason::Running {
+        return PausePassOutcome::Cancelled(cancel_to_done_status(initial_cancel));
+    }
+
+    let mut resolved =
+        match router.resolve_for_call_with_hint(mode, target_model.as_deref(), locality_hint) {
+            Ok(r) => r,
+            Err(err) => return PausePassOutcome::Failed(err),
+        };
+
     let prompt_template = prompts.resolve_pause_review(prompt_name);
     let prompt_version = prompt_template.version();
     let prompt_digest = Some(prompt_template.full_digest.clone());
@@ -6017,15 +7510,32 @@ async fn run_one_pause_review_pass(
     let mut final_metrics: Option<ReplyMetrics> = None;
 
     for attempt in 0..2 {
-        let fut = provider.complete_structured(ModelStructuredRequest {
-            model: target_model.clone(),
-            messages: messages.clone(),
-            schema: schema.clone(),
-            num_ctx,
-            num_predict: 2_048,
-            think_override: None,
-            scripted_hint: Some(scripted_hint.clone()),
-        });
+        let cancel_before = *cancel_rx.borrow_and_update();
+        if cancel_before != ReviewCancelReason::Running {
+            return PausePassOutcome::Cancelled(cancel_to_done_status(cancel_before));
+        }
+        // Recheck consent right before every outbound call (including retries).
+        resolved =
+            match router.resolve_for_call_with_hint(mode, target_model.as_deref(), locality_hint) {
+                Ok(r) => r,
+                Err(err) => return PausePassOutcome::Failed(err),
+            };
+        let fut = resolved
+            .provider
+            .complete_structured(ModelStructuredRequest {
+                model: target_model.clone(),
+                messages: messages.clone(),
+                schema: schema.clone(),
+                num_ctx,
+                num_predict: if resolved.locality == ModelLocality::Cloud {
+                    4_000
+                } else {
+                    2_048
+                },
+                think_override: None,
+                run_id: run_id.clone(),
+                scripted_hint: Some(scripted_hint.clone()),
+            });
         let completion = tokio::select! {
             biased;
             () = tx.closed() => return PausePassOutcome::ClientClosed,
@@ -6067,10 +7577,11 @@ async fn run_one_pause_review_pass(
     };
 
     let completed_at = utc_rfc3339_now();
+    let cost_usd = final_metrics.as_ref().and_then(|m| m.cost_usd);
     let domain_metrics = final_metrics.clone().map(to_domain_metrics);
     let mut built = Vec::new();
     for (idx, item) in parsed_findings.into_iter().enumerate() {
-        let Some(resolved) = anchor_parsed_finding(
+        let Some(resolved_anchor) = anchor_parsed_finding(
             &request.document_id,
             &item.quotes,
             unreviewed_passages,
@@ -6080,12 +7591,12 @@ async fn run_one_pause_review_pass(
             continue;
         };
         let confidence = (0.95 - (idx as f64) * 0.05).clamp(0.5, 0.99);
-        let quote = resolved.quote.clone();
+        let quote = resolved_anchor.quote.clone();
         let quote_sha = sha256_hex(quote.as_bytes());
-        let passage_key = resolved
+        let passage_key = resolved_anchor
             .passage_id
             .clone()
-            .unwrap_or_else(|| resolved.content_hash.clone());
+            .unwrap_or_else(|| resolved_anchor.content_hash.clone());
         let fid = FindingId::parse(&deterministic_uuid_v5(
             item.agent.as_str(),
             &passage_key,
@@ -6115,6 +7626,9 @@ async fn run_one_pause_review_pass(
             prompt_version: Some(prompt_version.clone()),
             total_words: doc_words,
             dropped_history_turns: 0,
+            locality: resolved.locality,
+            provider: resolved.provider_label.clone(),
+            sku: resolved.sku.clone(),
         };
         let finding = Finding {
             id: fid,
@@ -6125,8 +7639,8 @@ async fn run_one_pause_review_pass(
             note: item.text,
             passages: vec![FindingPassage {
                 document_id: request.document_id.clone(),
-                content_hash: resolved.content_hash.clone(),
-                block_kind: resolved.block_kind,
+                content_hash: resolved_anchor.content_hash.clone(),
+                block_kind: resolved_anchor.block_kind,
                 quote: quote.clone(),
                 snapshot_id: snapshot_id.clone(),
             }],
@@ -6141,16 +7655,17 @@ async fn run_one_pause_review_pass(
             started_at: started_at.clone(),
             completed_at: Some(completed_at.clone()),
             metrics: domain_metrics.clone(),
+            cost_usd,
         };
         let live = LiveReviewFinding {
             finding,
             anchor: LiveFindingAnchor {
                 document_id: request.document_id.clone(),
-                passage_id: resolved.passage_id,
-                block_kind: resolved.block_kind,
-                content_hash: resolved.content_hash,
-                start_offset: resolved.start_offset,
-                end_offset: resolved.end_offset,
+                passage_id: resolved_anchor.passage_id,
+                block_kind: resolved_anchor.block_kind,
+                content_hash: resolved_anchor.content_hash,
+                start_offset: resolved_anchor.start_offset,
+                end_offset: resolved_anchor.end_offset,
                 quote,
                 snapshot_id: snapshot_id.clone(),
             },
@@ -6158,14 +7673,14 @@ async fn run_one_pause_review_pass(
         let scene_index = scene_for_passage(
             &live.anchor.content_hash,
             Some(&live.anchor.quote),
-            Some(resolved.passage_index),
+            Some(resolved_anchor.passage_index),
         );
         built.push(CapCandidate {
             agent: item.agent,
             quote_sha256: quote_sha,
             passage_key,
             scene_index,
-            passage_index: resolved.passage_index,
+            passage_index: resolved_anchor.passage_index,
             start_offset: live.anchor.start_offset,
             end_offset: live.anchor.end_offset,
             confidence,
@@ -6214,7 +7729,9 @@ fn reviewed_block_requirements(
 
 fn cancel_to_done_status(reason: ReviewCancelReason) -> DocumentReviewDoneStatus {
     match reason {
-        ReviewCancelReason::Paused => DocumentReviewDoneStatus::Paused,
+        ReviewCancelReason::Paused | ReviewCancelReason::ConsentWithdrawn => {
+            DocumentReviewDoneStatus::Paused
+        }
         ReviewCancelReason::PreemptedByChat
         | ReviewCancelReason::EditedInside
         | ReviewCancelReason::Deleted
@@ -6288,6 +7805,8 @@ fn map_store_err(err: StoreError) -> CoordinatorError {
 
 fn map_reply_error_code(kind: ReplyErrorKind) -> AuditErrorCode {
     match kind {
+        ReplyErrorKind::ConsentRequired => AuditErrorCode::ConsentRequired,
+        ReplyErrorKind::BudgetExceeded => AuditErrorCode::BudgetExceeded,
         ReplyErrorKind::Unavailable => AuditErrorCode::Unavailable,
         ReplyErrorKind::UpstreamFailed => AuditErrorCode::UpstreamFailed,
         ReplyErrorKind::UpstreamTimeout => AuditErrorCode::UpstreamTimeout,
@@ -6453,6 +7972,9 @@ mod tests {
                 let mode = ModeReadiness {
                     ready: true,
                     model: Some("blocking-test".to_owned()),
+                    locality: ModelLocality::Local,
+                    provider: Some("blocking".to_owned()),
+                    sku: None,
                     issue: None,
                     detail: None,
                 };
@@ -6467,6 +7989,8 @@ mod tests {
                         pause_review: mode.clone(),
                         review: mode,
                     },
+                    runtimes: PairWriterRuntimes::unconfigured(),
+                    cloud_consent: CloudConsentSnapshot::ungranted(),
                     paused: false,
                     resume_anyway: false,
                     power: RawPowerReading::default().evaluate_policy(false, false, false),
@@ -6615,6 +8139,9 @@ mod tests {
                 let mode = ModeReadiness {
                     ready: true,
                     model: Some("gated-review".to_owned()),
+                    locality: ModelLocality::Local,
+                    provider: Some("gated".to_owned()),
+                    sku: None,
                     issue: None,
                     detail: None,
                 };
@@ -6629,6 +8156,8 @@ mod tests {
                         pause_review: mode.clone(),
                         review: mode,
                     },
+                    runtimes: PairWriterRuntimes::unconfigured(),
+                    cloud_consent: CloudConsentSnapshot::ungranted(),
                     paused: false,
                     resume_anyway: false,
                     power: RawPowerReading::default().evaluate_policy(false, false, false),
@@ -6850,6 +8379,9 @@ mod tests {
                 prompt_version: None,
                 total_words: 100,
                 dropped_history_turns: 0,
+                locality: ModelLocality::Local,
+                provider: "ollama".to_owned(),
+                sku: None,
             };
             FindingWithAudit {
                 finding: Finding {
@@ -6877,6 +8409,7 @@ mod tests {
                     started_at: "2026-12-01T00:00:00Z".to_owned(),
                     completed_at: Some("2026-12-01T00:00:01Z".to_owned()),
                     metrics: None,
+                    cost_usd: None,
                 },
                 acted_recorded: false,
             }
@@ -6972,6 +8505,9 @@ mod tests {
                     let mode = ModeReadiness {
                         ready: true,
                         model: Some("rec-model".to_owned()),
+                        locality: ModelLocality::Local,
+                        provider: Some("recording".to_owned()),
+                        sku: None,
                         issue: None,
                         detail: None,
                     };
@@ -6986,6 +8522,8 @@ mod tests {
                             pause_review: mode.clone(),
                             review: mode,
                         },
+                        runtimes: PairWriterRuntimes::unconfigured(),
+                        cloud_consent: CloudConsentSnapshot::ungranted(),
                         paused: false,
                         resume_anyway: false,
                         power: RawPowerReading::default().evaluate_policy(false, false, false),
@@ -7079,6 +8617,7 @@ mod tests {
             &prompts_arc,
             &coordinator.prompt_settings().review,
             Some("rec-model".to_owned()),
+            None,
             &doc_id,
             &doc_id,
             "Harbor",
@@ -7111,5 +8650,1517 @@ mod tests {
                     .as_str()
             )
         );
+    }
+
+    #[tokio::test]
+    async fn cloud_routing_enforces_consent_decouples_gpu_and_revocation_cancels_and_reverts() {
+        use std::sync::atomic::AtomicUsize;
+        use writer_agent_contract::{CloudConsentUpdateError, RuntimeStatus, enrich_cloud_model};
+        use writer_domain::{NewThread, TurnId};
+
+        struct FakeCloudProvider {
+            chat_calls: Arc<AtomicUsize>,
+            structured_calls: Arc<AtomicUsize>,
+            hold_stream: Arc<AtomicBool>,
+            stream_started: Arc<Notify>,
+            stream_dropped: Arc<Notify>,
+        }
+
+        impl ModelProvider for FakeCloudProvider {
+            fn provider_name(&self) -> Option<&'static str> {
+                Some("proxy")
+            }
+
+            fn locality(&self) -> ModelLocality {
+                ModelLocality::Cloud
+            }
+
+            fn runtime_readiness(&self) -> AgentFuture<'_, RuntimeReadiness> {
+                Box::pin(async { RuntimeReadiness::ready() })
+            }
+
+            fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
+                let models = ModelSettings::default();
+                Box::pin(async move { self.status_for(&models).await })
+            }
+
+            fn status_for<'a>(
+                &'a self,
+                models: &'a ModelSettings,
+            ) -> AgentFuture<'a, PairWriterStatus> {
+                let models = models.clone();
+                Box::pin(async move {
+                    let mode_for = |m: Option<String>| ModeReadiness {
+                        ready: m.is_some(),
+                        model: m,
+                        locality: ModelLocality::Cloud,
+                        provider: Some("OpenAI".to_owned()),
+                        sku: Some("DataZoneStandard".to_owned()),
+                        issue: None,
+                        detail: None,
+                    };
+                    let conv = mode_for(models.conversation);
+                    let pause = mode_for(models.pause_review);
+                    let rev = mode_for(models.review);
+                    PairWriterStatus {
+                        ready: conv.ready,
+                        provider: Some("proxy".to_owned()),
+                        model: conv.model.clone(),
+                        issue: None,
+                        detail: None,
+                        modes: PairWriterModes {
+                            conversation: conv,
+                            pause_review: pause,
+                            review: rev,
+                        },
+                        runtimes: PairWriterRuntimes {
+                            ollama: RuntimeReadiness::not_configured("n/a"),
+                            proxy: RuntimeReadiness::ready(),
+                        },
+                        cloud_consent: CloudConsentSnapshot::ungranted(),
+                        paused: false,
+                        resume_anyway: false,
+                        power: RawPowerReading::default().evaluate_policy(false, false, false),
+                    }
+                })
+            }
+
+            fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
+                Box::pin(async {
+                    Ok(vec![
+                        "foundry-gpt-6-luna".to_owned(),
+                        "foundry-gpt-5.5".to_owned(),
+                    ])
+                })
+            }
+
+            fn list_installed_models(
+                &self,
+            ) -> AgentFuture<'_, Result<Vec<InstalledModel>, ReplyError>> {
+                Box::pin(async {
+                    Ok(vec![
+                        enrich_cloud_model("foundry-gpt-6-luna"),
+                        enrich_cloud_model("foundry-gpt-5.5"),
+                    ])
+                })
+            }
+
+            fn stream_chat(
+                &self,
+                request: ModelChatRequest,
+            ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
+                self.chat_calls.fetch_add(1, Ordering::SeqCst);
+                let hold = self.hold_stream.load(Ordering::SeqCst);
+                let started = Arc::clone(&self.stream_started);
+                let dropped = Arc::clone(&self.stream_dropped);
+                let model = request
+                    .model
+                    .unwrap_or_else(|| "foundry-gpt-6-luna".to_owned());
+                Box::pin(async move {
+                    let (tx, rx) = mpsc::channel(8);
+                    tokio::spawn(async move {
+                        let _ = tx
+                            .send(ModelStreamEvent::Delta("Cloud advice.".to_owned()))
+                            .await;
+                        started.notify_one();
+                        if hold {
+                            tx.closed().await;
+                            dropped.notify_one();
+                            return;
+                        }
+                        let _ = tx
+                            .send(ModelStreamEvent::Done {
+                                model,
+                                metrics: Some(ReplyMetrics {
+                                    first_token_ms: Some(120),
+                                    total_ms: Some(250),
+                                    load_ms: None,
+                                    prompt_eval_ms: None,
+                                    eval_ms: None,
+                                    prompt_tokens: Some(300),
+                                    output_tokens: Some(40),
+                                    cost_usd: Some(0.000055),
+                                }),
+                            })
+                            .await;
+                    });
+                    Ok(ModelReplyStream::from_receiver(rx))
+                })
+            }
+
+            fn complete_structured(
+                &self,
+                _request: ModelStructuredRequest,
+            ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>> {
+                self.structured_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Ok(StructuredCompletion {
+                        content: "{\"findings\":[]}".to_owned(),
+                        model: "foundry-gpt-6-luna".to_owned(),
+                        metrics: None,
+                    })
+                })
+            }
+        }
+
+        let local_provider: Arc<dyn ModelProvider> = Arc::new(GatedReviewProvider {
+            entered: None,
+            release: None,
+            response_json: "{\"findings\":[]}".to_owned(),
+        });
+        let cloud_chat_calls = Arc::new(AtomicUsize::new(0));
+        let cloud_struct_calls = Arc::new(AtomicUsize::new(0));
+        let hold_stream = Arc::new(AtomicBool::new(false));
+        let stream_started = Arc::new(Notify::new());
+        let stream_dropped = Arc::new(Notify::new());
+        let cloud_provider: Arc<dyn ModelProvider> = Arc::new(FakeCloudProvider {
+            chat_calls: Arc::clone(&cloud_chat_calls),
+            structured_calls: Arc::clone(&cloud_struct_calls),
+            hold_stream: Arc::clone(&hold_stream),
+            stream_started: Arc::clone(&stream_started),
+            stream_dropped: Arc::clone(&stream_dropped),
+        });
+
+        let ws_store = Arc::new(FakeWorkspaceStore::new());
+        let agent_store = Arc::new(FakeAgentStore::new());
+        let coordinator = AgentCoordinator::new_with_cloud(
+            ws_store,
+            agent_store.clone(),
+            local_provider,
+            Some(cloud_provider),
+            PromptRegistry::embedded(),
+            Arc::new(FixedPowerMonitor::ac()),
+            Arc::new(FixedMemoryMonitor::new(Some(8))),
+        );
+
+        // 1. Independent runtime readiness reports proxy ready while consent starts ungranted.
+        let status = coordinator.status().await;
+        assert_eq!(status.runtimes.proxy.status, RuntimeStatus::Ready);
+        assert!(!status.cloud_consent.granted);
+        assert!(!status.cloud_consent.active);
+
+        // 2. Selecting a cloud model without consent fails closed with ConsentRequired.
+        let err = <AgentCoordinator as PairWriterRuntime>::update_models(
+            &coordinator,
+            ModelSettingsUpdate {
+                conversation: Some("foundry-gpt-6-luna".to_owned()),
+                pause_review: None,
+                review: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ModelUpdateError::ConsentRequired { .. }));
+
+        // 3. Granting with stale disclosureVersion fails with InvalidDisclosureVersion.
+        let stale = coordinator
+            .update_cloud_consent(CloudConsentUpdate {
+                granted: true,
+                disclosure_version: Some(0),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            stale,
+            CloudConsentUpdateError::InvalidDisclosureVersion {
+                required: CURRENT_CLOUD_DISCLOSURE_VERSION
+            }
+        );
+
+        // 4. Granting with current version succeeds and unlocks cloud selection.
+        let granted = coordinator
+            .update_cloud_consent(CloudConsentUpdate {
+                granted: true,
+                disclosure_version: Some(CURRENT_CLOUD_DISCLOSURE_VERSION),
+            })
+            .await
+            .unwrap();
+        assert!(granted.granted);
+        assert!(granted.active);
+
+        let snap = <AgentCoordinator as PairWriterRuntime>::update_models(
+            &coordinator,
+            ModelSettingsUpdate {
+                conversation: Some("foundry-gpt-6-luna".to_owned()),
+                pause_review: None,
+                review: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            snap.settings.conversation.model.as_deref(),
+            Some("foundry-gpt-6-luna")
+        );
+        assert_eq!(snap.settings.conversation.locality, ModelLocality::Cloud);
+        assert!(
+            snap.settings.conversation.memory_warning.is_none(),
+            "cloud model must never emit local RAM warning even on an 8 GB machine"
+        );
+
+        // 5. Hold the local GPU permit exclusively to prove a cloud turn does NOT block on it!
+        let _held_local_gpu = coordinator
+            .gpu_permit
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
+        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000076").unwrap();
+        let tid = ThreadId::parse("b0000000-0000-4000-8000-000000000076").unwrap();
+        agent_store
+            .create_thread(NewThread {
+                id: tid.clone(),
+                document_id: doc_id.clone(),
+                document_title: Title::parse("Harbor").unwrap(),
+                finding_id: None,
+                pinned_finding: None,
+                title: Title::parse("Cloud turn").unwrap(),
+            })
+            .await
+            .unwrap();
+        let mut stream = tokio::time::timeout(
+            Duration::from_secs(2),
+            coordinator.start_thread_turn(StartThreadTurnRequest {
+                thread_id: tid.clone(),
+                turn_id: TurnId::parse("c0000000-0000-4000-8000-000000000001").unwrap(),
+                initiator: TurnInitiator::Writer,
+                message: "Check cadence.".to_owned(),
+                document_title: Title::parse("Harbor").unwrap(),
+                document_content: Markdown::parse("The tide rose slowly.\n").unwrap(),
+                document_scope: None,
+                cursor_offset: None,
+                selection: None,
+                artifacts: vec![],
+                context_documents: vec![],
+                scripted_override: None,
+            }),
+        )
+        .await
+        .expect("cloud turn must not block on held local gpu_permit")
+        .unwrap();
+        while stream.recv().await.is_some() {}
+        assert_eq!(cloud_chat_calls.load(Ordering::SeqCst), 1);
+
+        let audits = agent_store.thread_audit(tid.clone()).await.unwrap();
+        assert_eq!(audits[0].audit.what_it_read.locality, ModelLocality::Cloud);
+        assert_eq!(audits[0].audit.what_it_read.provider, "OpenAI");
+        assert_eq!(
+            audits[0].audit.what_it_read.sku.as_deref(),
+            Some("DataZoneStandard")
+        );
+        assert_eq!(audits[0].audit.cost_usd, Some(0.000055));
+
+        // 6. Start a long cloud stream, then withdraw consent: stream cancels,
+        //    conversation mode reverts to local default, and events are emitted.
+        hold_stream.store(true, Ordering::SeqCst);
+        let mut events_rx = coordinator.subscribe_events();
+        let mut held_stream = coordinator
+            .start_thread_turn(StartThreadTurnRequest {
+                thread_id: tid.clone(),
+                turn_id: TurnId::parse("c0000000-0000-4000-8000-000000000002").unwrap(),
+                initiator: TurnInitiator::Writer,
+                message: "Hold open.".to_owned(),
+                document_title: Title::parse("Harbor").unwrap(),
+                document_content: Markdown::parse("The tide rose slowly.\n").unwrap(),
+                document_scope: None,
+                cursor_offset: None,
+                selection: None,
+                artifacts: vec![],
+                context_documents: vec![],
+                scripted_override: None,
+            })
+            .await
+            .unwrap();
+        // Receive Started and first Delta so we know the cloud stream is in flight.
+        assert!(matches!(
+            held_stream.recv().await,
+            Some(ThreadTurnEvent::Started(_))
+        ));
+        assert!(matches!(
+            held_stream.recv().await,
+            Some(ThreadTurnEvent::Delta(_))
+        ));
+
+        let revoked = coordinator
+            .update_cloud_consent(CloudConsentUpdate {
+                granted: false,
+                disclosure_version: None,
+            })
+            .await
+            .unwrap();
+        assert!(!revoked.granted);
+        assert!(!revoked.active);
+        assert!(revoked.revoked_at.is_some());
+
+        tokio::time::timeout(Duration::from_secs(2), stream_dropped.notified())
+            .await
+            .expect("revoking consent must cancel in-flight cloud stream immediately");
+        while held_stream.recv().await.is_some() {}
+
+        // Mode reverted to local default (None for GatedReviewProvider).
+        assert_eq!(
+            coordinator.model_settings().conversation,
+            coordinator.default_models().conversation
+        );
+
+        let mut saw_consent_event = false;
+        let mut saw_models_event = false;
+        while let Ok(ev) = events_rx.try_recv() {
+            match ev {
+                WorkspaceAgentEvent::CloudConsentChanged { granted: false, .. } => {
+                    saw_consent_event = true;
+                }
+                WorkspaceAgentEvent::ModelsChanged { .. } => {
+                    saw_models_event = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_consent_event);
+        assert!(saw_models_event);
+
+        // 7. Re-initializing from persisted settings with a cloud model but
+        //    revoked consent fails closed on chat, review, and settlement with
+        //    zero outbound cloud calls.
+        let calls_before = cloud_chat_calls.load(Ordering::SeqCst);
+        let stale_settings = AgentSettings {
+            conversation_model: Some("foundry-gpt-6-luna".to_owned()),
+            pause_review_model: Some("foundry-gpt-6-luna".to_owned()),
+            review_model: Some("foundry-gpt-5.5".to_owned()),
+            conversation_locality: Some(ModelLocality::Cloud),
+            pause_review_locality: Some(ModelLocality::Cloud),
+            review_locality: Some(ModelLocality::Cloud),
+            cloud_consent: CloudConsent {
+                granted: true,
+                disclosure_version: 0, // stale version
+                granted_at: Some("2026-12-01T00:00:00Z".to_owned()),
+                revoked_at: None,
+            },
+            ..AgentSettings::default()
+        };
+        coordinator.initialize_settings(&stale_settings);
+
+        let chat_err = coordinator
+            .start_thread_turn(StartThreadTurnRequest {
+                thread_id: tid,
+                turn_id: TurnId::parse("c0000000-0000-4000-8000-000000000003").unwrap(),
+                initiator: TurnInitiator::Writer,
+                message: "Must fail closed.".to_owned(),
+                document_title: Title::parse("Harbor").unwrap(),
+                document_content: Markdown::parse("The tide rose slowly.\n").unwrap(),
+                document_scope: None,
+                cursor_offset: None,
+                selection: None,
+                artifacts: vec![],
+                context_documents: vec![],
+                scripted_override: None,
+            })
+            .await
+            .err()
+            .expect("stale consent must reject chat");
+        assert!(matches!(
+            chat_err,
+            CoordinatorError::Reply(ReplyError {
+                kind: ReplyErrorKind::ConsentRequired,
+                ..
+            })
+        ));
+        assert_eq!(
+            coordinator.check_review_consent().unwrap_err().kind,
+            ReplyErrorKind::ConsentRequired
+        );
+        assert_eq!(
+            coordinator.check_settlement_consent().unwrap_err().kind,
+            ReplyErrorKind::ConsentRequired
+        );
+        assert_eq!(cloud_chat_calls.load(Ordering::SeqCst), calls_before);
+        assert_eq!(cloud_struct_calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// Configurable fake provider for mixed local/cloud A/B, preemption, queue,
+    /// and restart regression tests.
+    struct TestDualProvider {
+        name: &'static str,
+        locality: ModelLocality,
+        models: Vec<InstalledModel>,
+        chat_calls: Arc<std::sync::atomic::AtomicUsize>,
+        structured_calls: Arc<std::sync::atomic::AtomicUsize>,
+        gate_next_structured: Arc<AtomicBool>,
+        structured_entered: Arc<Notify>,
+        structured_release: Arc<Notify>,
+        structured_cancelled: Arc<Notify>,
+        gate_next_chat: Arc<AtomicBool>,
+        chat_entered: Arc<Notify>,
+        chat_release: Arc<Notify>,
+        chat_dropped: Arc<Notify>,
+    }
+
+    impl TestDualProvider {
+        fn new(name: &'static str, locality: ModelLocality, models: Vec<InstalledModel>) -> Self {
+            Self {
+                name,
+                locality,
+                models,
+                chat_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                structured_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                gate_next_structured: Arc::new(AtomicBool::new(false)),
+                structured_entered: Arc::new(Notify::new()),
+                structured_release: Arc::new(Notify::new()),
+                structured_cancelled: Arc::new(Notify::new()),
+                gate_next_chat: Arc::new(AtomicBool::new(false)),
+                chat_entered: Arc::new(Notify::new()),
+                chat_release: Arc::new(Notify::new()),
+                chat_dropped: Arc::new(Notify::new()),
+            }
+        }
+    }
+
+    struct NotifyOnDrop(Arc<Notify>);
+    impl Drop for NotifyOnDrop {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+
+    impl ModelProvider for TestDualProvider {
+        fn provider_name(&self) -> Option<&'static str> {
+            Some(self.name)
+        }
+
+        fn default_models(&self) -> ModelSettings {
+            let m = self.models.first().map(|m| m.name.clone());
+            ModelSettings {
+                conversation: m.clone(),
+                pause_review: m.clone(),
+                review: m,
+            }
+        }
+
+        fn locality(&self) -> ModelLocality {
+            self.locality
+        }
+
+        fn runtime_readiness(&self) -> AgentFuture<'_, RuntimeReadiness> {
+            Box::pin(async { RuntimeReadiness::ready() })
+        }
+
+        fn status(&self) -> AgentFuture<'_, PairWriterStatus> {
+            let default_model = self.models.first().map(|m| m.name.clone());
+            let settings = ModelSettings {
+                conversation: default_model.clone(),
+                pause_review: default_model.clone(),
+                review: default_model,
+            };
+            Box::pin(async move { self.status_for(&settings).await })
+        }
+
+        fn status_for<'a>(
+            &'a self,
+            models: &'a ModelSettings,
+        ) -> AgentFuture<'a, PairWriterStatus> {
+            let models = models.clone();
+            let locality = self.locality;
+            let provider = self.name.to_owned();
+            Box::pin(async move {
+                let mode_for = |m: Option<String>| ModeReadiness {
+                    ready: m.is_some(),
+                    model: m,
+                    locality,
+                    provider: Some(provider.clone()),
+                    sku: None,
+                    issue: None,
+                    detail: None,
+                };
+                let conv = mode_for(models.conversation);
+                let pause = mode_for(models.pause_review);
+                let rev = mode_for(models.review);
+                PairWriterStatus {
+                    ready: conv.ready,
+                    provider: Some(provider),
+                    model: conv.model.clone(),
+                    issue: None,
+                    detail: None,
+                    modes: PairWriterModes {
+                        conversation: conv,
+                        pause_review: pause,
+                        review: rev,
+                    },
+                    runtimes: PairWriterRuntimes {
+                        ollama: RuntimeReadiness::ready(),
+                        proxy: RuntimeReadiness::ready(),
+                    },
+                    cloud_consent: CloudConsentSnapshot::ungranted(),
+                    paused: false,
+                    resume_anyway: false,
+                    power: RawPowerReading::default().evaluate_policy(false, false, false),
+                }
+            })
+        }
+
+        fn list_models(&self) -> AgentFuture<'_, Result<Vec<String>, ReplyError>> {
+            let names: Vec<String> = self.models.iter().map(|m| m.name.clone()).collect();
+            Box::pin(async move { Ok(names) })
+        }
+
+        fn list_installed_models(
+            &self,
+        ) -> AgentFuture<'_, Result<Vec<InstalledModel>, ReplyError>> {
+            let models = self.models.clone();
+            Box::pin(async move { Ok(models) })
+        }
+
+        fn stream_chat(
+            &self,
+            request: ModelChatRequest,
+        ) -> AgentFuture<'_, Result<ModelReplyStream, ReplyError>> {
+            self.chat_calls.fetch_add(1, Ordering::SeqCst);
+            let gate = self.gate_next_chat.swap(false, Ordering::SeqCst);
+            let entered = Arc::clone(&self.chat_entered);
+            let release = Arc::clone(&self.chat_release);
+            let dropped = Arc::clone(&self.chat_dropped);
+            let model = request
+                .model
+                .or_else(|| self.models.first().map(|m| m.name.clone()))
+                .unwrap_or_else(|| "test-model".to_owned());
+            Box::pin(async move {
+                let (tx, rx) = mpsc::channel(8);
+                tokio::spawn(async move {
+                    let _ = tx.send(ModelStreamEvent::Delta("Note.".to_owned())).await;
+                    if gate {
+                        entered.notify_one();
+                        tokio::select! {
+                            () = tx.closed() => {
+                                dropped.notify_one();
+                                return;
+                            }
+                            () = release.notified() => {}
+                        }
+                    }
+                    let _ = tx
+                        .send(ModelStreamEvent::Done {
+                            model,
+                            metrics: None,
+                        })
+                        .await;
+                });
+                Ok(ModelReplyStream::from_receiver(rx))
+            })
+        }
+
+        fn complete_structured(
+            &self,
+            request: ModelStructuredRequest,
+        ) -> AgentFuture<'_, Result<StructuredCompletion, ReplyError>> {
+            self.structured_calls.fetch_add(1, Ordering::SeqCst);
+            let gate = self.gate_next_structured.swap(false, Ordering::SeqCst);
+            let entered = Arc::clone(&self.structured_entered);
+            let release = Arc::clone(&self.structured_release);
+            let cancelled = Arc::clone(&self.structured_cancelled);
+            let model = request
+                .model
+                .or_else(|| self.models.first().map(|m| m.name.clone()))
+                .unwrap_or_else(|| "test-model".to_owned());
+            let content = match request.scripted_hint {
+                Some(ScriptedStructuredHint::StoryNotes { .. }) => "{\"entries\":[]}".to_owned(),
+                Some(ScriptedStructuredHint::Timeline { .. }) => "{\"events\":[]}".to_owned(),
+                _ => "{\"findings\":[]}".to_owned(),
+            };
+            Box::pin(async move {
+                if gate {
+                    let cancel_guard = NotifyOnDrop(cancelled);
+                    entered.notify_one();
+                    release.notified().await;
+                    std::mem::forget(cancel_guard);
+                }
+                Ok(StructuredCompletion {
+                    content,
+                    model,
+                    metrics: None,
+                })
+            })
+        }
+    }
+
+    fn local_installed_model(name: &str) -> InstalledModel {
+        InstalledModel {
+            name: name.to_owned(),
+            size_bytes: Some(8_000_000_000),
+            family: Some("test".to_owned()),
+            parameter_size: Some("12B".to_owned()),
+            quantization: Some("Q4_K_M".to_owned()),
+            locality: ModelLocality::Local,
+            provider: Some("ollama".to_owned()),
+            tier: None,
+            sku: None,
+            data_boundary: None,
+            pricing: None,
+            recommended: false,
+            note: None,
+        }
+    }
+
+    fn test_what_it_read() -> WhatItRead {
+        WhatItRead {
+            sources: vec![],
+            reason: "test".to_owned(),
+            trigger: TriggerKind::ChapterSettled,
+            model: "local-base:latest".to_owned(),
+            prompt_version: None,
+            total_words: 100,
+            dropped_history_turns: 0,
+            locality: ModelLocality::Local,
+            provider: "ollama".to_owned(),
+            sku: None,
+        }
+    }
+
+    fn long_chapter_prose() -> String {
+        let sentence = "Clara crossed the quiet harbor jetty beneath the lantern beam while the tide turned toward the northern breakwater. ";
+        sentence.repeat(30)
+    }
+
+    #[tokio::test]
+    async fn mixed_ab_consent_withdrawal_cancels_active_work_and_prevents_proxy_calls() {
+        use writer_agent_contract::{AbTrialService, enrich_cloud_model};
+        use writer_domain::{Language, NewThread, Placement, TurnId};
+
+        let local = Arc::new(TestDualProvider::new(
+            "ollama",
+            ModelLocality::Local,
+            vec![local_installed_model("local-base:latest")],
+        ));
+        let cloud = Arc::new(TestDualProvider::new(
+            "proxy",
+            ModelLocality::Cloud,
+            vec![enrich_cloud_model("foundry-gpt-6-luna")],
+        ));
+        let ws_store = Arc::new(FakeWorkspaceStore::new());
+        let agent_store = Arc::new(FakeAgentStore::new());
+        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000076").unwrap();
+        let chapter_md = Markdown::parse(long_chapter_prose()).unwrap();
+        ws_store
+            .seed_document(
+                doc_id.clone(),
+                Title::parse("Harbor").unwrap(),
+                Placement {
+                    parent_id: None,
+                    before_id: None,
+                },
+                chapter_md.clone(),
+                Language::En,
+            )
+            .unwrap();
+        let doc_rev = ws_store.content(doc_id.clone()).await.unwrap().revision;
+        // Pre-seed StoryNotes and Timeline slices for the current revision so
+        // chapter settlement jumps directly to the A/B continuity check.
+        for kind in [ArtifactKind::StoryNotes, ArtifactKind::Timeline] {
+            agent_store.seed_artifact_slice(ArtifactSlice {
+                book_root_id: doc_id.clone(),
+                document_id: doc_id.clone(),
+                artifact_kind: kind,
+                content_hash: doc_rev.as_str().to_owned(),
+                extracted_at: "2026-12-10T00:00:00Z".to_owned(),
+                what_it_read: test_what_it_read(),
+                audit: AuditRecord {
+                    what_it_read: test_what_it_read(),
+                    prompt_digest: None,
+                    outcome: AuditOutcome::Completed,
+                    error_code: None,
+                    started_at: "2026-12-10T00:00:00Z".to_owned(),
+                    completed_at: Some("2026-12-10T00:00:00Z".to_owned()),
+                    metrics: None,
+                    cost_usd: None,
+                },
+                entries: vec![],
+            });
+        }
+
+        let coordinator = Arc::new(AgentCoordinator::new_with_cloud(
+            ws_store.clone(),
+            agent_store.clone(),
+            local.clone(),
+            Some(cloud.clone()),
+            PromptRegistry::embedded(),
+            Arc::new(FixedPowerMonitor::ac()),
+            Arc::new(FixedMemoryMonitor::new(Some(32))),
+        ));
+        coordinator.start_chapter_worker();
+
+        // 1. Chapter review A/B (local baseline + cloud challenger): verify BOTH
+        //    slot orders — local-first must never invoke the proxy for variant B
+        //    after consent withdrawal; cloud-first must cancel the in-flight proxy call.
+        let mut saw_chapter_local_first = false;
+        let mut saw_chapter_cloud_first = false;
+        for _ in 0..32 {
+            if saw_chapter_local_first && saw_chapter_cloud_first {
+                break;
+            }
+            coordinator
+                .update_cloud_consent(CloudConsentUpdate {
+                    granted: true,
+                    disclosure_version: Some(CURRENT_CLOUD_DISCLOSURE_VERSION),
+                })
+                .await
+                .unwrap();
+            <AgentCoordinator as AbTrialService>::configure_ab_trial(
+                &coordinator,
+                AbTrialConfigureRequest {
+                    mode: AbTrialMode::Review,
+                    challenger_model: Some("foundry-gpt-6-luna".to_owned()),
+                    challenger_prompt: None,
+                    sampling_percent: 100,
+                    max_samples: Some(5),
+                    duration_hours: None,
+                    ends_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+            local.structured_calls.store(0, Ordering::SeqCst);
+            cloud.structured_calls.store(0, Ordering::SeqCst);
+            local.gate_next_structured.store(true, Ordering::SeqCst);
+            cloud.gate_next_structured.store(true, Ordering::SeqCst);
+
+            let local_entered = local.structured_entered.notified();
+            let cloud_entered = cloud.structured_entered.notified();
+            let local_cancelled = local.structured_cancelled.notified();
+            let cloud_cancelled = cloud.structured_cancelled.notified();
+            tokio::pin!(
+                local_entered,
+                cloud_entered,
+                local_cancelled,
+                cloud_cancelled
+            );
+
+            coordinator.notify_chapter_settled(doc_id.clone());
+
+            let first_was_local = tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::select! {
+                    () = &mut local_entered => true,
+                    () = &mut cloud_entered => false,
+                }
+            })
+            .await
+            .expect("variant A must start");
+
+            coordinator
+                .update_cloud_consent(CloudConsentUpdate {
+                    granted: false,
+                    disclosure_version: None,
+                })
+                .await
+                .unwrap();
+
+            if first_was_local {
+                saw_chapter_local_first = true;
+                tokio::time::timeout(Duration::from_secs(2), local_cancelled)
+                    .await
+                    .expect("mixed chapter A/B job must be cancelled on consent withdrawal");
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                assert_eq!(
+                    cloud.structured_calls.load(Ordering::SeqCst),
+                    0,
+                    "variant B must make zero proxy calls after consent withdrawal"
+                );
+            } else {
+                saw_chapter_cloud_first = true;
+                tokio::time::timeout(Duration::from_secs(2), cloud_cancelled)
+                    .await
+                    .expect("in-flight cloud variant A must be cancelled on consent withdrawal");
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                assert_eq!(
+                    local.structured_calls.load(Ordering::SeqCst),
+                    0,
+                    "variant B must not run after cloud variant A was cancelled"
+                );
+            }
+            local.gate_next_structured.store(false, Ordering::SeqCst);
+            cloud.gate_next_structured.store(false, Ordering::SeqCst);
+        }
+        assert!(
+            saw_chapter_local_first && saw_chapter_cloud_first,
+            "expected to observe both local-first and cloud-first chapter A/B orders"
+        );
+
+        // 2. Pause review A/B (local baseline + cloud challenger): verify BOTH orders.
+        let mut saw_pause_local_first = false;
+        let mut saw_pause_cloud_first = false;
+        for _ in 0..32 {
+            if saw_pause_local_first && saw_pause_cloud_first {
+                break;
+            }
+            coordinator
+                .update_cloud_consent(CloudConsentUpdate {
+                    granted: true,
+                    disclosure_version: Some(CURRENT_CLOUD_DISCLOSURE_VERSION),
+                })
+                .await
+                .unwrap();
+            <AgentCoordinator as AbTrialService>::configure_ab_trial(
+                &coordinator,
+                AbTrialConfigureRequest {
+                    mode: AbTrialMode::PauseReview,
+                    challenger_model: Some("foundry-gpt-6-luna".to_owned()),
+                    challenger_prompt: None,
+                    sampling_percent: 100,
+                    max_samples: Some(5),
+                    duration_hours: None,
+                    ends_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+            local.structured_calls.store(0, Ordering::SeqCst);
+            cloud.structured_calls.store(0, Ordering::SeqCst);
+            local.gate_next_structured.store(true, Ordering::SeqCst);
+            cloud.gate_next_structured.store(true, Ordering::SeqCst);
+
+            let local_entered = local.structured_entered.notified();
+            let cloud_entered = cloud.structured_entered.notified();
+            let local_cancelled = local.structured_cancelled.notified();
+            let cloud_cancelled = cloud.structured_cancelled.notified();
+            tokio::pin!(
+                local_entered,
+                cloud_entered,
+                local_cancelled,
+                cloud_cancelled
+            );
+
+            let mut review_stream = coordinator.start_document_review(StartDocumentReviewRequest {
+                document_id: doc_id.clone(),
+                title: Title::parse("Harbor").unwrap(),
+                content: chapter_md.clone(),
+                passages: vec![],
+                active_passage_hashes: None,
+                agents: Some(vec![BackgroundAgent::WeakProse]),
+            });
+
+            let first_was_local = tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::select! {
+                    () = &mut local_entered => true,
+                    () = &mut cloud_entered => false,
+                }
+            })
+            .await
+            .expect("pause review variant A must start");
+
+            coordinator
+                .update_cloud_consent(CloudConsentUpdate {
+                    granted: false,
+                    disclosure_version: None,
+                })
+                .await
+                .unwrap();
+
+            if first_was_local {
+                saw_pause_local_first = true;
+                tokio::time::timeout(Duration::from_secs(2), local_cancelled)
+                    .await
+                    .expect("mixed pause review A/B must cancel on consent withdrawal");
+                while review_stream.recv().await.is_some() {}
+                assert_eq!(
+                    cloud.structured_calls.load(Ordering::SeqCst),
+                    0,
+                    "cloud pause review variant B must make zero proxy calls after withdrawal"
+                );
+            } else {
+                saw_pause_cloud_first = true;
+                tokio::time::timeout(Duration::from_secs(2), cloud_cancelled)
+                    .await
+                    .expect("in-flight cloud pause review variant A must cancel on withdrawal");
+                while review_stream.recv().await.is_some() {}
+                assert_eq!(local.structured_calls.load(Ordering::SeqCst), 0);
+            }
+            local.gate_next_structured.store(false, Ordering::SeqCst);
+            cloud.gate_next_structured.store(false, Ordering::SeqCst);
+        }
+        assert!(
+            saw_pause_local_first && saw_pause_cloud_first,
+            "expected to observe both local-first and cloud-first pause A/B orders"
+        );
+
+        // 3. Chat A/B (local baseline + cloud challenger): verify BOTH orders.
+        let tid = ThreadId::parse("b0000000-0000-4000-8000-000000000076").unwrap();
+        agent_store
+            .create_thread(NewThread {
+                id: tid.clone(),
+                document_id: doc_id.clone(),
+                document_title: Title::parse("Harbor").unwrap(),
+                finding_id: None,
+                pinned_finding: None,
+                title: Title::parse("Mixed A/B").unwrap(),
+            })
+            .await
+            .unwrap();
+
+        let mut saw_chat_local_first = false;
+        let mut saw_chat_cloud_first = false;
+        for idx in 0u32..32 {
+            if saw_chat_local_first && saw_chat_cloud_first {
+                break;
+            }
+            coordinator
+                .update_cloud_consent(CloudConsentUpdate {
+                    granted: true,
+                    disclosure_version: Some(CURRENT_CLOUD_DISCLOSURE_VERSION),
+                })
+                .await
+                .unwrap();
+            <AgentCoordinator as AbTrialService>::configure_ab_trial(
+                &coordinator,
+                AbTrialConfigureRequest {
+                    mode: AbTrialMode::Conversation,
+                    challenger_model: Some("foundry-gpt-6-luna".to_owned()),
+                    challenger_prompt: None,
+                    sampling_percent: 100,
+                    max_samples: Some(5),
+                    duration_hours: None,
+                    ends_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+            local.chat_calls.store(0, Ordering::SeqCst);
+            cloud.chat_calls.store(0, Ordering::SeqCst);
+            local.gate_next_chat.store(true, Ordering::SeqCst);
+            cloud.gate_next_chat.store(true, Ordering::SeqCst);
+
+            let local_entered = local.chat_entered.notified();
+            let cloud_entered = cloud.chat_entered.notified();
+            let local_dropped = local.chat_dropped.notified();
+            let cloud_dropped = cloud.chat_dropped.notified();
+            tokio::pin!(local_entered, cloud_entered, local_dropped, cloud_dropped);
+
+            let mut turn_stream = coordinator
+                .start_thread_turn(StartThreadTurnRequest {
+                    thread_id: tid.clone(),
+                    turn_id: TurnId::parse(&format!(
+                        "c0000000-0000-4000-8000-0000000076{:02}",
+                        idx + 1
+                    ))
+                    .unwrap(),
+                    initiator: TurnInitiator::Writer,
+                    message: "Tighten the opening.".to_owned(),
+                    document_title: Title::parse("Harbor").unwrap(),
+                    document_content: Markdown::parse("The lantern swung in the gale.\n").unwrap(),
+                    document_scope: None,
+                    cursor_offset: None,
+                    selection: None,
+                    artifacts: vec![],
+                    context_documents: vec![],
+                    scripted_override: None,
+                })
+                .await
+                .unwrap();
+
+            let first_was_local = tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::select! {
+                    () = &mut local_entered => true,
+                    () = &mut cloud_entered => false,
+                }
+            })
+            .await
+            .expect("chat A/B variant A must start");
+
+            coordinator
+                .update_cloud_consent(CloudConsentUpdate {
+                    granted: false,
+                    disclosure_version: None,
+                })
+                .await
+                .unwrap();
+
+            if first_was_local {
+                saw_chat_local_first = true;
+                tokio::time::timeout(Duration::from_secs(2), local_dropped)
+                    .await
+                    .expect("mixed chat A/B turn must stop on consent withdrawal");
+                while turn_stream.recv().await.is_some() {}
+                assert_eq!(
+                    cloud.chat_calls.load(Ordering::SeqCst),
+                    0,
+                    "cloud chat variant B must make zero proxy calls after withdrawal"
+                );
+            } else {
+                saw_chat_cloud_first = true;
+                tokio::time::timeout(Duration::from_secs(2), cloud_dropped)
+                    .await
+                    .expect("in-flight cloud chat variant A must stop on consent withdrawal");
+                while turn_stream.recv().await.is_some() {}
+                assert_eq!(local.chat_calls.load(Ordering::SeqCst), 0);
+            }
+            local.gate_next_chat.store(false, Ordering::SeqCst);
+            cloud.gate_next_chat.store(false, Ordering::SeqCst);
+        }
+        assert!(
+            saw_chat_local_first && saw_chat_cloud_first,
+            "expected to observe both local-first and cloud-first chat A/B orders"
+        );
+        coordinator.shutdown();
+    }
+
+    #[tokio::test]
+    async fn local_chat_does_not_preempt_cloud_pause_review_or_cloud_chapter_job() {
+        use writer_agent_contract::enrich_cloud_model;
+        use writer_domain::{Language, NewThread, Placement, TurnId};
+
+        let local = Arc::new(TestDualProvider::new(
+            "ollama",
+            ModelLocality::Local,
+            vec![local_installed_model("local-chat:latest")],
+        ));
+        let cloud = Arc::new(TestDualProvider::new(
+            "proxy",
+            ModelLocality::Cloud,
+            vec![enrich_cloud_model("foundry-gpt-6-luna")],
+        ));
+        let ws_store = Arc::new(FakeWorkspaceStore::new());
+        let agent_store = Arc::new(FakeAgentStore::new());
+        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000077").unwrap();
+        let chapter_md = Markdown::parse(long_chapter_prose()).unwrap();
+        ws_store
+            .seed_document(
+                doc_id.clone(),
+                Title::parse("Harbor").unwrap(),
+                Placement {
+                    parent_id: None,
+                    before_id: None,
+                },
+                chapter_md.clone(),
+                Language::En,
+            )
+            .unwrap();
+        let doc_rev = ws_store.content(doc_id.clone()).await.unwrap().revision;
+        for kind in [ArtifactKind::StoryNotes, ArtifactKind::Timeline] {
+            agent_store.seed_artifact_slice(ArtifactSlice {
+                book_root_id: doc_id.clone(),
+                document_id: doc_id.clone(),
+                artifact_kind: kind,
+                content_hash: doc_rev.as_str().to_owned(),
+                extracted_at: "2026-12-10T00:00:00Z".to_owned(),
+                what_it_read: test_what_it_read(),
+                audit: AuditRecord {
+                    what_it_read: test_what_it_read(),
+                    prompt_digest: None,
+                    outcome: AuditOutcome::Completed,
+                    error_code: None,
+                    started_at: "2026-12-10T00:00:00Z".to_owned(),
+                    completed_at: Some("2026-12-10T00:00:00Z".to_owned()),
+                    metrics: None,
+                    cost_usd: None,
+                },
+                entries: vec![],
+            });
+        }
+
+        let coordinator = Arc::new(AgentCoordinator::new_with_cloud(
+            ws_store,
+            agent_store.clone(),
+            local.clone(),
+            Some(cloud.clone()),
+            PromptRegistry::embedded(),
+            Arc::new(FixedPowerMonitor::ac()),
+            Arc::new(FixedMemoryMonitor::new(Some(32))),
+        ));
+        coordinator.start_chapter_worker();
+
+        coordinator
+            .update_cloud_consent(CloudConsentUpdate {
+                granted: true,
+                disclosure_version: Some(CURRENT_CLOUD_DISCLOSURE_VERSION),
+            })
+            .await
+            .unwrap();
+        // Conversation remains local; pause review and chapter review use cloud.
+        <AgentCoordinator as PairWriterRuntime>::update_models(
+            &coordinator,
+            ModelSettingsUpdate {
+                conversation: None,
+                pause_review: Some("foundry-gpt-6-luna".to_owned()),
+                review: Some("foundry-gpt-6-luna".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let tid = ThreadId::parse("b0000000-0000-4000-8000-000000000077").unwrap();
+        agent_store
+            .create_thread(NewThread {
+                id: tid.clone(),
+                document_id: doc_id.clone(),
+                document_title: Title::parse("Harbor").unwrap(),
+                finding_id: None,
+                pinned_finding: None,
+                title: Title::parse("Local chat").unwrap(),
+            })
+            .await
+            .unwrap();
+
+        // 1. Start a cloud pause review and run a local chat turn while it is in flight.
+        cloud.gate_next_structured.store(true, Ordering::SeqCst);
+        let entered = cloud.structured_entered.notified();
+        tokio::pin!(entered);
+        let mut review_stream = coordinator.start_document_review(StartDocumentReviewRequest {
+            document_id: doc_id.clone(),
+            title: Title::parse("Harbor").unwrap(),
+            content: chapter_md.clone(),
+            passages: vec![],
+            active_passage_hashes: None,
+            agents: Some(vec![BackgroundAgent::WeakProse]),
+        });
+        tokio::time::timeout(Duration::from_secs(2), entered)
+            .await
+            .expect("cloud pause review should start");
+
+        let mut chat_stream = coordinator
+            .start_thread_turn(StartThreadTurnRequest {
+                thread_id: tid.clone(),
+                turn_id: TurnId::parse("c0000000-0000-4000-8000-000000000771").unwrap(),
+                initiator: TurnInitiator::Writer,
+                message: "Local question.".to_owned(),
+                document_title: Title::parse("Harbor").unwrap(),
+                document_content: Markdown::parse("Short draft.\n").unwrap(),
+                document_scope: None,
+                cursor_offset: None,
+                selection: None,
+                artifacts: vec![],
+                context_documents: vec![],
+                scripted_override: None,
+            })
+            .await
+            .unwrap();
+        while chat_stream.recv().await.is_some() {}
+        assert_eq!(local.chat_calls.load(Ordering::SeqCst), 1);
+
+        // Release cloud pause review and verify it completed (not preempted!).
+        cloud.structured_release.notify_one();
+        let mut done_status = None;
+        while let Some(ev) = review_stream.recv().await {
+            if let DocumentReviewEvent::Done { status, .. } = ev {
+                done_status = Some(status);
+            }
+        }
+        assert_eq!(
+            done_status,
+            Some(DocumentReviewDoneStatus::Completed),
+            "local chat must not preempt an in-flight cloud pause review"
+        );
+        assert_eq!(cloud.structured_calls.load(Ordering::SeqCst), 1);
+
+        // 2. Start a cloud chapter continuity job and run a local chat turn while it is in flight.
+        cloud.structured_calls.store(0, Ordering::SeqCst);
+        cloud.gate_next_structured.store(true, Ordering::SeqCst);
+        let mut events_rx = coordinator.subscribe_events();
+        let entered = cloud.structured_entered.notified();
+        tokio::pin!(entered);
+        coordinator.notify_chapter_settled(doc_id.clone());
+        tokio::time::timeout(Duration::from_secs(2), entered)
+            .await
+            .expect("cloud chapter job should start");
+
+        let mut chat_stream2 = coordinator
+            .start_thread_turn(StartThreadTurnRequest {
+                thread_id: tid,
+                turn_id: TurnId::parse("c0000000-0000-4000-8000-000000000772").unwrap(),
+                initiator: TurnInitiator::Writer,
+                message: "Second local question.".to_owned(),
+                document_title: Title::parse("Harbor").unwrap(),
+                document_content: Markdown::parse("Short draft.\n").unwrap(),
+                document_scope: None,
+                cursor_offset: None,
+                selection: None,
+                artifacts: vec![],
+                context_documents: vec![],
+                scripted_override: None,
+            })
+            .await
+            .unwrap();
+        while chat_stream2.recv().await.is_some() {}
+        assert_eq!(local.chat_calls.load(Ordering::SeqCst), 2);
+
+        // Release the cloud chapter job and wait for its FindingsUpdated event.
+        cloud.structured_release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(WorkspaceAgentEvent::FindingsUpdated { document_id, .. }) =
+                    events_rx.recv().await
+                    && document_id == doc_id
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("cloud chapter job must complete without being preempted");
+
+        // Wait past the 250ms re-enqueue delay to prove the job was not billed twice.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(
+            cloud.structured_calls.load(Ordering::SeqCst),
+            1,
+            "cloud chapter job must run once and never be preempted/re-billed by local chat"
+        );
+        coordinator.shutdown();
+    }
+
+    #[tokio::test]
+    async fn consent_withdrawal_preserves_queued_local_chapter_jobs() {
+        use writer_agent_contract::enrich_cloud_model;
+        use writer_domain::{Language, Placement};
+
+        let local = Arc::new(TestDualProvider::new(
+            "ollama",
+            ModelLocality::Local,
+            vec![local_installed_model("local-review:latest")],
+        ));
+        let cloud = Arc::new(TestDualProvider::new(
+            "proxy",
+            ModelLocality::Cloud,
+            vec![enrich_cloud_model("foundry-gpt-6-luna")],
+        ));
+        let ws_store = Arc::new(FakeWorkspaceStore::new());
+        let agent_store = Arc::new(FakeAgentStore::new());
+        let doc1 = ItemId::parse("a0000000-0000-4000-8000-000000000078").unwrap();
+        let doc2 = ItemId::parse("a0000000-0000-4000-8000-000000000079").unwrap();
+        let chapter_md = Markdown::parse(long_chapter_prose()).unwrap();
+        for (idx, doc_id) in [&doc1, &doc2].into_iter().enumerate() {
+            ws_store
+                .seed_document(
+                    doc_id.clone(),
+                    Title::parse(format!("Chapter {}", idx + 1)).unwrap(),
+                    Placement {
+                        parent_id: None,
+                        before_id: None,
+                    },
+                    chapter_md.clone(),
+                    Language::En,
+                )
+                .unwrap();
+            let rev = ws_store.content(doc_id.clone()).await.unwrap().revision;
+            for kind in [ArtifactKind::StoryNotes, ArtifactKind::Timeline] {
+                agent_store.seed_artifact_slice(ArtifactSlice {
+                    book_root_id: doc_id.clone(),
+                    document_id: doc_id.clone(),
+                    artifact_kind: kind,
+                    content_hash: rev.as_str().to_owned(),
+                    extracted_at: "2026-12-10T00:00:00Z".to_owned(),
+                    what_it_read: test_what_it_read(),
+                    audit: AuditRecord {
+                        what_it_read: test_what_it_read(),
+                        prompt_digest: None,
+                        outcome: AuditOutcome::Completed,
+                        error_code: None,
+                        started_at: "2026-12-10T00:00:00Z".to_owned(),
+                        completed_at: Some("2026-12-10T00:00:00Z".to_owned()),
+                        metrics: None,
+                        cost_usd: None,
+                    },
+                    entries: vec![],
+                });
+            }
+        }
+
+        let coordinator = Arc::new(AgentCoordinator::new_with_cloud(
+            ws_store,
+            agent_store,
+            local.clone(),
+            Some(cloud),
+            PromptRegistry::embedded(),
+            Arc::new(FixedPowerMonitor::ac()),
+            Arc::new(FixedMemoryMonitor::new(Some(32))),
+        ));
+        coordinator.start_chapter_worker();
+
+        // Grant consent while Review mode stays Local.
+        coordinator
+            .update_cloud_consent(CloudConsentUpdate {
+                granted: true,
+                disclosure_version: Some(CURRENT_CLOUD_DISCLOSURE_VERSION),
+            })
+            .await
+            .unwrap();
+
+        // Gate local job 1 so job 2 stays queued while consent is withdrawn.
+        local.gate_next_structured.store(true, Ordering::SeqCst);
+        let mut events_rx = coordinator.subscribe_events();
+        let entered = local.structured_entered.notified();
+        tokio::pin!(entered);
+        coordinator.notify_chapter_settled(doc1.clone());
+        tokio::time::timeout(Duration::from_secs(2), entered)
+            .await
+            .expect("local chapter job 1 should start");
+        coordinator.notify_chapter_settled(doc2.clone());
+
+        // Withdraw consent — Review mode is Local, so neither job 1 nor queued job 2 is dropped.
+        coordinator
+            .update_cloud_consent(CloudConsentUpdate {
+                granted: false,
+                disclosure_version: None,
+            })
+            .await
+            .unwrap();
+
+        local.structured_release.notify_one();
+
+        let mut completed_docs = HashSet::new();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while completed_docs.len() < 2 {
+                if let Ok(WorkspaceAgentEvent::FindingsUpdated { document_id, .. }) =
+                    events_rx.recv().await
+                {
+                    completed_docs.insert(document_id);
+                }
+            }
+        })
+        .await
+        .expect("both active and queued local chapter jobs must finish after consent withdrawal");
+        assert!(completed_docs.contains(&doc1));
+        assert!(completed_docs.contains(&doc2));
+        coordinator.shutdown();
+    }
+
+    #[tokio::test]
+    async fn custom_proxy_alias_in_ab_trial_survives_restart_and_routes_to_cloud() {
+        use writer_agent_contract::{AbTrialService, enrich_cloud_model};
+        use writer_domain::{NewThread, TurnId};
+
+        let custom_alias = "my-custom-foundry-alias";
+        let local1 = Arc::new(TestDualProvider::new(
+            "ollama",
+            ModelLocality::Local,
+            vec![local_installed_model("local-base:latest")],
+        ));
+        let cloud1 = Arc::new(TestDualProvider::new(
+            "proxy",
+            ModelLocality::Cloud,
+            vec![enrich_cloud_model(custom_alias)],
+        ));
+        let ws_store = Arc::new(FakeWorkspaceStore::new());
+        let agent_store = Arc::new(FakeAgentStore::new());
+
+        let coord1 = AgentCoordinator::new_with_cloud(
+            ws_store.clone(),
+            agent_store.clone(),
+            local1,
+            Some(cloud1),
+            PromptRegistry::embedded(),
+            Arc::new(FixedPowerMonitor::ac()),
+            Arc::new(FixedMemoryMonitor::new(Some(32))),
+        );
+        coord1
+            .update_cloud_consent(CloudConsentUpdate {
+                granted: true,
+                disclosure_version: Some(CURRENT_CLOUD_DISCLOSURE_VERSION),
+            })
+            .await
+            .unwrap();
+
+        let snapshot = <AgentCoordinator as AbTrialService>::configure_ab_trial(
+            &coord1,
+            AbTrialConfigureRequest {
+                mode: AbTrialMode::Conversation,
+                challenger_model: Some(custom_alias.to_owned()),
+                challenger_prompt: None,
+                sampling_percent: 100,
+                max_samples: Some(5),
+                duration_hours: None,
+                ends_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        let trial_cfg = snapshot.trial.expect("trial configured").config;
+        assert_eq!(trial_cfg.baseline_locality, Some(ModelLocality::Local));
+        assert_eq!(trial_cfg.challenger_locality, Some(ModelLocality::Cloud));
+
+        // Simulate a service restart: fresh coordinator with empty known_cloud_models
+        // and no prior list_installed_models() call.
+        let local2 = Arc::new(TestDualProvider::new(
+            "ollama",
+            ModelLocality::Local,
+            vec![local_installed_model("local-base:latest")],
+        ));
+        let cloud2 = Arc::new(TestDualProvider::new(
+            "proxy",
+            ModelLocality::Cloud,
+            vec![enrich_cloud_model(custom_alias)],
+        ));
+        let coord2 = AgentCoordinator::new_with_cloud(
+            ws_store,
+            agent_store.clone(),
+            local2.clone(),
+            Some(cloud2.clone()),
+            PromptRegistry::embedded(),
+            Arc::new(FixedPowerMonitor::ac()),
+            Arc::new(FixedMemoryMonitor::new(Some(32))),
+        );
+        let persisted = agent_store.get_settings().await.unwrap();
+        coord2.initialize_settings(&persisted);
+
+        let doc_id = ItemId::parse("a0000000-0000-4000-8000-000000000080").unwrap();
+        let tid = ThreadId::parse("b0000000-0000-4000-8000-000000000080").unwrap();
+        agent_store
+            .create_thread(NewThread {
+                id: tid.clone(),
+                document_id: doc_id,
+                document_title: Title::parse("Harbor").unwrap(),
+                finding_id: None,
+                pinned_finding: None,
+                title: Title::parse("Restart alias").unwrap(),
+            })
+            .await
+            .unwrap();
+
+        let mut stream = coord2
+            .start_thread_turn(StartThreadTurnRequest {
+                thread_id: tid.clone(),
+                turn_id: TurnId::parse("c0000000-0000-4000-8000-000000000080").unwrap(),
+                initiator: TurnInitiator::Writer,
+                message: "Check cadence.".to_owned(),
+                document_title: Title::parse("Harbor").unwrap(),
+                document_content: Markdown::parse("The tide rose slowly.\n").unwrap(),
+                document_scope: None,
+                cursor_offset: None,
+                selection: None,
+                artifacts: vec![],
+                context_documents: vec![],
+                scripted_override: None,
+            })
+            .await
+            .unwrap();
+        while stream.recv().await.is_some() {}
+
+        assert_eq!(
+            local2.chat_calls.load(Ordering::SeqCst),
+            1,
+            "local baseline should call Ollama once"
+        );
+        assert_eq!(
+            cloud2.chat_calls.load(Ordering::SeqCst),
+            1,
+            "custom non-catalog proxy alias must route to the cloud proxy after restart"
+        );
+        assert!(coord2.pending_comparison(&tid).is_some());
+
+        // Withdrawing consent after restart must recognize the custom alias trial
+        // as cloud, stop it, and discard the pending blind comparison.
+        coord2
+            .update_cloud_consent(CloudConsentUpdate {
+                granted: false,
+                disclosure_version: None,
+            })
+            .await
+            .unwrap();
+        let after = agent_store.get_settings().await.unwrap();
+        let stopped_trial = after.active_ab_trial.expect("trial persisted");
+        assert!(!stopped_trial.active);
+        assert_eq!(
+            stopped_trial.ended_reason,
+            Some(AbTrialEndedReason::Stopped)
+        );
+        assert!(coord2.pending_comparison(&tid).is_none());
     }
 }
