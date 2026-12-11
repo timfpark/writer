@@ -2,13 +2,12 @@
 //! data-directory resolution for the Writer service.
 //!
 //! This crate defines its own mirror settings types using only `contract`
-//! crates and the Rust standard library so `writer-server` can remain pure
-//! composition and lifecycle wiring without depending on provider or storage
-//! implementations inside configuration parsing.
+//! crates, `kit` helpers, and the Rust standard library so `writer-server` can
+//! remain pure composition and lifecycle wiring without depending on provider
+//! or storage implementations inside configuration parsing.
 
 mod cli;
 mod env;
-mod ollama_host;
 
 pub use cli::{
     CliCommand, CopyCommandConfig, copy_usage_text, parse_cli_args, parse_cli_args_from_env,
@@ -29,4 +28,4 @@ pub use env::{
     ScriptedModeSetting, ScriptedSettings, ServerConfig, SnapshotTimingConfig, StorageBackendKind,
     platform_data_dir,
 };
-pub use ollama_host::{DEFAULT_OLLAMA_HOST, normalize_ollama_host, ollama_host_is_loopback};
+pub use writer_kit::{DEFAULT_OLLAMA_HOST, normalize_ollama_host, ollama_host_is_loopback};

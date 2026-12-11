@@ -1,6 +1,10 @@
 //! Pure shared utilities with no internal workspace dependencies.
 
+mod ollama_host;
+
 use sha2::{Digest, Sha256};
+
+pub use ollama_host::{DEFAULT_OLLAMA_HOST, normalize_ollama_host, ollama_host_is_loopback};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 

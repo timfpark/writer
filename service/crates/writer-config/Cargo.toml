@@ -11,6 +11,7 @@ kind = "implementation"
 
 [dependencies]
 writer-agent-contract.workspace = true
+writer-kit.workspace = true
 
 [lints]
 workspace = true

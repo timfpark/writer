@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use writer_agent_contract::RawPowerReading;
-
-use crate::ollama_host::{DEFAULT_OLLAMA_HOST, normalize_ollama_host, ollama_host_is_loopback};
+use writer_kit::{DEFAULT_OLLAMA_HOST, normalize_ollama_host, ollama_host_is_loopback};
 
 /// Overrides the loopback port the service listens on.
 pub const PORT_VAR: &str = "WRITER_PORT";
@@ -609,9 +608,27 @@ mod tests {
         }
     }
 
+    /// Provides synthetic platform home directories so tests exercising
+    /// unrelated defaults or validation errors pass under both debug and
+    /// release profiles.
+    fn lookup_with_home(
+        pairs: &'static [(&'static str, &'static str)],
+    ) -> impl Fn(&str) -> Option<OsString> {
+        move |name| {
+            if let Some((_, value)) = pairs.iter().find(|(key, _)| *key == name) {
+                return Some(OsString::from(value));
+            }
+            match name {
+                "HOME" => Some(OsString::from("/Users/synthetic")),
+                "LOCALAPPDATA" => Some(OsString::from("C:\\Users\\synthetic\\AppData\\Local")),
+                _ => None,
+            }
+        }
+    }
+
     #[test]
     fn defaults_when_environment_is_empty() {
-        let config = ServerConfig::from_env_with(lookup(&[])).unwrap();
+        let config = ServerConfig::from_env_with(lookup_with_home(&[])).unwrap();
         assert_eq!(config.port, DEFAULT_PORT);
         assert!(config.data_dir.is_absolute());
         assert_eq!(config.storage, StorageBackendKind::Filesystem);
@@ -633,6 +650,17 @@ mod tests {
                 review_model: DEFAULT_REVIEW_MODEL.to_owned(),
             })
         );
+
+        #[cfg(debug_assertions)]
+        {
+            let debug_empty = ServerConfig::from_env_with(lookup(&[])).unwrap();
+            assert!(debug_empty.data_dir.is_absolute());
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            let err = ServerConfig::from_env_with(lookup(&[])).unwrap_err();
+            assert!(err.contains("WRITER_DATA_DIR"), "unexpected error: {err}");
+        }
     }
 
     #[test]
@@ -698,15 +726,28 @@ mod tests {
             local_override.memory_monitor_policy(),
             MemoryMonitorPolicy::Fixed(Some(32))
         );
+
+        let shorthand_cfg =
+            ServerConfig::from_env_with(lookup_with_home(&[("OLLAMA_HOST", "127.1")])).unwrap();
+        let PairWriterConfig::Ollama(shorthand_ollama) = shorthand_cfg.pair_writer else {
+            panic!("expected Ollama config");
+        };
+        assert_eq!(shorthand_ollama.host, "http://127.0.0.1:11434");
+        assert!(shorthand_ollama.host_is_loopback());
+        assert_eq!(
+            shorthand_ollama.memory_monitor_policy(),
+            MemoryMonitorPolicy::DetectHostOs
+        );
     }
 
     #[test]
     fn parses_scripted_and_none_pair_writer_modes() {
         let none_cfg =
-            ServerConfig::from_env_with(lookup(&[("WRITER_PAIR_WRITER", "none")])).unwrap();
+            ServerConfig::from_env_with(lookup_with_home(&[("WRITER_PAIR_WRITER", "none")]))
+                .unwrap();
         assert_eq!(none_cfg.pair_writer, PairWriterConfig::None);
 
-        let scripted_cfg = ServerConfig::from_env_with(lookup(&[
+        let scripted_cfg = ServerConfig::from_env_with(lookup_with_home(&[
             ("WRITER_PAIR_WRITER", "scripted"),
             ("WRITER_SCRIPTED_MODE", "fail-mid-stream"),
             ("WRITER_SCRIPTED_POWER", "battery:42"),
@@ -814,7 +855,7 @@ mod tests {
         ];
 
         for (env_pairs, expected_var) in cases {
-            let err = ServerConfig::from_env_with(lookup(env_pairs)).unwrap_err();
+            let err = ServerConfig::from_env_with(lookup_with_home(env_pairs)).unwrap_err();
             assert!(
                 err.contains(expected_var),
                 "expected error for {expected_var}, got: {err}"
@@ -840,6 +881,8 @@ mod tests {
             let err = ServerConfig::from_env_with(|name| {
                 if name == var_name {
                     Some(bad_value())
+                } else if name == "HOME" {
+                    Some(OsString::from("/Users/synthetic"))
                 } else {
                     None
                 }

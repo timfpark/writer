@@ -17,8 +17,7 @@ use writer_agent_contract::{
     StructuredCompletion, model_matches,
 };
 
-/// Default Ollama base URL on the writer's machine, per ADR 0010.
-pub const DEFAULT_OLLAMA_HOST: &str = "http://127.0.0.1:11434";
+pub use writer_kit::{DEFAULT_OLLAMA_HOST, normalize_ollama_host, ollama_host_is_loopback};
 
 /// Default conversation model chosen by ADR 0010.
 pub const DEFAULT_CONVERSATION_MODEL: &str = "gemma4:31b-mlx";
@@ -29,7 +28,6 @@ pub const DEFAULT_PAUSE_REVIEW_MODEL: &str = "gemma4:31b-mlx";
 /// Default Tier 2/3 chapter-settled review and continuity model (ADR 0010 / ADR 0013).
 pub const DEFAULT_REVIEW_MODEL: &str = "muse-glimmer:30b-mlx";
 
-const DEFAULT_OLLAMA_PORT: u16 = 11434;
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_FIRST_CHUNK_TIMEOUT: Duration = Duration::from_secs(180);
@@ -37,94 +35,6 @@ const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_KEEP_ALIVE: &str = "30m";
 const DEFAULT_NUM_PREDICT: u32 = 2_000;
 const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
-
-/// Normalizes an `OLLAMA_HOST` value following Ollama's own convention:
-/// scheme defaults to `http://`, port defaults to `11434`, and `0.0.0.0`
-/// resolves to `127.0.0.1`. Only `http://` URLs are accepted.
-pub fn normalize_ollama_host(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(DEFAULT_OLLAMA_HOST.to_owned());
-    }
-
-    let with_scheme = if let Some((scheme, _)) = trimmed.split_once("://") {
-        if !scheme.eq_ignore_ascii_case("http") {
-            return Err(
-                "OLLAMA_HOST must use http:// for a local Ollama instance (for example http://127.0.0.1:11434)"
-                    .to_owned(),
-            );
-        }
-        trimmed.to_owned()
-    } else {
-        format!("http://{trimmed}")
-    };
-
-    let authority = with_scheme
-        .split_once("://")
-        .map(|(_, rest)| rest.split('/').next().unwrap_or_default())
-        .unwrap_or_default();
-    let has_explicit_port = if let Some(after_bracket) = authority.strip_prefix('[') {
-        after_bracket
-            .split_once(']')
-            .is_some_and(|(_, tail)| tail.starts_with(':'))
-    } else {
-        authority.contains(':')
-    };
-
-    let mut url = reqwest::Url::parse(&with_scheme).map_err(|_| {
-        "OLLAMA_HOST must be a valid local HTTP host or URL (for example http://127.0.0.1:11434)"
-            .to_owned()
-    })?;
-
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("OLLAMA_HOST must not contain credentials".to_owned());
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        return Err("OLLAMA_HOST must not contain a query string or fragment".to_owned());
-    }
-    if url.path() != "/" && !url.path().is_empty() {
-        return Err("OLLAMA_HOST must not contain a path".to_owned());
-    }
-
-    let Some(host) = url.host_str() else {
-        return Err("OLLAMA_HOST must include a host name or address".to_owned());
-    };
-    if host == "0.0.0.0" {
-        url.set_host(Some("127.0.0.1"))
-            .map_err(|_| "OLLAMA_HOST could not normalize 0.0.0.0".to_owned())?;
-    }
-    if !has_explicit_port {
-        url.set_port(Some(DEFAULT_OLLAMA_PORT))
-            .map_err(|_| "OLLAMA_HOST could not set the default port 11434".to_owned())?;
-    }
-
-    Ok(url.as_str().trim_end_matches('/').to_owned())
-}
-
-/// Returns `true` when a normalized `OLLAMA_HOST` URL targets the local
-/// machine's loopback interface (`127.0.0.0/8`, `::1`, or `localhost`).
-///
-/// Used so host OS memory detection only runs when Ollama shares the same
-/// machine as `writer-server` (for example, not when `OLLAMA_HOST` points to
-/// `host.docker.internal` from a development container).
-pub fn ollama_host_is_loopback(host: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(host) else {
-        return false;
-    };
-    let Some(host_str) = url.host_str() else {
-        return false;
-    };
-    if host_str.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    let unbracketed = host_str
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host_str);
-    unbracketed
-        .parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
-}
 
 /// Configuration for [`OllamaProvider`].
 #[derive(Debug, Clone, PartialEq, Eq)]
