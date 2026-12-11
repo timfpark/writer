@@ -16,13 +16,21 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use tracing_subscriber::fmt::MakeWriter;
 use writer_agent::{AgentCoordinator, PromptRegistry};
+use writer_agent_contract::AgentServices;
 use writer_api::{
     ArtifactEntry, ArtifactKind, ArtifactList, ArtifactProvenance, BackgroundAgent, Document,
     DocumentFindings, DocumentSettlement, Problem, ReadSourceKind, Thread, TurnDoneEvent,
-    router_with_agent,
 };
 use writer_provider_scripted::{ScriptedConfig, ScriptedProvider};
 use writer_storage_fs::FilesystemStore;
+
+fn router_with_agent(
+    store: Arc<FilesystemStore>,
+    agent_store: Arc<FilesystemStore>,
+    agent: Arc<AgentCoordinator>,
+) -> axum::Router {
+    writer_api::router_with_agent(store, agent_store, AgentServices::from_coordinator(agent))
+}
 
 const SYNTHETIC_MARKER: &str = "SYNTHETIC-ARTIFACT-MARKER-K8P3";
 

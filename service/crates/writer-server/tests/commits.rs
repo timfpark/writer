@@ -20,10 +20,12 @@ use tempfile::TempDir;
 use tokio::sync::watch;
 use tower::ServiceExt;
 use writer_agent::AgentCoordinator;
+use writer_agent_contract::AgentServices;
 use writer_api::{
     Commit, CommitDocument, CommitKind, CommitList, CommitRestoreResult, CommitTree, Document,
-    DocumentContent, Problem, ProblemCode, SnapshotCoordinator, Workspace,
+    DocumentContent, Problem, ProblemCode, Workspace,
 };
+use writer_snapshots::SnapshotCoordinator;
 use writer_storage_fs::FilesystemStore;
 
 const MARKER: &str = "SYNTHETIC-HISTORY-MARKER-9d4e2a";
@@ -128,7 +130,10 @@ impl Api {
         let router = writer_api::router_with_agent_and_snapshots(
             store.clone(),
             store.clone(),
-            Arc::new(AgentCoordinator::unconfigured(store.clone(), store.clone())),
+            AgentServices::from_coordinator(Arc::new(AgentCoordinator::unconfigured(
+                store.clone(),
+                store.clone(),
+            ))),
             snapshots.clone(),
         );
         Self {

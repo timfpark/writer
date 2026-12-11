@@ -30,8 +30,8 @@ use tower_http::catch_panic::CatchPanicLayer;
 use utoipa::OpenApi;
 use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
 use utoipa_axum::routes;
-use writer_agent::AgentCoordinator;
-use writer_storage::{AgentStore, WorkspaceStore};
+use writer_agent_contract::AgentServices;
+use writer_storage::{AgentStore, NoopSnapshotTracker, SnapshotTracker, WorkspaceStore};
 
 pub use ab::{
     AbMatchupStatsView, AbStatsExport, AbStatsExportKind, AbTrial, AbTrialChangedEvent,
@@ -50,19 +50,18 @@ pub use artifacts::{
 };
 pub use commits::{
     Commit, CommitDelta, CommitDocument, CommitKind, CommitList, CommitRestoreResult, CommitTree,
-    CreateCommitRequest, CreateCommitRestoreRequest, SnapshotCoordinator, SnapshotError,
-    SnapshotTracker,
+    CreateCommitRequest, CreateCommitRestoreRequest, SnapshotError,
 };
 pub use documents::{Document, DocumentContent};
 pub use folders::Folder;
 pub use health::{Health, HealthStatus};
 pub use pair_writer::{
-    Agent, ArtifactsUpdatedEvent, AvailableModel, ChatContextDocument, ChatReadSource,
-    ChatReplyDelta, ChatReplyMetrics, ChatSelectionInput, ChatSourceKind, FindingsUpdatedEvent,
-    MeasuredModelInfo, ModeModelSetting, ModeReadiness, ModelsChangedEvent, PairWriterIssue,
-    PairWriterModelSettings, PairWriterModelsResponse, PairWriterModes, PairWriterPauseStatus,
-    PairWriterStatus, PauseChangedEvent, PowerChangedEvent, PowerPolicy, PowerPolicyStatus,
-    PowerSource, ReadingScope, ReplacePairWriterModelsRequest, ReplacePairWriterPauseRequest,
+    ArtifactsUpdatedEvent, AvailableModel, ChatContextDocument, ChatReadSource, ChatReplyDelta,
+    ChatReplyMetrics, ChatSelectionInput, ChatSourceKind, FindingsUpdatedEvent, MeasuredModelInfo,
+    ModeModelSetting, ModeReadiness, ModelsChangedEvent, PairWriterIssue, PairWriterModelSettings,
+    PairWriterModelsResponse, PairWriterModes, PairWriterPauseStatus, PairWriterStatus,
+    PauseChangedEvent, PowerChangedEvent, PowerPolicy, PowerPolicyStatus, PowerSource,
+    ReadingScope, ReplacePairWriterModelsRequest, ReplacePairWriterPauseRequest,
     ReviewAbReadyEvent, ThreadActivityEvent,
 };
 pub use problem::{Problem, ProblemCode, ProblemFieldError};
@@ -92,6 +91,10 @@ pub use workspace::{ItemKind, Store, Workspace, WorkspaceItem};
 /// The agent storage every conversation and snapshot handler reaches through router state.
 pub type AgentStoreHandle = Arc<dyn AgentStore>;
 
+/// The automatic snapshot tracker every workspace mutation and commit handler
+/// reaches through router state.
+pub type SnapshotTrackerHandle = Arc<dyn SnapshotTracker>;
+
 /// The request body limit of operations that carry document content: 1 MiB
 /// of content escaped at up to six bytes per character, plus the other
 /// fields, as ADR 0005 sets. Other operations keep axum's 2 MiB default.
@@ -101,8 +104,8 @@ const CONTENT_BODY_LIMIT: usize = 8 * 1024 * 1024;
 struct AppState {
     store: Store,
     agent_store: AgentStoreHandle,
-    agent: Agent,
-    snapshots: SnapshotTracker,
+    agent: AgentServices,
+    snapshots: SnapshotTrackerHandle,
 }
 
 impl FromRef<AppState> for Store {
@@ -117,13 +120,13 @@ impl FromRef<AppState> for AgentStoreHandle {
     }
 }
 
-impl FromRef<AppState> for Agent {
+impl FromRef<AppState> for AgentServices {
     fn from_ref(state: &AppState) -> Self {
-        Arc::clone(&state.agent)
+        state.agent.clone()
     }
 }
 
-impl FromRef<AppState> for SnapshotTracker {
+impl FromRef<AppState> for SnapshotTrackerHandle {
     fn from_ref(state: &AppState) -> Self {
         Arc::clone(&state.snapshots)
     }
@@ -295,37 +298,35 @@ fn panic_response(_panic: Box<dyn Any + Send + 'static>) -> Response {
     Problem::internal_error().into_response()
 }
 
-/// The router the service serves with no pair-writer provider configured,
-/// reading and writing the workspace and agent state in `store`.
+/// The router the service serves with null-object [`AgentServices::unconfigured`]
+/// (no pair-writer provider, artifact merging, acted-finding detection, or
+/// prompt catalog) and a no-op snapshot tracker, reading and writing workspace
+/// and agent state in `store`. Callers that need unconfigured coordinator
+/// behavior matching `WRITER_PAIR_WRITER=none` should use [`router_with_agent`].
 pub fn router<S: WorkspaceStore + AgentStore + 'static>(store: Arc<S>) -> Router {
     let workspace_store: Store = store.clone();
     let agent_store: AgentStoreHandle = store;
-    let agent = Arc::new(AgentCoordinator::unconfigured(
-        Arc::clone(&workspace_store),
-        Arc::clone(&agent_store),
-    ));
-    router_with_agent(workspace_store, agent_store, agent)
+    router_with_agent(workspace_store, agent_store, AgentServices::unconfigured())
 }
 
 /// The router the service serves, reading and writing workspace items in
 /// `store`, agent state in `agent_store`, and answering pair-writer turns with
-/// `agent`.
-pub fn router_with_agent(store: Store, agent_store: AgentStoreHandle, agent: Agent) -> Router {
-    router_with_agent_and_snapshots(
-        store,
-        agent_store,
-        agent,
-        Arc::new(SnapshotCoordinator::new()),
-    )
+/// `agent` and a no-op snapshot tracker.
+pub fn router_with_agent(
+    store: Store,
+    agent_store: AgentStoreHandle,
+    agent: AgentServices,
+) -> Router {
+    router_with_agent_and_snapshots(store, agent_store, agent, Arc::new(NoopSnapshotTracker))
 }
 
-/// The router the service serves with an externally managed
-/// [`SnapshotCoordinator`] for timer-driven and shutdown automatic snapshots.
+/// The router the service serves with externally managed [`AgentServices`] and
+/// [`SnapshotTracker`] for timer-driven and shutdown automatic snapshots.
 pub fn router_with_agent_and_snapshots(
     store: Store,
     agent_store: AgentStoreHandle,
-    agent: Agent,
-    snapshots: SnapshotTracker,
+    agent: AgentServices,
+    snapshots: SnapshotTrackerHandle,
 ) -> Router {
     with_problem_fallbacks(parts().0.with_state(AppState {
         store,

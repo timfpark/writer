@@ -14,10 +14,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use writer_agent::{AgentCoordinator, PromptRegistry};
 use writer_agent_contract::{
-    FixedMemoryMonitor, FixedPowerMonitor, HostMemoryMonitor, ModelProvider, PowerMonitor,
-    RawPowerReading, UnconfiguredProvider,
+    AgentServices, FixedMemoryMonitor, FixedPowerMonitor, HostMemoryMonitor, ModelProvider,
+    PowerMonitor, RawPowerReading, UnconfiguredProvider,
 };
-use writer_api::SnapshotCoordinator;
 use writer_host_monitor::{OsMemoryMonitor, OsPowerMonitor};
 use writer_provider_ollama::{
     DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, DEFAULT_PAUSE_REVIEW_MODEL,
@@ -25,6 +24,7 @@ use writer_provider_ollama::{
     ollama_host_is_loopback,
 };
 use writer_provider_scripted::{ScriptedConfig, ScriptedMode, ScriptedProvider};
+use writer_snapshots::SnapshotCoordinator;
 use writer_storage::{AgentStore, CopyError, CopyOptions, WorkspaceStore, copy_workspace};
 use writer_storage_fs::FilesystemStore;
 use writer_storage_sql::{DATABASE_FILE as SQLITE_DATABASE_FILE, SqliteStore};
@@ -894,8 +894,8 @@ async fn main() -> ExitCode {
     let router = writer_api::router_with_agent_and_snapshots(
         Arc::clone(&workspace_store),
         agent_store,
-        agent,
-        Arc::clone(&snapshots),
+        AgentServices::from_coordinator(agent),
+        snapshots.clone(),
     );
     let server = axum::serve(listener, router).with_graceful_shutdown(async move {
         shutdown.await;

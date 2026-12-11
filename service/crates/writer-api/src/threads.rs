@@ -18,9 +18,8 @@ use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use writer_agent_contract::{
-    self as agent, AbTrialService, ConversationEngine, CoordinatorError, PairWriterRuntime,
-    ReviewEngine, ScriptedStreamOverride, StartThreadTurnRequest, StartTurnContextDocument,
-    ThreadTurnEvent, ThreadTurnStream,
+    self as agent, AgentServices, CoordinatorError, ScriptedStreamOverride, StartThreadTurnRequest,
+    StartTurnContextDocument, ThreadTurnEvent, ThreadTurnStream,
 };
 use writer_domain::{
     self as domain, Conflict, FindingId, ItemId, MAX_CONTENT_BYTES, MAX_MESSAGE_BYTES, Markdown,
@@ -32,7 +31,7 @@ use writer_storage::{AgentStore, StoreError};
 use crate::AgentStoreHandle;
 use crate::extract::{Json, Path, Query};
 use crate::pair_writer::{
-    Agent, ChatContextDocument, ChatReplyDelta, ChatReplyMetrics, ChatSelectionInput, ReadingScope,
+    ChatContextDocument, ChatReplyDelta, ChatReplyMetrics, ChatSelectionInput, ReadingScope,
 };
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 use crate::snapshots::TextSnapshot;
@@ -1294,7 +1293,7 @@ fn parse_scripted_stream_override(
 )]
 pub(crate) async fn create_thread_turn(
     State(agent_store): State<AgentStoreHandle>,
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Path(thread_id): Path<String>,
     headers: HeaderMap,
     Json(body): Json<CreateThreadTurnRequest>,
@@ -1395,13 +1394,15 @@ pub(crate) async fn create_thread_turn(
     // Include the active book's merged Story notes and Timeline in what the turn reads (ADR 0012).
     let artifacts = match agent_store.get_thread(thread_id.clone()).await {
         Ok(thread) => {
-            ReviewEngine::load_chat_living_artifacts(agent.as_ref(), thread.document_id).await
+            agent
+                .reviews
+                .load_chat_living_artifacts(thread.document_id)
+                .await
         }
         Err(_) => Vec::new(),
     };
 
-    let scripted_override =
-        parse_scripted_stream_override(&headers, PairWriterRuntime::is_scripted(agent.as_ref()));
+    let scripted_override = parse_scripted_stream_override(&headers, agent.runtime.is_scripted());
 
     let request = StartThreadTurnRequest {
         thread_id,
@@ -1418,7 +1419,9 @@ pub(crate) async fn create_thread_turn(
         scripted_override,
     };
 
-    let stream = ConversationEngine::start_thread_turn(agent.as_ref(), request)
+    let stream = agent
+        .conversations
+        .start_thread_turn(request)
         .await
         .map_err(|err| match err {
             CoordinatorError::NotFound => Problem::from(StoreError::NotFound),
@@ -1461,14 +1464,14 @@ pub(crate) async fn create_thread_turn(
 )]
 pub(crate) async fn delete_thread_stream(
     State(agent_store): State<AgentStoreHandle>,
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Path(thread_id): Path<String>,
 ) -> Result<StatusCode, Problem> {
     let id = path_thread_id(&thread_id)?;
     // Verify the thread exists first.
     let _ = agent_store.get_thread(id.clone()).await?;
-    ConversationEngine::stop_thread_stream(agent.as_ref(), &id).await;
-    let _ = AbTrialService::cancel_pending_comparison(agent.as_ref(), &id).await;
+    agent.conversations.stop_thread_stream(&id).await;
+    let _ = agent.ab_trials.cancel_pending_comparison(&id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1502,13 +1505,13 @@ pub(crate) async fn delete_thread_stream(
 )]
 pub(crate) async fn get_thread_pending_comparison(
     State(agent_store): State<AgentStoreHandle>,
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Path(thread_id): Path<String>,
 ) -> Result<Json<PendingAbComparisonResponse>, Problem> {
     let id = path_thread_id(&thread_id)?;
     let _ = agent_store.get_thread(id.clone()).await?;
     Ok(Json(PendingAbComparisonResponse {
-        comparison: AbTrialService::pending_comparison(agent.as_ref(), &id).map(Into::into),
+        comparison: agent.ab_trials.pending_comparison(&id).map(Into::into),
     }))
 }
 
@@ -1547,19 +1550,16 @@ pub(crate) async fn get_thread_pending_comparison(
     )
 )]
 pub(crate) async fn replace_thread_turn_choice(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Path((thread_id, turn_id)): Path<(String, String)>,
     Json(body): Json<ReplaceThreadTurnChoiceRequest>,
 ) -> Result<Json<ThreadTurnChoiceResponse>, Problem> {
     let thread_id = path_thread_id(&thread_id)?;
     let turn_id = TurnId::parse(&turn_id).map_err(|_| Problem::from(StoreError::NotFound))?;
-    let resolution = AbTrialService::resolve_thread_turn_choice(
-        agent.as_ref(),
-        thread_id,
-        turn_id,
-        body.choice.into(),
-    )
-    .await?;
+    let resolution = agent
+        .ab_trials
+        .resolve_thread_turn_choice(thread_id, turn_id, body.choice.into())
+        .await?;
 
     Ok(Json(ThreadTurnChoiceResponse {
         turn: resolution.turn.into(),
@@ -1612,14 +1612,14 @@ pub struct ReplaceThreadTurnSuggestionOutcomeRequest {
     )
 )]
 pub(crate) async fn replace_thread_turn_suggestion_outcome(
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     State(agent_store): State<AgentStoreHandle>,
     Path((thread_id, turn_id)): Path<(String, String)>,
     Json(body): Json<ReplaceThreadTurnSuggestionOutcomeRequest>,
 ) -> Result<StatusCode, Problem> {
     let tid = path_thread_id(&thread_id)?;
     let turn_id = TurnId::parse(&turn_id).map_err(|_| Problem::not_found())?;
-    let conv_prompt = agent.prompts_snapshot().settings.conversation;
+    let conv_prompt = agent.runtime.prompts_snapshot().settings.conversation;
     let fallback = Some((conv_prompt.prompt, conv_prompt.digest));
     agent_store
         .record_turn_suggestion_outcome(tid, turn_id, body.outcome.into(), fallback)
@@ -1842,11 +1842,11 @@ pub(crate) async fn get_thread_export(
 )]
 pub(crate) async fn delete_thread(
     State(agent_store): State<AgentStoreHandle>,
-    State(agent): State<Agent>,
+    State(agent): State<AgentServices>,
     Path(thread_id): Path<String>,
 ) -> Result<StatusCode, Problem> {
     let id = path_thread_id(&thread_id)?;
-    agent.cancel_for_delete(&id).await;
+    agent.conversations.cancel_for_delete(&id).await;
     agent_store.delete_thread(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

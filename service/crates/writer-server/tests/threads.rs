@@ -18,8 +18,9 @@ use tokio::sync::Notify;
 use tower::ServiceExt;
 use writer_agent::{AgentCoordinator, PromptRegistry};
 use writer_agent_contract::{
-    AgentFuture, ModelChatRequest, ModelProvider, ModelReplyStream, ModelStreamEvent,
-    PairWriterStatus, PromptMessage, ReplyError, ScriptedStreamOverride, UnconfiguredProvider,
+    AgentFuture, AgentServices, ModelChatRequest, ModelProvider, ModelReplyStream,
+    ModelStreamEvent, PairWriterStatus, PromptMessage, ReplyError, ScriptedStreamOverride,
+    UnconfiguredProvider,
 };
 use writer_api::{
     AuditOutcome, ChatReplyDelta, Problem, ProblemCode, ReadSourceKind, TextSnapshot, Thread,
@@ -88,7 +89,11 @@ async fn open_router(dir: &std::path::Path, provider: Arc<dyn ModelProvider>) ->
         provider,
         PromptRegistry::embedded(),
     ));
-    writer_api::router_with_agent(store.clone(), store, coordinator)
+    writer_api::router_with_agent(
+        store.clone(),
+        store,
+        AgentServices::from_coordinator(coordinator),
+    )
 }
 
 fn parse_sse(body: &str) -> Vec<(String, String)> {

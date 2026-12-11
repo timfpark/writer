@@ -27,12 +27,12 @@ crates.
 `[dev-dependencies]` with no exceptions or allowlists, and confine axum/Tower
 to `writer-api` and `writer-server` and utoipa to `writer-api`.
 
-Stories [82](./0082-decouple-api-and-extract-snapshots.md) and
-[83](./0083-trim-writer-server-to-wiring-only.md) remediate the remaining
-pre-existing violations in the workspace and annotate every crate's `Cargo.toml`
-with `[package.metadata.writer] kind = "..."`. Once those stories land, this story
-enables strict automated enforcement in [tools/check](../../tools/check) with
-zero allowlists and locks the invariant for all upcoming `service/` work (such
+Story [83](./0083-trim-writer-server-to-wiring-only.md) remediates the
+remaining pre-existing violation in the workspace and annotates `writer-server`
+and `writer-config` with `[package.metadata.writer] kind = "..."`. Once that
+story lands, this story enables strict automated enforcement in
+[tools/check](../../tools/check) with zero allowlists and locks the invariant
+for all upcoming `service/` work (such
 as [backlog 76](./0076-service-cloud-model-proxy-provider.md),
 [backlog 50](./0050-threads-and-outline.md),
 [backlog 52](./0052-session-recap.md), and

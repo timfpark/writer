@@ -19,7 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
 use writer_agent::{AgentCoordinator, PromptRegistry};
 use writer_agent_contract::{
-    FixedMemoryMonitor, FixedPowerMonitor, ModelProvider, UnconfiguredProvider,
+    AgentServices, FixedMemoryMonitor, FixedPowerMonitor, ModelProvider, UnconfiguredProvider,
 };
 use writer_api::{
     ChatReplyDelta, PairWriterIssue, PairWriterModelsResponse, PairWriterStatus as ApiStatus,
@@ -77,7 +77,11 @@ async fn router_for(provider: Arc<dyn ModelProvider>) -> (TempDir, Router) {
         provider,
         PromptRegistry::embedded(),
     ));
-    let router = writer_api::router_with_agent(store.clone(), store, coordinator);
+    let router = writer_api::router_with_agent(
+        store.clone(),
+        store,
+        AgentServices::from_coordinator(coordinator),
+    );
     (dir, router)
 }
 
@@ -977,7 +981,11 @@ async fn ollama_model_settings_lists_measured_models_switches_at_runtime_and_cle
         Arc::new(FixedPowerMonitor::ac()),
         Arc::new(FixedMemoryMonitor::new(Some(32))),
     ));
-    let router = writer_api::router_with_agent(store.clone(), store.clone(), coordinator);
+    let router = writer_api::router_with_agent(
+        store.clone(),
+        store.clone(),
+        AgentServices::from_coordinator(coordinator),
+    );
 
     // 1. GET /api/v1/pair-writer/models lists pulled models with ADR 0010 data and memory warnings.
     let res = router
@@ -1289,7 +1297,11 @@ async fn concurrent_pause_and_model_updates_preserve_all_persisted_settings() {
         fast_scripted(ScriptedMode::Ready),
         PromptRegistry::embedded(),
     ));
-    let router = writer_api::router_with_agent(store.clone(), store.clone(), coordinator.clone());
+    let router = writer_api::router_with_agent(
+        store.clone(),
+        store.clone(),
+        AgentServices::from_coordinator(coordinator.clone()),
+    );
 
     let (pause_res, conv_res, review_res) = tokio::join!(
         router.clone().oneshot(

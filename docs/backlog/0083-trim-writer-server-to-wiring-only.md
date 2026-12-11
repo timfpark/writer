@@ -109,4 +109,4 @@ environment variables such as `WRITER_PROXY_URL` and `WRITER_PROXY_API_KEY` in
 
 ## Prerequisites
 
-* [Decouple writer-api, extract writer-snapshots, and add contract-fake API tests](./0082-decouple-api-and-extract-snapshots.md)
+None.

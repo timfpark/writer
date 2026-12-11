@@ -1,0 +1,22 @@
+[package]
+name = "writer-snapshots"
+description = "Timer-driven and graceful-shutdown automatic workspace snapshot coordinator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.writer]
+kind = "implementation"
+
+[dependencies]
+tokio.workspace = true
+tracing.workspace = true
+writer-domain.workspace = true
+writer-storage.workspace = true
+
+[dev-dependencies]
+writer-storage = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

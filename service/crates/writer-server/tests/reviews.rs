@@ -19,19 +19,27 @@ use tower::ServiceExt;
 use tracing_subscriber::fmt::MakeWriter;
 use writer_agent::{AgentCoordinator, PromptRegistry};
 use writer_agent_contract::{
-    AgentFuture, FixedPowerMonitor, ModelChatRequest, ModelProvider, ModelReplyStream,
-    ModelStreamEvent, ModelStructuredRequest, PairWriterStatus, PowerSource, RawPowerReading,
-    ReplyError, StructuredCompletion,
+    AgentFuture, AgentServices, FixedPowerMonitor, ModelChatRequest, ModelProvider,
+    ModelReplyStream, ModelStreamEvent, ModelStructuredRequest, PairWriterStatus, PowerSource,
+    RawPowerReading, ReplyError, StructuredCompletion,
 };
 use writer_api::{
     AuditRecord, Dismissal, DismissalList, Document, DocumentFindings, PairWriterPauseStatus,
     PairWriterStatus as ApiPairWriterStatus, Problem, ReviewDoneEvent, ReviewDoneStatus,
-    ReviewFindingEvent, router_with_agent,
+    ReviewFindingEvent,
 };
 use writer_kit::sha256_hex;
 use writer_provider_ollama::{OllamaConfig, OllamaProvider};
 use writer_provider_scripted::{ScriptedConfig, ScriptedProvider};
 use writer_storage_fs::FilesystemStore;
+
+fn router_with_agent(
+    store: Arc<FilesystemStore>,
+    agent_store: Arc<FilesystemStore>,
+    agent: Arc<AgentCoordinator>,
+) -> axum::Router {
+    writer_api::router_with_agent(store, agent_store, AgentServices::from_coordinator(agent))
+}
 
 const SYNTHETIC_MARKER: &str = "SYNTHETIC-REVIEW-MARKER-Q7M4";
 

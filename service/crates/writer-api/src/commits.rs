@@ -1,221 +1,23 @@
-//! Version history, explicit commits, automatic snapshot coordination,
-//! historical reads, and workspace/item restore (ADR 0015).
+//! Version history, explicit commits, historical reads, and workspace/item
+//! restore (ADR 0015).
 //!
 //! No commit message, title, or document content is ever logged or included
 //! in an error response.
-
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, watch};
 use utoipa::ToSchema;
 use writer_domain::{
     self as domain, CommitId, CommitListQuery, CommitMessage, ItemId, SnapshotErrorCode,
-    utc_rfc3339_now,
 };
 use writer_storage::StoreError;
 
+use crate::SnapshotTrackerHandle;
 use crate::extract::{Json, Path, Query};
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 use crate::workspace::{Store, WorkspaceItem};
-
-/// Shared handle to the in-memory automatic snapshot tracker and error state.
-pub type SnapshotTracker = Arc<SnapshotCoordinator>;
-
-#[derive(Default)]
-struct SnapshotState {
-    first_mutation_at: Option<Instant>,
-    last_mutation_at: Option<Instant>,
-    last_error: Option<domain::SnapshotError>,
-}
-
-/// Tracks uncommitted workspace mutations for `writer-server`'s automatic
-/// snapshot timers (5 min idle, 30 min max interval, unconditional shutdown)
-/// and stores `Workspace.lastSnapshotError` in memory until the next
-/// successful commit or snapshot (ADR 0015).
-#[derive(Default)]
-pub struct SnapshotCoordinator {
-    state: Mutex<SnapshotState>,
-    notify: Notify,
-}
-
-impl SnapshotCoordinator {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Records a workspace mutation (`create`, `rename`, `place`,
-    /// `replace_content`, `replace_language`, `delete`, or `restore`).
-    pub fn record_mutation(&self) {
-        let now = Instant::now();
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.first_mutation_at.get_or_insert(now);
-        guard.last_mutation_at = Some(now);
-        drop(guard);
-        self.notify.notify_one();
-    }
-
-    /// Clears pending timers and `lastSnapshotError` after an explicit commit
-    /// or automatic snapshot succeeds.
-    pub fn record_commit_succeeded(&self) {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.first_mutation_at = None;
-        guard.last_mutation_at = None;
-        guard.last_error = None;
-        drop(guard);
-        self.notify.notify_one();
-    }
-
-    /// Records a failed background snapshot and resets retry timers to `now`
-    /// so subsequent triggers keep retrying without busy-looping.
-    pub fn record_snapshot_error(&self, error: domain::SnapshotError) {
-        let now = Instant::now();
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.last_error = Some(error);
-        guard.first_mutation_at = Some(now);
-        guard.last_mutation_at = Some(now);
-        drop(guard);
-        self.notify.notify_one();
-    }
-
-    /// Returns the most recent failed background snapshot, if any.
-    pub fn last_error(&self) -> Option<SnapshotError> {
-        let guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.last_error.clone().map(SnapshotError::from)
-    }
-
-    fn next_deadline(&self, idle: Duration, max: Duration) -> Option<Instant> {
-        let guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let first = guard.first_mutation_at?;
-        let last = guard.last_mutation_at?;
-        let idle_at = (!idle.is_zero()).then(|| last + idle);
-        let max_at = (!max.is_zero()).then(|| first + max);
-        match (idle_at, max_at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
-    }
-
-    /// Attempts one automatic snapshot and updates coordinator state and logs.
-    pub async fn take_snapshot(&self, store: &Store, reason: &'static str) {
-        match store.create_snapshot().await {
-            Ok(Some(record)) => {
-                self.record_commit_succeeded();
-                tracing::info!(
-                    commit_id = %record.id,
-                    reason,
-                    words_added = record.stats.words_added,
-                    words_removed = record.stats.words_removed,
-                    "recorded automatic workspace snapshot"
-                );
-            }
-            Ok(None) => {
-                self.record_commit_succeeded();
-            }
-            Err(StoreError::UnreadableContent { item_ids }) => {
-                tracing::warn!(
-                    reason,
-                    unreadable_count = item_ids.len(),
-                    ?item_ids,
-                    "automatic snapshot skipped due to unreadable workspace content"
-                );
-                self.record_snapshot_error(domain::SnapshotError {
-                    code: SnapshotErrorCode::UnreadableContent,
-                    at: utc_rfc3339_now(),
-                    item_ids,
-                });
-            }
-            Err(error) => {
-                tracing::warn!(%error, reason, "automatic snapshot failed");
-                self.record_snapshot_error(domain::SnapshotError {
-                    code: SnapshotErrorCode::InternalError,
-                    at: utc_rfc3339_now(),
-                    item_ids: Vec::new(),
-                });
-            }
-        }
-    }
-
-    /// Runs the timer-driven background snapshot loop until `shutdown` signals
-    /// `true`. Setting both `idle` and `max` to zero disables timer-driven
-    /// snapshots cleanly.
-    pub async fn run_background_loop(
-        self: Arc<Self>,
-        store: Store,
-        idle: Duration,
-        max: Duration,
-        mut shutdown: watch::Receiver<bool>,
-    ) {
-        if idle.is_zero() && max.is_zero() {
-            let _ = shutdown.wait_for(|&stopped| stopped).await;
-            return;
-        }
-        loop {
-            if *shutdown.borrow() {
-                break;
-            }
-            match self.next_deadline(idle, max) {
-                None => {
-                    tokio::select! {
-                        () = self.notify.notified() => {}
-                        _ = shutdown.changed() => {
-                            if *shutdown.borrow() {
-                                break;
-                            }
-                        }
-                    }
-                }
-                Some(deadline) => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        self.take_snapshot(&store, "timer").await;
-                        continue;
-                    }
-                    let sleep = tokio::time::sleep(deadline - now);
-                    tokio::pin!(sleep);
-                    tokio::select! {
-                        () = &mut sleep => {
-                            self.take_snapshot(&store, "timer").await;
-                        }
-                        () = self.notify.notified() => {}
-                        _ = shutdown.changed() => {
-                            if *shutdown.borrow() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Runs one unconditional automatic snapshot during graceful shutdown
-    /// (no-op when unchanged or empty).
-    pub async fn run_shutdown_snapshot(&self, store: &Store) {
-        self.take_snapshot(store, "shutdown").await;
-    }
-}
 
 // --- Transport types (ADR 0015) ---
 
@@ -520,7 +322,7 @@ pub(crate) async fn list_commits(
 )]
 pub(crate) async fn create_commit(
     State(store): State<Store>,
-    State(snapshots): State<SnapshotTracker>,
+    State(snapshots): State<SnapshotTrackerHandle>,
     Json(body): Json<CreateCommitRequest>,
 ) -> Result<Response, Problem> {
     let message = match body.message {
@@ -677,7 +479,7 @@ pub(crate) async fn get_commit_document(
 )]
 pub(crate) async fn create_commit_restore(
     State(store): State<Store>,
-    State(snapshots): State<SnapshotTracker>,
+    State(snapshots): State<SnapshotTrackerHandle>,
     Path(commit_id): Path<String>,
     Json(body): Json<CreateCommitRestoreRequest>,
 ) -> Result<Json<CommitRestoreResult>, Problem> {
