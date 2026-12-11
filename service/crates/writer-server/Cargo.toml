@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[package.metadata.writer]
+kind = "binary"
+
 [dependencies]
 axum.workspace = true
 tokio.workspace = true
@@ -14,6 +17,7 @@ tracing-subscriber.workspace = true
 writer-agent.workspace = true
 writer-agent-contract.workspace = true
 writer-api.workspace = true
+writer-config.workspace = true
 writer-host-monitor.workspace = true
 writer-provider-ollama.workspace = true
 writer-provider-scripted.workspace = true

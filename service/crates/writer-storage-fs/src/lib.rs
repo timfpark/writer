@@ -171,6 +171,36 @@ impl FilesystemStore {
         &self.data
     }
 
+    /// The workspace root directory inside `data_dir` (`<data_dir>/workspace`).
+    pub fn workspace_path(data_dir: &Path) -> PathBuf {
+        data_dir.join(disk::WORKSPACE_DIR)
+    }
+
+    /// Returns `true` when `data_dir` contains a filesystem workspace directory
+    /// suitable as a `copy` source.
+    pub fn source_exists(data_dir: &Path) -> bool {
+        Self::workspace_path(data_dir).is_dir()
+    }
+
+    /// Returns `true` when the workspace path inside `data_dir` already exists.
+    pub fn destination_exists(data_dir: &Path) -> bool {
+        Self::workspace_path(data_dir).exists()
+    }
+
+    /// Removes the `<data_dir>/workspace` directory created during a failed
+    /// `copy` operation, and removes `data_dir` itself if it did not exist
+    /// beforehand and is now empty.
+    pub fn cleanup_partial_destination(data_dir: &Path, dir_existed: bool) -> io::Result<()> {
+        let workspace_dir = Self::workspace_path(data_dir);
+        if workspace_dir.exists() {
+            fs::remove_dir_all(&workspace_dir)?;
+        }
+        if !dir_existed {
+            let _ = fs::remove_dir(data_dir);
+        }
+        Ok(())
+    }
+
     /// Runs `f` under the exclusive workspace lock in one blocking task that
     /// owns the guard and a permit, so a dropped request cannot release the
     /// lock or skip the document-deletion hook while its I/O runs.

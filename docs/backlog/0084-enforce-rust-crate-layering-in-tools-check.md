@@ -27,10 +27,9 @@ crates.
 `[dev-dependencies]` with no exceptions or allowlists, and confine axum/Tower
 to `writer-api` and `writer-server` and utoipa to `writer-api`.
 
-Story [83](./0083-trim-writer-server-to-wiring-only.md) remediates the
-remaining pre-existing violation in the workspace and annotates `writer-server`
-and `writer-config` with `[package.metadata.writer] kind = "..."`. Once that
-story lands, this story enables strict automated enforcement in
+Every crate in the workspace is classified with `[package.metadata.writer] kind = "..."`
+and `writer-server` is trimmed to wiring code only, with CLI and environment
+parsing in `writer-config`. This story enables strict automated enforcement in
 [tools/check](../../tools/check) with zero allowlists and locks the invariant
 for all upcoming `service/` work (such
 as [backlog 76](./0076-service-cloud-model-proxy-provider.md),
@@ -115,4 +114,4 @@ as [backlog 76](./0076-service-cloud-model-proxy-provider.md),
 
 ## Prerequisites
 
-* [Trim writer-server to wiring code only](./0083-trim-writer-server-to-wiring-only.md)
+None.

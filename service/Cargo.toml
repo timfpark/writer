@@ -12,6 +12,7 @@ publish = false
 writer-agent = { path = "crates/writer-agent" }
 writer-agent-contract = { path = "crates/writer-agent-contract" }
 writer-api = { path = "crates/writer-api" }
+writer-config = { path = "crates/writer-config" }
 writer-domain = { path = "crates/writer-domain" }
 writer-host-monitor = { path = "crates/writer-host-monitor" }
 writer-kit = { path = "crates/writer-kit" }

@@ -1920,6 +1920,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "writer-config"
+version = "0.1.0"
+dependencies = [
+ "writer-agent-contract",
+]
+
+[[package]]
 name = "writer-domain"
 version = "0.1.0"
 dependencies = [
@@ -1983,6 +1990,7 @@ dependencies = [
  "writer-agent",
  "writer-agent-contract",
  "writer-api",
+ "writer-config",
  "writer-domain",
  "writer-host-monitor",
  "writer-kit",
