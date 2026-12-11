@@ -352,6 +352,10 @@ struct StoredAbTrialConfig {
     mode: String,
     baseline: StoredAbVariant,
     challenger: StoredAbVariant,
+    #[serde(default)]
+    baseline_locality: Option<StoredModelLocality>,
+    #[serde(default)]
+    challenger_locality: Option<StoredModelLocality>,
     sampling_percent: u8,
     #[serde(default)]
     max_samples: Option<u32>,
@@ -4553,6 +4557,8 @@ impl StoredAbTrialConfig {
             mode: c.mode.as_str().to_owned(),
             baseline: StoredAbVariant::from_domain(&c.baseline),
             challenger: StoredAbVariant::from_domain(&c.challenger),
+            baseline_locality: c.baseline_locality.map(StoredModelLocality::from_domain),
+            challenger_locality: c.challenger_locality.map(StoredModelLocality::from_domain),
             sampling_percent: c.sampling_percent,
             max_samples: c.max_samples,
             ends_at: c.ends_at.clone(),
@@ -4574,6 +4580,8 @@ impl StoredAbTrialConfig {
             mode: AbTrialMode::parse(&self.mode)?,
             baseline: self.baseline.to_domain(),
             challenger: self.challenger.to_domain(),
+            baseline_locality: self.baseline_locality.map(StoredModelLocality::to_domain),
+            challenger_locality: self.challenger_locality.map(StoredModelLocality::to_domain),
             sampling_percent: self.sampling_percent,
             max_samples: self.max_samples,
             ends_at: self.ends_at.clone(),

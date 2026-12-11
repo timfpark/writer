@@ -1855,6 +1855,8 @@ pub async fn ab_stats_record_aggregate_survive_reopen_and_export_round_trip<H: A
                 mode: AbTrialMode::Conversation,
                 baseline: baseline.clone(),
                 challenger: challenger.clone(),
+                baseline_locality: Some(ModelLocality::Local),
+                challenger_locality: Some(ModelLocality::Cloud),
                 sampling_percent: 100,
                 max_samples: Some(2),
                 ends_at: None,
@@ -1884,11 +1886,13 @@ pub async fn ab_stats_record_aggregate_survive_reopen_and_export_round_trip<H: A
         .await
         .unwrap();
 
-    // After 1 of 2 samples, trial is still active.
+    // After 1 of 2 samples, trial is still active and variant localities survive persistence.
     let mid_settings = store.get_settings().await.unwrap();
     let mid_trial = mid_settings.active_ab_trial.as_ref().unwrap();
     assert!(mid_trial.active);
     assert_eq!(mid_trial.completed_samples, 1);
+    assert_eq!(mid_trial.baseline_locality, Some(ModelLocality::Local));
+    assert_eq!(mid_trial.challenger_locality, Some(ModelLocality::Cloud));
 
     let stats = store
         .record_ab_outcome(NewAbOutcome {

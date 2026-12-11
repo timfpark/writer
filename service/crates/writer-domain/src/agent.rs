@@ -1036,6 +1036,11 @@ pub struct AbTrialConfig {
     pub mode: AbTrialMode,
     pub baseline: AbVariant,
     pub challenger: AbVariant,
+    /// Persisted execution locality for `baseline.model` so custom proxy
+    /// aliases route to the proxy after restart before model discovery runs.
+    pub baseline_locality: Option<ModelLocality>,
+    /// Persisted execution locality for `challenger.model`.
+    pub challenger_locality: Option<ModelLocality>,
     /// Percentage of eligible turns sampled (1..=100).
     pub sampling_percent: u8,
     /// Optional cap on recorded blind choices.

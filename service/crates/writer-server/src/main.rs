@@ -406,6 +406,9 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    for warning in &config.warnings {
+        tracing::warn!("{warning}");
+    }
 
     // Register signal handlers before accepting connections, so a signal that
     // arrives during startup still shuts down gracefully.

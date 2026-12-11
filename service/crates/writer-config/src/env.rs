@@ -279,6 +279,8 @@ pub struct ServerConfig {
     pub prompts_dir: Option<PathBuf>,
     pub pair_writer: PairWriterConfig,
     pub proxy: Option<ProxySettings>,
+    /// Non-fatal startup configuration warnings (e.g. partially set proxy env vars).
+    pub warnings: Vec<String>,
 }
 
 enum LookupValue {
@@ -323,7 +325,8 @@ impl ServerConfig {
         };
         let prompts_dir = prompts_dir_from_env(&var)?;
         let pair_writer = pair_writer_from_env(&var)?;
-        let proxy = proxy_from_env(&var)?;
+        let mut warnings = Vec::new();
+        let proxy = proxy_from_env(&var, &mut warnings)?;
 
         Ok(Self {
             port,
@@ -333,6 +336,7 @@ impl ServerConfig {
             prompts_dir,
             pair_writer,
             proxy,
+            warnings,
         })
     }
 }
@@ -568,6 +572,7 @@ fn scripted_models_from_env(
 
 fn proxy_from_env(
     var: &impl Fn(&str) -> Option<OsString>,
+    warnings: &mut Vec<String>,
 ) -> Result<Option<ProxySettings>, String> {
     let url = match lookup_var(var, PROXY_URL_VAR) {
         LookupValue::NotPresent => None,
@@ -588,7 +593,19 @@ fn proxy_from_env(
 
     match (url, api_key) {
         (Some(url), Some(api_key)) => Ok(Some(ProxySettings { url, api_key })),
-        _ => Ok(None),
+        (Some(_), None) => {
+            warnings.push(format!(
+                "{PROXY_URL_VAR} is set without {PROXY_API_KEY_VAR}; local cloud proxy is disabled until both are configured"
+            ));
+            Ok(None)
+        }
+        (None, Some(_)) => {
+            warnings.push(format!(
+                "{PROXY_API_KEY_VAR} is set without {PROXY_URL_VAR}; local cloud proxy is disabled until both are configured"
+            ));
+            Ok(None)
+        }
+        (None, None) => Ok(None),
     }
 }
 
@@ -934,13 +951,28 @@ mod tests {
         assert_eq!(proxy.api_key, "sk-local-test-key");
         assert!(!format!("{proxy:?}").contains("sk-local-test-key"));
 
-        // Partial proxy configuration (URL without key) leaves proxy None without crashing startup.
-        let partial = ServerConfig::from_env_with(lookup_with_home(&[(
+        // Partial proxy configuration leaves proxy None without crashing startup
+        // and records a warning naming the missing variable (never the key value).
+        let partial_url = ServerConfig::from_env_with(lookup_with_home(&[(
             "WRITER_PROXY_URL",
             "http://127.0.0.1:4100",
         )]))
         .unwrap();
-        assert_eq!(partial.proxy, None);
+        assert_eq!(partial_url.proxy, None);
+        assert_eq!(partial_url.warnings.len(), 1);
+        assert!(partial_url.warnings[0].contains("WRITER_PROXY_URL"));
+        assert!(partial_url.warnings[0].contains("WRITER_PROXY_API_KEY"));
+
+        let partial_key = ServerConfig::from_env_with(lookup_with_home(&[(
+            "WRITER_PROXY_API_KEY",
+            "sk-secret-do-not-log",
+        )]))
+        .unwrap();
+        assert_eq!(partial_key.proxy, None);
+        assert_eq!(partial_key.warnings.len(), 1);
+        assert!(partial_key.warnings[0].contains("WRITER_PROXY_API_KEY"));
+        assert!(partial_key.warnings[0].contains("WRITER_PROXY_URL"));
+        assert!(!partial_key.warnings[0].contains("sk-secret-do-not-log"));
 
         // Scripted cloud mode overrides parse cleanly.
         let scripted_cloud = ServerConfig::from_env_with(lookup_with_home(&[

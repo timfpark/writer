@@ -18,7 +18,7 @@ use writer_agent_contract::{
 };
 use writer_domain::{
     AbTrialConfig, AbTrialEndedReason, AbTrialMode, AbTrialVariation, AbVariant, AgentSettings,
-    format_utc_rfc3339, utc_rfc3339_now,
+    ModelLocality, format_utc_rfc3339, utc_rfc3339_now,
 };
 
 use crate::prompt::PromptRegistry;
@@ -96,6 +96,7 @@ pub fn evaluate_trial_sampling(trial: &AbTrialConfig, now: &str) -> SampleDecisi
 pub fn validate_and_build_ab_trial(
     request: &AbTrialConfigureRequest,
     baseline_model: Option<&str>,
+    baseline_locality: ModelLocality,
     baseline_prompt_name: &str,
     provider_name: Option<&str>,
     installed: &[InstalledModel],
@@ -260,16 +261,19 @@ pub fn validate_and_build_ab_trial(
 
     // Two-local-model trials must fit in host memory together; prompt-only trials
     // and trials involving a cloud model never require local RAM for a second model.
-    let base_is_cloud = installed
-        .iter()
-        .find(|m| model_matches(&m.name, base_model))
-        .is_some_and(|m| m.locality == writer_domain::ModelLocality::Cloud)
+    let base_is_cloud = baseline_locality == ModelLocality::Cloud
+        || installed
+            .iter()
+            .any(|m| m.locality == ModelLocality::Cloud && m.name == base_model)
         || writer_agent_contract::lookup_cloud_model(base_model).is_some();
-    let chal_is_cloud = installed
-        .iter()
-        .find(|m| model_matches(&m.name, &challenger_model))
-        .is_some_and(|m| m.locality == writer_domain::ModelLocality::Cloud)
-        || writer_agent_contract::lookup_cloud_model(&challenger_model).is_some();
+    let chal_is_cloud = if same_model {
+        base_is_cloud
+    } else {
+        installed
+            .iter()
+            .any(|m| m.locality == ModelLocality::Cloud && m.name == challenger_model)
+            || writer_agent_contract::lookup_cloud_model(&challenger_model).is_some()
+    };
 
     if !same_model
         && !base_is_cloud
@@ -324,6 +328,16 @@ pub fn validate_and_build_ab_trial(
         mode: request.mode,
         baseline,
         challenger,
+        baseline_locality: Some(if base_is_cloud {
+            ModelLocality::Cloud
+        } else {
+            ModelLocality::Local
+        }),
+        challenger_locality: Some(if chal_is_cloud {
+            ModelLocality::Cloud
+        } else {
+            ModelLocality::Local
+        }),
         sampling_percent: request.sampling_percent,
         max_samples: request.max_samples,
         ends_at,
@@ -640,6 +654,7 @@ mod tests {
         let err = validate_and_build_ab_trial(
             &two_model_req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,
@@ -669,6 +684,7 @@ mod tests {
         let config = validate_and_build_ab_trial(
             &prompt_only_req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,
@@ -685,6 +701,7 @@ mod tests {
         let fitted = validate_and_build_ab_trial(
             &two_model_req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,
@@ -714,6 +731,7 @@ mod tests {
         let mut config = validate_and_build_ab_trial(
             &req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,
@@ -771,6 +789,7 @@ mod tests {
         let err = validate_and_build_ab_trial(
             &past_req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,
@@ -806,6 +825,7 @@ mod tests {
         let err = validate_and_build_ab_trial(
             &req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,
@@ -825,6 +845,7 @@ mod tests {
         let cfg = validate_and_build_ab_trial(
             &req,
             Some("gemma4:31b-mlx"),
+            ModelLocality::Local,
             "conversation-grounded",
             Some("ollama"),
             &installed,
