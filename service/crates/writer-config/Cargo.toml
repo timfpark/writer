@@ -1,0 +1,17 @@
+[package]
+name = "writer-config"
+description = "CLI argument parsing, environment validation, and platform data-dir resolution for the Writer service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.writer]
+kind = "implementation"
+
+[dependencies]
+writer-agent-contract.workspace = true
+writer-kit.workspace = true
+
+[lints]
+workspace = true

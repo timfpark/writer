@@ -2156,3 +2156,35 @@ async fn activity_loads_legacy_json_snapshot_and_appends_new_records_to_log() {
     assert_eq!(next.daily.words_written, 30);
     assert!(root.join(".writer/activity.jsonl").is_file());
 }
+
+#[tokio::test]
+async fn copy_existence_and_partial_destination_cleanup_manage_workspace_dir() {
+    let dir = TempDir::new().unwrap();
+    let fresh = dir.path().join("fresh");
+    assert!(!FilesystemStore::source_exists(&fresh));
+    assert!(!FilesystemStore::destination_exists(&fresh));
+
+    let store = FilesystemStore::open(&fresh).await.unwrap();
+    assert!(FilesystemStore::source_exists(&fresh));
+    assert!(FilesystemStore::destination_exists(&fresh));
+    drop(store);
+
+    // Cleaning up a newly created destination removes `workspace/` and the empty parent.
+    FilesystemStore::cleanup_partial_destination(&fresh, false).unwrap();
+    assert!(!fresh.exists());
+
+    // Cleaning up inside a pre-existing directory removes only `workspace/` and keeps siblings.
+    let existing = dir.path().join("existing");
+    fs::create_dir_all(&existing).unwrap();
+    fs::write(existing.join("keep.txt"), "keep").unwrap();
+    let store = FilesystemStore::open(&existing).await.unwrap();
+    drop(store);
+
+    FilesystemStore::cleanup_partial_destination(&existing, true).unwrap();
+    assert!(existing.is_dir());
+    assert!(!FilesystemStore::destination_exists(&existing));
+    assert_eq!(
+        fs::read_to_string(existing.join("keep.txt")).unwrap(),
+        "keep"
+    );
+}

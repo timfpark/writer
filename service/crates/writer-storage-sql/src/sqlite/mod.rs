@@ -353,6 +353,43 @@ impl SqliteStore {
         &self.path
     }
 
+    /// The SQLite database file path inside `data_dir` (`<data_dir>/writer.db`).
+    pub fn database_path(data_dir: &Path) -> PathBuf {
+        data_dir.join(DATABASE_FILE)
+    }
+
+    /// Returns `true` when `data_dir` contains a SQLite database file suitable
+    /// as a `copy` source.
+    pub fn source_exists(data_dir: &Path) -> bool {
+        Self::database_path(data_dir).is_file()
+    }
+
+    /// Returns `true` when the SQLite database path inside `data_dir` already
+    /// exists.
+    pub fn destination_exists(data_dir: &Path) -> bool {
+        Self::database_path(data_dir).exists()
+    }
+
+    /// Removes the SQLite database and its `-wal`, `-shm`, and `.lock` sidecars
+    /// inside `data_dir` created during a failed `copy` operation, and removes
+    /// `data_dir` itself if it did not exist beforehand and is now empty.
+    pub fn cleanup_partial_destination(data_dir: &Path, dir_existed: bool) -> io::Result<()> {
+        let db_path = Self::database_path(data_dir);
+        for suffix in ["", "-wal", "-shm", ".lock"] {
+            let mut os = db_path.as_os_str().to_os_string();
+            os.push(suffix);
+            match fs::remove_file(PathBuf::from(os)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if !dir_existed {
+            let _ = fs::remove_dir(data_dir);
+        }
+        Ok(())
+    }
+
     /// Closes the SQLite connection pool cleanly.
     pub async fn close(&self) {
         self.pool.close().await;
@@ -642,5 +679,46 @@ mod tests {
         assert_eq!(foreign_keys, 1);
 
         store.close().await;
+    }
+
+    #[tokio::test]
+    async fn copy_existence_and_partial_destination_cleanup_remove_db_and_sidecars() {
+        let dir = TempDir::new().unwrap();
+        let fresh = dir.path().join("fresh");
+        assert!(!SqliteStore::source_exists(&fresh));
+        assert!(!SqliteStore::destination_exists(&fresh));
+
+        let store = SqliteStore::open(SqliteStore::database_path(&fresh))
+            .await
+            .unwrap();
+        assert!(SqliteStore::source_exists(&fresh));
+        assert!(SqliteStore::destination_exists(&fresh));
+        store.close().await;
+
+        // Also seed synthetic `-wal` and `-shm` sidecars to ensure cleanup removes all of them.
+        std::fs::write(fresh.join("writer.db-wal"), b"wal").unwrap();
+        std::fs::write(fresh.join("writer.db-shm"), b"shm").unwrap();
+        assert!(fresh.join("writer.db.lock").is_file());
+
+        SqliteStore::cleanup_partial_destination(&fresh, false).unwrap();
+        assert!(!fresh.exists());
+
+        // Pre-existing directory keeps unrelated sibling files intact.
+        let existing = dir.path().join("existing");
+        std::fs::create_dir_all(&existing).unwrap();
+        std::fs::write(existing.join("keep.txt"), "keep").unwrap();
+        let store = SqliteStore::open(SqliteStore::database_path(&existing))
+            .await
+            .unwrap();
+        store.close().await;
+
+        SqliteStore::cleanup_partial_destination(&existing, true).unwrap();
+        assert!(existing.is_dir());
+        assert!(!SqliteStore::destination_exists(&existing));
+        assert!(!existing.join("writer.db.lock").exists());
+        assert_eq!(
+            std::fs::read_to_string(existing.join("keep.txt")).unwrap(),
+            "keep"
+        );
     }
 }

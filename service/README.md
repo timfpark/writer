@@ -28,7 +28,8 @@ The folder is a Cargo workspace whose members live under [crates/](./crates/):
 
 | Crate                                              | Kind       | Responsibility                                                                                                                                                     |
 |----------------------------------------------------|------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| [writer-server](./crates/writer-server/)           | Executable | Reads configuration (`WRITER_STORAGE`), binds the loopback listener, serves the router, runs `copy`, and stops gracefully                                          |
+| [writer-server](./crates/writer-server/)           | Executable | Wires `writer-config` to storage, agent, snapshots, and `writer-api`, binds loopback, runs `copy`, and stops gracefully                                            |
+| [writer-config](./crates/writer-config/)           | Library    | CLI argument parsing, environment variable validation, mirror provider settings, and platform data-dir resolution                                                  |
 | [writer-api](./crates/writer-api/)                 | Library    | Routes, handlers, transport types, problem details errors, SSE streams, and OpenAPI document                                                                       |
 | [writer-agent](./crates/writer-agent/)             | Library    | `ModelProvider`, `AgentCoordinator`, 19,000-word reading assembly with 2,000-word reserve, 500-word revival diff, `PromptRegistry`, and Ollama/scripted providers  |
 | [writer-storage-fs](./crates/writer-storage-fs/)   | Library    | Filesystem backend (`FilesystemStore`) persisting plain Markdown under `workspace/` and metadata under `.writer/`                                                  |

@@ -12,6 +12,7 @@ publish = false
 writer-agent = { path = "crates/writer-agent" }
 writer-agent-contract = { path = "crates/writer-agent-contract" }
 writer-api = { path = "crates/writer-api" }
+writer-config = { path = "crates/writer-config" }
 writer-domain = { path = "crates/writer-domain" }
 writer-host-monitor = { path = "crates/writer-host-monitor" }
 writer-kit = { path = "crates/writer-kit" }
@@ -40,6 +41,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 unicase = "2.10.0"
 unicode-normalization = { version = "0.1.26", default-features = false, features = ["std"] }
 unicode-segmentation = { version = "1.13.3", default-features = false }
+url = { version = "2.5.8", default-features = false, features = ["std"] }
 utoipa = { version = "6.0.0", default-features = false, features = ["macros"] }
 utoipa-axum = { version = "0.3.0", default-features = false }
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v4"] }
