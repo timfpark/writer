@@ -237,7 +237,7 @@ def check_metadata(metadata: dict[str, Any], root: Path | None = None) -> tuple[
                     f"{rel}: crate '{name}' (kind 'binary') must not declare a 'lib' target"
                 )
         elif member.kind in ("contract", "kit", "implementation"):
-            if "lib" not in target_kinds:
+            if not (target_kinds & LIB_TARGET_KINDS):
                 problems.append(
                     f"{rel}: crate '{name}' (kind '{member.kind}') must declare a 'lib' target"
                 )
@@ -291,7 +291,7 @@ def check_metadata(metadata: dict[str, Any], root: Path | None = None) -> tuple[
                 targets.append(target_by_name)
 
             for target in targets:
-                if member.kind is None:
+                if member.kind is None or target is member:
                     continue
                 if member.kind == "kit":
                     problems.append(

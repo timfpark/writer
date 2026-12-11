@@ -270,6 +270,35 @@ class CheckServiceCratesMetadataTest(unittest.TestCase):
                 self.assertIn("service/crates/", problems[0])
                 self.assertIn("classified workspace member", problems[0])
 
+    def test_self_dev_dependency_is_allowed_for_all_kinds(self):
+        for kind in ("kit", "contract", "implementation", "binary"):
+            for dep_path in (".", crate_path(f"writer-self-{kind}")):
+                with self.subTest(kind=kind, dep_path=str(dep_path)):
+                    name = f"writer-self-{kind}"
+                    pkg = make_pkg(
+                        name,
+                        kind,
+                        deps=[make_dep(name, kind="dev", path=dep_path)],
+                    )
+                    _, problems = check_service_crates.check_metadata(make_metadata([pkg]))
+                    self.assertEqual(problems, [])
+
+    def test_library_crates_accept_all_cargo_library_target_kinds(self):
+        cases = [
+            ("kit-rlib-cdylib", "kit", ["rlib", "cdylib"]),
+            ("contract-proc-macro", "contract", ["proc-macro"]),
+            ("implementation-rlib", "implementation", ["rlib"]),
+        ]
+        for label, kind, target_kinds in cases:
+            with self.subTest(case=label):
+                pkg = make_pkg(
+                    f"writer-{label}",
+                    kind,
+                    targets=[{"name": f"writer_{label.replace('-', '_')}", "kind": target_kinds}],
+                )
+                _, problems = check_service_crates.check_metadata(make_metadata([pkg]))
+                self.assertEqual(problems, [])
+
     def test_dependency_on_unclassified_workspace_member_is_rejected(self):
         metadata = make_metadata(
             [
