@@ -1946,6 +1946,7 @@ impl AgentStore for SqliteStore {
                 started_at: now.clone(),
                 completed_at: None,
                 metrics: None,
+                cost_usd: None,
             };
 
             let selection_json = turn
@@ -2074,6 +2075,7 @@ impl AgentStore for SqliteStore {
                 .metrics
                 .as_ref()
                 .map(crate::serde_dto::StoredReplyMetrics::from_domain);
+            stored_audit.cost_usd = update.cost_usd;
 
             let wir_json = to_json(
                 &StoredWhatItRead::from_domain(&update.what_it_read),

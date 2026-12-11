@@ -2,11 +2,14 @@
 //! resolution for the Writer service.
 
 use std::ffi::OsString;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use writer_agent_contract::RawPowerReading;
-use writer_kit::{DEFAULT_OLLAMA_HOST, normalize_ollama_host, ollama_host_is_loopback};
+use writer_agent_contract::{ADR_0017_CLOUD_MODELS, RawPowerReading};
+use writer_kit::{
+    DEFAULT_OLLAMA_HOST, normalize_ollama_host, normalize_proxy_url, ollama_host_is_loopback,
+};
 
 /// Overrides the loopback port the service listens on.
 pub const PORT_VAR: &str = "WRITER_PORT";
@@ -38,10 +41,20 @@ pub const DEFAULT_PAUSE_REVIEW_MODEL: &str = "gemma4:31b-mlx";
 /// Chapter-settled background-review model name for the Ollama provider (ADR 0013).
 pub const REVIEW_MODEL_VAR: &str = "WRITER_REVIEW_MODEL";
 pub const DEFAULT_REVIEW_MODEL: &str = "muse-glimmer:30b-mlx";
+/// Optional loopback HTTP base URL of ADR 0016's local cloud model proxy.
+pub const PROXY_URL_VAR: &str = "WRITER_PROXY_URL";
+/// Optional host-local bearer key matching `LITELLM_MASTER_KEY` for the local cloud proxy.
+pub const PROXY_API_KEY_VAR: &str = "WRITER_PROXY_API_KEY";
 /// Optional directory overriding embedded product prompts at startup (ADR 0013).
 pub const PROMPTS_DIR_VAR: &str = "WRITER_PROMPTS_DIR";
 /// Configures the scripted provider's behavior (`ready`, `missing-model`, or `fail-mid-stream`).
 pub const SCRIPTED_MODE_VAR: &str = "WRITER_SCRIPTED_MODE";
+/// Configures simulated cloud proxy behavior when `WRITER_PAIR_WRITER=scripted`:
+/// `off` (default), `ready`, `unreachable`, `auth-failed`, or `budget-exceeded`.
+pub const SCRIPTED_CLOUD_MODE_VAR: &str = "WRITER_SCRIPTED_CLOUD_MODE";
+/// Comma-separated cloud alias list advertised when `WRITER_PAIR_WRITER=scripted`
+/// and `WRITER_SCRIPTED_CLOUD_MODE` is enabled.
+pub const SCRIPTED_CLOUD_MODELS_VAR: &str = "WRITER_SCRIPTED_CLOUD_MODELS";
 /// Configures simulated OS power state when `WRITER_PAIR_WRITER=scripted`.
 pub const SCRIPTED_POWER_VAR: &str = "WRITER_SCRIPTED_POWER";
 /// Comma-separated model list advertised when `WRITER_PAIR_WRITER=scripted`.
@@ -70,6 +83,14 @@ fn default_scripted_models() -> Vec<String> {
         "qwen3.8:27b-mlx".to_owned(),
         "muse-glimmer:30b-mlx".to_owned(),
     ]
+}
+
+/// Default scripted cloud alias list aligned with `proxy/config.yaml` and ADR 0017.
+pub fn default_scripted_cloud_models() -> Vec<String> {
+    ADR_0017_CLOUD_MODELS
+        .iter()
+        .map(|entry| entry.alias.to_owned())
+        .collect()
 }
 
 /// Selected storage backend implementation.
@@ -119,6 +140,34 @@ pub enum ScriptedModeSetting {
     Ready,
     MissingModel,
     FailMidStream,
+}
+
+/// Mirror of `writer-provider-scripted`'s simulated cloud proxy mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScriptedCloudModeSetting {
+    #[default]
+    Disabled,
+    Ready,
+    Unreachable,
+    AuthFailed,
+    BudgetExceeded,
+}
+
+/// Validated local cloud proxy settings parsed from `WRITER_PROXY_URL` and
+/// `WRITER_PROXY_API_KEY`. Redacts `api_key` in [`fmt::Debug`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProxySettings {
+    pub url: String,
+    pub api_key: String,
+}
+
+impl fmt::Debug for ProxySettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProxySettings")
+            .field("url", &self.url)
+            .field("api_key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// How the server should construct its host memory monitor for Ollama.
@@ -183,6 +232,8 @@ pub struct ScriptedSettings {
     pub mode: ScriptedModeSetting,
     pub model: String,
     pub available_models: Vec<String>,
+    pub cloud_mode: ScriptedCloudModeSetting,
+    pub cloud_models: Vec<String>,
     pub power_reading: RawPowerReading,
     pub pause_window_ms: Option<u32>,
     pub memory_gb: Option<u32>,
@@ -201,6 +252,8 @@ impl Default for ScriptedSettings {
             mode: ScriptedModeSetting::Ready,
             model: DEFAULT_SCRIPTED_MODEL.to_owned(),
             available_models: default_scripted_models(),
+            cloud_mode: ScriptedCloudModeSetting::Disabled,
+            cloud_models: default_scripted_cloud_models(),
             power_reading: RawPowerReading::default(),
             pause_window_ms: None,
             memory_gb: None,
@@ -225,6 +278,7 @@ pub struct ServerConfig {
     pub snapshots: SnapshotTimingConfig,
     pub prompts_dir: Option<PathBuf>,
     pub pair_writer: PairWriterConfig,
+    pub proxy: Option<ProxySettings>,
 }
 
 enum LookupValue {
@@ -269,6 +323,7 @@ impl ServerConfig {
         };
         let prompts_dir = prompts_dir_from_env(&var)?;
         let pair_writer = pair_writer_from_env(&var)?;
+        let proxy = proxy_from_env(&var)?;
 
         Ok(Self {
             port,
@@ -277,6 +332,7 @@ impl ServerConfig {
             snapshots,
             prompts_dir,
             pair_writer,
+            proxy,
         })
     }
 }
@@ -510,6 +566,86 @@ fn scripted_models_from_env(
     }
 }
 
+fn proxy_from_env(
+    var: &impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<ProxySettings>, String> {
+    let url = match lookup_var(var, PROXY_URL_VAR) {
+        LookupValue::NotPresent => None,
+        LookupValue::Valid(value) if value.trim().is_empty() => None,
+        LookupValue::Valid(value) => Some(normalize_proxy_url(&value)?),
+        LookupValue::NotUnicode => {
+            return Err(format!("{PROXY_URL_VAR} must be a valid Unicode URL"));
+        }
+    };
+    let api_key = match lookup_var(var, PROXY_API_KEY_VAR) {
+        LookupValue::NotPresent => None,
+        LookupValue::Valid(value) if value.trim().is_empty() => None,
+        LookupValue::Valid(value) => Some(value.trim().to_owned()),
+        LookupValue::NotUnicode => {
+            return Err(format!("{PROXY_API_KEY_VAR} must be valid Unicode"));
+        }
+    };
+
+    match (url, api_key) {
+        (Some(url), Some(api_key)) => Ok(Some(ProxySettings { url, api_key })),
+        _ => Ok(None),
+    }
+}
+
+fn scripted_cloud_mode_from_env(
+    var: &impl Fn(&str) -> Option<OsString>,
+) -> Result<ScriptedCloudModeSetting, String> {
+    let invalid = || {
+        format!(
+            "{SCRIPTED_CLOUD_MODE_VAR} must be one of 'off', 'ready', 'unreachable', 'auth-failed', or 'budget-exceeded'"
+        )
+    };
+    match lookup_var(var, SCRIPTED_CLOUD_MODE_VAR) {
+        LookupValue::NotPresent => Ok(ScriptedCloudModeSetting::Disabled),
+        LookupValue::Valid(value) if value.trim().is_empty() || value.trim() == "off" => {
+            Ok(ScriptedCloudModeSetting::Disabled)
+        }
+        LookupValue::Valid(value) if value.trim() == "ready" => Ok(ScriptedCloudModeSetting::Ready),
+        LookupValue::Valid(value) if value.trim() == "unreachable" => {
+            Ok(ScriptedCloudModeSetting::Unreachable)
+        }
+        LookupValue::Valid(value) if value.trim() == "auth-failed" => {
+            Ok(ScriptedCloudModeSetting::AuthFailed)
+        }
+        LookupValue::Valid(value) if value.trim() == "budget-exceeded" => {
+            Ok(ScriptedCloudModeSetting::BudgetExceeded)
+        }
+        _ => Err(invalid()),
+    }
+}
+
+fn scripted_cloud_models_from_env(
+    var: &impl Fn(&str) -> Option<OsString>,
+    default: Vec<String>,
+) -> Result<Vec<String>, String> {
+    match lookup_var(var, SCRIPTED_CLOUD_MODELS_VAR) {
+        LookupValue::NotPresent => Ok(default),
+        LookupValue::Valid(value) if value.trim().is_empty() => Ok(default),
+        LookupValue::Valid(value) => {
+            let models: Vec<String> = value
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if models.is_empty() {
+                return Err(format!(
+                    "{SCRIPTED_CLOUD_MODELS_VAR} must be a comma-separated list of cloud model aliases"
+                ));
+            }
+            Ok(models)
+        }
+        LookupValue::NotUnicode => Err(format!(
+            "{SCRIPTED_CLOUD_MODELS_VAR} must be valid Unicode model aliases"
+        )),
+    }
+}
+
 fn pair_writer_from_env(
     var: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<PairWriterConfig, String> {
@@ -569,6 +705,8 @@ fn pair_writer_from_env(
                 mode: scripted_mode_from_env(var)?,
                 model: defaults.model,
                 available_models: scripted_models_from_env(var, defaults.available_models)?,
+                cloud_mode: scripted_cloud_mode_from_env(var)?,
+                cloud_models: scripted_cloud_models_from_env(var, defaults.cloud_models)?,
                 power_reading: scripted_power_from_env(var)?,
                 pause_window_ms: optional_positive_u32_env(
                     var,
@@ -773,6 +911,8 @@ mod tests {
                 mode: ScriptedModeSetting::FailMidStream,
                 model: "scripted-pair-writer".to_owned(),
                 available_models: vec!["alpha".to_owned(), "beta".to_owned()],
+                cloud_mode: super::ScriptedCloudModeSetting::Disabled,
+                cloud_models: super::default_scripted_cloud_models(),
                 power_reading: RawPowerReading {
                     source: PowerSource::Battery,
                     battery_percent: Some(42),
@@ -782,6 +922,41 @@ mod tests {
                 memory_gb: Some(16),
             })
         );
+
+        let proxy_cfg = ServerConfig::from_env_with(lookup_with_home(&[
+            ("WRITER_PAIR_WRITER", "none"),
+            ("WRITER_PROXY_URL", "host.docker.internal"),
+            ("WRITER_PROXY_API_KEY", " sk-local-test-key "),
+        ]))
+        .unwrap();
+        let proxy = proxy_cfg.proxy.expect("proxy configured");
+        assert_eq!(proxy.url, "http://host.docker.internal:4100");
+        assert_eq!(proxy.api_key, "sk-local-test-key");
+        assert!(!format!("{proxy:?}").contains("sk-local-test-key"));
+
+        // Partial proxy configuration (URL without key) leaves proxy None without crashing startup.
+        let partial = ServerConfig::from_env_with(lookup_with_home(&[(
+            "WRITER_PROXY_URL",
+            "http://127.0.0.1:4100",
+        )]))
+        .unwrap();
+        assert_eq!(partial.proxy, None);
+
+        // Scripted cloud mode overrides parse cleanly.
+        let scripted_cloud = ServerConfig::from_env_with(lookup_with_home(&[
+            ("WRITER_PAIR_WRITER", "scripted"),
+            ("WRITER_SCRIPTED_CLOUD_MODE", "budget-exceeded"),
+            ("WRITER_SCRIPTED_CLOUD_MODELS", "foundry-gpt-6-luna"),
+        ]))
+        .unwrap();
+        let PairWriterConfig::Scripted(sc) = scripted_cloud.pair_writer else {
+            panic!("expected scripted");
+        };
+        assert_eq!(
+            sc.cloud_mode,
+            super::ScriptedCloudModeSetting::BudgetExceeded
+        );
+        assert_eq!(sc.cloud_models, vec!["foundry-gpt-6-luna".to_owned()]);
     }
 
     #[test]
@@ -804,6 +979,21 @@ mod tests {
             (
                 &[("OLLAMA_HOST", "https://remote.example:11434")],
                 "OLLAMA_HOST",
+            ),
+            (
+                &[("WRITER_PROXY_URL", "https://api.openai.com")],
+                "WRITER_PROXY_URL",
+            ),
+            (
+                &[("WRITER_PROXY_URL", "http://192.168.1.10:4100")],
+                "WRITER_PROXY_URL",
+            ),
+            (
+                &[
+                    ("WRITER_PAIR_WRITER", "scripted"),
+                    ("WRITER_SCRIPTED_CLOUD_MODE", "invalid"),
+                ],
+                "WRITER_SCRIPTED_CLOUD_MODE",
             ),
             (&[("WRITER_HOST_MEMORY_GB", "0")], "WRITER_HOST_MEMORY_GB"),
             (

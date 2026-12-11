@@ -20,6 +20,7 @@ writer-api.workspace = true
 writer-config.workspace = true
 writer-host-monitor.workspace = true
 writer-provider-ollama.workspace = true
+writer-provider-proxy.workspace = true
 writer-provider-scripted.workspace = true
 writer-snapshots.workspace = true
 writer-storage.workspace = true

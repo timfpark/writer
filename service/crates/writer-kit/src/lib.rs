@@ -1,10 +1,12 @@
 //! Pure shared utilities with no internal workspace dependencies.
 
 mod ollama_host;
+mod proxy_url;
 
 use sha2::{Digest, Sha256};
 
 pub use ollama_host::{DEFAULT_OLLAMA_HOST, normalize_ollama_host, ollama_host_is_loopback};
+pub use proxy_url::{DEFAULT_PROXY_URL, normalize_proxy_url, proxy_host_is_allowed};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 

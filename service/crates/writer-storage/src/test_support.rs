@@ -2310,6 +2310,7 @@ impl AgentStore for FakeAgentStore {
                 started_at: now.clone(),
                 completed_at: None,
                 metrics: None,
+                cost_usd: None,
             };
             turns.push(TurnWithAudit {
                 turn: turn.clone(),
@@ -2358,6 +2359,7 @@ impl AgentStore for FakeAgentStore {
             entry.audit.error_code = update.error_code;
             entry.audit.completed_at = Some(now.clone());
             entry.audit.metrics = update.metrics;
+            entry.audit.cost_usd = update.cost_usd;
             let result = entry.turn.clone();
 
             if let Some(thread) = state.threads.get_mut(&update.thread_id) {
@@ -3855,6 +3857,9 @@ mod tests {
             prompt_version: Some("conversation-grounded@test".to_owned()),
             total_words: 5,
             dropped_history_turns: 0,
+            locality: writer_domain::ModelLocality::Local,
+            provider: "scripted".to_owned(),
+            sku: None,
         };
         store
             .begin_turn(NewTurn {
@@ -3908,6 +3913,7 @@ mod tests {
                 what_it_read: wir.clone(),
                 prompt_digest: None,
                 metrics: None,
+                cost_usd: None,
                 document_snapshot_id: snap.snapshot_id.clone(),
                 draft_snapshot_id: snap.snapshot_id.clone(),
             })
@@ -3960,6 +3966,7 @@ mod tests {
                         started_at: "2026-12-09T00:00:00Z".to_owned(),
                         completed_at: Some("2026-12-09T00:00:01Z".to_owned()),
                         metrics: None,
+                        cost_usd: None,
                     },
                     acted_recorded: false,
                 }],

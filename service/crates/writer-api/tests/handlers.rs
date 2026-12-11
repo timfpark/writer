@@ -1365,6 +1365,9 @@ async fn thread_turn_and_review_sse_streams_frame_events_and_problems() {
             }],
             total_words: 12,
             dropped_history_turns: 0,
+            locality: writer_domain::ModelLocality::Local,
+            provider: "ollama".to_owned(),
+            sku: None,
         },
         created_at: "2026-12-10T10:00:00.000Z".to_owned(),
         completed_at: Some("2026-12-10T10:00:01.000Z".to_owned()),
@@ -1422,6 +1425,9 @@ async fn thread_turn_and_review_sse_streams_frame_events_and_problems() {
                 sources: Vec::new(),
                 total_words: 6,
                 dropped_history_turns: 0,
+                locality: writer_domain::ModelLocality::Local,
+                provider: "ollama".to_owned(),
+                sku: None,
             },
             created_at: "2026-12-10T10:00:00.000Z".to_owned(),
         },
@@ -1599,6 +1605,9 @@ async fn artifacts_handlers_delegate_merged_loads_and_continuity_reevaluation_to
         prompt_version: None,
         total_words: 4,
         dropped_history_turns: 0,
+        locality: writer_domain::ModelLocality::Local,
+        provider: "ollama".to_owned(),
+        sku: None,
     };
 
     // Seed a slice in FakeAgentStore so resolve_artifact_entry succeeds for `eid`.
@@ -1617,6 +1626,7 @@ async fn artifacts_handlers_delegate_merged_loads_and_continuity_reevaluation_to
             started_at: "2026-12-10T10:00:00.000Z".to_owned(),
             completed_at: Some("2026-12-10T10:00:01.000Z".to_owned()),
             metrics: None,
+            cost_usd: None,
         },
         entries: vec![writer_domain::ArtifactSliceEntry {
             entry_id: eid.clone(),

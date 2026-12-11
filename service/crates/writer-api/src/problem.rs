@@ -36,6 +36,7 @@ pub struct Problem {
 #[serde(rename_all = "camelCase")]
 pub enum ProblemCode {
     MalformedRequest,
+    ConsentRequired,
     NotFound,
     MethodNotAllowed,
     Conflict,
@@ -43,6 +44,7 @@ pub enum ProblemCode {
     PayloadTooLarge,
     UnsupportedMediaType,
     ValidationFailed,
+    BudgetExceeded,
     InternalError,
     UpstreamFailed,
     Unavailable,
@@ -54,12 +56,14 @@ impl ProblemCode {
     pub fn status(self) -> StatusCode {
         match self {
             Self::MalformedRequest => StatusCode::BAD_REQUEST,
+            Self::ConsentRequired => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::Conflict | Self::UnreadableContent => StatusCode::CONFLICT,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::ValidationFailed => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::BudgetExceeded => StatusCode::TOO_MANY_REQUESTS,
             Self::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
             Self::UpstreamFailed => StatusCode::BAD_GATEWAY,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,

@@ -57,12 +57,15 @@ pub use folders::Folder;
 pub use health::{Health, HealthStatus};
 pub use pair_writer::{
     ArtifactsUpdatedEvent, AvailableModel, ChatContextDocument, ChatReadSource, ChatReplyDelta,
-    ChatReplyMetrics, ChatSelectionInput, ChatSourceKind, FindingsUpdatedEvent, MeasuredModelInfo,
-    ModeModelSetting, ModeReadiness, ModelsChangedEvent, PairWriterIssue, PairWriterModelSettings,
-    PairWriterModelsResponse, PairWriterModes, PairWriterPauseStatus, PairWriterStatus,
-    PauseChangedEvent, PowerChangedEvent, PowerPolicy, PowerPolicyStatus, PowerSource,
-    ReadingScope, ReplacePairWriterModelsRequest, ReplacePairWriterPauseRequest,
-    ReviewAbReadyEvent, ThreadActivityEvent,
+    ChatReplyMetrics, ChatSelectionInput, ChatSourceKind, CloudConsentChangedEvent,
+    CloudConsentDisclosure, CloudModelTier, CloudPricingInfo, FindingsUpdatedEvent,
+    MeasuredModelInfo, ModeModelSetting, ModeReadiness, ModelLocality, ModelsChangedEvent,
+    PairWriterCloudConsentResponse, PairWriterIssue, PairWriterModelSettings,
+    PairWriterModelsResponse, PairWriterModes, PairWriterPauseStatus, PairWriterRuntimes,
+    PairWriterStatus, PauseChangedEvent, PowerChangedEvent, PowerPolicy, PowerPolicyStatus,
+    PowerSource, ReadingScope, ReplacePairWriterCloudConsentRequest,
+    ReplacePairWriterModelsRequest, ReplacePairWriterPauseRequest, ReviewAbReadyEvent,
+    RuntimeReadiness, RuntimeStatus, ThreadActivityEvent,
 };
 pub use problem::{Problem, ProblemCode, ProblemFieldError};
 pub use progress::{ItemStats, ProgressBucket, ProgressGroupBy, ProgressReport, ProgressTotals};
@@ -182,6 +185,7 @@ impl FromRef<AppState> for SnapshotTrackerHandle {
         ModelsChangedEvent,
         PromptsChangedEvent,
         AbTrialChangedEvent,
+        CloudConsentChangedEvent,
         AbTurnDeltaEvent,
         AbSlot,
         PendingAbComparison
@@ -245,6 +249,10 @@ fn v1() -> OpenApiRouter<AppState> {
         .routes(routes!(
             pair_writer::list_pair_writer_models,
             pair_writer::replace_pair_writer_models
+        ))
+        .routes(routes!(
+            pair_writer::get_pair_writer_cloud_consent,
+            pair_writer::replace_pair_writer_cloud_consent
         ))
         .routes(routes!(
             ab::list_pair_writer_prompts,

@@ -8,10 +8,11 @@ use writer_domain::{
     AbLatencyTotals, AbMatchupStats, AbOutcome, AbStats, AbTrialConfig, AbTrialEndedReason,
     AbTrialMode, AbVariant, AbVariantStats, AgentSettings, ArtifactCitation, ArtifactEntryId,
     ArtifactSliceEntry, AuditErrorCode, AuditOutcome, AuditRecord, BackgroundAgent, BlockKind,
-    FindingId, FindingOutcomeStats, FindingPassage, ItemId, NewAbOutcome, PinnedFinding,
-    PinnedPassage, ReadSource, ReadSourceKind, ReadingScope, ReplyMetrics, SnapshotId,
-    SuggestionOutcome, SuggestionOutcomeStats, SuppressedCitation, Title, TriggerKind,
-    TurnAddedDocument, TurnInitiator, TurnSelection, TurnStatus, WhatItRead, utc_rfc3339_now,
+    CloudConsent, FindingId, FindingOutcomeStats, FindingPassage, ItemId, LEGACY_DEFAULT_PROVIDER,
+    ModelLocality, NewAbOutcome, PinnedFinding, PinnedPassage, ReadSource, ReadSourceKind,
+    ReadingScope, ReplyMetrics, SnapshotId, SuggestionOutcome, SuggestionOutcomeStats,
+    SuppressedCitation, Title, TriggerKind, TurnAddedDocument, TurnInitiator, TurnSelection,
+    TurnStatus, WhatItRead, utc_rfc3339_now,
 };
 
 pub(crate) fn bump_rfc3339_micros(ts: &str) -> String {
@@ -64,12 +65,14 @@ pub(crate) fn turn_status_from_str(raw: &str) -> Option<TurnStatus> {
 pub(crate) fn error_code_to_str(code: AuditErrorCode) -> &'static str {
     match code {
         AuditErrorCode::MalformedRequest => "malformedRequest",
+        AuditErrorCode::ConsentRequired => "consentRequired",
         AuditErrorCode::NotFound => "notFound",
         AuditErrorCode::MethodNotAllowed => "methodNotAllowed",
         AuditErrorCode::Conflict => "conflict",
         AuditErrorCode::PayloadTooLarge => "payloadTooLarge",
         AuditErrorCode::UnsupportedMediaType => "unsupportedMediaType",
         AuditErrorCode::ValidationFailed => "validationFailed",
+        AuditErrorCode::BudgetExceeded => "budgetExceeded",
         AuditErrorCode::InternalError => "internalError",
         AuditErrorCode::UpstreamFailed => "upstreamFailed",
         AuditErrorCode::Unavailable => "unavailable",
@@ -80,12 +83,14 @@ pub(crate) fn error_code_to_str(code: AuditErrorCode) -> &'static str {
 pub(crate) fn error_code_from_str(raw: &str) -> Option<AuditErrorCode> {
     match raw {
         "malformedRequest" => Some(AuditErrorCode::MalformedRequest),
+        "consentRequired" => Some(AuditErrorCode::ConsentRequired),
         "notFound" => Some(AuditErrorCode::NotFound),
         "methodNotAllowed" => Some(AuditErrorCode::MethodNotAllowed),
         "conflict" => Some(AuditErrorCode::Conflict),
         "payloadTooLarge" => Some(AuditErrorCode::PayloadTooLarge),
         "unsupportedMediaType" => Some(AuditErrorCode::UnsupportedMediaType),
         "validationFailed" => Some(AuditErrorCode::ValidationFailed),
+        "budgetExceeded" => Some(AuditErrorCode::BudgetExceeded),
         "internalError" => Some(AuditErrorCode::InternalError),
         "upstreamFailed" => Some(AuditErrorCode::UpstreamFailed),
         "unavailable" => Some(AuditErrorCode::Unavailable),
@@ -254,6 +259,34 @@ pub(crate) enum StoredTriggerKind {
     SessionIdle,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum StoredModelLocality {
+    #[default]
+    Local,
+    Cloud,
+}
+
+impl StoredModelLocality {
+    pub fn from_domain(locality: ModelLocality) -> Self {
+        match locality {
+            ModelLocality::Local => Self::Local,
+            ModelLocality::Cloud => Self::Cloud,
+        }
+    }
+
+    pub fn to_domain(self) -> ModelLocality {
+        match self {
+            Self::Local => ModelLocality::Local,
+            Self::Cloud => ModelLocality::Cloud,
+        }
+    }
+}
+
+fn default_legacy_provider() -> String {
+    LEGACY_DEFAULT_PROVIDER.to_owned()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StoredWhatItRead {
@@ -264,6 +297,12 @@ pub(crate) struct StoredWhatItRead {
     pub prompt_version: Option<String>,
     pub total_words: u32,
     pub dropped_history_turns: u32,
+    #[serde(default)]
+    pub locality: StoredModelLocality,
+    #[serde(default = "default_legacy_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub sku: Option<String>,
 }
 
 impl StoredWhatItRead {
@@ -308,6 +347,9 @@ impl StoredWhatItRead {
             prompt_version: wir.prompt_version.clone(),
             total_words: wir.total_words,
             dropped_history_turns: wir.dropped_history_turns,
+            locality: StoredModelLocality::from_domain(wir.locality),
+            provider: wir.provider.clone(),
+            sku: wir.sku.clone(),
         }
     }
 
@@ -362,6 +404,9 @@ impl StoredWhatItRead {
             prompt_version: self.prompt_version.clone(),
             total_words: self.total_words,
             dropped_history_turns: self.dropped_history_turns,
+            locality: self.locality.to_domain(),
+            provider: self.provider.clone(),
+            sku: self.sku.clone(),
         })
     }
 }
@@ -380,12 +425,14 @@ pub(crate) enum StoredAuditOutcome {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum StoredErrorCode {
     MalformedRequest,
+    ConsentRequired,
     NotFound,
     MethodNotAllowed,
     Conflict,
     PayloadTooLarge,
     UnsupportedMediaType,
     ValidationFailed,
+    BudgetExceeded,
     InternalError,
     UpstreamFailed,
     Unavailable,
@@ -396,12 +443,14 @@ impl StoredErrorCode {
     pub fn from_domain(code: AuditErrorCode) -> Self {
         match code {
             AuditErrorCode::MalformedRequest => Self::MalformedRequest,
+            AuditErrorCode::ConsentRequired => Self::ConsentRequired,
             AuditErrorCode::NotFound => Self::NotFound,
             AuditErrorCode::MethodNotAllowed => Self::MethodNotAllowed,
             AuditErrorCode::Conflict => Self::Conflict,
             AuditErrorCode::PayloadTooLarge => Self::PayloadTooLarge,
             AuditErrorCode::UnsupportedMediaType => Self::UnsupportedMediaType,
             AuditErrorCode::ValidationFailed => Self::ValidationFailed,
+            AuditErrorCode::BudgetExceeded => Self::BudgetExceeded,
             AuditErrorCode::InternalError => Self::InternalError,
             AuditErrorCode::UpstreamFailed => Self::UpstreamFailed,
             AuditErrorCode::Unavailable => Self::Unavailable,
@@ -412,12 +461,14 @@ impl StoredErrorCode {
     pub fn to_domain(self) -> AuditErrorCode {
         match self {
             Self::MalformedRequest => AuditErrorCode::MalformedRequest,
+            Self::ConsentRequired => AuditErrorCode::ConsentRequired,
             Self::NotFound => AuditErrorCode::NotFound,
             Self::MethodNotAllowed => AuditErrorCode::MethodNotAllowed,
             Self::Conflict => AuditErrorCode::Conflict,
             Self::PayloadTooLarge => AuditErrorCode::PayloadTooLarge,
             Self::UnsupportedMediaType => AuditErrorCode::UnsupportedMediaType,
             Self::ValidationFailed => AuditErrorCode::ValidationFailed,
+            Self::BudgetExceeded => AuditErrorCode::BudgetExceeded,
             Self::InternalError => AuditErrorCode::InternalError,
             Self::UpstreamFailed => AuditErrorCode::UpstreamFailed,
             Self::Unavailable => AuditErrorCode::Unavailable,
@@ -464,7 +515,7 @@ impl StoredReplyMetrics {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StoredAuditRecord {
     pub what_it_read: StoredWhatItRead,
@@ -474,6 +525,8 @@ pub(crate) struct StoredAuditRecord {
     pub started_at: String,
     pub completed_at: Option<String>,
     pub metrics: Option<StoredReplyMetrics>,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
 }
 
 impl StoredAuditRecord {
@@ -492,6 +545,7 @@ impl StoredAuditRecord {
             started_at: audit.started_at.clone(),
             completed_at: audit.completed_at.clone(),
             metrics: audit.metrics.as_ref().map(StoredReplyMetrics::from_domain),
+            cost_usd: audit.cost_usd,
         }
     }
 
@@ -510,6 +564,7 @@ impl StoredAuditRecord {
             started_at: self.started_at.clone(),
             completed_at: self.completed_at.clone(),
             metrics: self.metrics.as_ref().map(StoredReplyMetrics::to_domain),
+            cost_usd: self.cost_usd,
         })
     }
 }
@@ -724,6 +779,39 @@ impl StoredAbTrialConfig {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct StoredCloudConsent {
+    #[serde(default)]
+    pub granted: bool,
+    #[serde(default)]
+    pub disclosure_version: u32,
+    #[serde(default)]
+    pub granted_at: Option<String>,
+    #[serde(default)]
+    pub revoked_at: Option<String>,
+}
+
+impl StoredCloudConsent {
+    pub fn from_domain(c: &CloudConsent) -> Self {
+        Self {
+            granted: c.granted,
+            disclosure_version: c.disclosure_version,
+            granted_at: c.granted_at.clone(),
+            revoked_at: c.revoked_at.clone(),
+        }
+    }
+
+    pub fn to_domain(&self) -> CloudConsent {
+        CloudConsent {
+            granted: self.granted,
+            disclosure_version: self.disclosure_version,
+            granted_at: self.granted_at.clone(),
+            revoked_at: self.revoked_at.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct StoredAgentSettings {
     #[serde(default)]
     pub paused: bool,
@@ -734,6 +822,12 @@ pub(crate) struct StoredAgentSettings {
     #[serde(default)]
     pub review_model: Option<String>,
     #[serde(default)]
+    pub conversation_locality: Option<StoredModelLocality>,
+    #[serde(default)]
+    pub pause_review_locality: Option<StoredModelLocality>,
+    #[serde(default)]
+    pub review_locality: Option<StoredModelLocality>,
+    #[serde(default)]
     pub conversation_prompt: Option<String>,
     #[serde(default)]
     pub pause_review_prompt: Option<String>,
@@ -741,6 +835,8 @@ pub(crate) struct StoredAgentSettings {
     pub review_prompt: Option<String>,
     #[serde(default)]
     pub active_ab_trial: Option<StoredAbTrialConfig>,
+    #[serde(default)]
+    pub cloud_consent: StoredCloudConsent,
 }
 
 impl StoredAgentSettings {
@@ -750,6 +846,13 @@ impl StoredAgentSettings {
             conversation_model: s.conversation_model.clone(),
             pause_review_model: s.pause_review_model.clone(),
             review_model: s.review_model.clone(),
+            conversation_locality: s
+                .conversation_locality
+                .map(StoredModelLocality::from_domain),
+            pause_review_locality: s
+                .pause_review_locality
+                .map(StoredModelLocality::from_domain),
+            review_locality: s.review_locality.map(StoredModelLocality::from_domain),
             conversation_prompt: s.conversation_prompt.clone(),
             pause_review_prompt: s.pause_review_prompt.clone(),
             review_prompt: s.review_prompt.clone(),
@@ -757,6 +860,7 @@ impl StoredAgentSettings {
                 .active_ab_trial
                 .as_ref()
                 .map(StoredAbTrialConfig::from_domain),
+            cloud_consent: StoredCloudConsent::from_domain(&s.cloud_consent),
         }
     }
 
@@ -766,6 +870,13 @@ impl StoredAgentSettings {
             conversation_model: self.conversation_model.clone(),
             pause_review_model: self.pause_review_model.clone(),
             review_model: self.review_model.clone(),
+            conversation_locality: self
+                .conversation_locality
+                .map(StoredModelLocality::to_domain),
+            pause_review_locality: self
+                .pause_review_locality
+                .map(StoredModelLocality::to_domain),
+            review_locality: self.review_locality.map(StoredModelLocality::to_domain),
             conversation_prompt: self.conversation_prompt.clone(),
             pause_review_prompt: self.pause_review_prompt.clone(),
             review_prompt: self.review_prompt.clone(),
@@ -773,6 +884,7 @@ impl StoredAgentSettings {
                 Some(t) => Some(t.to_domain()?),
                 None => None,
             },
+            cloud_consent: self.cloud_consent.to_domain(),
         })
     }
 }
@@ -1227,4 +1339,60 @@ pub(crate) fn update_matchup_stats(
             .then_with(|| a.baseline.cmp(&b.baseline))
             .then_with(|| a.challenger.cmp(&b.challenger))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use writer_domain::ModelLocality;
+
+    use super::{StoredAgentSettings, StoredAuditRecord, StoredWhatItRead};
+
+    #[test]
+    fn legacy_settings_and_audit_json_default_cloud_fields_cleanly() {
+        let legacy_settings = r#"{"paused":true,"conversationModel":"gemma4:31b-mlx"}"#;
+        let parsed_settings: StoredAgentSettings = serde_json::from_str(legacy_settings).unwrap();
+        let domain_settings = parsed_settings.to_domain().unwrap();
+        assert!(domain_settings.paused);
+        assert_eq!(
+            domain_settings.conversation_model.as_deref(),
+            Some("gemma4:31b-mlx")
+        );
+        assert!(!domain_settings.cloud_consent.granted);
+        assert_eq!(domain_settings.cloud_consent.disclosure_version, 0);
+        assert_eq!(domain_settings.cloud_consent.granted_at, None);
+        assert_eq!(domain_settings.cloud_consent.revoked_at, None);
+
+        let legacy_wir = r#"{
+            "sources": [],
+            "reason": "Writer message",
+            "trigger": "writerMessage",
+            "model": "gemma4:31b-mlx",
+            "promptVersion": null,
+            "totalWords": 120,
+            "droppedHistoryTurns": 0
+        }"#;
+        let parsed_wir: StoredWhatItRead = serde_json::from_str(legacy_wir).unwrap();
+        let domain_wir = parsed_wir.to_domain().unwrap();
+        assert_eq!(domain_wir.locality, ModelLocality::Local);
+        assert_eq!(domain_wir.provider, "ollama");
+        assert_eq!(domain_wir.sku, None);
+
+        let legacy_audit = format!(
+            r#"{{
+                "whatItRead": {legacy_wir},
+                "promptDigest": null,
+                "outcome": "completed",
+                "errorCode": null,
+                "startedAt": "2026-12-01T00:00:00Z",
+                "completedAt": "2026-12-01T00:00:01Z",
+                "metrics": null
+            }}"#
+        );
+        let parsed_audit: StoredAuditRecord = serde_json::from_str(&legacy_audit).unwrap();
+        let domain_audit = parsed_audit.to_domain().unwrap();
+        assert_eq!(domain_audit.what_it_read.locality, ModelLocality::Local);
+        assert_eq!(domain_audit.what_it_read.provider, "ollama");
+        assert_eq!(domain_audit.what_it_read.sku, None);
+        assert_eq!(domain_audit.cost_usd, None);
+    }
 }

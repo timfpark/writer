@@ -1967,6 +1967,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "writer-provider-proxy"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "writer-agent-contract",
+ "writer-domain",
+ "writer-kit",
+]
+
+[[package]]
 name = "writer-provider-scripted"
 version = "0.1.0"
 dependencies = [
@@ -1998,6 +2013,7 @@ dependencies = [
  "writer-host-monitor",
  "writer-kit",
  "writer-provider-ollama",
+ "writer-provider-proxy",
  "writer-provider-scripted",
  "writer-snapshots",
  "writer-storage",

@@ -5,6 +5,7 @@
 //! without requiring a live model runtime.
 
 pub mod artifacts;
+pub mod cloud;
 pub mod review;
 
 use std::cmp::Reverse;
@@ -13,17 +14,20 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::sync::mpsc;
 use writer_agent_contract::{
-    AgentFuture, AssembledReading, CONVERSATION_GROUNDED_NAME, InstalledModel, ModeReadiness,
-    ModelChatRequest, ModelProvider, ModelReplyStream, ModelSettings, ModelStreamEvent,
-    ModelStructuredRequest, PairWriterIssue, PairWriterModes, PairWriterStatus, RawPowerReading,
-    ReplyError, ReplyErrorKind, ScriptedStructuredHint, StructuredCompletion, agent_prompt_slug,
+    AgentFuture, AssembledReading, CONVERSATION_GROUNDED_NAME, CloudConsentSnapshot,
+    InstalledModel, ModeReadiness, ModelChatRequest, ModelProvider, ModelReplyStream,
+    ModelSettings, ModelStreamEvent, ModelStructuredRequest, PairWriterIssue, PairWriterModes,
+    PairWriterRuntimes, PairWriterStatus, RawPowerReading, ReplyError, ReplyErrorKind,
+    RuntimeReadiness, ScriptedStructuredHint, StructuredCompletion, agent_prompt_slug,
     model_matches,
 };
+use writer_domain::ModelLocality;
 
 pub use artifacts::{
     ScriptedContinuityCandidate, scripted_check_continuity, scripted_check_continuity_for_variant,
     scripted_continuity_json, scripted_story_notes_json, scripted_timeline_json,
 };
+pub use cloud::{ScriptedCloudConfig, ScriptedCloudMode, ScriptedCloudProvider};
 pub use review::{
     SCRIPTED_REVIEW_PROMPT_VERSION, scripted_review, scripted_review_for_variant,
     scripted_review_json,
@@ -107,6 +111,9 @@ impl ScriptedConfig {
             ModeReadiness {
                 ready: false,
                 model: Some(model.to_owned()),
+                locality: ModelLocality::Local,
+                provider: Some("scripted".to_owned()),
+                sku: None,
                 issue: Some(PairWriterIssue::ModelMissing),
                 detail: Some(
                     "The configured pair-writer model is not installed. See service/README.md to configure the pair writer."
@@ -117,6 +124,9 @@ impl ScriptedConfig {
             ModeReadiness {
                 ready: true,
                 model: Some(model.to_owned()),
+                locality: ModelLocality::Local,
+                provider: Some("scripted".to_owned()),
+                sku: None,
                 issue: None,
                 detail: None,
             }
@@ -136,7 +146,7 @@ impl ScriptedConfig {
             .saturating_add(Duration::from_millis(extra_ms))
     }
 
-    fn token_interval(&self) -> Duration {
+    pub(crate) fn token_interval(&self) -> Duration {
         Self::token_interval_for(self.tokens_per_second)
     }
 
@@ -228,6 +238,14 @@ impl ModelProvider for ScriptedProvider {
                     family: None,
                     parameter_size: None,
                     quantization: None,
+                    locality: ModelLocality::Local,
+                    provider: Some("scripted".to_owned()),
+                    tier: None,
+                    sku: None,
+                    data_boundary: None,
+                    pricing: None,
+                    recommended: false,
+                    note: None,
                 })
                 .collect())
         })
@@ -438,6 +456,14 @@ fn status_for_scripted(config: &ScriptedConfig, models: &ModelSettings) -> PairW
     let pause_review = config.mode_readiness(pause_name, &available);
     let review = config.mode_readiness(review_name, &available);
 
+    let ollama_readiness = if config.mode == ScriptedMode::MissingModel || available.is_empty() {
+        RuntimeReadiness::model_missing(
+            "The configured pair-writer model is not installed. See service/README.md to configure the pair writer.",
+        )
+    } else {
+        RuntimeReadiness::ready()
+    };
+
     PairWriterStatus {
         ready: conversation.ready,
         provider: Some("scripted".to_owned()),
@@ -449,13 +475,20 @@ fn status_for_scripted(config: &ScriptedConfig, models: &ModelSettings) -> PairW
             pause_review,
             review,
         },
+        runtimes: PairWriterRuntimes {
+            ollama: ollama_readiness,
+            proxy: RuntimeReadiness::not_configured(
+                "Local cloud proxy is not configured. Set WRITER_PROXY_URL and WRITER_PROXY_API_KEY and run proxy/start to use cloud models.",
+            ),
+        },
+        cloud_consent: CloudConsentSnapshot::ungranted(),
         paused: false,
         resume_anyway: false,
         power: RawPowerReading::default().evaluate_policy(false, false, false),
     }
 }
 
-async fn sleep_or_closed(tx: &mpsc::Sender<ModelStreamEvent>, delay: Duration) -> bool {
+pub(crate) async fn sleep_or_closed(tx: &mpsc::Sender<ModelStreamEvent>, delay: Duration) -> bool {
     if delay.is_zero() {
         return !tx.is_closed();
     }
@@ -526,7 +559,7 @@ pub(crate) fn format_words(count: usize) -> String {
 
 /// Splits `text` into word-sized tokens while preserving exact whitespace and
 /// newlines so concatenating every token reproduces `text` verbatim.
-fn tokenize_for_stream(text: &str) -> Vec<String> {
+pub(crate) fn tokenize_for_stream(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut seen_non_ws = false;
@@ -649,7 +682,7 @@ fn brief_alternative(sentence: &str, variant: usize) -> String {
 /// Derives a deterministic, advice-only numbered reply, subtly varying phrasing
 /// across distinct `(model, prompt)` variants without ever naming the model or
 /// prompt so blind A/B comparisons remain genuinely blind.
-fn compose_scripted_reply_for_variant(
+pub(crate) fn compose_scripted_reply_for_variant(
     message: &str,
     reading: &AssembledReading,
     model: &str,
@@ -913,6 +946,8 @@ mod tests {
             model: None,
             messages: vec![],
             num_ctx: 8_192,
+            max_completion_tokens: None,
+            run_id: None,
             scripted_hint: Some(ScriptedChatHint {
                 message: "Give me some ideas about how I can improve this text".to_owned(),
                 reading: sample_reading(selection, history),
@@ -1085,6 +1120,8 @@ mod tests {
                 model: None,
                 messages: vec![],
                 num_ctx: 4096,
+                max_completion_tokens: None,
+                run_id: None,
                 scripted_hint: None,
                 scripted_override: Some(ScriptedStreamOverride {
                     first_token_delay: Some(Duration::from_millis(60)),
@@ -1116,6 +1153,8 @@ mod tests {
                 model: None,
                 messages: vec![],
                 num_ctx: 4096,
+                max_completion_tokens: None,
+                run_id: None,
                 scripted_hint: None,
                 scripted_override: None,
             })
@@ -1142,6 +1181,7 @@ mod tests {
                 num_ctx: 4096,
                 num_predict: 2048,
                 think_override: None,
+                run_id: None,
                 scripted_hint: Some(ScriptedStructuredHint::PauseReview {
                     request: ReviewRequest {
                         document_id: "doc-1".to_owned(),

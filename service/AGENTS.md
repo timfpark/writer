@@ -21,13 +21,14 @@ start with [README.md](./README.md).
 | [writer-agent](./crates/writer-agent/)                         | `implementation` | `AgentCoordinator`, 19,000-word reading assembly with 2,000-word reserve, 500-word revival diff, `PromptRegistry`, review anchoring, living-artifact merging, A/B trials           | `writer-agent-contract`, `writer-storage`, `writer-domain`, `writer-kit`, Tokio (no `process`), `serde`, `serde_json`, `sha2`, `tracing`; no `reqwest`                                              |
 | [writer-agent-contract](./crates/writer-agent-contract/)       | `contract`       | `ModelProvider`, `PowerMonitor`, `HostMemoryMonitor`, cohesive coordinator traits (`PairWriterRuntime`, `ConversationEngine`, `ReviewEngine`, `AbTrialService`), and stubs         | `writer-domain`, `serde_json`, Tokio (`sync`); no I/O, networking, axum, Tower, or utoipa                                                                                                           |
 | [writer-provider-ollama](./crates/writer-provider-ollama/)     | `implementation` | `OllamaProvider` and `OllamaConfig` over `reqwest` (re-exporting `OLLAMA_HOST` helpers from `writer-kit`)                                                                          | `writer-agent-contract`, `writer-domain`, `writer-kit`, `reqwest`, `serde`, `serde_json`, Tokio, `tracing`                                                                                          |
-| [writer-provider-scripted](./crates/writer-provider-scripted/) | `implementation` | `ScriptedProvider`, `ScriptedConfig`, `ScriptedMode`, and deterministic scripted chat, pause review, story-notes, timeline, and continuity generators                              | `writer-agent-contract`, `writer-domain`, `writer-kit`, `serde_json`, `sha2`, Tokio                                                                                                                 |
+| [writer-provider-proxy](./crates/writer-provider-proxy/)       | `implementation` | `ProxyProvider` and `ProxyConfig` over `reqwest` (`.no_proxy()`, default-3 semaphore, `X-Writer-Run-Id`, SSE streaming, JSON Schema completions, `WRITER_PROXY_URL`)               | `writer-agent-contract`, `writer-domain`, `writer-kit`, `reqwest`, `serde`, `serde_json`, Tokio, `tracing`                                                                                          |
+| [writer-provider-scripted](./crates/writer-provider-scripted/) | `implementation` | `ScriptedProvider`, `ScriptedCloudProvider`, `ScriptedConfig`, `ScriptedMode`, `ScriptedCloudMode`, and deterministic chat, pause review, story-notes, timeline, and continuity    | `writer-agent-contract`, `writer-domain`, `writer-kit`, `serde_json`, `sha2`, Tokio                                                                                                                 |
 | [writer-host-monitor](./crates/writer-host-monitor/)           | `implementation` | `OsPowerMonitor` (`pmset`/sysfs) and `OsMemoryMonitor` (`sysctl`/`/proc/meminfo`) without `unsafe` code                                                                            | `writer-agent-contract`, Tokio (including `process`)                                                                                                                                                |
 | [writer-storage-fs](./crates/writer-storage-fs/)               | `implementation` | Filesystem backend (`FilesystemStore`, `OpenError`) implementing `WorkspaceStore` and `AgentStore` under `.writer/` with copy cleanup helpers and fault/kill tests                 | `writer-storage`, `writer-domain`, Tokio, serde, `serde_json`, `tempfile`, `unicase`, `unicode-normalization`, `uuid`, `tracing`                                                                    |
 | [writer-storage-sql](./crates/writer-storage-sql/)             | `implementation` | SQLite backend (`SqliteStore`) implementing `WorkspaceStore` (including history) and `AgentStore`, copy cleanup helpers, forward-only `migrations/sqlite/`, and schema snapshot    | `writer-storage`, `writer-domain`, SQLx 0.9 (`sqlite-bundled`), Tokio, serde, `serde_json`, `tracing`                                                                                               |
 | [writer-storage](./crates/writer-storage/)                     | `contract`       | `WorkspaceStore`, `AgentStore`, `SnapshotTracker`, `NoopSnapshotTracker`, `copy_workspace`, `StoreError`, revision/snapshot/quote/history helpers, conformance suites, test fakes  | `writer-domain`, `writer-kit`, serde, `serde_json` (plus optional `tokio` under `conformance`)                                                                                                      |
 | [writer-domain](./crates/writer-domain/)                       | `contract`       | Workspace, conversation, and history domain types, opaque cursors, stripped-Markdown UAX #29 word counting and Myers diffing, limits, and `Tree` checks; no I/O                    | `pulldown-cmark`, `similar`, `unicode-segmentation`; nothing internal, no runtime or framework                                                                                                      |
-| [writer-kit](./crates/writer-kit/)                             | `kit`            | Pure shared helpers (`sha256_hex`, `sha256_hex_prefixed`, `normalize_ollama_host`, `ollama_host_is_loopback`) with zero internal workspace dependencies                            | `sha2`, `url`; nothing internal, no runtime or framework                                                                                                                                            |
+| [writer-kit](./crates/writer-kit/)                             | `kit`            | Pure shared helpers (`sha256_hex`, `sha256_hex_prefixed`, `normalize_ollama_host`, `ollama_host_is_loopback`, `normalize_proxy_url`, `proxy_host_is_allowed`)                      | `sha2`, `url`; nothing internal, no runtime or framework                                                                                                                                            |
 
 ### Crate layering rules
 
@@ -132,7 +133,8 @@ Every crate under `service/crates/` declares `[package.metadata.writer]` with
   `replaceArtifactOverride`, `deleteArtifactOverride`, `deleteArtifactEntry`),
   and `/api/v1/snapshots/{snapshotId}` (`getSnapshot`). Pair-writer readiness
   (`getPairWriter`), per-mode model settings (`listPairWriterModels`,
-  `replacePairWriterModels`), prompt catalog and per-mode prompt selection
+  `replacePairWriterModels`), opt-in cloud consent (`getPairWriterCloudConsent`,
+  `replacePairWriterCloudConsent`), prompt catalog and per-mode prompt selection
   (`listPairWriterPrompts`, `replacePairWriterPrompts`), opt-in A/B trial
   configuration (`getPairWriterAbTrial`, `replacePairWriterAbTrial`,
   `deletePairWriterAbTrial`), zero-prose A/B and implicit outcome statistics
@@ -144,8 +146,12 @@ Every crate under `service/crates/` declares `[package.metadata.writer]` with
   development container), `WRITER_CONVERSATION_MODEL` (default
   `gemma4:31b-mlx`), `WRITER_PAUSE_REVIEW_MODEL` (default `gemma4:31b-mlx`),
   and `WRITER_REVIEW_MODEL` (default `muse-glimmer:30b-mlx`), with embedded
-  prompts optionally overridden by `WRITER_PROMPTS_DIR`. Set
-  `WRITER_PAIR_WRITER=scripted` (with optional `WRITER_SCRIPTED_*` settings in
+  prompts optionally overridden by `WRITER_PROMPTS_DIR`. Setting both
+  `WRITER_PROXY_URL` and `WRITER_PROXY_API_KEY` pairs `ProxyProvider` side by
+  side with local Ollama (or `WRITER_PAIR_WRITER=none`) for consent-gated cloud
+  models under ADR 0017. Set
+  `WRITER_PAIR_WRITER=scripted` (with optional `WRITER_SCRIPTED_*` and
+  `WRITER_SCRIPTED_CLOUD_MODE` settings in
   [.env.example](./.env.example)) for deterministic replies and reviews in
   tests and demonstrations, or `WRITER_PAIR_WRITER=none` for
   `UnconfiguredProvider`.
@@ -331,6 +337,7 @@ cargo test -p writer-storage                                                   #
 cargo test -p writer-agent-contract                                            # agent provider, monitor, and coordinator contracts
 cargo test -p writer-agent                                                     # coordinator and prompt unit tests against test-support fakes
 cargo test -p writer-provider-ollama                                           # Ollama provider unit tests
+cargo test -p writer-provider-proxy                                            # local cloud proxy provider unit tests
 cargo test -p writer-provider-scripted                                         # scripted provider unit tests
 cargo test -p writer-host-monitor                                              # OS power and memory monitor unit tests
 cargo test -p writer-config                                                    # CLI parsing, env validation, and platform data-dir unit tests
@@ -344,6 +351,7 @@ WRITER_DATA_DIR=/tmp/writer-data cargo run -p writer-server                    #
 cargo test -p writer-api --test conventions                                    # ADR 0004 conventions only
 cargo test -p writer-server --test workspace                                   # workspace operations through the router
 cargo test -p writer-server --test threads                                     # persisted threads, turns, and snapshots
+cargo test -p writer-server --test cloud_proxy                                 # side-by-side Ollama + cloud proxy routing and consent
 UPDATE_OPENAPI=1 cargo test -p writer-api --test openapi                       # regenerate openapi.json
 UPDATE_SQL_SCHEMA=1 cargo test -p writer-storage-sql --test schema             # regenerate migrations/sqlite-schema.sql
 cargo fmt --all                                                                # format

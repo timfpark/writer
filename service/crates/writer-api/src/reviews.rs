@@ -409,8 +409,20 @@ pub struct CreateDocumentDismissalRequest {
             body = String
         ),
         (
+            status = 403,
+            description = "Cloud model consent is absent, stale, or withdrawn.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
             status = 404,
             description = "The document identifier is invalid.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
+            status = 429,
+            description = "The local cloud proxy spending cap was reached.",
             body = Problem,
             content_type = "application/problem+json"
         ),
@@ -497,6 +509,8 @@ pub(crate) async fn create_document_review(
     let agents = body
         .agents
         .map(|list| list.into_iter().map(Into::into).collect());
+
+    agent.reviews.check_review_consent()?;
 
     let stream = agent
         .reviews

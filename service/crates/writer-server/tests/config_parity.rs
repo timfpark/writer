@@ -2,12 +2,14 @@
 //! and `OLLAMA_HOST` handling stay aligned with the concrete provider crates.
 
 use writer_config::{
-    DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, DEFAULT_PAUSE_REVIEW_MODEL,
+    DEFAULT_CONVERSATION_MODEL, DEFAULT_OLLAMA_HOST, DEFAULT_PAUSE_REVIEW_MODEL, DEFAULT_PROXY_URL,
     DEFAULT_REVIEW_MODEL, DEFAULT_SCRIPTED_MODEL, MemoryMonitorPolicy, OllamaSettings,
-    ScriptedModeSetting, ScriptedSettings, normalize_ollama_host, ollama_host_is_loopback,
+    ScriptedModeSetting, ScriptedSettings, default_scripted_cloud_models, normalize_ollama_host,
+    normalize_proxy_url, ollama_host_is_loopback,
 };
 use writer_provider_ollama::{OllamaConfig, OllamaProvider};
-use writer_provider_scripted::{ScriptedConfig, ScriptedMode};
+use writer_provider_proxy::{ProxyConfig, ProxyProvider};
+use writer_provider_scripted::{ScriptedCloudConfig, ScriptedConfig, ScriptedMode};
 
 #[test]
 fn ollama_defaults_match_provider_crate() {
@@ -147,5 +149,34 @@ fn ollama_host_normalization_and_loopback_match_provider_crate() {
             MemoryMonitorPolicy::DetectHostOs,
             "loopback shorthand {shorthand:?} should enable host OS memory detection"
         );
+    }
+}
+
+#[test]
+fn proxy_url_normalization_and_scripted_cloud_defaults_match_provider_crates() {
+    assert_eq!(DEFAULT_PROXY_URL, writer_provider_proxy::DEFAULT_PROXY_URL);
+    assert_eq!(
+        default_scripted_cloud_models(),
+        ScriptedCloudConfig::default().available_models
+    );
+
+    for input in [
+        "http://127.0.0.1:4100",
+        "127.0.0.1",
+        "host.docker.internal",
+        "http://host.docker.internal:4100/",
+        "[::1]",
+        "https://api.openai.com",
+        "http://192.168.1.50:4100",
+        "http://user:pass@127.0.0.1:4100",
+    ] {
+        let from_config = normalize_proxy_url(input);
+        let from_provider = writer_provider_proxy::normalize_proxy_url(input);
+        assert_eq!(from_config, from_provider, "mismatch for {input:?}");
+        if let Ok(normalized) = from_config {
+            let provider =
+                ProxyProvider::new(ProxyConfig::new(normalized.clone(), "sk-test-parity")).unwrap();
+            assert_eq!(provider.url(), normalized);
+        }
     }
 }

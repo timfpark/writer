@@ -1243,6 +1243,9 @@ mod tests {
             prompt_version: Some("story-notes-focused@test".to_owned()),
             total_words: 450,
             dropped_history_turns: 0,
+            locality: writer_domain::ModelLocality::Local,
+            provider: "ollama".to_owned(),
+            sku: None,
         };
         ArtifactSlice {
             book_root_id: book.clone(),
@@ -1259,6 +1262,7 @@ mod tests {
                 started_at: "2026-12-04T00:00:00.000000Z".to_owned(),
                 completed_at: Some("2026-12-04T00:00:01.000000Z".to_owned()),
                 metrics: None,
+                cost_usd: None,
             },
             entries,
         }

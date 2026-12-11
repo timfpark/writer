@@ -17,12 +17,17 @@ use writer_agent_contract::{
     PowerMonitor, UnconfiguredProvider,
 };
 use writer_config::{
-    CliCommand, CopyCommandConfig, MemoryMonitorPolicy, PairWriterConfig, ScriptedModeSetting,
-    ServerConfig, StorageBackendKind, copy_usage_text, parse_cli_args_from_env, usage_text,
+    CliCommand, CopyCommandConfig, MemoryMonitorPolicy, PairWriterConfig, ScriptedCloudModeSetting,
+    ScriptedModeSetting, ServerConfig, StorageBackendKind, copy_usage_text,
+    parse_cli_args_from_env, usage_text,
 };
 use writer_host_monitor::{OsMemoryMonitor, OsPowerMonitor};
 use writer_provider_ollama::{OllamaConfig, OllamaProvider};
-use writer_provider_scripted::{ScriptedConfig, ScriptedMode, ScriptedProvider};
+use writer_provider_proxy::{ProxyConfig, ProxyProvider};
+use writer_provider_scripted::{
+    ScriptedCloudConfig, ScriptedCloudMode, ScriptedCloudProvider, ScriptedConfig, ScriptedMode,
+    ScriptedProvider,
+};
 use writer_snapshots::SnapshotCoordinator;
 use writer_storage::{AgentStore, CopyError, CopyOptions, WorkspaceStore, copy_workspace};
 use writer_storage_fs::FilesystemStore;
@@ -33,9 +38,18 @@ const DRAIN_DEADLINE: Duration = Duration::from_secs(10);
 
 struct AgentComponents {
     provider: Arc<dyn ModelProvider>,
+    cloud_provider: Option<Arc<dyn ModelProvider>>,
     prompts: PromptRegistry,
     power: Arc<dyn PowerMonitor>,
     memory: Arc<dyn HostMemoryMonitor>,
+}
+
+fn build_proxy_provider(config: &ServerConfig) -> Result<Option<Arc<dyn ModelProvider>>, String> {
+    let Some(proxy) = &config.proxy else {
+        return Ok(None);
+    };
+    let provider = ProxyProvider::new(ProxyConfig::new(proxy.url.clone(), proxy.api_key.clone()))?;
+    Ok(Some(Arc::new(provider)))
 }
 
 fn build_agent_components(config: &ServerConfig) -> Result<AgentComponents, String> {
@@ -47,6 +61,7 @@ fn build_agent_components(config: &ServerConfig) -> Result<AgentComponents, Stri
     let components = match &config.pair_writer {
         PairWriterConfig::None => AgentComponents {
             provider: Arc::new(UnconfiguredProvider),
+            cloud_provider: build_proxy_provider(config)?,
             prompts,
             power: Arc::new(FixedPowerMonitor::ac()),
             memory: Arc::new(FixedMemoryMonitor::new(None)),
@@ -66,6 +81,7 @@ fn build_agent_components(config: &ServerConfig) -> Result<AgentComponents, Stri
             };
             AgentComponents {
                 provider: Arc::new(provider),
+                cloud_provider: build_proxy_provider(config)?,
                 prompts,
                 power: Arc::new(OsPowerMonitor::new()),
                 memory,
@@ -87,8 +103,33 @@ fn build_agent_components(config: &ServerConfig) -> Result<AgentComponents, Stri
                 model: settings.model.clone(),
                 available_models: settings.available_models.clone(),
             };
+            let cloud_provider: Option<Arc<dyn ModelProvider>> = match settings.cloud_mode {
+                ScriptedCloudModeSetting::Disabled => build_proxy_provider(config)?,
+                ScriptedCloudModeSetting::Ready
+                | ScriptedCloudModeSetting::Unreachable
+                | ScriptedCloudModeSetting::AuthFailed
+                | ScriptedCloudModeSetting::BudgetExceeded => {
+                    let cloud_mode = match settings.cloud_mode {
+                        ScriptedCloudModeSetting::Ready => ScriptedCloudMode::Ready,
+                        ScriptedCloudModeSetting::Unreachable => ScriptedCloudMode::Unreachable,
+                        ScriptedCloudModeSetting::AuthFailed => ScriptedCloudMode::AuthFailed,
+                        ScriptedCloudModeSetting::BudgetExceeded => {
+                            ScriptedCloudMode::BudgetExceeded
+                        }
+                        ScriptedCloudModeSetting::Disabled => unreachable!(),
+                    };
+                    Some(Arc::new(ScriptedCloudProvider::new(ScriptedCloudConfig {
+                        mode: cloud_mode,
+                        available_models: settings.cloud_models.clone(),
+                        first_token_delay: settings.first_token_delay,
+                        tokens_per_second: settings.tokens_per_second,
+                        review_delay: settings.review_delay,
+                    })))
+                }
+            };
             AgentComponents {
                 provider: Arc::new(ScriptedProvider::new(scripted_config)),
+                cloud_provider,
                 prompts,
                 power: Arc::new(
                     FixedPowerMonitor::new(settings.power_reading)
@@ -102,19 +143,28 @@ fn build_agent_components(config: &ServerConfig) -> Result<AgentComponents, Stri
     Ok(components)
 }
 
-fn format_pair_writer_log(config: &PairWriterConfig, agent: &AgentCoordinator) -> String {
+fn format_pair_writer_log(config: &ServerConfig, agent: &AgentCoordinator) -> String {
     let active = agent.model_settings();
-    match config {
-        PairWriterConfig::None => "none".to_owned(),
+    let proxy_suffix = match &config.proxy {
+        Some(proxy) => format!(", cloud proxy {}", proxy.url),
+        None => match &config.pair_writer {
+            PairWriterConfig::Scripted(s) if s.cloud_mode != ScriptedCloudModeSetting::Disabled => {
+                ", cloud scripted".to_owned()
+            }
+            _ => String::new(),
+        },
+    };
+    match &config.pair_writer {
+        PairWriterConfig::None => format!("none{proxy_suffix}"),
         PairWriterConfig::Ollama(settings) => format!(
-            "ollama ({}, chat {}, pause {}, review {})",
+            "ollama ({}, chat {}, pause {}, review {}){proxy_suffix}",
             settings.host,
             active.conversation.as_deref().unwrap_or("none"),
             active.pause_review.as_deref().unwrap_or("none"),
             active.review.as_deref().unwrap_or("none"),
         ),
         PairWriterConfig::Scripted(_) => format!(
-            "scripted (chat {}, pause {}, review {})",
+            "scripted (chat {}, pause {}, review {}){proxy_suffix}",
             active.conversation.as_deref().unwrap_or("none"),
             active.pause_review.as_deref().unwrap_or("none"),
             active.review.as_deref().unwrap_or("none"),
@@ -379,10 +429,11 @@ async fn main() -> ExitCode {
     };
     let workspace_store = store.workspace();
     let agent_store = store.agent();
-    let agent = Arc::new(AgentCoordinator::new_with_monitors(
+    let agent = Arc::new(AgentCoordinator::new_with_cloud(
         Arc::clone(&workspace_store),
         Arc::clone(&agent_store),
         agent_components.provider,
+        agent_components.cloud_provider,
         agent_components.prompts,
         agent_components.power,
         agent_components.memory,
@@ -392,7 +443,7 @@ async fn main() -> ExitCode {
         Err(error) => tracing::warn!(%error, "could not load persisted agent settings"),
     }
     agent.start_chapter_worker();
-    let agent_label = format_pair_writer_log(&config.pair_writer, &agent);
+    let agent_label = format_pair_writer_log(&config, &agent);
     tracing::info!("storage: {}", config.storage.as_str());
     match config.storage {
         StorageBackendKind::Filesystem => {

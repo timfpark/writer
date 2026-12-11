@@ -24,12 +24,65 @@ use crate::extract::Json;
 use crate::problem::{BodyProblems, Problem, ProblemCode, ProblemFieldError};
 use crate::threads::TurnStatus;
 
+/// Whether a model executes locally on the writer's machine or via a cloud
+/// proxy (ADR 0017).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelLocality {
+    Local,
+    Cloud,
+}
+
+impl From<writer_domain::ModelLocality> for ModelLocality {
+    fn from(loc: writer_domain::ModelLocality) -> Self {
+        match loc {
+            writer_domain::ModelLocality::Local => Self::Local,
+            writer_domain::ModelLocality::Cloud => Self::Cloud,
+        }
+    }
+}
+
+/// Cost/quality tier for a cloud model alias (ADR 0016 / ADR 0017).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudModelTier {
+    Inexpensive,
+    Frontier,
+}
+
+impl From<agent::CloudModelTier> for CloudModelTier {
+    fn from(tier: agent::CloudModelTier) -> Self {
+        match tier {
+            agent::CloudModelTier::Inexpensive => Self::Inexpensive,
+            agent::CloudModelTier::Frontier => Self::Frontier,
+        }
+    }
+}
+
+/// Per-1M-token USD pricing for a cloud model alias (ADR 0017).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudPricingInfo {
+    pub input_per_million_usd: f64,
+    pub output_per_million_usd: f64,
+}
+
+impl From<agent::CloudPricingInfo> for CloudPricingInfo {
+    fn from(p: agent::CloudPricingInfo) -> Self {
+        Self {
+            input_per_million_usd: p.input_per_million_usd,
+            output_per_million_usd: p.output_per_million_usd,
+        }
+    }
+}
+
 /// Why the pair writer is not ready to answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum PairWriterIssue {
     NotConfigured,
     RuntimeUnreachable,
+    AuthFailed,
     ModelMissing,
 }
 
@@ -38,9 +91,149 @@ impl From<agent::PairWriterIssue> for PairWriterIssue {
         match issue {
             agent::PairWriterIssue::NotConfigured => Self::NotConfigured,
             agent::PairWriterIssue::RuntimeUnreachable => Self::RuntimeUnreachable,
+            agent::PairWriterIssue::AuthFailed => Self::AuthFailed,
             agent::PairWriterIssue::ModelMissing => Self::ModelMissing,
         }
     }
+}
+
+/// Independent readiness state reported for each model runtime (`ollama` and
+/// `proxy`) on `GET /api/v1/pair-writer` and `GET /api/v1/pair-writer/models`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum RuntimeStatus {
+    Ready,
+    NotConfigured,
+    RuntimeUnreachable,
+    AuthFailed,
+    ModelMissing,
+}
+
+impl From<agent::RuntimeStatus> for RuntimeStatus {
+    fn from(s: agent::RuntimeStatus) -> Self {
+        match s {
+            agent::RuntimeStatus::Ready => Self::Ready,
+            agent::RuntimeStatus::NotConfigured => Self::NotConfigured,
+            agent::RuntimeStatus::RuntimeUnreachable => Self::RuntimeUnreachable,
+            agent::RuntimeStatus::AuthFailed => Self::AuthFailed,
+            agent::RuntimeStatus::ModelMissing => Self::ModelMissing,
+        }
+    }
+}
+
+/// Readiness of one model runtime (`ollama` or `proxy`) reported independently.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeReadiness {
+    pub status: RuntimeStatus,
+    pub ready: bool,
+    #[schema(required = true)]
+    pub issue: Option<PairWriterIssue>,
+    #[schema(required = true)]
+    pub detail: Option<String>,
+}
+
+impl From<agent::RuntimeReadiness> for RuntimeReadiness {
+    fn from(r: agent::RuntimeReadiness) -> Self {
+        Self {
+            status: r.status.into(),
+            ready: r.ready,
+            issue: r.issue.map(Into::into),
+            detail: r.detail,
+        }
+    }
+}
+
+/// Independent readiness of local Ollama and local cloud proxy runtimes (ADR 0017).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairWriterRuntimes {
+    pub ollama: RuntimeReadiness,
+    pub proxy: RuntimeReadiness,
+}
+
+impl From<agent::PairWriterRuntimes> for PairWriterRuntimes {
+    fn from(r: agent::PairWriterRuntimes) -> Self {
+        Self {
+            ollama: r.ollama.into(),
+            proxy: r.proxy.into(),
+        }
+    }
+}
+
+/// Structured non-prose summary metadata for ADR 0017 cloud model consent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudConsentDisclosure {
+    pub disclosure_version: u32,
+    pub destination_provider: String,
+    pub destination_region: String,
+    pub retention_policy: String,
+    pub spending_cap_note: String,
+}
+
+impl From<agent::CloudConsentDisclosure> for CloudConsentDisclosure {
+    fn from(d: agent::CloudConsentDisclosure) -> Self {
+        Self {
+            disclosure_version: d.disclosure_version,
+            destination_provider: d.destination_provider,
+            destination_region: d.destination_region,
+            retention_policy: d.retention_policy,
+            spending_cap_note: d.spending_cap_note,
+        }
+    }
+}
+
+/// Persisted cloud consent state and current disclosure metadata returned by
+/// `GET /api/v1/pair-writer/cloud-consent` and `PUT /api/v1/pair-writer/cloud-consent`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairWriterCloudConsentResponse {
+    pub granted: bool,
+    /// `true` only when `granted` is `true` and `disclosureVersion` matches `requiredDisclosureVersion`.
+    pub active: bool,
+    pub disclosure_version: u32,
+    pub required_disclosure_version: u32,
+    #[schema(required = true)]
+    pub granted_at: Option<String>,
+    #[schema(required = true)]
+    pub revoked_at: Option<String>,
+    pub disclosure: CloudConsentDisclosure,
+}
+
+impl From<agent::CloudConsentSnapshot> for PairWriterCloudConsentResponse {
+    fn from(s: agent::CloudConsentSnapshot) -> Self {
+        Self {
+            granted: s.granted,
+            active: s.active,
+            disclosure_version: s.disclosure_version,
+            required_disclosure_version: s.required_disclosure_version,
+            granted_at: s.granted_at,
+            revoked_at: s.revoked_at,
+            disclosure: s.disclosure.into(),
+        }
+    }
+}
+
+/// Request body for `PUT /api/v1/pair-writer/cloud-consent`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReplacePairWriterCloudConsentRequest {
+    /// `true` to grant opt-in cloud consent; `false` to withdraw consent and revert cloud modes to local defaults.
+    pub granted: bool,
+    /// Must equal the current `requiredDisclosureVersion` when `granted` is `true`.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub disclosure_version: Option<u32>,
+}
+
+/// Payload of a `cloudConsentChanged` event on `GET /api/v1/pair-writer/events`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudConsentChangedEvent {
+    pub granted: bool,
+    pub active: bool,
+    pub disclosure_version: u32,
 }
 
 /// Host OS power source reported by the service (ADR 0011 / ADR 0013).
@@ -118,6 +311,11 @@ pub struct ModeReadiness {
     pub ready: bool,
     #[schema(required = true)]
     pub model: Option<String>,
+    pub locality: ModelLocality,
+    #[schema(required = true)]
+    pub provider: Option<String>,
+    #[schema(required = true)]
+    pub sku: Option<String>,
     #[schema(required = true)]
     pub issue: Option<PairWriterIssue>,
     #[schema(required = true)]
@@ -129,6 +327,9 @@ impl From<agent::ModeReadiness> for ModeReadiness {
         Self {
             ready: m.ready,
             model: m.model,
+            locality: m.locality.into(),
+            provider: m.provider,
+            sku: m.sku,
             issue: m.issue.map(Into::into),
             detail: m.detail,
         }
@@ -174,6 +375,10 @@ pub struct PairWriterStatus {
     pub detail: Option<String>,
     /// Per-mode model readiness for conversation, short-pause review, and chapter review.
     pub modes: PairWriterModes,
+    /// Independent readiness of local Ollama and local cloud proxy runtimes (ADR 0017).
+    pub runtimes: PairWriterRuntimes,
+    /// Workspace opt-in cloud consent state and disclosure version (ADR 0017).
+    pub cloud_consent: PairWriterCloudConsentResponse,
     /// Whether the writer has paused background work globally.
     pub paused: bool,
     /// Whether the writer has enabled the per-session `Resume anyway` override on low battery.
@@ -191,6 +396,8 @@ impl From<agent::PairWriterStatus> for PairWriterStatus {
             issue: status.issue.map(Into::into),
             detail: status.detail,
             modes: status.modes.into(),
+            runtimes: status.runtimes.into(),
+            cloud_consent: status.cloud_consent.into(),
             paused: status.paused,
             resume_anyway: status.resume_anyway,
             power: status.power.into(),
@@ -306,11 +513,26 @@ impl From<agent::MeasuredModelMetrics> for MeasuredModelInfo {
     }
 }
 
-/// One model pulled in the active provider, enriched with ADR 0010 measurements.
+/// One model available from local Ollama or the local cloud proxy, enriched
+/// with ADR 0010 / ADR 0017 metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AvailableModel {
     pub name: String,
+    pub locality: ModelLocality,
+    #[schema(required = true)]
+    pub provider: Option<String>,
+    #[schema(required = true)]
+    pub tier: Option<CloudModelTier>,
+    #[schema(required = true)]
+    pub sku: Option<String>,
+    #[schema(required = true)]
+    pub data_boundary: Option<String>,
+    #[schema(required = true)]
+    pub pricing: Option<CloudPricingInfo>,
+    pub recommended: bool,
+    #[schema(required = true)]
+    pub note: Option<String>,
     #[schema(required = true)]
     pub size_bytes: Option<u64>,
     #[schema(required = true)]
@@ -330,6 +552,14 @@ impl From<agent::AvailableModelInfo> for AvailableModel {
     fn from(m: agent::AvailableModelInfo) -> Self {
         Self {
             name: m.name,
+            locality: m.locality.into(),
+            provider: m.provider,
+            tier: m.tier.map(Into::into),
+            sku: m.sku,
+            data_boundary: m.data_boundary,
+            pricing: m.pricing.map(Into::into),
+            recommended: m.recommended,
+            note: m.note,
             size_bytes: m.size_bytes,
             family: m.family,
             parameter_size: m.parameter_size,
@@ -341,7 +571,7 @@ impl From<agent::AvailableModelInfo> for AvailableModel {
     }
 }
 
-/// Active model choice, default, readiness, and memory warning for one mode.
+/// Active model choice, default, locality, readiness, and memory warning for one mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModeModelSetting {
@@ -349,6 +579,11 @@ pub struct ModeModelSetting {
     pub model: Option<String>,
     #[schema(required = true)]
     pub default_model: Option<String>,
+    pub locality: ModelLocality,
+    #[schema(required = true)]
+    pub provider: Option<String>,
+    #[schema(required = true)]
+    pub sku: Option<String>,
     pub customized: bool,
     pub ready: bool,
     #[schema(required = true)]
@@ -364,6 +599,9 @@ impl From<agent::ModeModelInfo> for ModeModelSetting {
         Self {
             model: m.model,
             default_model: m.default_model,
+            locality: m.locality.into(),
+            provider: m.provider,
+            sku: m.sku,
             customized: m.customized,
             ready: m.ready,
             issue: m.issue.map(Into::into),
@@ -403,6 +641,8 @@ pub struct PairWriterModelsResponse {
     pub runtime_issue: Option<PairWriterIssue>,
     #[schema(required = true)]
     pub runtime_detail: Option<String>,
+    pub runtimes: PairWriterRuntimes,
+    pub cloud_consent: PairWriterCloudConsentResponse,
     #[schema(required = true)]
     pub machine_memory_gb: Option<u32>,
     #[schema(required = true)]
@@ -420,6 +660,8 @@ impl From<agent::PairWriterModelsSnapshot> for PairWriterModelsResponse {
             runtime_reachable: s.runtime_reachable,
             runtime_issue: s.runtime_issue.map(Into::into),
             runtime_detail: s.runtime_detail,
+            runtimes: s.runtimes.into(),
+            cloud_consent: s.cloud_consent.into(),
             machine_memory_gb: s.machine_memory_gb,
             available_model_memory_gb: s.available_model_memory_gb,
             settings: s.settings.into(),
@@ -598,6 +840,8 @@ impl From<agent::ReplyMetrics> for ChatReplyMetrics {
 impl From<ReplyError> for Problem {
     fn from(error: ReplyError) -> Self {
         let code = match error.kind {
+            ReplyErrorKind::ConsentRequired => ProblemCode::ConsentRequired,
+            ReplyErrorKind::BudgetExceeded => ProblemCode::BudgetExceeded,
             ReplyErrorKind::Unavailable => ProblemCode::Unavailable,
             ReplyErrorKind::UpstreamFailed => ProblemCode::UpstreamFailed,
             ReplyErrorKind::UpstreamTimeout => ProblemCode::UpstreamTimeout,
@@ -715,6 +959,12 @@ pub(crate) async fn list_pair_writer_models(
             body = PairWriterModelsResponse
         ),
         (
+            status = 403,
+            description = "Cloud model consent is absent, stale, or withdrawn.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        (
             status = 503,
             description = "The model runtime is unconfigured or unreachable.",
             body = Problem,
@@ -750,6 +1000,9 @@ pub(crate) async fn replace_pair_writer_models(
                     detail: "Specify at least one mode model to update.".to_owned(),
                 }])
             }
+            agent::ModelUpdateError::ConsentRequired { detail } => {
+                Problem::new(ProblemCode::ConsentRequired, detail)
+            }
             agent::ModelUpdateError::InvalidModelName { mode } => {
                 Problem::validation_failed(vec![ProblemFieldError {
                     pointer: mode.json_pointer().to_owned(),
@@ -774,6 +1027,84 @@ pub(crate) async fn replace_pair_writer_models(
             agent::ModelUpdateError::Internal => Problem::internal_error(),
         })?;
 
+    Ok(AxumJson(snapshot.into()))
+}
+
+/// Return the workspace's persisted opt-in cloud model consent state and
+/// current required disclosure metadata (ADR 0017).
+#[utoipa::path(
+    get,
+    path = "/pair-writer/cloud-consent",
+    operation_id = "getPairWriterCloudConsent",
+    tag = "pair-writer",
+    responses(
+        (
+            status = 200,
+            description = "Persisted cloud consent state and current disclosure summary.",
+            body = PairWriterCloudConsentResponse
+        ),
+        (
+            status = 500,
+            description = "The service failed unexpectedly.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+    )
+)]
+pub(crate) async fn get_pair_writer_cloud_consent(
+    State(agent): State<AgentServices>,
+) -> AxumJson<PairWriterCloudConsentResponse> {
+    AxumJson(agent.runtime.cloud_consent_snapshot().into())
+}
+
+/// Grant or withdraw opt-in cloud model consent for the workspace (ADR 0017).
+/// Granting validates `disclosureVersion` against the current required version;
+/// withdrawing persists `revokedAt`, immediately cancels active cloud work,
+/// stops cloud A/B trials, reverts cloud modes to local defaults, and
+/// broadcasts workspace events.
+#[utoipa::path(
+    put,
+    path = "/pair-writer/cloud-consent",
+    operation_id = "replacePairWriterCloudConsent",
+    tag = "pair-writer",
+    request_body = ReplacePairWriterCloudConsentRequest,
+    responses(
+        (
+            status = 200,
+            description = "Updated workspace cloud consent state.",
+            body = PairWriterCloudConsentResponse
+        ),
+        (
+            status = 500,
+            description = "The service failed unexpectedly.",
+            body = Problem,
+            content_type = "application/problem+json"
+        ),
+        BodyProblems,
+    )
+)]
+pub(crate) async fn replace_pair_writer_cloud_consent(
+    State(agent): State<AgentServices>,
+    Json(body): Json<ReplacePairWriterCloudConsentRequest>,
+) -> Result<AxumJson<PairWriterCloudConsentResponse>, Problem> {
+    let snapshot = agent
+        .runtime
+        .update_cloud_consent(agent::CloudConsentUpdate {
+            granted: body.granted,
+            disclosure_version: body.disclosure_version,
+        })
+        .await
+        .map_err(|err| match err {
+            agent::CloudConsentUpdateError::InvalidDisclosureVersion { required } => {
+                Problem::validation_failed(vec![ProblemFieldError {
+                    pointer: "/disclosureVersion".to_owned(),
+                    detail: format!(
+                        "Must match the current cloud disclosure version ({required})."
+                    ),
+                }])
+            }
+            agent::CloudConsentUpdateError::Internal => Problem::internal_error(),
+        })?;
     Ok(AxumJson(snapshot.into()))
 }
 
@@ -921,6 +1252,20 @@ impl Stream for WorkspaceEventsSseStream {
                         let payload = crate::ab::AbTrialChangedEvent { active };
                         Event::default()
                             .event("abTrialChanged")
+                            .data(serde_json::to_string(&payload).unwrap_or_default())
+                    }
+                    WorkspaceAgentEvent::CloudConsentChanged {
+                        granted,
+                        active,
+                        disclosure_version,
+                    } => {
+                        let payload = CloudConsentChangedEvent {
+                            granted,
+                            active,
+                            disclosure_version,
+                        };
+                        Event::default()
+                            .event("cloudConsentChanged")
                             .data(serde_json::to_string(&payload).unwrap_or_default())
                     }
                 };

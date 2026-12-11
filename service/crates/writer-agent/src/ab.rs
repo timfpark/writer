@@ -258,9 +258,24 @@ pub fn validate_and_build_ab_trial(
         });
     }
 
-    // Two-model trials must fit in host memory together; prompt-only trials on
-    // the same resident model never require memory for a second model.
-    if !same_model && let Some(total_gb) = machine_memory_gb {
+    // Two-local-model trials must fit in host memory together; prompt-only trials
+    // and trials involving a cloud model never require local RAM for a second model.
+    let base_is_cloud = installed
+        .iter()
+        .find(|m| model_matches(&m.name, base_model))
+        .is_some_and(|m| m.locality == writer_domain::ModelLocality::Cloud)
+        || writer_agent_contract::lookup_cloud_model(base_model).is_some();
+    let chal_is_cloud = installed
+        .iter()
+        .find(|m| model_matches(&m.name, &challenger_model))
+        .is_some_and(|m| m.locality == writer_domain::ModelLocality::Cloud)
+        || writer_agent_contract::lookup_cloud_model(&challenger_model).is_some();
+
+    if !same_model
+        && !base_is_cloud
+        && !chal_is_cloud
+        && let Some(total_gb) = machine_memory_gb
+    {
         let budget_gb = available_model_memory_gb(total_gb);
         let base_gb = estimate_model_gb_from_catalog(base_model, installed);
         let chal_gb = estimate_model_gb_from_catalog(&challenger_model, installed);
@@ -580,29 +595,29 @@ pub fn random_uuid_v4() -> String {
 mod tests {
     use super::*;
 
+    fn local_installed(name: &str) -> InstalledModel {
+        InstalledModel {
+            name: name.to_owned(),
+            size_bytes: None,
+            family: None,
+            parameter_size: None,
+            quantization: None,
+            locality: writer_domain::ModelLocality::Local,
+            provider: Some("ollama".to_owned()),
+            tier: None,
+            sku: None,
+            data_boundary: None,
+            pricing: None,
+            recommended: false,
+            note: None,
+        }
+    }
+
     fn installed_pair() -> Vec<InstalledModel> {
         vec![
-            InstalledModel {
-                name: "gemma4:31b-mlx".to_owned(),
-                size_bytes: None,
-                family: None,
-                parameter_size: None,
-                quantization: None,
-            },
-            InstalledModel {
-                name: "muse-glimmer:30b-mlx".to_owned(),
-                size_bytes: None,
-                family: None,
-                parameter_size: None,
-                quantization: None,
-            },
-            InstalledModel {
-                name: "qwen3.5:9b-q4_K_M".to_owned(),
-                size_bytes: None,
-                family: None,
-                parameter_size: None,
-                quantization: None,
-            },
+            local_installed("gemma4:31b-mlx"),
+            local_installed("muse-glimmer:30b-mlx"),
+            local_installed("qwen3.5:9b-q4_K_M"),
         ]
     }
 
@@ -776,20 +791,8 @@ mod tests {
     fn refuses_ollama_two_model_trial_when_sizes_unknown_and_notes_unverified_host_memory() {
         let prompts = PromptRegistry::embedded();
         let installed = vec![
-            InstalledModel {
-                name: "gemma4:31b-mlx".to_owned(),
-                size_bytes: None,
-                family: None,
-                parameter_size: None,
-                quantization: None,
-            },
-            InstalledModel {
-                name: "custom-unmeasured:latest".to_owned(),
-                size_bytes: None,
-                family: None,
-                parameter_size: None,
-                quantization: None,
-            },
+            local_installed("gemma4:31b-mlx"),
+            local_installed("custom-unmeasured:latest"),
         ];
         let req = AbTrialConfigureRequest {
             mode: AbTrialMode::Conversation,

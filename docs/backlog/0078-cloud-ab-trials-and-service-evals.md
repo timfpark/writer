@@ -20,7 +20,7 @@ estimates and zero-prose statistics, and as the maintainer I want end-to-end
 
 ## Context
 
-[Backlog 76](./0076-service-cloud-model-proxy-provider.md) and
+Item 76 and
 [backlog 77](./0077-webapp-cloud-model-settings-and-consent.md) enable local
 and cloud models side by side in `service/` and `webapp/` under
 [ADR 0017](../adrs/0017-cloud-model-fallback.md). Writer already

@@ -161,7 +161,7 @@ machine" guarantee into a local-first default with opt-in cloud routing, and
 adds per-call cost, provider data-retention terms, and a local-proxy
 dependency. This ADR sets the exact boundary, model choices, consent rules,
 provider terms, cost and latency targets, and service architecture before
-[backlog 76](../backlog/0076-service-cloud-model-proxy-provider.md),
+item 76,
 [backlog 77](../backlog/0077-webapp-cloud-model-settings-and-consent.md), and
 [backlog 78](../backlog/0078-cloud-ab-trials-and-service-evals.md) implement
 it.
@@ -599,8 +599,8 @@ The service and proxy enforce six mechanisms to stay within these targets:
 This ADR confirms and refines the three delivery stories that implement cloud
 fallback:
 
-* [Backlog 76](../backlog/0076-service-cloud-model-proxy-provider.md)
-  (`service`): implements `ProxyProvider` in `writer-provider-proxy` (with its
+* Item 76
+  (`service`, delivered): implements `ProxyProvider` in `writer-provider-proxy` (with its
   small per-provider in-flight concurrency cap, default `3`), side-by-side
   local/cloud routing without local GPU contention, versioned
   `AgentSettings.cloud_consent` persistence and fail-closed `consentRequired`

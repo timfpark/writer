@@ -425,6 +425,9 @@ impl ModelProvider for CapturingProvider {
             let mode = writer_agent::ModeReadiness {
                 ready: true,
                 model: Some("capture-model".to_owned()),
+                locality: writer_domain::ModelLocality::Local,
+                provider: Some("capture".to_owned()),
+                sku: None,
                 issue: None,
                 detail: None,
             };
@@ -439,6 +442,8 @@ impl ModelProvider for CapturingProvider {
                     pause_review: mode.clone(),
                     review: mode,
                 },
+                runtimes: writer_agent_contract::PairWriterRuntimes::unconfigured(),
+                cloud_consent: writer_agent_contract::CloudConsentSnapshot::ungranted(),
                 paused: false,
                 resume_anyway: false,
                 power: writer_agent::RawPowerReading::default()
@@ -661,6 +666,9 @@ impl ModelProvider for GatedProvider {
             let mode = writer_agent::ModeReadiness {
                 ready: true,
                 model: Some("gated-model".to_owned()),
+                locality: writer_domain::ModelLocality::Local,
+                provider: Some("gated".to_owned()),
+                sku: None,
                 issue: None,
                 detail: None,
             };
@@ -675,6 +683,8 @@ impl ModelProvider for GatedProvider {
                     pause_review: mode.clone(),
                     review: mode,
                 },
+                runtimes: writer_agent_contract::PairWriterRuntimes::unconfigured(),
+                cloud_consent: writer_agent_contract::CloudConsentSnapshot::ungranted(),
                 paused: false,
                 resume_anyway: false,
                 power: writer_agent::RawPowerReading::default()
@@ -1097,6 +1107,9 @@ impl ModelProvider for OverrideCapturingProvider {
             let mode = writer_agent::ModeReadiness {
                 ready: true,
                 model: Some("capture-model".to_owned()),
+                locality: writer_domain::ModelLocality::Local,
+                provider: Some(name.clone()),
+                sku: None,
                 issue: None,
                 detail: None,
             };
@@ -1111,6 +1124,8 @@ impl ModelProvider for OverrideCapturingProvider {
                     pause_review: mode.clone(),
                     review: mode,
                 },
+                runtimes: writer_agent_contract::PairWriterRuntimes::unconfigured(),
+                cloud_consent: writer_agent_contract::CloudConsentSnapshot::ungranted(),
                 paused: false,
                 resume_anyway: false,
                 power: writer_agent::RawPowerReading::default()

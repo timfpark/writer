@@ -57,6 +57,70 @@ pub fn utc_rfc3339_now() -> String {
     format_utc_rfc3339(duration.as_secs(), duration.subsec_nanos())
 }
 
+/// Current UTC calendar date (`YYYY-MM-DD`), used for non-prose
+/// `X-Writer-Run-Id` scoping (`writer-day-YYYY-MM-DD`, ADR 0017).
+pub fn utc_date_now() -> String {
+    utc_rfc3339_now()[..10].to_owned()
+}
+
+/// Non-prose daily interactive writing run identifier (`writer-day-YYYY-MM-DD`
+/// in UTC, ADR 0017) sent as `X-Writer-Run-Id` to the local cloud proxy.
+pub fn daily_writer_run_id() -> String {
+    format!("writer-day-{}", utc_date_now())
+}
+
+/// Current required version of the ADR 0017 cloud model consent disclosure.
+/// Incrementing this constant forces writers to review and re-accept the
+/// updated disclosure before any further cloud calls succeed.
+pub const CURRENT_CLOUD_DISCLOSURE_VERSION: u32 = 1;
+
+/// Whether a model executes locally on the writer's machine or via a cloud
+/// provider behind the local proxy (ADR 0017).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ModelLocality {
+    #[default]
+    Local,
+    Cloud,
+}
+
+impl ModelLocality {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Cloud => "cloud",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "local" => Some(Self::Local),
+            "cloud" => Some(Self::Cloud),
+            _ => None,
+        }
+    }
+}
+
+/// Default legacy provider string applied when deserializing pre-ADR-0017
+/// persisted records that lacked explicit provider metadata.
+pub const LEGACY_DEFAULT_PROVIDER: &str = "ollama";
+
+/// Persisted workspace-level opt-in cloud model consent (ADR 0017).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CloudConsent {
+    pub granted: bool,
+    pub disclosure_version: u32,
+    pub granted_at: Option<String>,
+    pub revoked_at: Option<String>,
+}
+
+impl CloudConsent {
+    /// Returns `true` only when consent is granted and matches the current
+    /// required disclosure version.
+    pub fn is_active(&self) -> bool {
+        self.granted && self.disclosure_version == CURRENT_CLOUD_DISCLOSURE_VERSION
+    }
+}
+
 /// Derives a valid 1..=200 character thread title from arbitrary text without
 /// calling a model. Falls back to `"New chat"` when the input has no visible
 /// characters.
@@ -227,6 +291,9 @@ pub struct WhatItRead {
     pub prompt_version: Option<String>,
     pub total_words: u32,
     pub dropped_history_turns: u32,
+    pub locality: ModelLocality,
+    pub provider: String,
+    pub sku: Option<String>,
 }
 
 /// Terminal outcome recorded in an [`AuditRecord`].
@@ -244,12 +311,14 @@ pub enum AuditOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditErrorCode {
     MalformedRequest,
+    ConsentRequired,
     NotFound,
     MethodNotAllowed,
     Conflict,
     PayloadTooLarge,
     UnsupportedMediaType,
     ValidationFailed,
+    BudgetExceeded,
     InternalError,
     UpstreamFailed,
     Unavailable,
@@ -269,7 +338,7 @@ pub struct ReplyMetrics {
 }
 
 /// Complete audit record for one turn or background run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AuditRecord {
     pub what_it_read: WhatItRead,
     pub prompt_digest: Option<String>,
@@ -278,6 +347,7 @@ pub struct AuditRecord {
     pub started_at: String,
     pub completed_at: Option<String>,
     pub metrics: Option<ReplyMetrics>,
+    pub cost_usd: Option<f64>,
 }
 
 /// One passage reference carried on a pinned finding.
@@ -374,7 +444,7 @@ pub struct Turn {
 }
 
 /// One turn's audit entry returned by `thread_audit`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TurnAudit {
     pub turn_id: TurnId,
     pub sequence: u32,
@@ -439,7 +509,7 @@ pub struct NewTurn {
 }
 
 /// Terminal update finalizing a streaming turn.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TurnCompletion {
     pub thread_id: ThreadId,
     pub turn_id: TurnId,
@@ -449,12 +519,13 @@ pub struct TurnCompletion {
     pub what_it_read: WhatItRead,
     pub prompt_digest: Option<String>,
     pub metrics: Option<ReplyMetrics>,
+    pub cost_usd: Option<f64>,
     pub document_snapshot_id: SnapshotId,
     pub draft_snapshot_id: SnapshotId,
 }
 
 /// One turn together with its full audit record, used in state dumps.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TurnWithAudit {
     pub turn: Turn,
     pub audit: AuditRecord,
@@ -462,7 +533,7 @@ pub struct TurnWithAudit {
 }
 
 /// One thread together with all of its turns and audits, used in state dumps.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ThreadDump {
     pub thread: Thread,
     pub turns: Vec<TurnWithAudit>,
@@ -1233,17 +1304,21 @@ pub struct NewAbOutcome {
 }
 
 /// Persisted pair-writer settings (global Pause, per-mode model and prompt
-/// choices, and opt-in A/B trial configuration).
+/// choices, opt-in cloud consent, and opt-in A/B trial configuration).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentSettings {
     pub paused: bool,
     pub conversation_model: Option<String>,
     pub pause_review_model: Option<String>,
     pub review_model: Option<String>,
+    pub conversation_locality: Option<ModelLocality>,
+    pub pause_review_locality: Option<ModelLocality>,
+    pub review_locality: Option<ModelLocality>,
     pub conversation_prompt: Option<String>,
     pub pause_review_prompt: Option<String>,
     pub review_prompt: Option<String>,
     pub active_ab_trial: Option<AbTrialConfig>,
+    pub cloud_consent: CloudConsent,
 }
 
 /// Per-document background review state exported in [`AgentStateDump`].
@@ -1427,7 +1502,7 @@ pub struct ArtifactSliceEntry {
 }
 
 /// Per-chapter extracted living-artifact slice keyed by `(book_root_id, document_id, artifact_kind)`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArtifactSlice {
     pub book_root_id: ItemId,
     pub document_id: ItemId,
@@ -1514,7 +1589,7 @@ pub struct BookScopeChange {
 }
 
 /// Per-book living artifact slices and overlays exported in [`AgentStateDump`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BookArtifactsDump {
     pub book_root_id: ItemId,
     pub slices: Vec<ArtifactSlice>,
