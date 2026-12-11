@@ -51,7 +51,7 @@ endpoints.
   [writer-agent-contract](../../service/crates/writer-agent-contract/)
   over `reqwest` (`.no_proxy()`) targeting `WRITER_PROXY_URL` (following the
   four-kind crate layering enforced by
-  [backlog 84](./0084-enforce-rust-crate-layering-in-tools-check.md)):
+  [tools/check_service_crates.py](../../tools/check_service_crates.py)):
   * List available cloud aliases from `GET /v1/models`, enriching known
     aliases with provider, tier, SKU data boundary (`DataZoneStandard` vs.
     `GlobalStandard`), per-1M pricing, recommended flag
@@ -176,4 +176,4 @@ endpoints.
 
 ## Prerequisites
 
-* [Enforce Rust four-kind crate layering in tools/check](./0084-enforce-rust-crate-layering-in-tools-check.md)
+None.

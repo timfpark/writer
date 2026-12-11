@@ -96,4 +96,3 @@ workspace comes with [backlog 54](./0054-agent-settings-tree.md).
 ## Prerequisites
 
 * [Measure the remaining background agents](./0063-remaining-background-agent-evals.md)
-* [Enforce Rust four-kind crate layering in tools/check](./0084-enforce-rust-crate-layering-in-tools-check.md)

@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import stat
@@ -27,6 +28,7 @@ class CheckGateTest(unittest.TestCase):
         for rel in (
             "tools/check",
             "tools/check_docs.py",
+            "tools/check_service_crates.py",
             "tools/.npmrc",
             "tools/package.json",
             "tools/package-lock.json",
@@ -54,7 +56,7 @@ class CheckGateTest(unittest.TestCase):
             "evals/tests/test_smoke.py",
             "import unittest\nclass Smoke(unittest.TestCase):\n    def test_ok(self): pass\n",
         )
-        (self.root / "service").mkdir()
+        self.write("service/Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n')
         self.cargo_log = self.add_cargo_stub()
         self.write("webapp/.npmrc", "registry=https://packagefeedproxy.microsoft.io/npm/\n")
         self.write("webapp/package.json", '{"engines": {"node": "26.13.1"}}\n')
@@ -113,8 +115,30 @@ vite.chmod(vite.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         )
         return log
 
-    def add_cargo_stub(self, fail_subcommand=""):
+    def default_cargo_metadata(self):
+        service_root = (self.root / "service").resolve()
+        kit_manifest = service_root / "crates" / "writer-kit" / "Cargo.toml"
+        return {
+            "workspace_root": str(service_root),
+            "workspace_members": ["path+file:///writer-kit#0.1.0"],
+            "packages": [
+                {
+                    "id": "path+file:///writer-kit#0.1.0",
+                    "name": "writer-kit",
+                    "manifest_path": str(kit_manifest),
+                    "publish": [],
+                    "metadata": {"writer": {"kind": "kit"}},
+                    "targets": [{"name": "writer_kit", "kind": ["lib"]}],
+                    "dependencies": [],
+                }
+            ],
+        }
+
+    def add_cargo_stub(self, fail_subcommand="", metadata_payload=None):
         log = self.root / "cargo-calls.log"
+        payload_json = json.dumps(
+            self.default_cargo_metadata() if metadata_payload is None else metadata_payload
+        )
         self.write_exec(
             self.bin / "cargo",
             f"""#!/usr/bin/env python3
@@ -124,6 +148,8 @@ with open({str(log)!r}, "a", encoding="utf-8") as fh:
 if sys.argv[1:2] == [{fail_subcommand!r}]:
     sys.stderr.write("cargo " + sys.argv[1] + " simulated failure\\n")
     sys.exit(101)
+if sys.argv[1:2] == ["metadata"]:
+    sys.stdout.write({payload_json!r})
 """,
         )
         return log
@@ -275,16 +301,31 @@ if sys.argv[1:2] == [{fail_subcommand!r}]:
         res = self.run_check(UPDATE_OPENAPI="1")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("<== service: passed", res.stdout)
+        repo = str(self.root.resolve())
         service = str((self.root / "service").resolve())
         self.assertEqual(
             self.cargo_log.read_text(encoding="utf-8").splitlines(),
             [
+                f"{repo}|<unset>|metadata --no-deps --format-version 1 --manifest-path service/Cargo.toml",
                 f"{service}|<unset>|fmt --all --check",
                 f"{service}|<unset>|clippy --workspace --all-targets --locked -- -D warnings",
                 f"{service}|<unset>|build --workspace --all-targets --locked",
                 f"{service}|<unset>|test --workspace --locked",
             ],
         )
+
+    def test_crate_layering_violation_fails_service_phase_with_exit_1_and_runs_the_rest(self):
+        self.add_node_stub()
+        self.add_npm_stub()
+        bad_metadata = self.default_cargo_metadata()
+        bad_metadata["packages"][0]["metadata"] = {}
+        self.add_cargo_stub(metadata_payload=bad_metadata)
+        res = self.run_check("--phase", "service")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("writer-kit", res.stderr)
+        self.assertIn("[package.metadata.writer].kind", res.stderr)
+        self.assertIn("FAILED phases: service", res.stderr)
+        self.assertEqual(len(self.cargo_log.read_text(encoding="utf-8").splitlines()), 5)
 
     def test_failing_cargo_step_fails_service_phase_with_exit_1_and_runs_the_rest(self):
         self.add_node_stub()
@@ -294,7 +335,7 @@ if sys.argv[1:2] == [{fail_subcommand!r}]:
         self.assertEqual(res.returncode, 1)
         self.assertIn("cargo fmt simulated failure", res.stderr)
         self.assertIn("FAILED phases: service", res.stderr)
-        self.assertEqual(len(self.cargo_log.read_text(encoding="utf-8").splitlines()), 4)
+        self.assertEqual(len(self.cargo_log.read_text(encoding="utf-8").splitlines()), 5)
 
     def test_proxy_phase_runs_offline_tests_after_service_and_fails_with_exit_1(self):
         self.add_node_stub()

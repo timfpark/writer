@@ -12,8 +12,9 @@ usage() {
     '(all seven phases when called with no arguments):' \
     '  tools    unit tests for the repository tooling (Python 3.9+)' \
     '  docs     Markdown frontmatter, relative links, index coverage, and style lint' \
-    '  service  formatting, lint, build, and tests of every service/ workspace member,' \
-    '           including the service/openapi.json freshness test (cargo via rustup)' \
+    '  service  crate layering verification, formatting, lint, build, and tests of' \
+    '           every service/ workspace member, including the service/openapi.json' \
+    '           freshness test (cargo via rustup)' \
     '  proxy    offline standard-library unit tests of proxy/writer_proxy/core.py,' \
     '           proxy/config.yaml, and proxy/infra/deployments.json; needs no' \
     '           proxy/.venv/, Azure credentials, or network access' \
@@ -257,9 +258,10 @@ run_docs_phase() {
 # always compare committed files, never rewrite them.
 run_service_phase() {
   (
-    cd "$root/service" || exit 1
     unset UPDATE_OPENAPI UPDATE_SQL_SCHEMA
     rc=0
+    python3 tools/check_service_crates.py || rc=1
+    cd "$root/service" || exit 1
     cargo fmt --all --check || rc=1
     cargo clippy --workspace --all-targets --locked -- -D warnings || rc=1
     cargo build --workspace --all-targets --locked || rc=1

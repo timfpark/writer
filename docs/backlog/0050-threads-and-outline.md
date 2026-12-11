@@ -67,4 +67,4 @@ incremental updates, and corrections.
 
 ## Prerequisites
 
-* [Enforce Rust four-kind crate layering in tools/check](./0084-enforce-rust-crate-layering-in-tools-check.md)
+None.

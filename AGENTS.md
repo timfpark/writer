@@ -38,6 +38,7 @@ Writer is a local-first writing workspace and AI pair writer (see
   ([evals/](./evals/)). Commit evaluation run summaries, never raw model
   output, which stays in `.local/evals/raw/`.
 * Target [tools/check](./tools/check), [tools/check_docs.py](./tools/check_docs.py),
+  [tools/check_service_crates.py](./tools/check_service_crates.py),
   [tools/create-worktree](./tools/create-worktree),
   [tools/delete-worktree](./tools/delete-worktree),
   [tools/implement-story](./tools/implement-story), and `tools/tests/` directly
@@ -120,6 +121,7 @@ Writer is a local-first writing workspace and AI pair writer (see
   `tools/check --skip <names>` (for example `tools/check --skip browser` or
   `WRITER_E2E_TARGETS=chromium tools/check --phase browser`),
   `python3 tools/check_docs.py`,
+  `python3 tools/check_service_crates.py`,
   `python3 -m unittest discover --start-directory tools/tests`, or the affected
   subsystem's test runner, such as `cargo test --workspace` in `service/`,
   `npm run test` and `npm run e2e` in `webapp/`, or

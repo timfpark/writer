@@ -61,19 +61,30 @@ the four-kind crate taxonomy (`contract`, `kit`, `implementation`, `binary`)
 applied strictly across both `[dependencies]` and `[dev-dependencies]`, with
 no exceptions or allowlists for new code.
 
+Amended on 2026-12-11: every crate under `service/crates/` declares
+`[package.metadata.writer].kind`, and `tools/check` enforces the four-kind
+dependency matrix (across `[dependencies]`, `[dev-dependencies]`, and
+`[build-dependencies]`), target-kind consistency, workspace hygiene, and
+framework confinement via
+[tools/check_service_crates.py](../../tools/check_service_crates.py) with zero
+allowlists.
+
 ## Decision summary
 
 * Build the HTTP service on axum 0.8 and Tokio 1's multithreaded runtime,
   binding `127.0.0.1:8888` by default with graceful shutdown and no CORS layer.
 * Organize `service/` as a Cargo workspace (Rust edition 2024, resolver 3,
-  `publish = false`) where every crate is one of four kinds (`contract`,
-  `kit`, `implementation`, or `binary`): kits have no internal dependencies,
-  contracts and implementations may depend only on contracts and kits (never
-  on other implementations), and only binaries depend on implementations and
-  hold wiring code only. Enforce across both `[dependencies]` and
-  `[dev-dependencies]`, with no exceptions or allowlists for new code.
-* Confine axum and Tower types to `writer-server` and `writer-api`, and utoipa
-  types to `writer-api`.
+  `publish = false`) where every crate declares `[package.metadata.writer].kind`
+  as one of four kinds (`contract`, `kit`, `implementation`, or `binary`): kits
+  have no internal dependencies, contracts and implementations may depend only
+  on contracts and kits (never on other implementations), and only binaries
+  depend on implementations and hold wiring code only. Enforce across
+  `[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]` with zero
+  allowlists via
+  [tools/check_service_crates.py](../../tools/check_service_crates.py) in
+  `tools/check`.
+* Confine `axum`, `tower`, and `tower-http` to `writer-server` and `writer-api`,
+  and `utoipa` and `utoipa-axum` to `writer-api`, across all dependency kinds.
 * Emit deterministic OpenAPI 3.1.0 JSON from `OpenApiRouter` to
   `service/openapi.json`; verify freshness in tests and regenerate from
   `service/` with `UPDATE_OPENAPI=1 cargo test -p writer-api --test openapi`.
@@ -218,22 +229,36 @@ shared dependency versions once under `[workspace.dependencies]` and shared
 lint settings under `[workspace.lints]`, and have members inherit them. Each
 crate's folder under `service/crates/` matches its package name.
 
-The service foundation creates two crates:
-
-| Crate           | Kind       | Responsibility                                                                                                                         | May depend on                       |
-|-----------------|------------|----------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------|
-| `writer-server` | Executable | Reads configuration, initializes logging, binds the listener, serves the router, and shuts down gracefully. Holds no routes or rules.  | `writer-api`, Tokio, axum           |
-| `writer-api`    | Library    | Routes, handlers, transport types, mapping errors to HTTP responses, assembling the OpenAPI document, and the contract freshness test. | Lower internal crates, axum, utoipa |
-
 Later crates join when a story delivers their behavior, never as placeholders.
-Every crate in `service/crates/` belongs to exactly one of four kinds:
+Every crate in `service/crates/` declares `[package.metadata.writer]` with
+`kind = "contract" | "kit" | "implementation" | "binary"` and belongs to
+exactly one of four kinds:
 
-| Kind             | Role                                                                                   | Allowed internal dependencies (`[dependencies]` and `[dev-dependencies]`) |
-|------------------|----------------------------------------------------------------------------------------|---------------------------------------------------------------------------|
-| `contract`       | Shared types, traits, error enums, and domain invariants                               | `contract`, `kit`                                                         |
-| `kit`            | Shared pure helpers with no internal workspace dependencies                            | None                                                                      |
-| `implementation` | Concrete backends, providers, coordinators, HTTP handlers, and other feature behavior  | `contract`, `kit`                                                         |
-| `binary`         | Executable entry points containing wiring code only (config, composition, lifecycle)   | `implementation`, `contract`, `kit`                                       |
+| Kind             | Role                                                                                  | Target kinds         | Allowed internal dependencies (`[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`) |
+|------------------|---------------------------------------------------------------------------------------|----------------------|------------------------------------------------------------------------------------------------|
+| `contract`       | Shared types, traits, error enums, and domain invariants                              | `lib` (no `bin`)     | `contract`, `kit`                                                                              |
+| `kit`            | Shared pure helpers with no internal workspace dependencies                           | `lib` (no `bin`)     | None                                                                                           |
+| `implementation` | Concrete backends, providers, coordinators, HTTP handlers, and other feature behavior | `lib` (no `bin`)     | `contract`, `kit`                                                                              |
+| `binary`         | Executable entry points containing wiring code only (config, composition, lifecycle)  | `bin` (no `lib`)     | `implementation`, `contract`, `kit`                                                            |
+
+The workspace contains fourteen classified crates:
+
+| Crate                      | Kind             | Responsibility                                                                                                              |
+|----------------------------|------------------|-----------------------------------------------------------------------------------------------------------------------------|
+| `writer-server`            | `binary`         | Pure wiring executable: invokes `writer-config`, logs, opens storage, runs `copy` and snapshots, builds agent, serves HTTP. |
+| `writer-config`            | `implementation` | CLI argument parsing (`serve`, `copy`, `--help`), environment variable parsing and validation, and platform data-dir rules. |
+| `writer-api`               | `implementation` | Routes, handlers, transport types, `Problem` errors, SSE streams, OpenAPI assembly, and the contract freshness test.        |
+| `writer-snapshots`         | `implementation` | `SnapshotCoordinator` timer-driven idle/max-interval background loop and graceful-shutdown automatic snapshots.             |
+| `writer-agent`             | `implementation` | `AgentCoordinator`, reading assembly, `PromptRegistry`, review anchoring, living-artifact merging, and A/B trials.          |
+| `writer-agent-contract`    | `contract`       | `ModelProvider`, `PowerMonitor`, `HostMemoryMonitor`, cohesive coordinator traits, and test stubs.                          |
+| `writer-provider-ollama`   | `implementation` | `OllamaProvider` and `OllamaConfig` over `reqwest`.                                                                         |
+| `writer-provider-scripted` | `implementation` | `ScriptedProvider`, `ScriptedConfig`, and deterministic scripted chat, pause review, and artifact generators.               |
+| `writer-host-monitor`      | `implementation` | `OsPowerMonitor` (`pmset`/sysfs) and `OsMemoryMonitor` (`sysctl`/`/proc/meminfo`) without `unsafe` code.                    |
+| `writer-storage-fs`        | `implementation` | Filesystem backend (`FilesystemStore`) implementing `WorkspaceStore` and `AgentStore` under `.writer/`.                     |
+| `writer-storage-sql`       | `implementation` | SQLite backend (`SqliteStore`) implementing `WorkspaceStore` and `AgentStore` with forward-only migrations.                 |
+| `writer-storage`           | `contract`       | `WorkspaceStore`, `AgentStore`, `SnapshotTracker`, `copy_workspace`, `StoreError`, conformance suites, and test fakes.      |
+| `writer-domain`            | `contract`       | Workspace, conversation, and history domain types, cursors, word counting, diffing, limits, and `Tree` checks; no I/O.      |
+| `writer-kit`               | `kit`            | Pure shared helpers (`sha256_hex`, `sha256_hex_prefixed`, `normalize_ollama_host`, `ollama_host_is_loopback`).              |
 
 These rules govern crate boundaries across the workspace:
 
@@ -242,17 +267,24 @@ These rules govern crate boundaries across the workspace:
   something from another, that dependency goes through a `contract`.
 * Only `binary` crates may depend on `implementation` crates, and `binary`
   crates contain wiring code only.
-* The dependency matrix applies strictly to both `[dependencies]` and
-  `[dev-dependencies]`. Cross-implementation integration tests live in a
-  wiring or integration test target rather than inside an implementation
-  crate's `dev-dependencies`, and conformance suites depend on their
-  `contract` rather than on a peer `implementation`.
-* New code gets no exceptions and no allowlists. Existing crates that predate
-  the 2026-12-08 amendment are audited and remediated through the
-  [backlog](../backlog/README.md); new work must not add or widen violations.
-* Only `writer-api` and `writer-server` depend on axum, and only `writer-api`
-  depends on utoipa. Crates below the API expose no axum, Tower, or utoipa
-  types.
+* The dependency matrix applies strictly to `[dependencies]`,
+  `[dev-dependencies]`, and `[build-dependencies]`. Cross-implementation
+  integration tests live in a wiring or integration test target rather than
+  inside an implementation crate's `dev-dependencies`, and conformance suites
+  depend on their `contract` rather than on a peer `implementation`.
+* Every crate under `service/crates/` complies with zero allowlists or
+  exceptions. [tools/check_service_crates.py](../../tools/check_service_crates.py)
+  runs in `tools/check`'s `service` phase against
+  `cargo metadata --no-deps --format-version 1 --manifest-path service/Cargo.toml`
+  and fails the gate on any missing or unknown `[package.metadata.writer].kind`,
+  workspace hygiene error (`publish != false` or folder/package name mismatch),
+  target-kind mismatch, forbidden internal dependency (including renamed
+  `package = ...` aliases and unclassified `service/crates/` path dependencies),
+  or framework leak.
+* Only `writer-api` and `writer-server` may depend on `axum`, `tower`, or
+  `tower-http`, and only `writer-api` may depend on `utoipa` or `utoipa-axum`,
+  across all dependency kinds. Crates below the API expose no axum, Tower, or
+  utoipa types.
 * Transport types that appear in the contract live in `writer-api` and map to
   and from domain types. An internal refactor cannot change the contract
   without the freshness test noticing.

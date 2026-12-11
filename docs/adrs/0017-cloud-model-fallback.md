@@ -117,7 +117,7 @@ credentials to `service/`, `webapp/`, or `.devcontainer/`.
   `$5.00` / `$700.00` evaluation defaults over the shared rolling ledger).
 * Implement `ProxyProvider` in a dedicated `writer-provider-proxy` crate
   (planned, following the four-kind crate layering enforced by
-  [backlog 84](../backlog/0084-enforce-rust-crate-layering-in-tools-check.md))
+  [tools/check_service_crates.py](../../tools/check_service_crates.py))
   against [writer-agent-contract](../../service/crates/writer-agent-contract/),
   sending `Authorization: Bearer $WRITER_PROXY_API_KEY` from the environment
   and `X-Writer-Run-Id` over loopback HTTP (`WRITER_PROXY_URL`, `.no_proxy()`)
@@ -513,7 +513,7 @@ The service and proxy enforce six mechanisms to stay within these targets:
 
 * Dedicated provider crate and credential boundary: implement `ProxyProvider`
   in a dedicated `writer-provider-proxy` (`implementation` crate, per ADR 0002
-  and [backlog 84](../backlog/0084-enforce-rust-crate-layering-in-tools-check.md))
+  and [tools/check_service_crates.py](../../tools/check_service_crates.py))
   against `writer-agent-contract` over `reqwest` with `.no_proxy()`.
   `writer-server` reads two optional environment variables (documented with
   placeholders in [service/.env.example](../../service/.env.example), never
