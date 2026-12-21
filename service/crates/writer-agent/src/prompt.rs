@@ -739,11 +739,11 @@ mod tests {
     };
 
     #[test]
-    fn conversation_grounded_matches_adr_0010_digest() {
+    fn conversation_grounded_reports_its_embedded_version() {
         let prompt = conversation_grounded_prompt();
         assert_eq!(prompt.name, "conversation-grounded");
-        assert_eq!(prompt.digest, "c0a3c0b9f874");
-        assert_eq!(prompt.version(), "conversation-grounded@c0a3c0b9f874");
+        assert_eq!(prompt.digest, "a7e68ac5e373");
+        assert_eq!(prompt.version(), "conversation-grounded@a7e68ac5e373");
         assert!(prompt.system.contains("Anchor every point to the draft"));
     }
 

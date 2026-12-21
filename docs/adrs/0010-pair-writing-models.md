@@ -49,6 +49,11 @@ This record amends [ADR 0001](./0001-monorepo-structure.md) by adding the
 
 ## Decision summary
 
+The measurements below apply to the evaluated digests. The current defaults,
+`conversation-grounded@a7e68ac5e373` and `pause-combined-focused@2a9d7986a5f6`,
+also ask for a concrete edit with each criticism. Open questions still invite
+the writer to explore the scene without suggesting an answer.
+
 * Run the pair writer on local models served by Ollama, with no cloud
   model: Gemma 4 31B in Ollama's MLX build (`gemma4:31b-mlx`) for
   conversation and short-pause background agents, because it starts replying
