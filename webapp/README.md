@@ -135,7 +135,9 @@ it, its toggle in the header, or a change of route. Whether each docked pane is
 collapsed is kept in `localStorage` under `writer.navigator.collapsed` and
 `writer.assistant.collapsed`, so it survives a reload.
 
-The header's title slot shows the open document's title, or Writer's name at
+The [Writer quill](./public/writer.svg) appears to the left of the Navigator
+button and doubles as the browser tab icon. The header's title slot shows the
+open document's title, or Writer's name at
 `/`, starting where the writing page's text starts whichever panes are open.
 When the service cannot be reached, the writing region says so and
 offers to try again.

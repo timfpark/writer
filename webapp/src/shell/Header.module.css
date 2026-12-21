@@ -9,7 +9,10 @@
 .header {
   --start-pane: 0px;
   --end-pane: 0px;
-  --start-reach: calc(var(--space-4) + var(--control-size));
+  --logo-size: var(--space-6);
+  --start-reach: calc(
+    var(--space-4) + var(--logo-size) + var(--space-2) + var(--control-size)
+  );
   --end-reach: calc(
     var(--space-4) + 4 * var(--space-2) + 5 * var(--control-size)
   );
@@ -72,6 +75,11 @@
 .start {
   justify-self: start;
   padding-inline-start: var(--space-4);
+}
+
+.logo {
+  inline-size: var(--logo-size);
+  block-size: var(--logo-size);
 }
 
 .end {

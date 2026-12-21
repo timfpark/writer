@@ -58,6 +58,16 @@ test("shows the workspace from the running service", async ({
   await openWorkspace(page);
 
   await expect(page.getByRole("banner")).toBeVisible();
+  const logo = page.getByRole("banner").locator("img");
+  await expect(logo).toBeVisible();
+  const logoUrl = await logo.evaluate(async (image: HTMLImageElement) => {
+    await image.decode();
+    return image.currentSrc;
+  });
+  await expect(page.locator('link[rel="icon"]')).toHaveJSProperty(
+    "href",
+    logoUrl,
+  );
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Writer");
   await expect(page.getByRole("main")).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
