@@ -84,6 +84,12 @@ export function Header({
       data-assistant={assistant.docked && assistant.open ? "docked" : undefined}
     >
       <div className={styles.start}>
+        <img
+          className={styles.logo}
+          src="/writer.svg"
+          alt=""
+          draggable={false}
+        />
         <PaneToggle pane={navigator} label="Navigator" icon={PanelLeft} />
       </div>
       <div className={styles.columns}>
