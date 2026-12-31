@@ -199,6 +199,7 @@ async function headerLayout(page: Page) {
       text: textLeft(document.querySelector("[role=textbox] p")),
       heading: box(document.querySelector("h1")),
       status: box(banner?.querySelector("[data-state]") ?? null),
+      logo: box(banner?.querySelector("img") ?? null),
       navigator: box(named("Navigator")),
       assistant: box(named("Assistant")),
     };
@@ -237,6 +238,7 @@ test("starts the title over the document's text, with docked panes meeting the p
 
   const expectLayout = async () => {
     const layout = await headerLayout(page);
+    expect(layout.logo.right).toBeLessThan(layout.navigator.left);
     // Where the text starts under the navigator's button, the title starts
     // after it instead.
     if (layout.text >= layout.navigator.right + 16) {

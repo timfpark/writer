@@ -198,16 +198,22 @@ missing.
    Each response streams `started` and `delta` events containing advice-only
    notes quoting the synthetic passage verbatim, followed by a `done` event
    carrying the persisted turn with `"model":"gemma4:31b-mlx"`,
-   `"promptVersion":"conversation-grounded@c0a3c0b9f874"`, and the sources
+   `"promptVersion":"conversation-grounded@a7e68ac5e373"`, and the sources
    read; timing and token `metrics` are recorded in
    `GET /api/v1/threads/{threadId}/audit`.
+
+   For each criticism, look for a short example in italics or a specific cut
+   or move. Double quotes should contain only the writer's original words.
 
 6. Run a pause-triggered background review over a synthetic document (at least
    150 words so it clears ADR 0011's short-fragment quietness floor) written
    with two short scenes containing an issue for each of the five shipped
    pause agents (`Weak prose`, `Clarity`, `Repetition`, `Open questions`, and
    `Point of view and tense`), then inspect the persisted findings and verify
-   every anchor resolves verbatim inside the document. Because ADR 0011 caps
+   every anchor resolves verbatim inside the document. The default
+   [pause prompt](./prompts/pause-combined-focused.txt) asks for a concrete
+   edit in the finding text, not in the anchor. Open questions stay questions.
+   Because ADR 0011 caps
    each pause-review pass at 3 findings per scene (6 per chapter), a single
    unsteered request across all five paragraphs caps at 3 findings; the
    walkthrough submits two scene batches with explicit `agents` subsets so one

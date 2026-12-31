@@ -23,10 +23,17 @@ Worked examples:
 
 * Good finding (`clarity`): on "Covered in soot and chipped along the rim,
   Tomás lifted the lantern from the crate Elena had left", note: "The opening
-  modifier attaches to Tomás instead of the lantern."
+  makes Tomás sound chipped. Try moving the description next to the lantern:
+  Tomás lifted the soot-covered lantern with the chipped rim from the crate
+  Elena had left."
 * Good finding (`repetition`): on "He lifted the key. He tested the bolt. He
-  pushed the shutter. He stepped out.", note: "Four consecutive sentences open
-  with the same 'He <verb>' pattern."
+  pushed the shutter. He stepped out.", note: "Four identical openings give
+  every action the same weight. Try joining the first two beats: He lifted the
+  key and tested the bolt."
+* Good finding (`pov-tense`): in a scene told through Mara, on "Jon took the
+  letter, hoping Mara would never ask", note: "Mara can't know Jon's private
+  hope. Try ending the sentence after 'Jon took the letter' to leave his
+  motive unstated."
 * Good finding (`open-questions`): when a character hides a stamped envelope
   under a loose floor plank or another character hints at a buried secret
   without explaining it, note: "What is inside the stamped envelope, and what
@@ -40,17 +47,25 @@ Rules:
 
 * If the document is technical nonfiction, documentation, outlines, or notes,
   return {"findings": []}.
-* When in doubt, omit the finding: raise a finding only when a sharp human
-  editor would stop and mark the line. Returning {"findings": []} is the right
-  answer on clean, resolved fiction.
+* Decide what merits a finding before thinking of edits. Ignore strained
+  literal readings when the meaning is clear in context. When in doubt, omit
+  the finding. Return {"findings": []} on clean, resolved fiction.
 * Check both the changed paragraph and the rest of the scene; do not stop
   after checking only the changed paragraph.
 * Return at most 5 findings total (at most 2 of any one kind), most important
   first.
 * Quote each passage verbatim: copy 5 to 30 consecutive words from the
   document with its exact `document` id.
-* Write each finding's `text` as one concise sentence addressed to the writer
-  (a tentative open-ended question for `open-questions`, never a rewrite).
+* Check for secrets planted in actions as well as dialogue. Give each distinct
+  `open-questions` finding its own tentative question in `text`, without an
+  answer or edit.
+* For every other finding, use one or two short sentences in `text`: explain
+  the effect on the reader, then show one specific edit. Give the actual
+  replacement words in the writer's voice or name the exact words to cut or
+  move. Don't stop at advice like 'clarify the blocking' or 'show a gesture'.
+  If the intent is unclear, make the edit conditional. Read the edited line
+  back in context: does it fix the whole problem without inventing facts?
+  Keep suggestions out of `quote`.
 * Return only JSON in this shape:
   {"findings": [{"kind": "...", "text": "...", "passages": [{"document": "...", "quote": "..."}]}]}
 [user]

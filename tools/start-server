@@ -15,13 +15,20 @@ Options:
   -h, --help        Show this help message and exit
 
 Environment:
-  WRITER_PORT       Default loopback port when --port is not given (default: 8889)
-  WRITER_STORAGE    Storage backend passed to writer-server (default: sqlite)
-  WRITER_DATA_DIR   Data directory passed to writer-server
-                    (default: \$HOME/Library/Application Support/Writer-sqlite)
-                    Other writer-server environment variables (such as
-                    WRITER_PAIR_WRITER, OLLAMA_HOST, WRITER_PROXY_URL, and
-                    WRITER_PROXY_API_KEY) are passed through unchanged.
+  WRITER_PORT            Default loopback port when --port is not given (default: 8889)
+  WRITER_STORAGE         Storage backend passed to writer-server (default: sqlite)
+  WRITER_DATA_DIR        Data directory passed to writer-server
+                         (default: \$HOME/Library/Application Support/Writer-sqlite)
+  WRITER_PROXY_ENV_FILE  Local proxy .env file used to default WRITER_PROXY_URL
+                         and WRITER_PROXY_API_KEY when unset
+                         (default: <repo>/.local/proxy/.env; empty disables)
+  WRITER_PROXY_URL       Loopback cloud proxy URL (defaulted from proxy .env
+                         port, usually http://127.0.0.1:4100; empty disables)
+  WRITER_PROXY_API_KEY   Local cloud proxy bearer key (defaulted from
+                         LITELLM_MASTER_KEY in proxy .env; empty disables)
+                         Other writer-server environment variables (such as
+                         WRITER_PAIR_WRITER and OLLAMA_HOST) are passed
+                         through unchanged.
 
 Exit codes: 0 stopped cleanly, 1 server or repository error, 2 usage or prerequisite error.
 USAGE
@@ -99,6 +106,85 @@ if [[ ! -f $root/service/Cargo.toml ]]; then
   printf 'start-server: missing service manifest: %s\n' "$root/service/Cargo.toml" >&2
   exit 1
 fi
+
+read_proxy_env_var() {
+  local env_file=$1 var_name=$2
+  if [[ $env_file != */* ]]; then
+    env_file="./$env_file"
+  fi
+  (
+    unset LITELLM_MASTER_KEY WRITER_PROXY_PORT
+    # shellcheck source=/dev/null
+    source "$env_file"
+    case "$var_name" in
+      LITELLM_MASTER_KEY) printf '%s' "${LITELLM_MASTER_KEY-}" ;;
+      WRITER_PROXY_PORT) printf '%s' "${WRITER_PROXY_PORT-}" ;;
+    esac
+  )
+}
+
+configure_proxy_env() {
+  local proxy_env_file proxy_env_explicit=0
+  if [[ -n ${WRITER_PROXY_ENV_FILE+x} ]]; then
+    if [[ -z $WRITER_PROXY_ENV_FILE ]]; then
+      return 0
+    fi
+    proxy_env_file=$WRITER_PROXY_ENV_FILE
+    proxy_env_explicit=1
+  else
+    proxy_env_file="$root/.local/proxy/.env"
+  fi
+
+  # Respect explicit empty overrides (disabling auto-load) or fully configured env vars.
+  if [[ -n ${WRITER_PROXY_URL+x} && -z $WRITER_PROXY_URL ]]; then
+    return 0
+  fi
+  if [[ -n ${WRITER_PROXY_API_KEY+x} && -z $WRITER_PROXY_API_KEY ]]; then
+    return 0
+  fi
+  if [[ -n ${WRITER_PROXY_URL+x} && -n ${WRITER_PROXY_API_KEY+x} ]]; then
+    return 0
+  fi
+
+  if [[ ! -f $proxy_env_file ]]; then
+    if ((proxy_env_explicit)); then
+      printf 'start-server: missing WRITER_PROXY_ENV_FILE: %s\n' "$proxy_env_file" >&2
+      exit 2
+    fi
+    return 0
+  fi
+
+  local proxy_api_key="" proxy_port_raw=""
+  if [[ -z ${WRITER_PROXY_API_KEY+x} ]]; then
+    if ! proxy_api_key=$(read_proxy_env_var "$proxy_env_file" LITELLM_MASTER_KEY); then
+      printf 'start-server: failed to read proxy env file: %s\n' "$proxy_env_file" >&2
+      exit 2
+    fi
+    if [[ -z $proxy_api_key || $proxy_api_key == *"replace-with"* ]]; then
+      return 0
+    fi
+  fi
+
+  if [[ -z ${WRITER_PROXY_URL+x} ]]; then
+    if ! proxy_port_raw=$(read_proxy_env_var "$proxy_env_file" WRITER_PROXY_PORT); then
+      printf 'start-server: failed to read proxy env file: %s\n' "$proxy_env_file" >&2
+      exit 2
+    fi
+    local proxy_port
+    if [[ -n $proxy_port_raw ]]; then
+      proxy_port=$(validate_port "WRITER_PROXY_PORT in $proxy_env_file" "$proxy_port_raw")
+    else
+      proxy_port=$(validate_port WRITER_PROXY_PORT "${WRITER_PROXY_PORT:-4100}")
+    fi
+    export WRITER_PROXY_URL="http://127.0.0.1:$proxy_port"
+  fi
+
+  if [[ -z ${WRITER_PROXY_API_KEY+x} ]]; then
+    export WRITER_PROXY_API_KEY="$proxy_api_key"
+  fi
+}
+
+configure_proxy_env
 
 cd -- "$root/service"
 export WRITER_PORT="$port"

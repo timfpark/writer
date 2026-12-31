@@ -530,7 +530,7 @@ async fn ollama_provider_streams_metrics_and_prompt_version_without_logging_mark
     assert_eq!(done.turn.what_it_read.model, DEFAULT_CONVERSATION_MODEL);
     assert_eq!(
         done.turn.what_it_read.prompt_version.as_deref(),
-        Some("conversation-grounded@c0a3c0b9f874")
+        Some("conversation-grounded@a7e68ac5e373")
     );
 
     let audit_res = router
