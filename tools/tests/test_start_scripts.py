@@ -59,6 +59,10 @@ entry = {{
     "WRITER_STORAGE": os.environ.get("WRITER_STORAGE"),
     "WRITER_DATA_DIR": os.environ.get("WRITER_DATA_DIR"),
     "WRITER_PAIR_WRITER": os.environ.get("WRITER_PAIR_WRITER"),
+    "WRITER_PROXY_URL": os.environ.get("WRITER_PROXY_URL"),
+    "WRITER_PROXY_API_KEY": os.environ.get("WRITER_PROXY_API_KEY"),
+    "LITELLM_MASTER_KEY": os.environ.get("LITELLM_MASTER_KEY"),
+    "AZURE_SUBSCRIPTION_ID": os.environ.get("AZURE_SUBSCRIPTION_ID"),
 }}
 with open({str(log)!r}, "a", encoding="utf-8") as fh:
     fh.write(json.dumps(entry) + "\\n")
@@ -214,6 +218,10 @@ sys.exit(1)
                     "WRITER_STORAGE": "sqlite",
                     "WRITER_DATA_DIR": default_data_dir,
                     "WRITER_PAIR_WRITER": "scripted",
+                    "WRITER_PROXY_URL": None,
+                    "WRITER_PROXY_API_KEY": None,
+                    "LITELLM_MASTER_KEY": None,
+                    "AZURE_SUBSCRIPTION_ID": None,
                 },
                 {
                     "cwd": expected_service,
@@ -222,6 +230,10 @@ sys.exit(1)
                     "WRITER_STORAGE": "filesystem",
                     "WRITER_DATA_DIR": "/tmp/custom-writer",
                     "WRITER_PAIR_WRITER": None,
+                    "WRITER_PROXY_URL": None,
+                    "WRITER_PROXY_API_KEY": None,
+                    "LITELLM_MASTER_KEY": None,
+                    "AZURE_SUBSCRIPTION_ID": None,
                 },
                 {
                     "cwd": expected_service,
@@ -230,6 +242,10 @@ sys.exit(1)
                     "WRITER_STORAGE": "sqlite",
                     "WRITER_DATA_DIR": default_data_dir,
                     "WRITER_PAIR_WRITER": None,
+                    "WRITER_PROXY_URL": None,
+                    "WRITER_PROXY_API_KEY": None,
+                    "LITELLM_MASTER_KEY": None,
+                    "AZURE_SUBSCRIPTION_ID": None,
                 },
                 {
                     "cwd": expected_service,
@@ -238,9 +254,105 @@ sys.exit(1)
                     "WRITER_STORAGE": "sqlite",
                     "WRITER_DATA_DIR": default_data_dir,
                     "WRITER_PAIR_WRITER": None,
+                    "WRITER_PROXY_URL": None,
+                    "WRITER_PROXY_API_KEY": None,
+                    "LITELLM_MASTER_KEY": None,
+                    "AZURE_SUBSCRIPTION_ID": None,
                 },
             ],
         )
+
+    def test_start_server_proxy_env_autoload_overrides_and_errors(self):
+        cargo_log = self.add_cargo_stub()
+        proxy_env = self.root / ".local/proxy/.env"
+        proxy_env.parent.mkdir(parents=True)
+
+        # Placeholder key is ignored without exporting partial proxy config.
+        proxy_env.write_text(
+            "LITELLM_MASTER_KEY=sk-writer-replace-with-local-random-key\n",
+            encoding="utf-8",
+        )
+        res_placeholder = self.run_script("start-server")
+        self.assertEqual(res_placeholder.returncode, 0, res_placeholder.stderr)
+
+        # Real key auto-loads URL (with default port 4100) and API key without leaking other vars.
+        proxy_env.write_text(
+            "LITELLM_MASTER_KEY='sk-writer-test-key'\n"
+            "AZURE_SUBSCRIPTION_ID=00000000-0000-0000-0000-000000000000\n",
+            encoding="utf-8",
+        )
+        res_auto = self.run_script("start-server")
+        self.assertEqual(res_auto.returncode, 0, res_auto.stderr)
+
+        # Explicit WRITER_PROXY_URL keeps the override and still loads WRITER_PROXY_API_KEY.
+        res_url_override = self.run_script(
+            "start-server",
+            env_override={"WRITER_PROXY_URL": "http://host.docker.internal:4100"},
+        )
+        self.assertEqual(res_url_override.returncode, 0, res_url_override.stderr)
+
+        # Explicit empty WRITER_PROXY_URL or WRITER_PROXY_ENV_FILE disables auto-loading.
+        res_disable_url = self.run_script(
+            "start-server",
+            env_override={"WRITER_PROXY_URL": ""},
+        )
+        self.assertEqual(res_disable_url.returncode, 0, res_disable_url.stderr)
+
+        res_disable_file = self.run_script(
+            "start-server",
+            env_override={"WRITER_PROXY_ENV_FILE": ""},
+        )
+        self.assertEqual(res_disable_file.returncode, 0, res_disable_file.stderr)
+
+        # Custom WRITER_PROXY_ENV_FILE with custom WRITER_PROXY_PORT.
+        custom_env = self.root / "interactive.env"
+        custom_env.write_text(
+            "LITELLM_MASTER_KEY=sk-writer-custom\nWRITER_PROXY_PORT=4199\n",
+            encoding="utf-8",
+        )
+        res_custom = self.run_script(
+            "start-server",
+            env_override={"WRITER_PROXY_ENV_FILE": "interactive.env"},
+        )
+        self.assertEqual(res_custom.returncode, 0, res_custom.stderr)
+
+        calls = self.read_jsonl(cargo_log)
+        self.assertEqual(
+            [
+                (
+                    c["WRITER_PROXY_URL"],
+                    c["WRITER_PROXY_API_KEY"],
+                    c["LITELLM_MASTER_KEY"],
+                    c["AZURE_SUBSCRIPTION_ID"],
+                )
+                for c in calls
+            ],
+            [
+                (None, None, None, None),
+                ("http://127.0.0.1:4100", "sk-writer-test-key", None, None),
+                ("http://host.docker.internal:4100", "sk-writer-test-key", None, None),
+                ("", None, None, None),
+                (None, None, None, None),
+                ("http://127.0.0.1:4199", "sk-writer-custom", None, None),
+            ],
+        )
+
+        # Explicit missing WRITER_PROXY_ENV_FILE exits 2 naming the file.
+        res_missing = self.run_script(
+            "start-server",
+            env_override={"WRITER_PROXY_ENV_FILE": str(self.root / "missing.env")},
+        )
+        self.assertEqual(res_missing.returncode, 2)
+        self.assertIn("missing.env", res_missing.stderr)
+
+        # Invalid WRITER_PROXY_PORT in proxy env exits 2 naming the setting.
+        proxy_env.write_text(
+            "LITELLM_MASTER_KEY=sk-writer-test-key\nWRITER_PROXY_PORT=99999\n",
+            encoding="utf-8",
+        )
+        res_bad_port = self.run_script("start-server")
+        self.assertEqual(res_bad_port.returncode, 2)
+        self.assertIn("WRITER_PROXY_PORT", res_bad_port.stderr)
 
     def test_start_webapp_help_usage_and_port_validation(self):
         self.add_node_stub()

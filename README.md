@@ -116,7 +116,9 @@ deliver the workspace, followed by the pair-writing agent.
   `WRITER_STORAGE=sqlite`, and
   `WRITER_DATA_DIR="$HOME/Library/Application Support/Writer-sqlite"`,
   overridable via `WRITER_PORT` or `--port`, `WRITER_STORAGE`, and
-  `WRITER_DATA_DIR`).
+  `WRITER_DATA_DIR`, and auto-loading `WRITER_PROXY_URL` and
+  `WRITER_PROXY_API_KEY` from `.local/proxy/.env` or `WRITER_PROXY_ENV_FILE`
+  when present and unset).
 * [tools/start-webapp](./tools/start-webapp) installs dependencies with
   `npm ci` and runs the Vite development server (default port `5181` and
   `WRITER_SERVICE_PORT=8889`, overridable via `--port` / `WRITER_WEBAPP_PORT`
